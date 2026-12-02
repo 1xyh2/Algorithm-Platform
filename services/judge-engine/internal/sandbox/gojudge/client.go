@@ -1,0 +1,324 @@
+package gojudge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/criyle/go-judge/pb"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/types/known/emptypb"
+
+	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/sandbox"
+)
+
+const (
+	defaultMaxMsgSize       = 128 << 20 // 128 MiB
+	defaultExtraMemoryBytes = 1 << 20   // 1 MiB headroom so OOM classifies as MLE instead of TLE
+	defaultPipeMaxBytes     = 64 * 1024
+)
+
+type Client struct {
+	conn                    *grpc.ClientConn
+	exec                    pb.ExecutorClient
+	authToken               string
+	defaultExtraMemoryBytes uint64
+}
+
+var _ sandbox.SandboxRunner = (*Client)(nil)
+
+func New(addr, authToken string) (*Client, error) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return nil, errors.New("go-judge gRPC address is required")
+	}
+	if strings.TrimSpace(authToken) == "" {
+		return nil, errors.New("go-judge auth token is required")
+	}
+
+	conn, err := grpc.NewClient(
+		addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(
+			grpc.MaxCallRecvMsgSize(defaultMaxMsgSize),
+			grpc.MaxCallSendMsgSize(defaultMaxMsgSize),
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create go-judge gRPC client: %w", err)
+	}
+
+	return &Client{
+		conn:                    conn,
+		exec:                    pb.NewExecutorClient(conn),
+		authToken:               authToken,
+		defaultExtraMemoryBytes: defaultExtraMemoryBytes,
+	}, nil
+}
+
+func (c *Client) Close() error {
+	if c.conn == nil {
+		return nil
+	}
+	return c.conn.Close()
+}
+
+func (c *Client) withAuth(ctx context.Context) context.Context {
+	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+c.authToken)
+}
+
+func (c *Client) Ping(ctx context.Context) error {
+	_, err := c.exec.FileList(c.withAuth(ctx), &emptypb.Empty{})
+	if err != nil {
+		return fmt.Errorf("go-judge ping failed: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) FileList(ctx context.Context) (map[string]string, error) {
+	resp, err := c.exec.FileList(c.withAuth(ctx), &emptypb.Empty{})
+	if err != nil {
+		return nil, fmt.Errorf("go-judge file list failed: %w", err)
+	}
+	out := make(map[string]string, len(resp.GetFileIDs()))
+	for k, v := range resp.GetFileIDs() {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (c *Client) FileDelete(ctx context.Context, fileID string) error {
+	if fileID == "" {
+		return nil
+	}
+	_, err := c.exec.FileDelete(c.withAuth(ctx), pb.FileID_builder{FileID: fileID}.Build())
+	if err != nil {
+		return fmt.Errorf("go-judge file delete %q failed: %w", fileID, err)
+	}
+	return nil
+}
+
+func (c *Client) Exec(ctx context.Context, req sandbox.RunRequest) (sandbox.RunResult, error) {
+	cmd, err := c.buildCmd(req)
+	if err != nil {
+		return sandbox.RunResult{}, err
+	}
+
+	resp, err := c.exec.Exec(c.withAuth(ctx), pb.Request_builder{
+		Cmd: []*pb.Request_CmdType{cmd},
+	}.Build())
+	if err != nil {
+		return sandbox.RunResult{}, fmt.Errorf("go-judge exec RPC failed: %w", err)
+	}
+	if resp.GetError() != "" {
+		return sandbox.RunResult{}, fmt.Errorf("go-judge exec error: %s", resp.GetError())
+	}
+
+	results := resp.GetResults()
+	if len(results) != 1 {
+		return sandbox.RunResult{}, fmt.Errorf("go-judge returned %d results (want 1)", len(results))
+	}
+
+	return c.convertResult(req, results[0]), nil
+}
+
+func (c *Client) buildCmd(req sandbox.RunRequest) (*pb.Request_CmdType, error) {
+	if len(req.Args) == 0 {
+		return nil, errors.New("sandbox command args cannot be empty")
+	}
+
+	stdoutMax := req.StdoutMaxBytes
+	if stdoutMax <= 0 {
+		stdoutMax = defaultPipeMaxBytes
+	}
+	stderrMax := req.StderrMaxBytes
+	if stderrMax <= 0 {
+		stderrMax = defaultPipeMaxBytes
+	}
+
+	stdinFile, err := toPBFile(req.Stdin)
+	if err != nil {
+		return nil, fmt.Errorf("invalid stdin: %w", err)
+	}
+
+	copyIn := make(map[string]*pb.Request_File, len(req.CopyIn))
+	for name, f := range req.CopyIn {
+		pf, err := toPBFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("invalid copyIn %q: %w", name, err)
+		}
+		copyIn[name] = pf
+	}
+
+	copyOut := make([]*pb.Request_CmdCopyOutFile, 0, len(req.CopyOut))
+	for _, spec := range req.CopyOut {
+		copyOut = append(copyOut, pb.Request_CmdCopyOutFile_builder{
+			Name:     spec.Name,
+			Optional: spec.Optional,
+		}.Build())
+	}
+
+	copyOutCached := make([]*pb.Request_CmdCopyOutFile, 0, len(req.CopyOutCached))
+	for _, spec := range req.CopyOutCached {
+		copyOutCached = append(copyOutCached, pb.Request_CmdCopyOutFile_builder{
+			Name:     spec.Name,
+			Optional: spec.Optional,
+		}.Build())
+	}
+
+	pbMemoryLimit := req.MemoryLimitBytes
+	if pbMemoryLimit > 0 {
+		extra := req.ExtraMemoryBytes
+		if extra == 0 {
+			extra = c.defaultExtraMemoryBytes
+		}
+		if math.MaxUint64-pbMemoryLimit < extra {
+			return nil, errors.New("memory limit overflow")
+		}
+		pbMemoryLimit += extra
+	}
+
+	var cpuLimit uint64
+	if req.CPULimit > 0 {
+		cpuLimit = uint64(req.CPULimit)
+	}
+	var wallLimit uint64
+	if req.WallLimit > 0 {
+		wallLimit = uint64(req.WallLimit)
+	}
+
+	return pb.Request_CmdType_builder{
+		Args: req.Args,
+		Env:  req.Env,
+		Files: []*pb.Request_File{
+			stdinFile,
+			pb.Request_File_builder{
+				Pipe: pb.Request_PipeCollector_builder{Name: "stdout", Max: stdoutMax}.Build(),
+			}.Build(),
+			pb.Request_File_builder{
+				Pipe: pb.Request_PipeCollector_builder{Name: "stderr", Max: stderrMax}.Build(),
+			}.Build(),
+		},
+		CpuTimeLimit:      cpuLimit,
+		ClockTimeLimit:    wallLimit,
+		MemoryLimit:       pbMemoryLimit,
+		StackLimit:        req.StackLimitBytes,
+		ProcLimit:         req.ProcLimit,
+		AddressSpaceLimit: false, // RLIMIT_AS stays disabled per ADR-0003.
+		CopyIn:            copyIn,
+		CopyOut:           copyOut,
+		CopyOutCached:     copyOutCached,
+		CopyOutMax:        req.CopyOutMaxBytes,
+	}.Build(), nil
+}
+
+func (c *Client) convertResult(req sandbox.RunRequest, r *pb.Response_Result) sandbox.RunResult {
+	status := mapStatus(r.GetStatus())
+	memBytes := r.GetMemory()
+
+	// Compare peak physical memory against the caller's authoritative ceiling
+	// (before ExtraMemoryBytes headroom was added).
+	if req.MemoryLimitBytes > 0 && memBytes > req.MemoryLimitBytes &&
+		status != sandbox.StatusInternalError &&
+		status != sandbox.StatusFileError &&
+		status != sandbox.StatusDangerousSyscall {
+		status = sandbox.StatusMemoryLimitExceeded
+	}
+
+	files := make(map[string][]byte, len(r.GetFiles()))
+	for k, v := range r.GetFiles() {
+		files[k] = v
+	}
+
+	fileIDs := make(map[string]string, len(r.GetFileIDs()))
+	for k, v := range r.GetFileIDs() {
+		fileIDs[k] = v
+	}
+
+	fileErrors := make([]sandbox.FileError, 0, len(r.GetFileError()))
+	for _, fe := range r.GetFileError() {
+		fileErrors = append(fileErrors, sandbox.FileError{
+			Name:    fe.GetName(),
+			Type:    fe.GetType().String(),
+			Message: fe.GetMessage(),
+		})
+	}
+
+	return sandbox.RunResult{
+		Status:      status,
+		ExitStatus:  int(r.GetExitStatus()),
+		Error:       r.GetError(),
+		CPUTime:     safeDuration(r.GetTime()),
+		WallTime:    safeDuration(r.GetRunTime()),
+		MemoryBytes: memBytes,
+		ProcPeak:    r.GetProcPeak(),
+		Files:       files,
+		FileIDs:     fileIDs,
+		FileErrors:  fileErrors,
+	}
+}
+
+func toPBFile(f sandbox.FileInput) (*pb.Request_File, error) {
+	modes := 0
+	if f.LocalPath != "" {
+		modes++
+	}
+	if f.CachedFileID != "" {
+		modes++
+	}
+	if f.Content != nil {
+		modes++
+	}
+	if modes > 1 {
+		return nil, errors.New("FileInput must specify at most one of Content, LocalPath, or CachedFileID")
+	}
+
+	if f.LocalPath != "" {
+		return pb.Request_File_builder{
+			Local: pb.Request_LocalFile_builder{Src: f.LocalPath}.Build(),
+		}.Build(), nil
+	}
+	if f.CachedFileID != "" {
+		return pb.Request_File_builder{
+			Cached: pb.Request_CachedFile_builder{FileID: f.CachedFileID}.Build(),
+		}.Build(), nil
+	}
+	return pb.Request_File_builder{
+		Memory: pb.Request_MemoryFile_builder{Content: f.Content}.Build(),
+	}.Build(), nil
+}
+
+func mapStatus(st pb.Response_Result_StatusType) sandbox.Status {
+	switch st {
+	case pb.Response_Result_Accepted:
+		return sandbox.StatusAccepted
+	case pb.Response_Result_MemoryLimitExceeded:
+		return sandbox.StatusMemoryLimitExceeded
+	case pb.Response_Result_TimeLimitExceeded:
+		return sandbox.StatusTimeLimitExceeded
+	case pb.Response_Result_OutputLimitExceeded:
+		return sandbox.StatusOutputLimitExceeded
+	case pb.Response_Result_FileError:
+		return sandbox.StatusFileError
+	case pb.Response_Result_NonZeroExitStatus:
+		return sandbox.StatusNonZeroExit
+	case pb.Response_Result_Signalled:
+		return sandbox.StatusSignalled
+	case pb.Response_Result_DangerousSyscall:
+		return sandbox.StatusDangerousSyscall
+	default:
+		return sandbox.StatusInternalError
+	}
+}
+
+func safeDuration(ns uint64) time.Duration {
+	if ns > math.MaxInt64 {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(ns)
+}
