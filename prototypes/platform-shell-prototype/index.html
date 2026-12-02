@@ -1,0 +1,2896 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PROTOTYPE · Platform App Shell, Visual Direction & Core Role Flows</title>
+  <!--
+    THROWAWAY UI PROTOTYPE — GitHub Issue #18
+    Plan: Three radically different global navigation shell & visual direction variants for apps/web —
+      Variant A (Top-Nav Community Portal · 明亮社区门户流),
+      Variant B (Collapsible Left-Sidebar IDE Workbench · 暗色高密工作台),
+      Variant C (Hybrid Space-Rail + Contextual Compact Header · 温润学术阅读 + 暗色代码岛) —
+    switchable via ?variant=A|B|C and a floating bottom switcher bar, validating all 4 roles
+    (Student, Teacher, Org Admin, Super Admin with X-Acting-Org-Id banner) and core journeys
+    (/dashboard, /problems/[id], /workspace, /teach, plus /org & /admin).
+    No backend persistence; all state lives in memory.
+  -->
+  <style>
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select, textarea {
+      font-family: inherit;
+      font-size: inherit;
+    }
+
+    /* =====================================================================
+       THEME TOKENS — Per Variant + Optional Light/Dark Override
+       ===================================================================== */
+    .proto-root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      position: relative;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--bg-app);
+      color: var(--text-primary);
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+    }
+
+    /* Variant A default: Crisp Light Community Portal */
+    .proto-root[data-theme="a-light"] {
+      --bg-app: #f4f7fb;
+      --bg-surface: #ffffff;
+      --bg-subtle: #eef2f7;
+      --bg-hover: #e5ebf4;
+      --bg-nav: #ffffff;
+      --bg-code: #0f172a;
+      --bg-code-header: #1e293b;
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --text-code: #e2e8f0;
+      --border: #dfe6f0;
+      --border-strong: #c4d0e0;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --accent-text: #1d4ed8;
+      --success: #16a34a;
+      --success-soft: #f0fdf4;
+      --success-border: #bbf7d0;
+      --warning: #d97706;
+      --warning-soft: #fffbeb;
+      --warning-border: #fde68a;
+      --danger: #dc2626;
+      --danger-soft: #fef2f2;
+      --danger-border: #fecaca;
+      --purple: #7c3aed;
+      --purple-soft: #f5f3ff;
+      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05);
+    }
+
+    /* Variant A dark override */
+    .proto-root[data-theme="a-dark"] {
+      --bg-app: #0d1320;
+      --bg-surface: #131b2e;
+      --bg-subtle: #1a243b;
+      --bg-hover: #22304e;
+      --bg-nav: #111829;
+      --bg-code: #090d16;
+      --bg-code-header: #131c2e;
+      --text-primary: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --text-code: #e2e8f0;
+      --border: #23304a;
+      --border-strong: #334568;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --accent-border: rgba(59, 130, 246, 0.42);
+      --accent-text: #93c5fd;
+      --success: #22c55e;
+      --success-soft: rgba(34, 197, 94, 0.14);
+      --success-border: rgba(34, 197, 94, 0.35);
+      --warning: #f59e0b;
+      --warning-soft: rgba(245, 158, 11, 0.14);
+      --warning-border: rgba(245, 158, 11, 0.38);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.15);
+      --danger-border: rgba(248, 113, 113, 0.38);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.15);
+      --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.25);
+    }
+
+    /* Variant B default: Obsidian High-Density IDE Workbench */
+    .proto-root[data-theme="b-dark"] {
+      --bg-app: #0a0e14;
+      --bg-surface: #11161f;
+      --bg-subtle: #171e2b;
+      --bg-hover: #1f2838;
+      --bg-nav: #0d121a;
+      --bg-code: #080b10;
+      --bg-code-header: #121822;
+      --text-primary: #edf2f7;
+      --text-secondary: #b7c4d6;
+      --text-muted: #7c8da6;
+      --text-code: #e2e8f0;
+      --border: #202938;
+      --border-strong: #2f3c52;
+      --accent: #38bdf8;
+      --accent-hover: #7dd3fc;
+      --accent-soft: rgba(56, 189, 248, 0.13);
+      --accent-border: rgba(56, 189, 248, 0.36);
+      --accent-text: #7dd3fc;
+      --success: #34d399;
+      --success-soft: rgba(52, 211, 153, 0.13);
+      --success-border: rgba(52, 211, 153, 0.34);
+      --warning: #fbbf24;
+      --warning-soft: rgba(251, 191, 36, 0.13);
+      --warning-border: rgba(251, 191, 36, 0.35);
+      --danger: #fb7185;
+      --danger-soft: rgba(251, 113, 133, 0.14);
+      --danger-border: rgba(251, 113, 133, 0.36);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.14);
+      --shadow-card: none;
+    }
+
+    /* Variant B light override */
+    .proto-root[data-theme="b-light"] {
+      --bg-app: #f3f5f8;
+      --bg-surface: #ffffff;
+      --bg-subtle: #eceff4;
+      --bg-hover: #e2e7ef;
+      --bg-nav: #f8f9fb;
+      --bg-code: #0d1117;
+      --bg-code-header: #161b22;
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --text-code: #e6edf3;
+      --border: #d8dee9;
+      --border-strong: #bfc8d8;
+      --accent: #0284c7;
+      --accent-hover: #0369a1;
+      --accent-soft: #e0f2fe;
+      --accent-border: #bae6fd;
+      --accent-text: #0369a1;
+      --success: #059669;
+      --success-soft: #ecfdf5;
+      --success-border: #a7f3d0;
+      --warning: #d97706;
+      --warning-soft: #fffbeb;
+      --warning-border: #fde68a;
+      --danger: #e11d48;
+      --danger-soft: #fff1f2;
+      --danger-border: #fecdd3;
+      --purple: #6d28d9;
+      --purple-soft: #f5f3ff;
+      --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+
+    /* Variant C default: Warm Academic Daylight + Dark Code Islands */
+    .proto-root[data-theme="c-light"] {
+      --bg-app: #f7f5f0;
+      --bg-surface: #ffffff;
+      --bg-subtle: #efece5;
+      --bg-hover: #e5e0d6;
+      --bg-nav: #1c1917;
+      --bg-topbar: #fbfaf7;
+      --bg-code: #18181b;
+      --bg-code-header: #27272a;
+      --text-primary: #1c1917;
+      --text-secondary: #44403c;
+      --text-muted: #78716c;
+      --text-code: #f4f4f5;
+      --border: #e4dfd5;
+      --border-strong: #cfc7ba;
+      --accent: #0f766e;
+      --accent-hover: #115e59;
+      --accent-soft: #f0fdfa;
+      --accent-border: #99f6e4;
+      --accent-text: #0f766e;
+      --success: #15803d;
+      --success-soft: #f0fdf4;
+      --success-border: #bbf7d0;
+      --warning: #b45309;
+      --warning-soft: #fffbeb;
+      --warning-border: #fde68a;
+      --danger: #be123c;
+      --danger-soft: #fff1f2;
+      --danger-border: #fecdd3;
+      --purple: #6d28d9;
+      --purple-soft: #f5f3ff;
+      --shadow-card: 0 1px 3px rgba(28, 25, 23, 0.05);
+    }
+
+    /* Variant C dark override */
+    .proto-root[data-theme="c-dark"] {
+      --bg-app: #141312;
+      --bg-surface: #1c1b19;
+      --bg-subtle: #262421;
+      --bg-hover: #302d29;
+      --bg-nav: #0f0e0d;
+      --bg-topbar: #181715;
+      --bg-code: #101012;
+      --bg-code-header: #1e1e22;
+      --text-primary: #f5f5f4;
+      --text-secondary: #d6d3d1;
+      --text-muted: #a8a29e;
+      --text-code: #f4f4f5;
+      --border: #2e2b27;
+      --border-strong: #44403c;
+      --accent: #2dd4bf;
+      --accent-hover: #5eead4;
+      --accent-soft: rgba(45, 212, 191, 0.14);
+      --accent-border: rgba(45, 212, 191, 0.35);
+      --accent-text: #5eead4;
+      --success: #4ade80;
+      --success-soft: rgba(74, 222, 128, 0.14);
+      --success-border: rgba(74, 222, 128, 0.32);
+      --warning: #fbbf24;
+      --warning-soft: rgba(251, 191, 36, 0.14);
+      --warning-border: rgba(251, 191, 36, 0.35);
+      --danger: #fb7185;
+      --danger-soft: rgba(251, 113, 133, 0.14);
+      --danger-border: rgba(251, 113, 133, 0.35);
+      --purple: #c4b5fd;
+      --purple-soft: rgba(196, 181, 253, 0.14);
+      --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.3);
+    }
+
+    /* =====================================================================
+       PROTOTYPE TEST-BENCH RIBBON (Clearly outside evaluated app chrome)
+       ===================================================================== */
+    .bench-ribbon {
+      background: #0f172a;
+      color: #cbd5e1;
+      border-bottom: 1px solid #334155;
+      padding: 6px 10px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    .bench-tag {
+      background: #f59e0b;
+      color: #111827;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+    }
+
+    .bench-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: #1e293b;
+      padding: 2px 4px;
+      border-radius: 6px;
+      border: 1px solid #334155;
+    }
+
+    .bench-label {
+      color: #94a3b8;
+      padding: 0 4px;
+      font-weight: 600;
+    }
+
+    .bench-btn {
+      border: none;
+      background: transparent;
+      color: #cbd5e1;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .bench-btn:hover { background: #334155; color: #fff; }
+    .bench-btn.active { background: #38bdf8; color: #0f172a; font-weight: 700; }
+    .bench-btn.warn-active { background: #f59e0b; color: #111827; font-weight: 700; }
+
+    .bench-state {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #94a3b8;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .bench-state strong { color: #e2e8f0; font-weight: 600; }
+
+    /* =====================================================================
+       PERSISTENT X-ACTING-ORG-ID BANNER (Super Admin Context Switch)
+       ===================================================================== */
+    .acting-org-banner {
+      background: repeating-linear-gradient(
+        -45deg,
+        #92400e,
+        #92400e 12px,
+        #78350f 12px,
+        #78350f 24px
+      );
+      color: #fef3c7;
+      padding: 6px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      border-bottom: 1px solid #f59e0b;
+      flex-shrink: 0;
+    }
+    .acting-org-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .acting-org-pill {
+      background: #fef3c7;
+      color: #78350f;
+      font-weight: 800;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+    .acting-org-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .acting-org-btn {
+      background: rgba(254, 243, 199, 0.16);
+      color: #fffbeb;
+      border: 1px solid rgba(254, 243, 199, 0.45);
+      border-radius: 5px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .acting-org-btn:hover { background: rgba(254, 243, 199, 0.28); }
+    .acting-org-btn.exit {
+      background: #fef3c7;
+      color: #78350f;
+      border-color: #fef3c7;
+    }
+
+    /* =====================================================================
+       SHARED UI PRIMITIVES
+       ===================================================================== */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+    }
+    .btn:hover { background: var(--bg-subtle); border-color: var(--border-strong); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-sm { padding: 3px 8px; font-size: 11.5px; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .proto-root[data-theme="b-dark"] .btn-primary,
+    .proto-root[data-theme="c-dark"] .btn-primary {
+      color: #091118;
+    }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-success {
+      background: var(--success);
+      border-color: var(--success);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .proto-root[data-theme="b-dark"] .btn-success,
+    .proto-root[data-theme="c-dark"] .btn-success {
+      color: #06140e;
+    }
+    .btn-danger {
+      background: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: var(--danger);
+      font-weight: 600;
+    }
+    .btn-warning {
+      background: var(--warning-soft);
+      border-color: var(--warning-border);
+      color: var(--warning);
+      font-weight: 600;
+    }
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-secondary);
+    }
+    .btn-ghost:hover { background: var(--bg-subtle); color: var(--text-primary); border-color: transparent; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    .badge-accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text); }
+    .badge-success { background: var(--success-soft); border-color: var(--success-border); color: var(--success); }
+    .badge-warning { background: var(--warning-soft); border-color: var(--warning-border); color: var(--warning); }
+    .badge-danger { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); }
+    .badge-purple { background: var(--purple-soft); border-color: rgba(124, 58, 237, 0.35); color: var(--purple); }
+
+    .verdict {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 34px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .verdict-AC { background: var(--success-soft); color: var(--success); border: 1px solid var(--success-border); }
+    .verdict-WA { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border); }
+    .verdict-TLE { background: var(--warning-soft); color: var(--warning); border: 1px solid var(--warning-border); }
+    .verdict-MLE, .verdict-RE { background: var(--purple-soft); color: var(--purple); border: 1px solid rgba(124,58,237,0.35); }
+    .verdict-PENDING { background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent-border); }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+    }
+    .card-hd {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .card-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .card-bd { padding: 12px 14px; }
+
+    .mono { font-family: var(--font-mono); }
+    .muted { color: var(--text-muted); }
+    .subtext { color: var(--text-secondary); font-size: 12px; }
+
+    .progress-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--accent);
+    }
+    .progress-fill.success { background: var(--success); }
+    .progress-fill.warning { background: var(--warning); }
+
+    /* =====================================================================
+       SHELL LAYOUTS — THREE STRUCTURALLY DISTINCT ARCHITECTURES
+       ===================================================================== */
+    .shell-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* --- VARIANT A: TOP-NAV COMMUNITY PORTAL --- */
+    .va-header {
+      background: var(--bg-nav);
+      border-bottom: 1px solid var(--border);
+      padding: 0 16px;
+      min-height: 50px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-shrink: 0;
+    }
+    .va-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 14px;
+      color: var(--text-primary);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--accent);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-weight: 800;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+    .proto-root[data-theme="b-dark"] .brand-mark,
+    .proto-root[data-theme="c-dark"] .brand-mark { color: #091118; }
+
+    .va-nav {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .va-nav-item {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .va-nav-item:hover { background: var(--bg-subtle); color: var(--text-primary); }
+    .va-nav-item.active { background: var(--accent-soft); color: var(--accent-text); }
+
+    .va-right {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .va-search {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 11.5px;
+    }
+    .va-subnav {
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      padding: 5px 16px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+    .va-subtab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 3px 9px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .va-subtab:hover { background: var(--bg-subtle); color: var(--text-primary); }
+    .va-subtab.active {
+      background: var(--bg-subtle);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+
+    /* --- VARIANT B: COLLAPSIBLE LEFT-SIDEBAR IDE WORKBENCH --- */
+    .vb-frame {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+    }
+    .vb-sidebar {
+      width: 214px;
+      background: var(--bg-nav);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      transition: width 0.14s ease;
+      overflow: hidden;
+    }
+    .vb-sidebar.collapsed { width: 54px; }
+    .vb-sb-top {
+      height: 44px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .vb-org-slot {
+      margin: 8px 8px 4px;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      font-size: 11px;
+    }
+    .vb-sidebar.collapsed .vb-org-slot,
+    .vb-sidebar.collapsed .vb-sec-label,
+    .vb-sidebar.collapsed .vb-nav-text,
+    .vb-sidebar.collapsed .vb-brand-text,
+    .vb-sidebar.collapsed .vb-sb-foot-text {
+      display: none;
+    }
+    .vb-sb-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px 8px;
+    }
+    .vb-sec-label {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      padding: 8px 8px 4px;
+    }
+    .vb-nav-item {
+      width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 6px 8px;
+      margin-bottom: 2px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .vb-sidebar.collapsed .vb-nav-item {
+      justify-content: center;
+      padding: 7px 0;
+    }
+    .vb-nav-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .vb-nav-item.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+    .vb-sb-foot {
+      padding: 8px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .vb-main-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .vb-telemetry {
+      height: 40px;
+      padding: 0 14px;
+      background: var(--bg-nav);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+      font-size: 12px;
+    }
+
+    /* --- VARIANT C: HYBRID SLIM SPACE-RAIL + COMPACT CONTEXTUAL HEADER --- */
+    .vc-frame {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+    }
+    .vc-rail {
+      width: 52px;
+      background: var(--bg-nav);
+      color: #d6d3d1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 10px 0;
+      gap: 6px;
+      flex-shrink: 0;
+      border-right: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .vc-rail-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #a8a29e;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1px;
+      cursor: pointer;
+      position: relative;
+      transition: all 0.12s;
+    }
+    .vc-rail-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fafaf9; }
+    .vc-rail-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+    }
+    .proto-root[data-theme="c-dark"] .vc-rail-btn.active { color: #091514; }
+    .vc-rail-cap {
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 1;
+    }
+    .vc-main-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .vc-topbar {
+      min-height: 44px;
+      padding: 4px 14px;
+      background: var(--bg-topbar, var(--bg-surface));
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .vc-pill-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .vc-pill-tab {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 3px 9px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .vc-pill-tab:hover { color: var(--text-primary); }
+    .vc-pill-tab.active {
+      background: var(--bg-surface);
+      color: var(--accent-text);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    /* =====================================================================
+       CONTENT SCROLL CANVAS & RESPONSIVE GRIDS
+       ===================================================================== */
+    .content-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px 16px 64px;
+    }
+    .content-scroll.flush {
+      padding: 0 0 54px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .container-portal {
+      max-width: 1140px;
+      margin: 0 auto;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .grid-8-4 { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(215px, 1fr); gap: 12px; }
+    .grid-7-5 { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(220px, 1fr); gap: 12px; }
+
+    @media (max-width: 640px) {
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3 { grid-template-columns: 1fr; }
+      .grid-8-4, .grid-7-5 { grid-template-columns: 1fr; }
+      .va-search { display: none; }
+    }
+    @media (max-width: 520px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    /* =====================================================================
+       DASHBOARD WIDGETS
+       ===================================================================== */
+    .attendance-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      border-radius: var(--radius-md);
+      background: var(--warning-soft);
+      border: 1px solid var(--warning-border);
+      margin-bottom: 12px;
+    }
+    .attendance-banner.checked {
+      background: var(--success-soft);
+      border-color: var(--success-border);
+    }
+    .code-input {
+      width: 96px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-align: center;
+    }
+
+    .fortune-card {
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      position: relative;
+      overflow: hidden;
+    }
+    .fortune-rank {
+      font-size: 22px;
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      color: var(--danger);
+      line-height: 1.1;
+    }
+    .fortune-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 11.5px;
+    }
+    .fortune-yi {
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--success-soft);
+      border: 1px solid var(--success-border);
+    }
+    .fortune-ji {
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--danger-soft);
+      border: 1px solid var(--danger-border);
+    }
+
+    .stat-tile {
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+    }
+    .stat-val {
+      font-size: 20px;
+      font-weight: 800;
+      font-family: var(--font-mono);
+      line-height: 1.2;
+      margin-top: 2px;
+    }
+
+    .list-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .list-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .list-row:first-child { padding-top: 0; }
+
+    .dense-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .dense-table th {
+      text-align: left;
+      padding: 6px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-subtle);
+      white-space: nowrap;
+    }
+    .dense-table td {
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    .dense-table tr:last-child td { border-bottom: none; }
+    .dense-table tr:hover td { background: var(--bg-subtle); }
+
+    .heatmap {
+      display: grid;
+      grid-template-columns: repeat(14, 1fr);
+      gap: 3px;
+      margin-top: 6px;
+    }
+    .hm-cell {
+      aspect-ratio: 1;
+      border-radius: 2px;
+      background: var(--bg-subtle);
+    }
+    .hm-1 { background: rgba(34, 197, 94, 0.28); }
+    .hm-2 { background: rgba(34, 197, 94, 0.55); }
+    .hm-3 { background: rgba(34, 197, 94, 0.85); }
+
+    /* =====================================================================
+       /problems/[id] SPLIT EDITOR & JUDGE FEEDBACK
+       ===================================================================== */
+    .split-layout {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
+      overflow: hidden;
+    }
+    @media (max-width: 580px) {
+      .split-layout {
+        grid-template-columns: 1fr;
+        overflow-y: auto;
+      }
+    }
+    .problem-pane {
+      overflow-y: auto;
+      padding: 14px 16px;
+      border-right: 1px solid var(--border);
+      background: var(--bg-surface);
+    }
+    .problem-pane.editorial {
+      background: var(--bg-app);
+    }
+    .editor-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--bg-code);
+      color: var(--text-code);
+    }
+    .editor-pane.island {
+      margin: 10px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+    }
+    .editor-bar {
+      background: var(--bg-code-header);
+      padding: 7px 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: #cbd5e1;
+      flex-shrink: 0;
+    }
+    .editor-select {
+      background: rgba(255, 255, 255, 0.08);
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 5px;
+      padding: 2px 7px;
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+    }
+    .code-body {
+      flex: 1;
+      min-height: 180px;
+      overflow: auto;
+      padding: 10px 0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+    .code-line {
+      display: flex;
+      padding: 0 12px 0 0;
+      position: relative;
+    }
+    .code-line.annotated {
+      background: rgba(245, 158, 11, 0.16);
+      border-left: 3px solid #f59e0b;
+    }
+    .code-ln {
+      width: 38px;
+      text-align: right;
+      padding-right: 10px;
+      color: #64748b;
+      user-select: none;
+      flex-shrink: 0;
+    }
+    .code-txt {
+      white-space: pre;
+      color: #e2e8f0;
+    }
+    .code-note {
+      margin-left: 14px;
+      padding: 0 6px;
+      border-radius: 4px;
+      background: #f59e0b;
+      color: #111827;
+      font-family: var(--font-sans);
+      font-size: 10.5px;
+      font-weight: 700;
+      align-self: center;
+    }
+    .kw { color: #7dd3fc; }
+    .ty { color: #c4b5fd; }
+    .fn { color: #fde68a; }
+    .cm { color: #64748b; font-style: italic; }
+    .num { color: #fca5a5; }
+    .str { color: #86efac; }
+
+    .console-drawer {
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      background: #0c111b;
+      color: #e2e8f0;
+      padding: 8px 12px;
+      flex-shrink: 0;
+      max-height: 210px;
+      overflow-y: auto;
+    }
+    .sample-box {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .sample-pre {
+      margin: 0;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      white-space: pre-wrap;
+    }
+    .tc-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 6px;
+    }
+    .tc-chip {
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      background: rgba(34, 197, 94, 0.18);
+      color: #4ade80;
+      border: 1px solid rgba(34, 197, 94, 0.4);
+    }
+    .tc-chip.wa {
+      background: rgba(248, 113, 113, 0.18);
+      color: #f87171;
+      border-color: rgba(248, 113, 113, 0.45);
+    }
+
+    /* =====================================================================
+       /workspace FOLDER TREE & LIVE SESSION BAR
+       ===================================================================== */
+    .live-bar {
+      padding: 7px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-surface);
+      flex-shrink: 0;
+    }
+    .live-bar.sharing {
+      background: var(--success-soft);
+      border-bottom-color: var(--success-border);
+    }
+    .live-bar.takeover {
+      background: var(--warning-soft);
+      border-bottom-color: var(--warning-border);
+    }
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #22c55e;
+      display: inline-block;
+      box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);
+    }
+    .pulse-dot.amber {
+      background: #f59e0b;
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.28);
+    }
+    .ws-layout {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 205px minmax(0, 1fr);
+      overflow: hidden;
+    }
+    @media (max-width: 680px) {
+      .ws-layout { grid-template-columns: 165px minmax(0, 1fr); }
+    }
+    .ws-tree {
+      background: var(--bg-surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 8px;
+    }
+    .tree-folder {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      padding: 6px 6px 3px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .tree-file {
+      width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 5px 8px 5px 16px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .tree-file:hover { background: var(--bg-subtle); color: var(--text-primary); }
+    .tree-file.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    /* =====================================================================
+       FLOATING BOTTOM PROTOTYPE SWITCHER (Per UI.md)
+       ===================================================================== */
+    .proto-switcher {
+      position: absolute;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 60;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 7px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.94);
+      color: #f8fafc;
+      border: 1px solid rgba(148, 163, 184, 0.45);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+      backdrop-filter: blur(8px);
+      font-size: 12px;
+    }
+    .sw-arrow {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(255, 255, 255, 0.08);
+      color: #f8fafc;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-weight: 700;
+    }
+    .sw-arrow:hover { background: rgba(56, 189, 248, 0.3); border-color: #38bdf8; }
+    .sw-label {
+      padding: 0 10px;
+      font-weight: 700;
+      white-space: nowrap;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sw-key {
+      background: #38bdf8;
+      color: #0f172a;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+    }
+    .sw-hint {
+      color: #94a3b8;
+      font-size: 10.5px;
+      font-weight: 500;
+      padding-right: 4px;
+    }
+
+    .toast {
+      position: absolute;
+      top: 52px;
+      right: 16px;
+      z-index: 70;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #38bdf8;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3);
+      max-width: 340px;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <script>
+    // =========================================================================
+    // PROTOTYPE STATE (All in memory — throwaway UI prototype for Issue #18)
+    // =========================================================================
+    const VARIANTS = [
+      { key: 'A', name: '顶部导航社区流', sub: 'Light Community Portal', defaultMode: 'light' },
+      { key: 'B', name: '折叠侧栏工作台', sub: 'Dark IDE Workbench', defaultMode: 'dark' },
+      { key: 'C', name: '混合轻轨学术风', sub: 'Space-Rail + Dark Code Island', defaultMode: 'light' }
+    ];
+
+    const ROLES = {
+      student:     { label: 'Student',     cn: '学生',       user: '陈思远', handle: 'stu_chensy',   org: '星火信奥实验中学', home: '/dashboard' },
+      teacher:     { label: 'Teacher',     cn: '教师',       user: '林教练', handle: 'tch_lin',      org: '星火信奥实验中学', home: '/teach' },
+      org_admin:   { label: 'Org Admin',   cn: '机构管理员', user: '周主任', handle: 'org_zhou',     org: '星火信奥实验中学', home: '/org' },
+      super_admin: { label: 'Super Admin', cn: '超级管理员', user: '王总管', handle: 'admin_wang',   org: '全平台 (org_id=NULL)', home: '/admin' }
+    };
+
+    const ORGS = [
+      { id: 'org_xinghuo', name: '星火信奥实验中学', slug: 'xinghuo-oi', status: 'active', students: '142 / 500', teachers: '6 / 30', storage: '0.68 / 2 GiB' },
+      { id: 'org_haidian', name: '海淀青苗算法社',   slug: 'haidian-algo', status: 'active', students: '88 / 500', teachers: '4 / 30', storage: '0.31 / 2 GiB' },
+      { id: 'org_zhejiang', name: '钱塘竞赛集训营',  slug: 'qiantang-camp', status: 'suspended', students: '64 / 500', teachers: '3 / 30', storage: '0.42 / 2 GiB' }
+    ];
+
+    const WORKSPACE_FILES = {
+      'p1042': {
+        id: 'p1042',
+        folder: 'Problems',
+        name: 'P1042_tree_query.cpp',
+        lang: 'C++20',
+        boundProblem: 'P1042',
+        version: 4,
+        code: [
+          '#include <bits/stdc++.h>',
+          'using namespace std;',
+          '',
+          'const int MAXN = 200005;',
+          'long long bit[MAXN];',
+          'int n, q;',
+          '',
+          'void add(int idx, long long delta) {',
+          '    for (; idx <= n; idx += idx & -idx)',
+          '        bit[idx] += delta;',
+          '}',
+          '',
+          'long long query(int idx) {',
+          '    long long res = 0;',
+          '    for (; idx > 0; idx -= idx & -idx)',
+          '        res += bit[idx];',
+          '    return res;',
+          '}',
+          '',
+          'int main() {',
+          '    ios::sync_with_stdio(false);',
+          '    cin.tie(nullptr);',
+          '    cin >> n >> q;',
+          '    // Read initial weights & answer range sum queries',
+          '    return 0;',
+          '}'
+        ]
+      },
+      'segtree': {
+        id: 'segtree',
+        folder: 'Templates',
+        name: 'segment_tree_lazy.cpp',
+        lang: 'C++20',
+        boundProblem: null,
+        version: 9,
+        code: [
+          '// Code Template (Org Shared · Teacher Verified)',
+          'struct LazySegTree {',
+          '    int n;',
+          '    vector<long long> sum, tag;',
+          '    LazySegTree(int n) : n(n), sum(4 * n + 5), tag(4 * n + 5) {}',
+          '    void push(int p, int l, int r) {',
+          '        if (!tag[p]) return;',
+          '        int mid = (l + r) >> 1;',
+          '        apply(p << 1, l, mid, tag[p]);',
+          '        apply(p << 1 | 1, mid + 1, r, tag[p]);',
+          '        tag[p] = 0;',
+          '    }',
+          '};'
+        ]
+      },
+      'dp_opt': {
+        id: 'dp_opt',
+        folder: 'Contest-Prep',
+        name: 'knapsack_mono.py',
+        lang: 'Python 3',
+        boundProblem: 'P1088',
+        version: 2,
+        code: [
+          'import sys',
+          'from collections import deque',
+          '',
+          'def solve():',
+          '    data = sys.stdin.read().split()',
+          '    n, cap = int(data[0]), int(data[1])',
+          '    dp = [0] * (cap + 1)',
+          '    print(dp[cap])',
+          '',
+          'if __name__ == "__main__":',
+          '    solve()'
+        ]
+      }
+    };
+
+    const state = {
+      variant: 'A',
+      themeOverride: 'auto', // 'auto' | 'light' | 'dark'
+      role: 'student',
+      route: '/dashboard',
+      actingOrgId: null, // null or 'org_xinghuo'
+      sidebarCollapsed: false,
+
+      // /dashboard interactive state
+      dailyCheckedIn: false,
+      streakDays: 11,
+      attendanceCheckedIn: false,
+      attendanceCodeInput: '',
+      teacherAttendanceOpen: true,
+      teacherAttendanceCode: '482916',
+
+      // /problems/[id] interactive state
+      statementLang: 'zh', // 'zh' | 'en' | 'dual'
+      editorLang: 'C++20',
+      customStdin: '5 3\n1 2 3 4 5\nQ 1 4\nU 2 6\nQ 1 4',
+      judgeTab: 'custom_run', // 'custom_run' | 'submission'
+      judgeRunning: false,
+      judgeStage: '',
+      customRunResult: {
+        status: 'AC / Exited 0',
+        timeMs: 14,
+        memMiB: '3.8 MiB',
+        stdout: '10\n14\n',
+        stderr: ''
+      },
+      submissionResult: {
+        verdict: 'AC',
+        score: 100,
+        timeMs: 38,
+        memMiB: '5.2 MiB',
+        cases: [
+          { id: 1, v: 'AC', ms: 4 }, { id: 2, v: 'AC', ms: 6 }, { id: 3, v: 'AC', ms: 9 },
+          { id: 4, v: 'AC', ms: 12 }, { id: 5, v: 'AC', ms: 18 }, { id: 6, v: 'AC', ms: 21 },
+          { id: 7, v: 'AC', ms: 38 }, { id: 8, v: 'AC', ms: 27 }, { id: 9, v: 'AC', ms: 31 },
+          { id: 10, v: 'AC', ms: 35 }
+        ]
+      },
+      simulateWaNext: false,
+
+      // /workspace interactive state
+      activeFileId: 'p1042',
+      liveSharing: true,
+      teacherAnnotated: true,
+      teacherTakeover: false,
+      takeoverLeaseSec: 48,
+      broadcastStage: 'whiteboard', // 'idle' | 'whiteboard' | 'showcase_code' | 'split'
+
+      // /admin interactive state
+      pendingPromotions: [
+        { code: 'P2104', title: '区间异或前缀和', org: '星火信奥实验中学', author: '林教练', bundle: 'v2 (20 cases)', status: 'pending' },
+        { code: 'P2109', title: '树上背包优化', org: '海淀青苗算法社', author: '张老师', bundle: 'v1 (15 cases)', status: 'pending' }
+      ],
+
+      toast: ''
+    };
+
+    let toastTimer = null;
+    function showToast(msg) {
+      state.toast = msg;
+      render();
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        state.toast = '';
+        render();
+      }, 3200);
+    }
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function highlightCode(line) {
+      let s = escapeHtml(line);
+      if (s.trim().startsWith('//') || s.trim().startsWith('# ')) {
+        return `<span class="cm">${s}</span>`;
+      }
+      s = s.replace(/\b(const|void|for|return|int|long|struct|if|using|namespace|import|from|def)\b/g, '<span class="kw">$1</span>');
+      s = s.replace(/\b(vector|deque|string|LazySegTree)\b/g, '<span class="ty">$1</span>');
+      s = s.replace(/\b(add|query|main|solve|push|apply)\b/g, '<span class="fn">$1</span>');
+      s = s.replace(/\b(\d+)\b/g, '<span class="num">$1</span>');
+      return s;
+    }
+
+    // =========================================================================
+    // URL ?variant= SYNC & KEYBOARD SHORTCUTS
+    // =========================================================================
+    function initVariantFromUrl() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const v = (params.get('variant') || '').toUpperCase();
+        if (['A', 'B', 'C'].includes(v)) state.variant = v;
+        const r = params.get('role');
+        if (r && ROLES[r]) state.role = r;
+        const p = params.get('route');
+        if (p) state.route = p;
+      } catch (_) {}
+    }
+
+    function setVariant(v) {
+      if (!['A', 'B', 'C'].includes(v)) return;
+      state.variant = v;
+      // Variant C supports dual bilingual view; reset cleanly if leaving C
+      if (v !== 'C' && state.statementLang === 'dual') state.statementLang = 'zh';
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('variant', v);
+        window.history.replaceState({}, '', url.toString());
+      } catch (_) {}
+      render();
+    }
+
+    function cycleVariant(dir) {
+      const idx = VARIANTS.findIndex(x => x.key === state.variant);
+      const next = VARIANTS[(idx + dir + VARIANTS.length) % VARIANTS.length];
+      setVariant(next.key);
+    }
+
+    window.addEventListener('keydown', (e) => {
+      const tag = document.activeElement && document.activeElement.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable)) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); cycleVariant(-1); }
+      if (e.key === 'ArrowRight') { e.preventDefault(); cycleVariant(1); }
+    });
+
+    // =========================================================================
+    // ROLE & ROUTE HELPERS
+    // =========================================================================
+    function getEffectiveTheme() {
+      const v = VARIANTS.find(x => x.key === state.variant);
+      const mode = state.themeOverride === 'auto' ? v.defaultMode : state.themeOverride;
+      return `${state.variant.toLowerCase()}-${mode}`;
+    }
+
+    function hasTeacherCap() { return state.role !== 'student'; }
+    function hasOrgAdminCap() { return state.role === 'org_admin' || state.role === 'super_admin'; }
+    function isSuperAdmin() { return state.role === 'super_admin'; }
+
+    function setRole(roleKey) {
+      state.role = roleKey;
+      if (roleKey !== 'super_admin') {
+        state.actingOrgId = null;
+      }
+      state.route = ROLES[roleKey].home;
+      render();
+    }
+
+    function navigate(route) {
+      // If Super Admin navigates to /org or /teach without actingOrgId, auto-enter demo org context with clear notice
+      if (state.role === 'super_admin' && (route === '/org' || route === '/teach') && !state.actingOrgId) {
+        state.actingOrgId = 'org_xinghuo';
+        showToast('已按 ADR-0012 显式切换 X-Acting-Org-Id=org_xinghuo（写入 audit_logs）');
+      }
+      // Auto-collapse Variant B sidebar on high-density coding routes
+      if (state.variant === 'B') {
+        state.sidebarCollapsed = (route === '/problems/P1042' || route === '/workspace');
+      }
+      state.route = route;
+      render();
+    }
+
+    function toggleActingOrg() {
+      if (state.role !== 'super_admin') {
+        state.role = 'super_admin';
+        state.actingOrgId = 'org_xinghuo';
+        showToast('已切换为 Super Admin 并进入代理机构：星火信奥实验中学');
+      } else if (state.actingOrgId) {
+        state.actingOrgId = null;
+        if (state.route === '/org' || state.route === '/teach') state.route = '/admin';
+        showToast('已退出 X-Acting-Org-Id 上下文，返回全局平台视角');
+      } else {
+        state.actingOrgId = 'org_xinghuo';
+        showToast('已显式进入 X-Acting-Org-Id=org_xinghuo（页签级隔离，不模拟他人身份）');
+      }
+      render();
+    }
+
+    function getActiveOrgObj() {
+      if (state.role === 'super_admin') {
+        return ORGS.find(o => o.id === state.actingOrgId) || null;
+      }
+      return ORGS[0];
+    }
+
+    // =========================================================================
+    // INTERACTIVE JOURNEY ACTIONS
+    // =========================================================================
+    function doDailyCheckIn() {
+      if (state.dailyCheckedIn) return;
+      state.dailyCheckedIn = true;
+      state.streakDays += 1;
+      showToast('Daily Check-in 打卡成功！已生成今日确定性运势（仅用于个人激励，不计入课堂考勤）');
+    }
+
+    function doAttendanceCheckIn() {
+      const code = (state.attendanceCodeInput || '').trim();
+      if (!code || code.length < 4) {
+        state.attendanceCodeInput = state.teacherAttendanceCode;
+      }
+      state.attendanceCheckedIn = true;
+      showToast(`Attendance Session 签到成功！班级：NOIP 提高组一班 · 状态：present`);
+    }
+
+    function runCustomJudge() {
+      if (state.judgeRunning) return;
+      state.judgeTab = 'custom_run';
+      state.judgeRunning = true;
+      state.judgeStage = 'Queued (judge:jobs:high) · SSE 已连接...';
+      render();
+      setTimeout(() => {
+        state.judgeStage = 'Compiling (g++ -std=c++20 -O2)...';
+        render();
+      }, 320);
+      setTimeout(() => {
+        state.judgeStage = 'Running in go-judge cgroup v2 sandbox...';
+        render();
+      }, 680);
+      setTimeout(() => {
+        state.judgeRunning = false;
+        state.judgeStage = '';
+        const ms = 11 + Math.floor(Math.random() * 9);
+        state.customRunResult = {
+          status: 'Exited 0 · OK',
+          timeMs: ms,
+          memMiB: '3.8 MiB',
+          stdout: '10\n14\n',
+          stderr: ''
+        };
+        showToast(`Custom Run 完成（${ms} ms · 仅缓存在 redis-cache 30min，不写 submissions）`);
+      }, 1050);
+    }
+
+    function runSubmissionJudge() {
+      if (state.judgeRunning) return;
+      state.judgeTab = 'submission';
+      state.judgeRunning = true;
+      state.judgeStage = 'Queued (judge:jobs:normal) · Test Bundle v3...';
+      render();
+      setTimeout(() => {
+        state.judgeStage = 'Judging Test Cases #1..#10 via go-judge...';
+        render();
+      }, 450);
+      setTimeout(() => {
+        state.judgeRunning = false;
+        state.judgeStage = '';
+        const isWa = state.simulateWaNext;
+        state.simulateWaNext = !state.simulateWaNext;
+        state.submissionResult = isWa
+          ? {
+              verdict: 'WA',
+              score: 60,
+              timeMs: 41,
+              memMiB: '5.4 MiB',
+              cases: [
+                { id: 1, v: 'AC', ms: 4 }, { id: 2, v: 'AC', ms: 6 }, { id: 3, v: 'AC', ms: 8 },
+                { id: 4, v: 'AC', ms: 13 }, { id: 5, v: 'AC', ms: 19 }, { id: 6, v: 'AC', ms: 22 },
+                { id: 7, v: 'WA', ms: 41 }, { id: 8, v: 'WA', ms: 39 }, { id: 9, v: 'WA', ms: 38 },
+                { id: 10, v: 'WA', ms: 40 }
+              ]
+            }
+          : {
+              verdict: 'AC',
+              score: 100,
+              timeMs: 34,
+              memMiB: '5.1 MiB',
+              cases: [
+                { id: 1, v: 'AC', ms: 4 }, { id: 2, v: 'AC', ms: 5 }, { id: 3, v: 'AC', ms: 8 },
+                { id: 4, v: 'AC', ms: 11 }, { id: 5, v: 'AC', ms: 16 }, { id: 6, v: 'AC', ms: 19 },
+                { id: 7, v: 'AC', ms: 34 }, { id: 8, v: 'AC', ms: 25 }, { id: 9, v: 'AC', ms: 29 },
+                { id: 10, v: 'AC', ms: 32 }
+              ]
+            };
+        showToast(`Submission 评测完成：${state.submissionResult.verdict} (${state.submissionResult.score} 分) · 已更新 user_problem_status`);
+      }, 1050);
+    }
+
+    function toggleLiveShare() {
+      state.liveSharing = !state.liveSharing;
+      if (!state.liveSharing) state.teacherTakeover = false;
+      showToast(state.liveSharing ? '已开启实时代码共享（默认 500ms 节流，教师聚焦时升至 150ms）' : '已暂停向 Teaching Board 共享代码');
+    }
+
+    function toggleTakeover() {
+      if (!state.liveSharing) state.liveSharing = true;
+      state.teacherTakeover = !state.teacherTakeover;
+      showToast(state.teacherTakeover
+        ? '教师已获取 60s 滑动租约接管编辑（你的编辑器已锁定为只读，随时可紧急收回）'
+        : '已收回编辑控制权，教师租约已释放，修改保留在 Monaco Undo 栈中');
+    }
+
+    function regenerateAttendanceCode() {
+      state.teacherAttendanceCode = String(100000 + Math.floor(Math.random() * 899999));
+      state.teacherAttendanceOpen = true;
+      showToast(`已刷新课堂动态签到码：${state.teacherAttendanceCode}`);
+    }
+
+    function approvePromotion(idx) {
+      state.pendingPromotions[idx].status = 'approved';
+      showToast(`已批准 Promotion Request：${state.pendingPromotions[idx].code} 晋升为 Platform Public（Super Admin 接管写权限）`);
+    }
+
+    // =========================================================================
+    // SHARED PAGE RENDERERS (ADAPTED TO EACH VARIANT'S STRUCTURE & DENSITY)
+    // =========================================================================
+    function renderActingOrgBanner() {
+      if (state.role !== 'super_admin' || !state.actingOrgId) return '';
+      const org = getActiveOrgObj();
+      return `
+        <div class="acting-org-banner">
+          <div class="acting-org-left">
+            <span class="acting-org-pill">X-Acting-Org-Id: ${escapeHtml(org.id)}</span>
+            <span><strong>Super Admin 跨机构操作上下文</strong> · 当前目标机构：<strong>${escapeHtml(org.name)}</strong>（以本人身份审计写入 <code>audit_logs</code>，不模拟他人）</span>
+          </div>
+          <div class="acting-org-actions">
+            <button class="acting-org-btn" onclick="window._switchActingOrg()">切换机构</button>
+            <button class="acting-org-btn exit" onclick="window._toggleActingOrg()">退出机构上下文</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDashboardPage() {
+      const isB = state.variant === 'B';
+      const isC = state.variant === 'C';
+
+      const attendanceBlock = state.attendanceCheckedIn
+        ? `
+          <div class="attendance-banner checked">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="badge badge-success">Attendance Session · 已签到 (present)</span>
+              <span><strong>NOIP 提高组一班</strong> · 第 14 次课正式考勤已记录（09:04 Asia/Shanghai）</span>
+            </div>
+            <span class="subtext">本月出勤率 <strong>94.1%</strong>（16/17 次）</span>
+          </div>
+        `
+        : `
+          <div class="attendance-banner">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="badge badge-warning">Attendance Session 进行中</span>
+              <span><strong>NOIP 提高组一班</strong> · 林教练发起了课堂点名（剩余 04:18）</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <input class="code-input" id="att-code-input" maxlength="6" placeholder="签到码" value="${escapeHtml(state.attendanceCodeInput || state.teacherAttendanceCode)}" oninput="window._setAttCode(this.value)" />
+              <button class="btn btn-primary btn-sm" onclick="window._doAttendance()">提交课堂签到</button>
+            </div>
+          </div>
+        `;
+
+      const fortuneCard = `
+        <div class="fortune-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div>
+              <div style="font-size:11px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.04em;">Daily Check-in · 每日打卡</div>
+              <div style="font-size:13px;font-weight:700;margin-top:2px;">连续打卡 <span class="mono" style="color:var(--accent-text);">${state.streakDays}</span> 天</div>
+            </div>
+            ${state.dailyCheckedIn
+              ? `<span class="badge badge-success">今日已打卡</span>`
+              : `<button class="btn btn-primary btn-sm" onclick="window._doDailyCheckIn()">今日打卡抽运势</button>`
+            }
+          </div>
+          ${state.dailyCheckedIn
+            ? `
+              <div style="display:flex;align-items:baseline;gap:10px;margin-top:10px;">
+                <span class="fortune-rank">§ 大吉 §</span>
+                <span class="subtext">算法灵光乍现 · 仅个人激励，独立于课堂考勤</span>
+              </div>
+              <div class="fortune-grid">
+                <div class="fortune-yi"><strong style="color:var(--success);">宜</strong> 写树状数组 · 一次 AC</div>
+                <div class="fortune-ji"><strong style="color:var(--danger);">忌</strong> 忘记开 long long</div>
+              </div>
+            `
+            : `
+              <div class="subtext" style="margin-top:8px;">基于 <span class="mono">Asia/Shanghai</span> 机构时区每日一签，生成确定性运势（与正式 <span class="mono">Attendance Session</span> 双轨分离）。</div>
+            `
+          }
+        </div>
+      `;
+
+      const assignmentsAndContests = `
+        <div class="card" style="margin-bottom:12px;">
+          <div class="card-hd">
+            <span class="card-title">待完成 Assignment（班级作业）</span>
+            <span class="badge badge-accent">2 份进行中</span>
+          </div>
+          <div class="card-bd">
+            <div class="list-row">
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>数据结构专题 #04 · 树状数组与线段树</strong>
+                  <span class="badge">NOIP 提高组一班</span>
+                </div>
+                <div class="subtext" style="margin-top:3px;">软截止：12-05 22:00 · 进度 <strong>3 / 5 AC</strong>（跨入口 AC 自动计入完成）</div>
+                <div class="progress-track" style="margin-top:6px;max-width:280px;"><div class="progress-fill success" style="width:60%;"></div></div>
+              </div>
+              <button class="btn btn-primary btn-sm" onclick="window._nav('/problems/P1042')">继续做题 P1042 →</button>
+            </div>
+            <div class="list-row">
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>动态规划周练 · 单调队列优化</strong>
+                  <span class="badge">竞赛冲刺班</span>
+                </div>
+                <div class="subtext" style="margin-top:3px;">软截止：12-08 22:00 · 进度 <strong>1 / 4 AC</strong></div>
+                <div class="progress-track" style="margin-top:6px;max-width:280px;"><div class="progress-fill" style="width:25%;"></div></div>
+              </div>
+              <button class="btn btn-sm" onclick="window._nav('/workspace')">在 Workspace 打开</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-hd">
+            <span class="card-title">近期 Contest（竞赛与考试）</span>
+            <span class="subtext">仅本机构可见</span>
+          </div>
+          <div class="card-bd">
+            <div class="list-row">
+              <div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>NOIP 模拟赛 Round #12</strong>
+                  <span class="badge badge-danger">Exam Mode</span>
+                  <span class="badge">OI 赛制</span>
+                </div>
+                <div class="subtext" style="margin-top:2px;">周六 08:30–12:00 · 单设备会话锁开启 · 考后开放 Upsolving</div>
+              </div>
+              <span class="badge badge-warning">2 天后开始</span>
+            </div>
+            <div class="list-row">
+              <div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>周三晚间 ICPC 练习赛</strong>
+                  <span class="badge badge-purple">Scoreboard Freeze 60m</span>
+                </div>
+                <div class="subtext" style="margin-top:2px;">已结束 · 个人战绩 3 题 / 罚时 142 · 剩余 2 题可补题</div>
+              </div>
+              <button class="btn btn-sm" onclick="window._nav('/problems/P1042')">去 Upsolving</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const practiceStats = `
+        <div class="card" style="margin-bottom:12px;">
+          <div class="card-hd">
+            <span class="card-title">刷题统计与难度分布</span>
+            <span class="subtext mono">user_problem_status</span>
+          </div>
+          <div class="card-bd">
+            <div class="grid-2" style="margin-bottom:10px;">
+              <div class="stat-tile">
+                <div class="subtext">累计通过 (AC)</div>
+                <div class="stat-val" style="color:var(--success);">186</div>
+              </div>
+              <div class="stat-tile">
+                <div class="subtext">近 7 天提交</div>
+                <div class="stat-val" style="color:var(--accent-text);">42</div>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;font-size:11.5px;">
+              <div>
+                <div style="display:flex;justify-content:space-between;"><span>入门 / 普及-</span><span class="mono">94 题</span></div>
+                <div class="progress-track" style="margin-top:3px;"><div class="progress-fill success" style="width:82%;"></div></div>
+              </div>
+              <div>
+                <div style="display:flex;justify-content:space-between;"><span>普及+ / 提高</span><span class="mono">68 题</span></div>
+                <div class="progress-track" style="margin-top:3px;"><div class="progress-fill" style="width:62%;"></div></div>
+              </div>
+              <div>
+                <div style="display:flex;justify-content:space-between;"><span>提高+ / 省选</span><span class="mono">24 题</span></div>
+                <div class="progress-track" style="margin-top:3px;"><div class="progress-fill warning" style="width:28%;"></div></div>
+              </div>
+            </div>
+            <div style="margin-top:10px;">
+              <div class="subtext" style="display:flex;justify-content:space-between;"><span>近 28 天活跃热力</span><span class="mono">Asia/Shanghai</span></div>
+              <div class="heatmap">
+                ${[0,1,2,3,1,2,3,2,0,1,3,3,2,1,2,3,1,0,2,2,3,1,2,3,3,2,1,3].map(l => `<div class="hm-cell ${l ? 'hm-' + l : ''}"></div>`).join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-hd">
+            <span class="card-title">最近 Submission</span>
+            <span class="subtext">点击查看题目</span>
+          </div>
+          <div class="card-bd" style="padding:4px 14px 10px;">
+            <div class="list-row">
+              <div><strong class="mono">P1042</strong> <span class="subtext">区间加与求和</span></div>
+              <span class="verdict verdict-AC">AC</span>
+            </div>
+            <div class="list-row">
+              <div><strong class="mono">P1088</strong> <span class="subtext">单调队列背包</span></div>
+              <span class="verdict verdict-TLE">TLE</span>
+            </div>
+            <div class="list-row">
+              <div><strong class="mono">CF-1923C</strong> <span class="subtext">Find B</span></div>
+              <span class="verdict verdict-WA">WA</span>
+            </div>
+          </div>
+        </div>
+      `;
+
+      // Structurally distinct /dashboard composition per variant!
+      if (isB) {
+        // Variant B: High-density Operations & Telemetry Workbench (KPI Strip + Compact Tables)
+        return `
+          <div class="content-scroll">
+            ${attendanceBlock}
+            <div class="grid-4" style="margin-bottom:12px;">
+              <div class="stat-tile">
+                <div class="subtext">已通过题目 (AC)</div>
+                <div class="stat-val" style="color:var(--success);">186 <span style="font-size:11px;color:var(--text-muted);font-weight:500;">+4 本周</span></div>
+              </div>
+              <div class="stat-tile">
+                <div class="subtext">Daily Check-in 连续</div>
+                <div class="stat-val" style="color:var(--accent-text);">${state.streakDays}d <button class="btn btn-sm" style="margin-left:6px;" onclick="window._doDailyCheckIn()">${state.dailyCheckedIn ? '大吉' : '打卡'}</button></div>
+              </div>
+              <div class="stat-tile">
+                <div class="subtext">课堂出勤率 (Attendance)</div>
+                <div class="stat-val">94.1%</div>
+              </div>
+              <div class="stat-tile">
+                <div class="subtext">活跃 Live Session</div>
+                <div class="stat-val" style="font-size:13px;margin-top:5px;"><span class="pulse-dot"></span> NOIP 一班 <button class="btn btn-sm" style="margin-left:4px;" onclick="window._nav('/workspace')">进入</button></div>
+              </div>
+            </div>
+            <div class="grid-8-4">
+              <div class="card">
+                <div class="card-hd">
+                  <span class="card-title">任务队列 · Assignments & Contests</span>
+                  <button class="btn btn-primary btn-sm" onclick="window._nav('/problems/P1042')">继续 P1042</button>
+                </div>
+                <table class="dense-table">
+                  <thead>
+                    <tr><th>类型</th><th>标题 / 班级</th><th>状态 / 进度</th><th>操作</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><span class="badge badge-accent">Assignment</span></td>
+                      <td><strong>树状数组与线段树 #04</strong><div class="subtext">NOIP 提高组一班 · 软截止 12-05</div></td>
+                      <td class="mono">3 / 5 AC</td>
+                      <td><button class="btn btn-sm" onclick="window._nav('/problems/P1042')">做题</button></td>
+                    </tr>
+                    <tr>
+                      <td><span class="badge badge-accent">Assignment</span></td>
+                      <td><strong>动态规划周练 · 单调队列</strong><div class="subtext">竞赛冲刺班 · 软截止 12-08</div></td>
+                      <td class="mono">1 / 4 AC</td>
+                      <td><button class="btn btn-sm" onclick="window._nav('/workspace')">IDE</button></td>
+                    </tr>
+                    <tr>
+                      <td><span class="badge badge-danger">Exam Mode</span></td>
+                      <td><strong>NOIP 模拟赛 Round #12</strong><div class="subtext">OI 赛制 · 单设备锁</div></td>
+                      <td><span class="badge badge-warning">周六 08:30</span></td>
+                      <td><button class="btn btn-sm" onclick="window._toast('比赛尚未开始，考前将锁定题目与讨论区')">详情</button></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div>
+                ${fortuneCard}
+                <div style="height:10px;"></div>
+                <div class="card">
+                  <div class="card-hd"><span class="card-title">最近 Verdict 流</span></div>
+                  <table class="dense-table">
+                    <tbody>
+                      <tr><td class="mono">P1042</td><td><span class="verdict verdict-AC">AC</span></td><td class="mono muted">38ms</td></tr>
+                      <tr><td class="mono">P1088</td><td><span class="verdict verdict-TLE">TLE</span></td><td class="mono muted">1000ms</td></tr>
+                      <tr><td class="mono">CF-1923C</td><td><span class="verdict verdict-WA">WA</span></td><td class="mono muted">24ms</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (isC) {
+        // Variant C: Calm Editorial Asymmetric Stream (Focus feed left + Paper fortune & stats rail right)
+        return `
+          <div class="content-scroll">
+            <div class="container-portal">
+              <div style="display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+                <div>
+                  <div class="subtext">星火信奥实验中学 · 学习空间</div>
+                  <h2 style="margin:2px 0 0;font-size:18px;font-weight:800;">晚上好，${escapeHtml(ROLES[state.role].user)}</h2>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn btn-sm" onclick="window._nav('/workspace')"><span class="pulse-dot"></span> 课堂实时工作区</button>
+                  <button class="btn btn-primary btn-sm" onclick="window._nav('/problems/P1042')">继续训练 P1042</button>
+                </div>
+              </div>
+              ${attendanceBlock}
+              <div class="grid-8-4">
+                <div>${assignmentsAndContests}</div>
+                <div>
+                  ${fortuneCard}
+                  <div style="height:12px;"></div>
+                  ${practiceStats}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // Variant A: Community Portal (Hero Greeting + Side-by-side Check-in & Attendance + 2-col Feed)
+      return `
+        <div class="content-scroll">
+          <div class="container-portal">
+            <div class="grid-7-5" style="margin-bottom:12px;align-items:stretch;">
+              ${fortuneCard}
+              <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;padding:12px 14px;">
+                <div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                    <span class="card-title">课堂点名 · Attendance Session</span>
+                    <span class="badge ${state.attendanceCheckedIn ? 'badge-success' : 'badge-warning'}">${state.attendanceCheckedIn ? '已签到' : '进行中'}</span>
+                  </div>
+                  <div class="subtext" style="margin-top:4px;">NOIP 提高组一班 · 林教练开启（实时课堂同步进行中）</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;margin-top:10px;flex-wrap:wrap;">
+                  ${state.attendanceCheckedIn
+                    ? `<span class="badge badge-success">present · 09:04</span><button class="btn btn-sm" onclick="window._nav('/workspace')">进入 Live Workspace</button>`
+                    : `<input class="code-input" maxlength="6" value="${escapeHtml(state.attendanceCodeInput || state.teacherAttendanceCode)}" oninput="window._setAttCode(this.value)" /><button class="btn btn-primary btn-sm" onclick="window._doAttendance()">输入签到码</button>`
+                  }
+                </div>
+              </div>
+            </div>
+            <div class="grid-8-4">
+              <div>${assignmentsAndContests}</div>
+              <div>${practiceStats}</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderProblemPage() {
+      const isC = state.variant === 'C';
+      const file = WORKSPACE_FILES['p1042'];
+
+      const zhStatement = `
+        <h3 style="margin:6px 0 8px;font-size:15px;">P1042 · 区间动态维护与前缀和查询</h3>
+        <p style="margin:0 0 8px;">给定长度为 <span class="mono">n</span> 的整数序列 <span class="mono">a₁, a₂, …, aₙ</span>（<span class="mono">1 ≤ n, q ≤ 2×10⁵</span>），需要支持以下两种操作：</p>
+        <ul style="margin:0 0 10px;padding-left:18px;">
+          <li><span class="mono">U pos val</span>：将位置 <span class="mono">pos</span> 的数值增加 <span class="mono">val</span>（<span class="mono">|val| ≤ 10⁹</span>）；</li>
+          <li><span class="mono">Q l r</span>：查询闭区间 <span class="mono">[l, r]</span> 内所有元素之和。</li>
+        </ul>
+      `;
+      const enStatement = `
+        <h3 style="margin:6px 0 8px;font-size:15px;">P1042 · Dynamic Range Sum Queries (Original EN)</h3>
+        <p style="margin:0 0 8px;">You are given an array <span class="mono">a₁, a₂, …, aₙ</span> of length <span class="mono">n</span> (<span class="mono">1 ≤ n, q ≤ 2×10⁵</span>). Process <span class="mono">q</span> queries of two types:</p>
+        <ul style="margin:0 0 10px;padding-left:18px;">
+          <li><span class="mono">U pos val</span>: Add <span class="mono">val</span> (<span class="mono">|val| ≤ 10⁹</span>) to <span class="mono">a[pos]</span>;</li>
+          <li><span class="mono">Q l r</span>: Output the sum of elements on the closed interval <span class="mono">[l, r]</span>.</li>
+        </ul>
+      `;
+
+      let stmtBody = state.statementLang === 'en' ? enStatement : zhStatement;
+      if (state.statementLang === 'dual') {
+        stmtBody = `
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div style="padding:8px;border-radius:8px;background:var(--bg-surface);border:1px solid var(--border);">${zhStatement}</div>
+            <div style="padding:8px;border-radius:8px;background:var(--bg-surface);border:1px solid var(--border);">${enStatement}</div>
+          </div>
+        `;
+      }
+
+      const judgeBody = state.judgeRunning
+        ? `<div style="padding:10px 0;color:#7dd3fc;" class="mono">⏳ ${escapeHtml(state.judgeStage)}</div>`
+        : state.judgeTab === 'custom_run'
+          ? `
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px;">
+              <div>
+                <div style="font-size:10.5px;color:#94a3b8;margin-bottom:3px;">Custom Input (stdin)</div>
+                <textarea rows="3" style="width:100%;background:#161e2e;color:#e2e8f0;border:1px solid #2b3852;border-radius:5px;padding:5px;font-family:var(--font-mono);font-size:11px;" oninput="window._setCustomStdin(this.value)">${escapeHtml(state.customStdin)}</textarea>
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:#94a3b8;margin-bottom:3px;display:flex;justify-content:space-between;">
+                  <span>stdout · <strong style="color:#4ade80;">${escapeHtml(state.customRunResult.status)}</strong></span>
+                  <span class="mono">${state.customRunResult.timeMs} ms · ${escapeHtml(state.customRunResult.memMiB)}</span>
+                </div>
+                <pre style="margin:0;padding:6px;background:#161e2e;border:1px solid #2b3852;border-radius:5px;font-family:var(--font-mono);font-size:11px;min-height:54px;color:#86efac;">${escapeHtml(state.customRunResult.stdout)}</pre>
+              </div>
+            </div>
+          `
+          : `
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:4px;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="verdict verdict-${state.submissionResult.verdict}">${state.submissionResult.verdict}</span>
+                <span class="mono" style="font-size:11.5px;">得分 <strong>${state.submissionResult.score}</strong> · Max ${state.submissionResult.timeMs} ms · ${escapeHtml(state.submissionResult.memMiB)}</span>
+              </div>
+              <button class="btn btn-sm" style="background:rgba(255,255,255,0.08);color:#cbd5e1;border-color:rgba(255,255,255,0.18);" onclick="window._toast('已打开 Data Issue Report 表单，自动关联本次 Submission ID')">反馈数据异常 (Data Issue Report)</button>
+            </div>
+            <div class="tc-grid">
+              ${state.submissionResult.cases.map(c => `<span class="tc-chip ${c.v === 'WA' ? 'wa' : ''}">#${c.id} ${c.v} ${c.ms}ms</span>`).join('')}
+            </div>
+          `;
+
+      return `
+        <div class="content-scroll flush">
+          <div class="split-layout">
+            <div class="problem-pane ${isC ? 'editorial' : ''}">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <span class="badge badge-accent">Platform Public</span>
+                  <span class="badge">1000 ms / 256 MiB</span>
+                  <span class="badge">Test Bundle v3</span>
+                  <span class="badge badge-success">已 AC</span>
+                </div>
+                <div style="display:inline-flex;background:var(--bg-subtle);padding:2px;border-radius:6px;border:1px solid var(--border);">
+                  <button class="btn btn-sm" style="border:none;${state.statementLang === 'zh' ? 'background:var(--bg-surface);color:var(--accent-text);font-weight:700;' : 'background:transparent;'}" onclick="window._setStmtLang('zh')">中文译文</button>
+                  <button class="btn btn-sm" style="border:none;${state.statementLang === 'en' ? 'background:var(--bg-surface);color:var(--accent-text);font-weight:700;' : 'background:transparent;'}" onclick="window._setStmtLang('en')">Original EN</button>
+                  ${isC ? `<button class="btn btn-sm" style="border:none;${state.statementLang === 'dual' ? 'background:var(--bg-surface);color:var(--accent-text);font-weight:700;' : 'background:transparent;'}" onclick="window._setStmtLang('dual')">中英对照</button>` : ''}
+                </div>
+              </div>
+
+              ${hasTeacherCap() ? `
+                <div style="padding:6px 10px;border-radius:7px;background:var(--accent-soft);border:1px solid var(--accent-border);margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11.5px;">
+                  <span>教师工具栏：DeepSeek 译文已校对 · <span class="mono">origin: CF-1923C</span></span>
+                  <div style="display:flex;gap:5px;">
+                    <button class="btn btn-sm" onclick="window._toast('已触发服务端 DeepSeek 双语翻译预览（不覆盖原文）')">AI 重译</button>
+                    <button class="btn btn-sm" onclick="window._toast('已打开 Test Case Generator 沙箱工作流')">生成测试数据</button>
+                  </div>
+                </div>
+              ` : ''}
+
+              ${stmtBody}
+
+              <div style="margin-top:10px;">
+                <div style="font-weight:700;font-size:12px;">Sample #1</div>
+                <div class="sample-box">
+                  <div>
+                    <div class="subtext" style="margin-bottom:3px;">Input</div>
+                    <pre class="sample-pre">5 3\n1 2 3 4 5\nQ 1 4\nU 2 6\nQ 1 4</pre>
+                  </div>
+                  <div>
+                    <div class="subtext" style="margin-bottom:3px;">Output</div>
+                    <pre class="sample-pre">10\n16</pre>
+                  </div>
+                </div>
+              </div>
+
+              <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+                <span class="subtext">标签：<span class="badge">树状数组</span> <span class="badge">数据结构</span></span>
+                <button class="btn btn-sm" onclick="window._nav('/workspace')">在 Coding Workspace 打开绑定文件 →</button>
+              </div>
+            </div>
+
+            <div class="editor-pane ${isC ? 'island' : ''}">
+              <div class="editor-bar">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <select class="editor-select" onchange="window._setEditorLang(this.value)">
+                    ${['C++20', 'C++17', 'Python 3', 'Java 17', 'Go 1.22'].map(l => `<option value="${l}" ${state.editorLang === l ? 'selected' : ''}>${l}</option>`).join('')}
+                  </select>
+                  <span class="mono" style="color:#94a3b8;">Problems/P1042_tree_query.cpp</span>
+                  <span style="color:#4ade80;font-size:11px;">● 已同步 v${file.version}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <button class="btn btn-sm" style="background:rgba(255,255,255,0.08);color:#e2e8f0;border-color:rgba(255,255,255,0.16);" onclick="window._toast('已从 Org Shared Code Template 插入树状数组模板')">插入模板</button>
+                  <button class="btn btn-sm" style="background:#1e293b;color:#7dd3fc;border-color:#38bdf8;" onclick="window._runCustom()" ${state.judgeRunning ? 'disabled' : ''}>▶ Custom Run</button>
+                  <button class="btn btn-success btn-sm" onclick="window._runSubmit()" ${state.judgeRunning ? 'disabled' : ''}>↑ 提交评测</button>
+                </div>
+              </div>
+
+              <div class="code-body">
+                ${file.code.map((line, i) => `
+                  <div class="code-line">
+                    <span class="code-ln">${i + 1}</span>
+                    <span class="code-txt">${highlightCode(line)}</span>
+                  </div>
+                `).join('')}
+              </div>
+
+              <div class="console-drawer">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <div style="display:flex;gap:6px;">
+                    <button class="bench-btn ${state.judgeTab === 'custom_run' ? 'active' : ''}" onclick="window._setJudgeTab('custom_run')">Custom Run (SSE)</button>
+                    <button class="bench-btn ${state.judgeTab === 'submission' ? 'active' : ''}" onclick="window._setJudgeTab('submission')">Submission 评测结果 (${state.submissionResult.verdict})</button>
+                  </div>
+                  <span style="font-size:10.5px;color:#94a3b8;">再次点击「提交评测」可交替预览 AC / WA 反馈</span>
+                </div>
+                ${judgeBody}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderWorkspacePage() {
+      const file = WORKSPACE_FILES[state.activeFileId] || WORKSPACE_FILES['p1042'];
+      const isC = state.variant === 'C';
+
+      const liveBarClass = state.teacherTakeover ? 'takeover' : (state.liveSharing ? 'sharing' : '');
+      const broadcastLabels = {
+        idle: '未广播 (idle)',
+        whiteboard: '正在广播：Live Whiteboard（算法图解）',
+        showcase_code: '正在广播：匿名学生代码讲评',
+        split: '正在广播：代码 + 白板分屏讲评'
+      };
+
+      return `
+        <div class="content-scroll flush">
+          <div class="live-bar ${liveBarClass}">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="pulse-dot ${state.teacherTakeover ? 'amber' : ''}"></span>
+              <strong>Live Session · NOIP 提高组一班</strong>
+              ${state.teacherTakeover
+                ? `<span class="badge badge-warning">林教练已接管编辑 · 租约 ${state.takeoverLeaseSec}s · 只读</span>`
+                : state.liveSharing
+                  ? `<span class="badge badge-success">代码共享中 · 150ms (教师聚焦)</span>`
+                  : `<span class="badge">已暂停共享</span>`
+              }
+              <span class="badge badge-purple">${broadcastLabels[state.broadcastStage]}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+              <button class="btn btn-sm" onclick="window._toggleLiveShare()">${state.liveSharing ? '停止共享' : '开启共享'}</button>
+              <button class="btn btn-sm" onclick="window._toggleAnnotate()">${state.teacherAnnotated ? '隐藏教师批注' : '模拟教师批注'}</button>
+              <button class="btn btn-sm ${state.teacherTakeover ? 'btn-danger' : 'btn-warning'}" onclick="window._toggleTakeover()">${state.teacherTakeover ? '紧急收回控制权' : '模拟教师接管 (60s)'}</button>
+              <button class="btn btn-sm" onclick="window._cycleBroadcast()">切换广播态</button>
+            </div>
+          </div>
+
+          <div class="ws-layout">
+            <div class="ws-tree">
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:2px 4px 6px;border-bottom:1px solid var(--border);margin-bottom:4px;">
+                <strong style="font-size:11.5px;">Coding Workspace</strong>
+                <span class="mono muted" style="font-size:10.5px;">14/300</span>
+              </div>
+
+              <div class="tree-folder">📁 Problems/</div>
+              <button class="tree-file ${state.activeFileId === 'p1042' ? 'active' : ''}" onclick="window._selectWsFile('p1042')">
+                <span class="mono">P1042_tree.cpp</span>
+                <span class="badge badge-accent" style="font-size:9.5px;padding:0 5px;">P1042</span>
+              </button>
+
+              <div class="tree-folder">📁 Templates/</div>
+              <button class="tree-file ${state.activeFileId === 'segtree' ? 'active' : ''}" onclick="window._selectWsFile('segtree')">
+                <span class="mono">segtree_lazy.cpp</span>
+              </button>
+
+              <div class="tree-folder">📁 Contest-Prep/</div>
+              <button class="tree-file ${state.activeFileId === 'dp_opt' ? 'active' : ''}" onclick="window._selectWsFile('dp_opt')">
+                <span class="mono">knapsack.py</span>
+                <span class="badge" style="font-size:9.5px;padding:0 5px;">P1088</span>
+              </button>
+
+              <div class="tree-folder" style="margin-top:auto;padding-top:10px;border-top:1px solid var(--border);">🗑 Trash (30天保留 · 1)</div>
+              <div class="subtext" style="padding:2px 6px;font-size:10.5px;">单文件 ≤128 KiB · 目录 ≤5 层</div>
+            </div>
+
+            <div class="editor-pane ${isC ? 'island' : ''}">
+              <div class="editor-bar">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="mono" style="color:#f8fafc;font-weight:700;">${escapeHtml(file.folder)}/${escapeHtml(file.name)}</span>
+                  <span class="badge" style="background:rgba(255,255,255,0.08);color:#cbd5e1;border-color:rgba(255,255,255,0.16);">${escapeHtml(file.lang)}</span>
+                  ${file.boundProblem ? `<span class="badge badge-accent">已绑定题目 ${escapeHtml(file.boundProblem)}</span>` : `<span class="subtext" style="color:#94a3b8;">独立练习文件</span>`}
+                  ${state.teacherTakeover ? `<span class="badge badge-warning">READ-ONLY · 教师接管中</span>` : ''}
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <button class="btn btn-sm" style="background:#1e293b;color:#7dd3fc;border-color:#38bdf8;" onclick="window._runCustom()">▶ Custom Run</button>
+                  ${file.boundProblem ? `<button class="btn btn-success btn-sm" onclick="window._nav('/problems/P1042')">去题面提交</button>` : ''}
+                </div>
+              </div>
+
+              <div class="code-body">
+                ${file.code.map((line, i) => {
+                  const isAnn = state.teacherAnnotated && file.id === 'p1042' && i === 14;
+                  return `
+                    <div class="code-line ${isAnn ? 'annotated' : ''}">
+                      <span class="code-ln">${i + 1}</span>
+                      <span class="code-txt">${highlightCode(line)}</span>
+                      ${isAnn ? `<span class="code-note">林教练批注：注意 idx 必须从 1 开始，防止死循环</span>` : ''}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+
+              <div class="console-drawer">
+                <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;">
+                  <span><strong style="color:#4ade80;">Custom Run Ready</strong> · <span class="mono">Last: ${state.customRunResult.timeMs} ms / ${escapeHtml(state.customRunResult.memMiB)}</span></span>
+                  <span style="color:#94a3b8;">LiveShareAdapter 已挂接（零重构接入 Phase 3）</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTeachPage() {
+      const isB = state.variant === 'B';
+      return `
+        <div class="content-scroll">
+          <div class="${isB ? '' : 'container-portal'}">
+            <div class="grid-2" style="margin-bottom:12px;">
+              <div class="card" style="border-color:var(--accent-border);">
+                <div class="card-hd" style="background:var(--accent-soft);">
+                  <span class="card-title"><span class="pulse-dot"></span> Teaching Board（实时巡屏与白板）</span>
+                  <span class="badge badge-accent">已锁定方案 A</span>
+                </div>
+                <div class="card-bd">
+                  <div class="subtext" style="margin-bottom:10px;">
+                    当前活跃 <strong>Live Session</strong>：NOIP 提高组一班 · <strong>18</strong> 名学生正在共享代码 · 2 人举手求助。点击进入自适应巡屏网格 + 聚焦抽屉 + Excalidraw 白板。
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button class="btn btn-primary btn-sm" onclick="window._toast('已进入 /teach/board（自适应巡屏网格 + 聚焦抽屉，见 Issue #12 决议）')">进入 /teach/board 巡屏 →</button>
+                    <button class="btn btn-sm" onclick="window._nav('/workspace')">预览学生侧 Live 状态栏</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-hd">
+                  <span class="card-title">课堂点名 · Attendance Session</span>
+                  <span class="badge ${state.teacherAttendanceOpen ? 'badge-success' : ''}">${state.teacherAttendanceOpen ? '点名进行中' : '未开启'}</span>
+                </div>
+                <div class="card-bd">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <div>
+                      <div class="subtext">NOIP 提高组一班 · 动态签到码</div>
+                      <div class="mono" style="font-size:22px;font-weight:900;letter-spacing:0.15em;color:var(--accent-text);">${state.teacherAttendanceCode}</div>
+                    </div>
+                    <div style="text-align:right;">
+                      <div style="font-weight:700;">已签 <span class="mono" style="color:var(--success);">26</span> / 28</div>
+                      <div style="display:flex;gap:5px;margin-top:6px;">
+                        <button class="btn btn-sm" onclick="window._regenAtt()">刷新签到码</button>
+                        <button class="btn btn-sm" onclick="window._toast('已打开补签/请假人工覆盖面板（记录操作人与前后状态）')">手动补签</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid-3" style="margin-bottom:12px;">
+              <div class="card">
+                <div class="card-hd"><span class="card-title">我的 Classes</span><span class="badge">2 个班级</span></div>
+                <div class="card-bd">
+                  <div class="list-row"><div><strong>NOIP 提高组一班</strong><div class="subtext">28 人 · 主讲</div></div><span class="badge badge-success">上课中</span></div>
+                  <div class="list-row"><div><strong>竞赛冲刺班</strong><div class="subtext">16 人 · 助教协同</div></div><span class="badge">正常</span></div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-hd"><span class="card-title">Assignments 完成率</span><button class="btn btn-sm" onclick="window._toast('打开 /teach/assignments 完成矩阵')">矩阵</button></div>
+                <div class="card-bd">
+                  <div class="list-row"><div><strong>树状数组 #04</strong><div class="subtext">22 / 28 全部完成</div></div><span class="mono" style="color:var(--success);font-weight:700;">79%</span></div>
+                  <div class="list-row"><div><strong>单调队列 DP</strong><div class="subtext">9 / 16 全部完成</div></div><span class="mono" style="color:var(--warning);font-weight:700;">56%</span></div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-hd"><span class="card-title">Contests 与题库编排</span></div>
+                <div class="card-bd">
+                  <div class="list-row"><div><strong>NOIP 模拟赛 #12</strong><div class="subtext">Exam Mode · 0 条切设备告警</div></div><span class="badge badge-danger">周六</span></div>
+                  <div class="list-row"><div><strong>题库导入 & AI 造数据</strong><div class="subtext">Problem Importer v1 / DeepSeek</div></div><button class="btn btn-sm" onclick="window._nav('/problems/P1042')">去校验</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderOrgPage() {
+      const org = getActiveOrgObj() || ORGS[0];
+      return `
+        <div class="content-scroll">
+          <div class="${state.variant === 'B' ? '' : 'container-portal'}">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+              <div>
+                <h2 style="margin:0;font-size:17px;">机构管理工作台 · ${escapeHtml(org.name)}</h2>
+                <div class="subtext">Org Admin 是本机构内 Teacher 能力的严格超集 · 可一键进入 <span class="mono">/teach</span> 授课</div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-sm" onclick="window._nav('/teach')">进入 /teach 授课视图</button>
+                <button class="btn btn-primary btn-sm" onclick="window._toast('已触发 24h 异步 ZIP 导出任务（Problem Importer v1 格式）')">导出机构数据 ZIP</button>
+              </div>
+            </div>
+
+            <div class="grid-3" style="margin-bottom:12px;">
+              <div class="stat-tile"><div class="subtext">学生配额 (max_students)</div><div class="stat-val">${escapeHtml(org.students)}</div></div>
+              <div class="stat-tile"><div class="subtext">教师配额 (max_teachers)</div><div class="stat-val">${escapeHtml(org.teachers)}</div></div>
+              <div class="stat-tile"><div class="subtext">存储用量 (max_storage)</div><div class="stat-val">${escapeHtml(org.storage)}</div></div>
+            </div>
+
+            <div class="card">
+              <div class="card-hd">
+                <span class="card-title">机构审计日志（只读 audit_logs · 含 Super Admin 跨机构写入记录）</span>
+                <span class="badge badge-accent">保留 ≥ 365 天</span>
+              </div>
+              <table class="dense-table">
+                <thead><tr><th>时间</th><th>操作者 (actor)</th><th>动作</th><th>目标对象</th></tr></thead>
+                <tbody>
+                  <tr><td class="mono muted">12-02 21:14</td><td><strong>王总管</strong> <span class="badge badge-warning">Super Admin</span></td><td class="mono">org_context.enter</td><td>X-Acting-Org-Id=${escapeHtml(org.id)}</td></tr>
+                  <tr><td class="mono muted">12-02 19:40</td><td><strong>周主任</strong> <span class="badge">Org Admin</span></td><td class="mono">promotion_request.submit</td><td>P2104 · 区间异或前缀和</td></tr>
+                  <tr><td class="mono muted">12-02 14:22</td><td><strong>周主任</strong> <span class="badge">Org Admin</span></td><td class="mono">class.create</td><td>NOIP 提高组一班</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdminPage() {
+      return `
+        <div class="content-scroll">
+          <div class="${state.variant === 'B' ? '' : 'container-portal'}">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+              <div>
+                <h2 style="margin:0;font-size:17px;">平台治理中心 · Super Admin</h2>
+                <div class="subtext">多机构生命周期管理 · Platform Public 题库托管 · Judge Engine 与 Redis 队列健康监控</div>
+              </div>
+              <button class="btn btn-warning btn-sm" onclick="window._toggleActingOrg()">${state.actingOrgId ? '退出 X-Acting-Org-Id' : '进入代理机构上下文 (X-Acting-Org-Id)'}</button>
+            </div>
+
+            <div class="grid-4" style="margin-bottom:12px;">
+              <div class="stat-tile"><div class="subtext">go-judge 评测槽位</div><div class="stat-val" style="color:var(--success);">4 / 4 在线</div></div>
+              <div class="stat-tile"><div class="subtext">redis-mq 积压</div><div class="stat-val mono">2 jobs</div></div>
+              <div class="stat-tile"><div class="subtext">redis-cache 淘汰</div><div class="stat-val" style="color:var(--success);">evicted: 0</div></div>
+              <div class="stat-tile"><div class="subtext">最近 restic 备份</div><div class="stat-val" style="font-size:14px;margin-top:4px;">今日 03:00 ✓</div></div>
+            </div>
+
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-hd"><span class="card-title">Organizations（3 态生命周期）</span></div>
+                <table class="dense-table">
+                  <thead><tr><th>机构</th><th>状态</th><th>操作</th></tr></thead>
+                  <tbody>
+                    ${ORGS.map(o => `
+                      <tr>
+                        <td><strong>${escapeHtml(o.name)}</strong><div class="subtext mono">${escapeHtml(o.slug)} · ${escapeHtml(o.students)}</div></td>
+                        <td><span class="badge ${o.status === 'active' ? 'badge-success' : 'badge-danger'}">${o.status}</span></td>
+                        <td><button class="btn btn-sm" onclick="window._enterOrg('${o.id}')">以代理视角进入</button></td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="card">
+                <div class="card-hd"><span class="card-title">Promotion Requests（晋升 Platform Public）</span></div>
+                <table class="dense-table">
+                  <thead><tr><th>题目</th><th>来源机构</th><th>操作</th></tr></thead>
+                  <tbody>
+                    ${state.pendingPromotions.map((p, idx) => `
+                      <tr>
+                        <td><strong class="mono">${p.code}</strong> ${escapeHtml(p.title)}<div class="subtext">${escapeHtml(p.bundle)}</div></td>
+                        <td class="subtext">${escapeHtml(p.org)}</td>
+                        <td>
+                          ${p.status === 'approved'
+                            ? `<span class="badge badge-success">已晋升</span>`
+                            : `<button class="btn btn-primary btn-sm" onclick="window._approvePromo(${idx})">批准托管</button>`
+                          }
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderActiveRoute() {
+      if (state.route === '/problems/P1042') return renderProblemPage();
+      if (state.route === '/workspace') return renderWorkspacePage();
+      if (state.route === '/teach') return renderTeachPage();
+      if (state.route === '/org') return renderOrgPage();
+      if (state.route === '/admin') return renderAdminPage();
+      return renderDashboardPage();
+    }
+
+    // =========================================================================
+    // VARIANT A SHELL: TOP-NAV COMMUNITY PORTAL
+    // =========================================================================
+    function renderVariantA() {
+      const r = ROLES[state.role];
+      const topItems = [
+        { route: '/dashboard', label: '首页概览' },
+        { route: '/problems/P1042', label: '题库 / P1042' },
+        { route: '/workspace', label: 'Coding Workspace' }
+      ];
+      if (hasTeacherCap()) topItems.push({ route: '/teach', label: '教学中心' });
+      if (hasOrgAdminCap()) topItems.push({ route: '/org', label: '机构管理' });
+      if (isSuperAdmin()) topItems.push({ route: '/admin', label: '平台治理' });
+
+      const showSubnav = ['/teach', '/org', '/admin'].includes(state.route);
+      let subtabs = [];
+      if (state.route === '/teach') subtabs = ['工作台 /teach', '巡屏白板 /teach/board', '班级 /teach/classes', '题库编排 /teach/problems', '作业与竞赛'];
+      if (state.route === '/org') subtabs = ['机构概览 /org', '教师管理', '班级与学生', '机构设置 & 审计日志'];
+      if (state.route === '/admin') subtabs = ['平台总览 /admin', '机构管理 /admin/orgs', '公共题库托管', '系统健康 /admin/system'];
+
+      return `
+        <div class="shell-body">
+          ${renderActingOrgBanner()}
+          <header class="va-header">
+            <div class="va-brand" onclick="window._nav('${r.home}')">
+              <span class="brand-mark">OI</span>
+              <span>AlgoEdu</span>
+            </div>
+            <nav class="va-nav">
+              ${topItems.map(it => `
+                <button class="va-nav-item ${state.route === it.route ? 'active' : ''}" onclick="window._nav('${it.route}')">
+                  ${escapeHtml(it.label)}
+                </button>
+              `).join('')}
+            </nav>
+            <div class="va-right">
+              <span class="va-search">🔍 搜题号 / 模板 ⌘K</span>
+              <span class="badge badge-accent">${escapeHtml(r.label)} · ${escapeHtml(r.user)}</span>
+            </div>
+          </header>
+          ${showSubnav ? `
+            <div class="va-subnav">
+              ${subtabs.map((t, i) => `<button class="va-subtab ${i === 0 ? 'active' : ''}" onclick="window._toast('二级导航：${escapeHtml(t)}')">${escapeHtml(t)}</button>`).join('')}
+            </div>
+          ` : ''}
+          ${renderActiveRoute()}
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // VARIANT B SHELL: COLLAPSIBLE LEFT-SIDEBAR IDE WORKBENCH
+    // =========================================================================
+    function renderVariantB() {
+      const r = ROLES[state.role];
+      const org = getActiveOrgObj();
+      const collapsed = state.sidebarCollapsed;
+
+      return `
+        <div class="shell-body">
+          ${renderActingOrgBanner()}
+          <div class="vb-frame">
+            <aside class="vb-sidebar ${collapsed ? 'collapsed' : ''}">
+              <div class="vb-sb-top">
+                <div class="va-brand" onclick="window._nav('${r.home}')">
+                  <span class="brand-mark">OI</span>
+                  <span class="vb-brand-text">AlgoEdu IDE</span>
+                </div>
+                <button class="btn btn-ghost btn-sm" style="padding:3px 6px;" title="折叠/展开侧栏" onclick="window._toggleSidebar()">${collapsed ? '»' : '«'}</button>
+              </div>
+
+              <div class="vb-org-slot">
+                <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;">Active Scope</div>
+                <div style="font-weight:700;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                  ${org ? escapeHtml(org.name) : '全平台视角 (Global)'}
+                </div>
+              </div>
+
+              <div class="vb-sb-scroll">
+                <div class="vb-sec-label">Learning</div>
+                <button class="vb-nav-item ${state.route === '/dashboard' ? 'active' : ''}" onclick="window._nav('/dashboard')" title="学习概览">
+                  <span>⌂</span><span class="vb-nav-text">Dashboard 概览</span>
+                </button>
+                <button class="vb-nav-item ${state.route === '/problems/P1042' ? 'active' : ''}" onclick="window._nav('/problems/P1042')" title="题库与评测">
+                  <span>≡</span><span class="vb-nav-text">Problems · P1042</span>
+                </button>
+                <button class="vb-nav-item ${state.route === '/workspace' ? 'active' : ''}" onclick="window._nav('/workspace')" title="Coding Workspace">
+                  <span>⌘</span><span class="vb-nav-text">Coding Workspace</span>
+                </button>
+
+                ${hasTeacherCap() ? `
+                  <div class="vb-sec-label">Teaching</div>
+                  <button class="vb-nav-item ${state.route === '/teach' ? 'active' : ''}" onclick="window._nav('/teach')" title="教学工作台">
+                    <span>◈</span><span class="vb-nav-text">Teach 工作台</span>
+                  </button>
+                  <button class="vb-nav-item" onclick="window._toast('进入 /teach/board（自适应巡屏网格 + 聚焦抽屉）')" title="Teaching Board">
+                    <span>▦</span><span class="vb-nav-text">Teaching Board</span>
+                  </button>
+                ` : ''}
+
+                ${hasOrgAdminCap() ? `
+                  <div class="vb-sec-label">Organization</div>
+                  <button class="vb-nav-item ${state.route === '/org' ? 'active' : ''}" onclick="window._nav('/org')" title="机构管理">
+                    <span>❖</span><span class="vb-nav-text">Org 成员与审计</span>
+                  </button>
+                ` : ''}
+
+                ${isSuperAdmin() ? `
+                  <div class="vb-sec-label">Platform</div>
+                  <button class="vb-nav-item ${state.route === '/admin' ? 'active' : ''}" onclick="window._nav('/admin')" title="平台治理">
+                    <span>⛨</span><span class="vb-nav-text">Admin 机构与监控</span>
+                  </button>
+                ` : ''}
+              </div>
+
+              <div class="vb-sb-foot">
+                <span class="badge badge-accent" style="padding:3px 6px;">${escapeHtml(r.user[0])}</span>
+                <div class="vb-sb-foot-text" style="min-width:0;">
+                  <div style="font-weight:700;font-size:11.5px;">${escapeHtml(r.user)}</div>
+                  <div class="subtext mono" style="font-size:10px;">${escapeHtml(r.label)}</div>
+                </div>
+              </div>
+            </aside>
+
+            <div class="vb-main-col">
+              <div class="vb-telemetry">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                  <span class="mono" style="color:var(--accent-text);font-weight:700;">${escapeHtml(state.route)}</span>
+                  <span class="muted">|</span>
+                  <span class="subtext" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${collapsed ? '代码专注模式（侧栏自动折叠）' : '工作台展开模式'}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                  <span class="badge badge-success"><span class="pulse-dot" style="width:6px;height:6px;box-shadow:none;"></span> Live Session</span>
+                  <span class="mono muted" style="font-size:11px;">Judge: 4/4</span>
+                </div>
+              </div>
+              ${renderActiveRoute()}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // VARIANT C SHELL: HYBRID SLIM SPACE-RAIL + CONTEXTUAL COMPACT HEADER
+    // =========================================================================
+    function renderVariantC() {
+      const r = ROLES[state.role];
+      let space = 'learn';
+      if (state.route === '/teach') space = 'teach';
+      else if (state.route === '/org') space = 'org';
+      else if (state.route === '/admin') space = 'admin';
+
+      const spaceTabs = {
+        learn: [
+          { route: '/dashboard', label: '学习概览' },
+          { route: '/problems/P1042', label: '题目 P1042' },
+          { route: '/workspace', label: 'Coding Workspace' }
+        ],
+        teach: [
+          { route: '/teach', label: '教学工作台' },
+          { route: '/workspace', label: '课堂代码视角' },
+          { route: '/problems/P1042', label: '题面校验' }
+        ],
+        org: [
+          { route: '/org', label: '机构与审计日志' },
+          { route: '/teach', label: '进入授课' }
+        ],
+        admin: [
+          { route: '/admin', label: '机构与晋升托管' },
+          { route: '/org', label: '代理机构视图' }
+        ]
+      };
+
+      const spaceNames = { learn: '学习空间', teach: '教学中心', org: '机构管理', admin: '平台治理' };
+
+      return `
+        <div class="shell-body">
+          ${renderActingOrgBanner()}
+          <div class="vc-frame">
+            <nav class="vc-rail" aria-label="Role Spaces">
+              <div class="brand-mark" style="margin-bottom:6px;cursor:pointer;" onclick="window._nav('${r.home}')">OI</div>
+              <button class="vc-rail-btn ${space === 'learn' ? 'active' : ''}" onclick="window._nav('/dashboard')" title="学习空间 (Student+)">
+                <span style="font-size:14px;line-height:1;">📖</span>
+                <span class="vc-rail-cap">学习</span>
+              </button>
+              ${hasTeacherCap() ? `
+                <button class="vc-rail-btn ${space === 'teach' ? 'active' : ''}" onclick="window._nav('/teach')" title="教学中心 (Teacher+)">
+                  <span style="font-size:14px;line-height:1;">🎓</span>
+                  <span class="vc-rail-cap">教学</span>
+                </button>
+              ` : ''}
+              ${hasOrgAdminCap() ? `
+                <button class="vc-rail-btn ${space === 'org' ? 'active' : ''}" onclick="window._nav('/org')" title="机构管理 (Org Admin+)">
+                  <span style="font-size:14px;line-height:1;">🏛</span>
+                  <span class="vc-rail-cap">机构</span>
+                </button>
+              ` : ''}
+              ${isSuperAdmin() ? `
+                <button class="vc-rail-btn ${space === 'admin' ? 'active' : ''}" onclick="window._nav('/admin')" title="平台治理 (Super Admin)">
+                  <span style="font-size:14px;line-height:1;">⚙</span>
+                  <span class="vc-rail-cap">平台</span>
+                </button>
+              ` : ''}
+              <div style="margin-top:auto;font-size:10px;color:#a8a29e;text-align:center;">
+                <div style="width:28px;height:28px;border-radius:50%;background:rgba(255,255,255,0.12);display:flex;align-items:center;justify-content:center;color:#fafaf9;font-weight:700;margin:0 auto;">${escapeHtml(r.user[0])}</div>
+              </div>
+            </nav>
+
+            <div class="vc-main-col">
+              <header class="vc-topbar">
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <strong style="font-size:12.5px;">${spaceNames[space]}</strong>
+                  <div class="vc-pill-tabs">
+                    ${spaceTabs[space].map(t => `
+                      <button class="vc-pill-tab ${state.route === t.route ? 'active' : ''}" onclick="window._nav('${t.route}')">${escapeHtml(t.label)}</button>
+                    `).join('')}
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <button class="btn btn-sm" onclick="window._nav('/workspace')"><span class="pulse-dot" style="width:6px;height:6px;"></span> Live</button>
+                  <span class="badge badge-accent">${escapeHtml(r.label)}</span>
+                </div>
+              </header>
+              ${renderActiveRoute()}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // PROTOTYPE BENCH RIBBON & FLOATING VARIANT SWITCHER
+    // =========================================================================
+    function renderBenchRibbon() {
+      return `
+        <div class="bench-ribbon">
+          <span class="bench-tag">PROTOTYPE #18</span>
+
+          <div class="bench-group">
+            <span class="bench-label">角色</span>
+            ${Object.entries(ROLES).map(([k, info]) => `
+              <button class="bench-btn ${state.role === k ? 'active' : ''}" onclick="window._setRole('${k}')">${info.label}</button>
+            `).join('')}
+          </div>
+
+          <div class="bench-group">
+            <span class="bench-label">核心页面</span>
+            ${[
+              ['/dashboard', '/dashboard'],
+              ['/problems/P1042', '/problems/[id]'],
+              ['/workspace', '/workspace'],
+              ['/teach', '/teach']
+            ].map(([rt, lb]) => `
+              <button class="bench-btn ${state.route === rt ? 'active' : ''}" onclick="window._nav('${rt}')">${lb}</button>
+            `).join('')}
+          </div>
+
+          <div class="bench-group">
+            <span class="bench-label">主题</span>
+            ${[['auto', '方案默认'], ['light', '浅色'], ['dark', '深色']].map(([m, lb]) => `
+              <button class="bench-btn ${state.themeOverride === m ? 'active' : ''}" onclick="window._setTheme('${m}')">${lb}</button>
+            `).join('')}
+          </div>
+
+          <button class="bench-btn ${state.actingOrgId ? 'warn-active' : ''}" style="border:1px solid #475569;" onclick="window._toggleActingOrg()">
+            ${state.actingOrgId ? '★ X-Acting-Org-Id: ON' : '测试 X-Acting-Org-Id 横幅'}
+          </button>
+
+          <div class="bench-state">
+            <span>State: <strong>${state.variant}</strong> · <strong>${ROLES[state.role].label}</strong> · <strong>${escapeHtml(state.route)}</strong> · <strong>${getEffectiveTheme()}</strong></span>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFloatingSwitcher() {
+      const cur = VARIANTS.find(x => x.key === state.variant);
+      return `
+        <div class="proto-switcher" role="region" aria-label="Prototype Variant Switcher">
+          <button class="sw-arrow" onclick="window._cycleVariant(-1)" title="上一个方案 (←)">←</button>
+          <div class="sw-label">
+            <span class="sw-key">方案 ${cur.key}</span>
+            <span>${escapeHtml(cur.name)}</span>
+          </div>
+          <span class="sw-hint">← / → 切换</span>
+          <button class="sw-arrow" onclick="window._cycleVariant(1)" title="下一个方案 (→)">→</button>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // MAIN RENDER & WINDOW HOOKS
+    // =========================================================================
+    window._setRole = setRole;
+    window._nav = navigate;
+    window._setTheme = (m) => { state.themeOverride = m; render(); };
+    window._toggleActingOrg = toggleActingOrg;
+    window._switchActingOrg = () => {
+      state.actingOrgId = state.actingOrgId === 'org_xinghuo' ? 'org_haidian' : 'org_xinghuo';
+      showToast(`已切换 X-Acting-Org-Id=${state.actingOrgId}`);
+    };
+    window._enterOrg = (id) => {
+      state.actingOrgId = id;
+      state.route = '/org';
+      showToast(`已进入 X-Acting-Org-Id=${id}，所有写操作将记录至 audit_logs`);
+    };
+    window._toggleSidebar = () => { state.sidebarCollapsed = !state.sidebarCollapsed; render(); };
+    window._cycleVariant = cycleVariant;
+    window._setAttCode = (v) => { state.attendanceCodeInput = v; };
+    window._doAttendance = doAttendanceCheckIn;
+    window._doDailyCheckIn = doDailyCheckIn;
+    window._setStmtLang = (l) => { state.statementLang = l; render(); };
+    window._setEditorLang = (l) => { state.editorLang = l; showToast(`语言切换为 ${l}（同家族文件自动映射编译参数）`); };
+    window._setCustomStdin = (v) => { state.customStdin = v; };
+    window._setJudgeTab = (t) => { state.judgeTab = t; render(); };
+    window._runCustom = runCustomJudge;
+    window._runSubmit = runSubmissionJudge;
+    window._selectWsFile = (id) => { state.activeFileId = id; render(); };
+    window._toggleLiveShare = toggleLiveShare;
+    window._toggleAnnotate = () => { state.teacherAnnotated = !state.teacherAnnotated; render(); };
+    window._toggleTakeover = toggleTakeover;
+    window._cycleBroadcast = () => {
+      const order = ['idle', 'whiteboard', 'showcase_code', 'split'];
+      state.broadcastStage = order[(order.indexOf(state.broadcastStage) + 1) % order.length];
+      render();
+    };
+    window._regenAtt = regenerateAttendanceCode;
+    window._approvePromo = approvePromotion;
+    window._toast = showToast;
+
+    function render() {
+      const root = document.getElementById('app');
+      let shellHtml = '';
+      if (state.variant === 'A') shellHtml = renderVariantA();
+      else if (state.variant === 'B') shellHtml = renderVariantB();
+      else shellHtml = renderVariantC();
+
+      root.innerHTML = `
+        <div id="proto-root" class="proto-root" data-theme="${getEffectiveTheme()}">
+          ${renderBenchRibbon()}
+          ${shellHtml}
+          ${state.toast ? `<div class="toast">${escapeHtml(state.toast)}</div>` : ''}
+          ${renderFloatingSwitcher()}
+        </div>
+      `;
+      syncShellHeight();
+    }
+
+    function syncShellHeight() {
+      const el = document.getElementById('proto-root');
+      if (!el) return;
+      if (window.self === window.top && window.innerHeight > 780) {
+        el.style.height = (window.innerHeight - 16) + 'px';
+        el.style.margin = '8px';
+        el.style.width = 'calc(100% - 16px)';
+      } else {
+        el.style.height = '760px';
+      }
+    }
+
+    window.addEventListener('resize', syncShellHeight);
+    initVariantFromUrl();
+    render();
+  </script>
+</body>
+</html>
