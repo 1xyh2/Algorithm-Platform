@@ -1,0 +1,126 @@
+name: Judge Engine CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/judge-engine.yml"
+      - ".env.example"
+      - "docker-compose.yml"
+      - "compose.compact.yml"
+      - "deploy/scripts/**"
+      - "services/judge-engine/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/judge-engine.yml"
+      - ".env.example"
+      - "docker-compose.yml"
+      - "compose.compact.yml"
+      - "deploy/scripts/**"
+      - "services/judge-engine/**"
+  workflow_dispatch:
+
+concurrency:
+  group: judge-engine-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go-checks:
+    name: Go vet, race tests & standalone build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/judge-engine
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: services/judge-engine/go.mod
+          cache-dependency-path: services/judge-engine/go.sum
+
+      - name: Check formatting (gofmt)
+        run: |
+          unformatted="$(gofmt -l ./cmd ./internal ./tests)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:" >&2
+            printf '%s\n' "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: Verify zero platform coupling
+        run: |
+          if grep -rnE 'apps/api|apps/web|go-sql-driver/mysql|gorm\.io|database/sql|\bmysql\b' \
+            ./cmd ./internal ./tests ./go.mod ./Dockerfile ./Dockerfile.sandbox; then
+            echo "Forbidden coupling to apps/api, apps/web, or MySQL detected" >&2
+            exit 1
+          fi
+          deps="$(go list -deps ./cmd/... ./internal/...)"
+          if printf '%s\n' "$deps" | grep -iE 'apps/api|apps/web|mysql|gorm|database/sql'; then
+            echo "Forbidden Go dependency detected" >&2
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: |
+          go vet ./...
+          go vet -tags=integration ./tests/integration/...
+
+      - name: Run unit tests with race detector
+        run: go test -race -count=1 ./internal/... ./cmd/...
+
+      - name: Verify standalone & integration test compilation
+        run: |
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -o /tmp/judge-engine ./cmd/judge-engine
+          CGO_ENABLED=0 GOOS=linux go test -c -tags=integration -o /tmp/s1-dod.test ./tests/integration
+
+  compose-and-scripts:
+    name: Compose presets & shell syntax
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Shell syntax check
+        run: bash -n deploy/scripts/*.sh
+
+      - name: Validate standard & compact Compose presets
+        run: |
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          ENV_FILE="$tmp_dir/ci.env" ENV_EXAMPLE_FILE=".env.example" ./deploy/scripts/init-env.sh >/dev/null
+          unset REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN JUDGE_TESTCASES_DIR JUDGE_SLOTS JUDGE_SANDBOX_PARALLELISM
+
+          std_json="$(docker compose --env-file "$tmp_dir/ci.env" -f docker-compose.yml config --format json)"
+          cmp_json="$(docker compose --env-file "$tmp_dir/ci.env" -f docker-compose.yml -f compose.compact.yml config --format json)"
+
+          python3 - "$std_json" "$cmp_json" <<'PY'
+          import json
+          import sys
+
+          std = json.loads(sys.argv[1])
+          cmp_cfg = json.loads(sys.argv[2])
+
+          for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
+              services = cfg["services"]
+              assert {"judge-sandbox", "redis-mq", "judge-engine"} <= set(services.keys()), f"{name}: missing services"
+              for svc_name, svc in services.items():
+                  assert not svc.get("ports"), f"{name}/{svc_name}: must not expose host ports"
+              for net_name in ("judge-mq", "judge-internal"):
+                  assert cfg["networks"][net_name].get("internal") is True, f"{name}/{net_name}: must be internal: true"
+              je = services["judge-engine"]
+              assert je.get("read_only") is True, f"{name}: judge-engine must be read_only"
+              assert "ALL" in (je.get("cap_drop") or []), f"{name}: judge-engine must drop ALL caps"
+              assert "no-new-privileges:true" in (je.get("security_opt") or []), f"{name}: judge-engine must set no-new-privileges"
+              assert je.get("stop_grace_period") in ("30s", 30_000_000_000), f"{name}: unexpected stop_grace_period={je.get('stop_grace_period')!r}"
+
+          assert std["services"]["judge-engine"]["environment"]["JUDGE_SLOTS"] == "4"
+          assert cmp_cfg["services"]["judge-engine"]["environment"]["JUDGE_SLOTS"] == "2"
+          print("Compose standard & compact invariants verified")
+          PY
