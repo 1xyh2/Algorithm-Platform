@@ -95,17 +95,27 @@ func (e *CustomRunExecutor) Execute(ctx context.Context, env contract.JobEnvelop
 	}
 
 	var binID string
-	var cleanupBin func()
 	if profile.Compile.ArtifactFilename != "" {
 		binID = compileRes.FileIDs[profile.Compile.ArtifactFilename]
-		if binID != "" {
+	}
+	var cleanupBin func()
+	if len(compileRes.FileIDs) > 0 {
+		fileIDs := make([]string, 0, len(compileRes.FileIDs))
+		for _, fid := range compileRes.FileIDs {
+			if fid != "" {
+				fileIDs = append(fileIDs, fid)
+			}
+		}
+		if len(fileIDs) > 0 {
 			cleaned := false
 			cleanupBin = func() {
 				if cleaned {
 					return
 				}
 				cleaned = true
-				e.deleteCachedFile(env.JobID, binID)
+				for _, fid := range fileIDs {
+					e.deleteCachedFile(env.JobID, fid)
+				}
 			}
 			defer cleanupBin()
 		}
@@ -312,6 +322,9 @@ func mapCustomRunVerdict(profile lang.Profile, res sandbox.RunResult, rawStderr 
 		return contract.VerdictTLE
 	case sandbox.StatusOutputLimitExceeded:
 		if hasCollectSizeExceeded(res.FileErrors, "stdout") || hasCollectSizeExceeded(res.FileErrors, "stderr") {
+			if profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr) {
+				return contract.VerdictMLE
+			}
 			if exitCode == 0 {
 				return contract.VerdictAC
 			}
