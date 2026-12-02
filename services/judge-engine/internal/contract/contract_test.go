@@ -196,6 +196,70 @@ func TestTruncateUTF8(t *testing.T) {
 	}
 }
 
+func TestTruncateUTF8_InvalidUTF8SanitizedBeforeTruncation(t *testing.T) {
+	cases := []struct {
+		name     string
+		input    string
+		maxBytes int
+		wantTr   bool
+	}{
+		{
+			name:     "64KiB of 0xff exceeds 64KiB after U+FFFD expansion",
+			input:    strings.Repeat("\xff", contract.MaxCustomRunStdoutBytes),
+			maxBytes: contract.MaxCustomRunStdoutBytes,
+			wantTr:   true,
+		},
+		{
+			name:     "16KiB of 0xff exceeds 16KiB after U+FFFD expansion",
+			input:    strings.Repeat("\xff", contract.MaxCustomRunStderrBytes),
+			maxBytes: contract.MaxCustomRunStderrBytes,
+			wantTr:   true,
+		},
+		{
+			name:     "small invalid byte fits after U+FFFD replacement",
+			input:    "ok\xff!",
+			maxBytes: 10,
+			wantTr:   false,
+		},
+		{
+			name:     "invalid byte dropped when U+FFFD would exceed maxBytes",
+			input:    "abc\xff",
+			maxBytes: 5,
+			wantTr:   true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, trunc := contract.TruncateUTF8(tc.input, tc.maxBytes)
+			if trunc != tc.wantTr {
+				t.Fatalf("truncated = %v, want %v", trunc, tc.wantTr)
+			}
+			if len(out) > tc.maxBytes {
+				t.Fatalf("len(out) = %d > maxBytes %d", len(out), tc.maxBytes)
+			}
+			if !utf8.ValidString(out) {
+				t.Fatalf("out is not valid UTF-8")
+			}
+
+			rawJSON, err := json.Marshal(out)
+			if err != nil {
+				t.Fatalf("json.Marshal failed: %v", err)
+			}
+			var decoded string
+			if err := json.Unmarshal(rawJSON, &decoded); err != nil {
+				t.Fatalf("json.Unmarshal failed: %v", err)
+			}
+			if len(decoded) > tc.maxBytes {
+				t.Fatalf("JSON-decoded len = %d > maxBytes %d", len(decoded), tc.maxBytes)
+			}
+			if decoded != out {
+				t.Fatalf("JSON round-trip altered sanitized output: len(decoded)=%d len(out)=%d", len(decoded), len(out))
+			}
+		})
+	}
+}
+
 func TestComputeRunWallLimit(t *testing.T) {
 	tests := []struct {
 		cpu  time.Duration

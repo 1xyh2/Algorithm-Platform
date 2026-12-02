@@ -283,30 +283,32 @@ int main() {
 
 func TestCustomRun_CPP20_AC_DeepRecursionExceeding8MiBStack(t *testing.T) {
 	env := setupEnv(t)
-	// Uses C++20 std::ranges::sort + constexpr and recurses 3000 frames with
-	// 4 KiB per frame (> 12 MiB call stack, exceeding Linux's default 8 MiB stack).
+	// Uses C++20 std::ranges::sort + constexpr and recurses 12,000 frames with
+	// 1 KiB volatile stack arrays touched before and after the recursive call
+	// (> 12 MiB real stack, exceeding Linux's default 8 MiB RLIMIT_STACK).
 	src := `#include <algorithm>
 #include <array>
 #include <iostream>
 #include <ranges>
 
-constexpr int kFrames = 3000;
+constexpr int kFrames = 12000;
 
-[[gnu::noinline]] long long deep_sum(int depth) {
-  volatile unsigned char buf[4096];
-  buf[0] = static_cast<unsigned char>(depth & 0xff);
-  buf[4095] = static_cast<unsigned char>((depth >> 4) & 0xff);
-  if (depth <= 1) {
-    return buf[0] + buf[4095];
+__attribute__((noinline)) long long deep_sum(int depth, volatile unsigned char* prev) {
+  volatile unsigned char frame[1024];
+  frame[0] = static_cast<unsigned char>(depth & 0xff);
+  frame[1023] = static_cast<unsigned char>((depth >> 4) & 0xff);
+  if (prev != nullptr) {
+    *prev ^= frame[0];
   }
-  return (buf[0] ^ buf[4095]) + deep_sum(depth - 1);
+  long long sub = (depth <= 1) ? 0 : deep_sum(depth - 1, &frame[0]);
+  return sub + frame[0] + frame[1023];
 }
 
 int main() {
   std::array<int, 3> nums{30, 10, 20};
   std::ranges::sort(nums);
-  long long s = deep_sum(kFrames);
-  std::cout << nums[0] << ' ' << nums[2] << ' ' << (s >= 0 ? "OK" : "BAD") << '\n';
+  long long s = deep_sum(kFrames, nullptr);
+  std::cout << nums[0] << ' ' << nums[2] << ' ' << (s > 0 ? "OK" : "BAD") << '\n';
   return 0;
 }
 `
@@ -323,6 +325,9 @@ int main() {
 	}
 	if ev.Stdout == nil || *ev.Stdout != "10 30 OK\n" {
 		t.Fatalf("stdout = %q, want \"10 30 OK\\n\"", *ev.Stdout)
+	}
+	if ev.Summary == nil || ev.Summary.MemoryKB <= 8192 {
+		t.Fatalf("expected summary.memory_kb > 8192 (proving >8 MiB real stack allocation), got %+v", ev.Summary)
 	}
 
 	env.assertNoCachedFiles(t)
@@ -568,6 +573,55 @@ int main() {
 	}
 	if !utf8.ValidString(*ev.Stderr) {
 		t.Fatalf("truncated stderr is not valid UTF-8")
+	}
+
+	env.assertNoCachedFiles(t)
+	env.assertZeroPending(t)
+}
+
+func TestCustomRun_InvalidUTF8StdoutAndStderrSanitizedAndBounded(t *testing.T) {
+	env := setupEnv(t)
+	src := `#include <cstdio>
+#include <vector>
+int main() {
+  std::vector<unsigned char> out_buf(65536, 0xff);
+  std::vector<unsigned char> err_buf(16384, 0xff);
+  std::fwrite(out_buf.data(), 1, out_buf.size(), stdout);
+  std::fwrite(err_buf.data(), 1, err_buf.size(), stderr);
+  return 0;
+}
+`
+	ev := env.enqueueCustomRun(t, "cpp17-invalid-utf8", contract.CustomRunPayload{
+		Language:      contract.LangCPP17,
+		SourceCode:    src,
+		TimeLimitMS:   2000,
+		MemoryLimitKB: 65536,
+	})
+
+	if ev.Verdict != contract.VerdictAC {
+		t.Fatalf("verdict = %s, want AC (event=%+v)", ev.Verdict, ev)
+	}
+	if ev.ExitCode == nil || *ev.ExitCode != 0 {
+		t.Fatalf("exit_code = %v, want 0", ev.ExitCode)
+	}
+	if ev.Stdout == nil || ev.StdoutTruncated == nil || !*ev.StdoutTruncated {
+		t.Fatalf("expected stdout_truncated=true, got trunc=%v", ev.StdoutTruncated)
+	}
+	if len(*ev.Stdout) > contract.MaxCustomRunStdoutBytes || len(*ev.Stdout) == 0 {
+		t.Fatalf("decoded stdout len = %d, want in (0, %d]", len(*ev.Stdout), contract.MaxCustomRunStdoutBytes)
+	}
+	if !utf8.ValidString(*ev.Stdout) {
+		t.Fatalf("decoded stdout is not valid UTF-8")
+	}
+
+	if ev.Stderr == nil || ev.StderrTruncated == nil || !*ev.StderrTruncated {
+		t.Fatalf("expected stderr_truncated=true, got trunc=%v", ev.StderrTruncated)
+	}
+	if len(*ev.Stderr) > contract.MaxCustomRunStderrBytes || len(*ev.Stderr) == 0 {
+		t.Fatalf("decoded stderr len = %d, want in (0, %d]", len(*ev.Stderr), contract.MaxCustomRunStderrBytes)
+	}
+	if !utf8.ValidString(*ev.Stderr) {
+		t.Fatalf("decoded stderr is not valid UTF-8")
 	}
 
 	env.assertNoCachedFiles(t)

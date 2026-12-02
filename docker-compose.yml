@@ -104,7 +104,7 @@ services:
       JUDGE_SLOTS: ${JUDGE_SLOTS:-4}
     volumes:
       - ${JUDGE_TESTCASES_DIR:-./var/testcases}:/data/testcases:ro
-      - ${JUDGE_STAGING_DIR:-./var/staging}:/data/staging:rw
+      - ${JUDGE_STAGING_VOLUME:-judge_staging_data}:/data/staging:rw
     networks:
       - judge-mq
       - judge-internal
@@ -132,3 +132,4 @@ networks:
 
 volumes:
   redis_mq_data:
+  judge_staging_data:

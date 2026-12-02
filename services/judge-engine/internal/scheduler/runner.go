@@ -144,7 +144,18 @@ func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
 	if err != nil {
 		meta := contract.ExtractReplyMeta(msg.Payload)
 		if meta.ReplyTo != "" {
-			r.publishEventDetached(meta.ReplyTo, contract.NewSystemErrorEvent(meta.JobID, err.Error()))
+			if pubErr := r.publishEventDetached(meta.ReplyTo, contract.NewSystemErrorEvent(meta.JobID, err.Error())); pubErr != nil {
+				r.logger.Warn("leaving malformed job envelope unacked after publish failure",
+					"job_id", meta.JobID,
+					"caller_id", meta.CallerID,
+					"job_type", string(meta.JobType),
+					"language", "",
+					"verdict", string(contract.VerdictSE),
+					"latency_ms", time.Since(start).Milliseconds(),
+					"error", pubErr.Error(),
+				)
+				return
+			}
 		}
 		r.logger.Warn("rejected malformed job envelope",
 			"job_id", meta.JobID,
@@ -162,7 +173,18 @@ func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
 	exec, ok := r.executors.Lookup(env.JobType)
 	if !ok {
 		errMsg := fmt.Sprintf("unsupported job_type %q", env.JobType)
-		r.publishEventDetached(env.ReplyTo, contract.NewSystemErrorEvent(env.JobID, errMsg))
+		if pubErr := r.publishEventDetached(env.ReplyTo, contract.NewSystemErrorEvent(env.JobID, errMsg)); pubErr != nil {
+			r.logger.Warn("leaving unsupported job unacked after publish failure",
+				"job_id", env.JobID,
+				"caller_id", env.CallerID,
+				"job_type", string(env.JobType),
+				"language", "",
+				"verdict", string(contract.VerdictSE),
+				"latency_ms", time.Since(start).Milliseconds(),
+				"error", pubErr.Error(),
+			)
+			return
+		}
 		r.logger.Warn("rejected unsupported job type",
 			"job_id", env.JobID,
 			"caller_id", env.CallerID,
@@ -213,12 +235,40 @@ func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
 			if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
 				errMsg = fmt.Sprintf("job exceeded hard timeout of %s", deadline)
 			}
-			_ = r.publishEventDetached(env.ReplyTo, contract.NewSystemErrorEvent(env.JobID, errMsg))
+			if pubErr := r.publishEventDetached(env.ReplyTo, contract.NewSystemErrorEvent(env.JobID, errMsg)); pubErr != nil {
+				r.logger.Warn("leaving job unacked after fallback publish failure",
+					"job_id", env.JobID,
+					"caller_id", env.CallerID,
+					"job_type", string(env.JobType),
+					"language", string(outcome.Language),
+					"verdict", string(contract.VerdictSE),
+					"latency_ms", time.Since(start).Milliseconds(),
+					"error", pubErr.Error(),
+				)
+				return
+			}
+			emittedFinal.Store(true)
 			outcome.Verdict = contract.VerdictSE
 		}
 	} else if !emittedFinal.Load() {
-		_ = r.publishEventDetached(env.ReplyTo, contract.NewSystemErrorEvent(env.JobID, "executor completed without final event"))
+		if pubErr := r.publishEventDetached(env.ReplyTo, contract.NewSystemErrorEvent(env.JobID, "executor completed without final event")); pubErr != nil {
+			r.logger.Warn("leaving job unacked after fallback publish failure",
+				"job_id", env.JobID,
+				"caller_id", env.CallerID,
+				"job_type", string(env.JobType),
+				"language", string(outcome.Language),
+				"verdict", string(contract.VerdictSE),
+				"latency_ms", time.Since(start).Milliseconds(),
+				"error", pubErr.Error(),
+			)
+			return
+		}
+		emittedFinal.Store(true)
 		outcome.Verdict = contract.VerdictSE
+	}
+
+	if !emittedFinal.Load() {
+		return
 	}
 
 	r.logger.Info("job completed",

@@ -1,34 +1,56 @@
 package contract
 
 import (
+	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-// TruncateUTF8 truncates s so its byte length is at most maxBytes without
-// splitting a multi-byte UTF-8 rune. Returns the truncated string and whether
-// any bytes were dropped.
+// TruncateUTF8 sanitizes invalid UTF-8 bytes into U+FFFD (matching Go's
+// encoding/json behavior so JSON encoding cannot expand the string past
+// maxBytes) and truncates the resulting valid UTF-8 string so its byte length
+// is at most maxBytes without splitting a multi-byte rune. Returns the valid
+// UTF-8 string and whether any bytes were dropped.
 func TruncateUTF8(s string, maxBytes int) (string, bool) {
 	if maxBytes <= 0 {
 		return "", len(s) > 0
 	}
-	if len(s) <= maxBytes {
-		return s, false
-	}
-
-	cut := maxBytes
-	for cut > 0 && (maxBytes-cut) < utf8.UTFMax && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-
-	if cut < maxBytes {
-		r, size := utf8.DecodeRuneInString(s[cut:])
-		if (r != utf8.RuneError || size > 1) && cut+size > maxBytes {
-			return s[:cut], true
+	if utf8.ValidString(s) {
+		if len(s) <= maxBytes {
+			return s, false
 		}
-		return s[:maxBytes], true
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut], true
 	}
-	return s[:cut], true
+
+	var b strings.Builder
+	initCap := len(s)
+	if initCap > maxBytes {
+		initCap = maxBytes
+	}
+	b.Grow(initCap)
+
+	const replLen = len("\uFFFD")
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			if b.Len()+replLen > maxBytes {
+				return b.String(), true
+			}
+			b.WriteRune(utf8.RuneError)
+			i++
+			continue
+		}
+		if b.Len()+size > maxBytes {
+			return b.String(), true
+		}
+		b.WriteString(s[i : i+size])
+		i += size
+	}
+	return b.String(), false
 }
 
 // ComputeRunWallLimit returns min(30s, max(2*cpu, cpu+2s)).

@@ -115,26 +115,22 @@ run_go_in_container 'go vet ./internal/... ./cmd/... && go test -race -v ./inter
 pass "Standalone Go unit tests passed with -race"
 
 echo "=== 3. Compose config validation (standard & compact presets) ==="
-mkdir -p "$TMP_ROOT/testcases" "$TMP_ROOT/staging"
-chmod 777 "$TMP_ROOT/staging"
+mkdir -p "$TMP_ROOT/testcases"
 
 ENV_FILE="$TMP_ROOT/std.env" ENV_EXAMPLE_FILE="$REPO_ROOT/.env.example" \
   "$REPO_ROOT/deploy/scripts/init-env.sh" >/dev/null
 
-python3 - "$TMP_ROOT/std.env" "$TMP_ROOT/testcases" "$TMP_ROOT/staging" <<'PY'
+python3 - "$TMP_ROOT/std.env" "$TMP_ROOT/testcases" <<'PY'
 import pathlib, sys
 env_path = pathlib.Path(sys.argv[1])
 def esc(p: str) -> str:
     return p.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
 tc_dir = esc(sys.argv[2])
-st_dir = esc(sys.argv[3])
 lines = env_path.read_text(encoding="utf-8").splitlines()
 out = []
 for line in lines:
     if line.startswith("JUDGE_TESTCASES_DIR="):
         out.append(f'JUDGE_TESTCASES_DIR="{tc_dir}"')
-    elif line.startswith("JUDGE_STAGING_DIR="):
-        out.append(f'JUDGE_STAGING_DIR="{st_dir}"')
     else:
         out.append(line)
 env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
@@ -170,6 +166,7 @@ for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
     assert je.get("read_only") is True, f"{name}: judge-engine must be read_only: true"
     assert je.get("cap_drop") == ["ALL"], f"{name}: judge-engine must cap_drop ALL"
     assert "no-new-privileges:true" in je.get("security_opt", []), f"{name}: missing no-new-privileges:true"
+    assert "judge_staging_data" in cfg.get("volumes", {}), f"{name}: missing judge_staging_data named volume"
 
 assert float(std["services"]["judge-engine"]["cpus"]) == 0.5
 assert int(std["services"]["judge-engine"]["mem_limit"]) == 256 * 1024 * 1024
@@ -249,6 +246,7 @@ assert set(info["NetworkSettings"]["Networks"].keys()) == {f"{proj}_judge-mq", f
 mounts = {m["Destination"]: m for m in info["Mounts"]}
 assert mounts["/data/testcases"]["RW"] is False, mounts["/data/testcases"]
 assert mounts["/data/staging"]["RW"] is True, mounts["/data/staging"]
+assert mounts["/data/staging"]["Type"] == "volume", mounts["/data/staging"]
 print("[PASS] judge-engine HostConfig, non-root user, mounts, and internal networks verified via docker inspect")
 PY
 
@@ -268,6 +266,25 @@ except OSError as e:
 ')"
 [[ "$ro_out" == *"[PASS]"* ]] || fail "judge-engine /data/testcases:ro check failed: $ro_out"
 printf '%s\n' "$ro_out"
+
+rw_out="$(docker run --rm --volumes-from "$std_engine" --user 65532:65532 \
+  --entrypoint python3 "$SANDBOX_BASE_IMAGE" -c '
+import os, pathlib, sys
+st = os.stat("/data/staging")
+if st.st_uid != 65532 or st.st_gid != 65532:
+    print(f"FAIL: /data/staging owner={st.st_uid}:{st.st_gid}, want 65532:65532", file=sys.stderr)
+    sys.exit(1)
+probe = pathlib.Path("/data/staging/.write-probe")
+probe.write_text("ok", encoding="utf-8")
+data = probe.read_text(encoding="utf-8")
+probe.unlink()
+if data != "ok":
+    print(f"FAIL: /data/staging probe read back {data!r}", file=sys.stderr)
+    sys.exit(1)
+print(f"[PASS] /data/staging cold-boot write/delete succeeded as UID 65532:65532 (mode={oct(st.st_mode & 0o777)})")
+')"
+[[ "$rw_out" == *"[PASS]"* ]] || fail "judge-engine /data/staging cold-boot write check failed: $rw_out"
+printf '%s\n' "$rw_out"
 
 net_out="$(docker run --rm --network "container:$std_engine" \
   --entrypoint python3 "$SANDBOX_BASE_IMAGE" -c '
