@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -381,6 +382,59 @@ func TestDoD_ActiveSlotsGaugeLive(t *testing.T) {
 	env.assertZeroPendingAllStreams(t)
 }
 
+func TestDoD_DLQMetricsMatchSECounter(t *testing.T) {
+	env := setupEnv(t)
+	_, recoveryInterval, minIdle := fastRecoveryConfig(t)
+	env.assertZeroPendingAllStreams(t)
+
+	before := env.fetchMetricFamilies(t)
+	beforeDLQ, _ := counterSumMatching(before, "judge_engine_dlq_moves_total", map[string]string{"lane": "normal"})
+	beforeSE, _ := counterSumMatching(before, "judge_engine_jobs_total", map[string]string{
+		"job_type": "custom_run",
+		"language": "cpp17",
+		"verdict":  "SE",
+	})
+
+	jobID := env.runPrefix + "-dod-dlq-se-metric"
+	replyTo := "judge:results:" + jobID
+	rawEnv := env.marshalCustomRunEnvelope(t, jobID, replyTo, contract.PriorityNormal, contract.CustomRunPayload{
+		Language:      contract.LangCPP17,
+		SourceCode:    fastAddCPPSource,
+		TimeLimitMS:   2000,
+		MemoryLimitKB: 65536,
+		Stdin:         "1 2\n",
+	})
+
+	msgID := env.createPendingForDeadConsumer(t, contract.StreamJobsNormal, "dead-dod-dlq-1", rawEnv)
+	claimCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	err := env.rdb.Do(claimCtx, "XCLAIM", contract.StreamJobsNormal, contract.ConsumerGroupWorkers, "dead-dod-dlq-2", 0, msgID, "RETRYCOUNT", 3).Err()
+	cancel()
+	if err != nil {
+		t.Fatalf("XCLAIM RETRYCOUNT 3 failed: %v", err)
+	}
+
+	ev := env.waitForResultEvent(t, replyTo, jobID, minIdle+recoveryInterval*4+5*time.Second)
+	if ev.Verdict != contract.VerdictSE || !ev.IsFinal {
+		t.Fatalf("expected terminal SE for DLQ poison job, got %+v", ev)
+	}
+	env.assertZeroPendingAllStreams(t)
+
+	after := env.fetchMetricFamilies(t)
+	afterDLQ, _ := counterSumMatching(after, "judge_engine_dlq_moves_total", map[string]string{"lane": "normal"})
+	afterSE, _ := counterSumMatching(after, "judge_engine_jobs_total", map[string]string{
+		"job_type": "custom_run",
+		"language": "cpp17",
+		"verdict":  "SE",
+	})
+
+	if gotDelta := afterDLQ - beforeDLQ; gotDelta != 1 {
+		t.Fatalf("judge_engine_dlq_moves_total{lane=\"normal\"} delta = %v, want 1 (before=%v after=%v)", gotDelta, beforeDLQ, afterDLQ)
+	}
+	if gotDelta := afterSE - beforeSE; gotDelta != 1 {
+		t.Fatalf("judge_engine_jobs_total{job_type=\"custom_run\",language=\"cpp17\",verdict=\"SE\"} delta = %v, want 1 (before=%v after=%v)", gotDelta, beforeSE, afterSE)
+	}
+}
+
 // TestDoD_MetricsSnapshot is invoked by deploy/scripts/verify-spec1-dod.sh after
 // all functional suites and live /readyz degradation checks have executed.
 func TestDoD_MetricsSnapshot(t *testing.T) {
@@ -444,6 +498,11 @@ func TestDoD_MetricsSnapshot(t *testing.T) {
 	}
 	if c, ok := counterSumMatching(fams, "judge_engine_dlq_moves_total", nil); !ok || c < 1 {
 		t.Fatalf("judge_engine_dlq_moves_total = %v (ok=%v), want >= 1", c, ok)
+	} else {
+		seTotal, _ := counterSumMatching(fams, "judge_engine_jobs_total", map[string]string{"verdict": "SE"})
+		if seTotal < c {
+			t.Fatalf("judge_engine_jobs_total{verdict=\"SE\"} (%v) < judge_engine_dlq_moves_total (%v); DLQ terminal SEs must be counted", seTotal, c)
+		}
 	}
 
 	// 6. SPJ cache hit and miss counters both advanced.

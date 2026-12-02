@@ -95,6 +95,11 @@ func (e *CustomRunExecutor) Execute(ctx context.Context, env contract.JobEnvelop
 
 	compileStart := time.Now()
 	compileRes, err := e.sandbox.Exec(ctx, compileReq)
+	compileDur := compileRes.WallTime
+	if err != nil || compileDur <= 0 {
+		compileDur = time.Since(compileStart)
+	}
+	e.hooks.OnCompileCompleted(contract.JobTypeCustomRun, payload.Language, compileDur)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Outcome{Verdict: contract.VerdictSE, Language: payload.Language}, err
@@ -132,10 +137,6 @@ func (e *CustomRunExecutor) Execute(ctx context.Context, env contract.JobEnvelop
 		}
 	}
 
-	compileDur := compileRes.WallTime
-	if compileDur <= 0 {
-		compileDur = time.Since(compileStart)
-	}
 	compileMS := compileDur.Milliseconds()
 
 	if compileRes.Status == sandbox.StatusInternalError {
@@ -148,8 +149,6 @@ func (e *CustomRunExecutor) Execute(ctx context.Context, env contract.JobEnvelop
 		}
 		return Outcome{Verdict: contract.VerdictSE, Language: payload.Language}, nil
 	}
-
-	e.hooks.OnCompileCompleted(contract.JobTypeCustomRun, payload.Language, compileDur)
 
 	if compileRes.Status != sandbox.StatusAccepted {
 		ceMsg := buildCompileErrorMessage(compileRes)

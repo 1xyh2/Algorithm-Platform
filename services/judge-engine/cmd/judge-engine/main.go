@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -57,6 +58,8 @@ func main() {
 		}
 		os.Exit(0)
 	}
+
+	configureMemoryLimitFromCgroup()
 
 	cfg, err := loadConfig()
 	if err != nil {
@@ -276,6 +279,33 @@ func envDurationOrDefault(key string, fallback time.Duration) (time.Duration, er
 		return 0, fmt.Errorf("%s must be a positive duration (got %q)", key, raw)
 	}
 	return d, nil
+}
+
+func configureMemoryLimitFromCgroup() int64 {
+	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) != "" {
+		return 0
+	}
+	raw, err := os.ReadFile("/sys/fs/cgroup/memory.max")
+	if err != nil {
+		return 0
+	}
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "max" {
+		return 0
+	}
+	limitBytes, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || limitBytes <= 0 {
+		return 0
+	}
+	// Reserve headroom for transient gRPC/protobuf buffers (e.g. 64 MiB OLE
+	// stdout responses under compact 192 MiB cgroup limits) so Go GC and page
+	// scavenging run well before Linux OOM kills the container.
+	softLimit := limitBytes * 65 / 100
+	if softLimit < 32<<20 {
+		return 0
+	}
+	debug.SetMemoryLimit(softLimit)
+	return softLimit
 }
 
 func runHealthcheck(httpAddr string) error {

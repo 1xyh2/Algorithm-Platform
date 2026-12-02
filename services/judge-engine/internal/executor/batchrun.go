@@ -101,6 +101,11 @@ func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope
 
 	compileStart := time.Now()
 	compileRes, err := e.sandbox.Exec(ctx, compileReq)
+	compileDur := compileRes.WallTime
+	if err != nil || compileDur <= 0 {
+		compileDur = time.Since(compileStart)
+	}
+	e.hooks.OnCompileCompleted(contract.JobTypeBatchRun, payload.Language, compileDur)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Outcome{Verdict: contract.VerdictSE, Language: payload.Language}, err
@@ -125,10 +130,6 @@ func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope
 		}
 	}
 
-	compileDur := compileRes.WallTime
-	if compileDur <= 0 {
-		compileDur = time.Since(compileStart)
-	}
 	compileMS := compileDur.Milliseconds()
 
 	if compileRes.Status == sandbox.StatusInternalError {
@@ -141,8 +142,6 @@ func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope
 		}
 		return e.emitSystemError(ctx, env.JobID, payload.Language, msg, emit)
 	}
-
-	e.hooks.OnCompileCompleted(contract.JobTypeBatchRun, payload.Language, compileDur)
 
 	if compileRes.Status != sandbox.StatusAccepted {
 		if cleanupBin != nil {

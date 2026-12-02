@@ -569,7 +569,7 @@ PY
   run_it_suite -e "JUDGE_DOD_METRICS_PHASE=verify" -- -test.v -test.count=1 -test.run '^TestDoD_MetricsSnapshot$'
   pass "$preset: all Prometheus /metrics series verified and advanced deterministically"
 
-  echo "--- $preset Phase D: Structured single-line JSON log schema, redaction, and stability audit ---"
+  echo "--- $preset Phase D: Container stability audit & graceful SIGTERM drain ---"
   python3 - "$preset" "$engine_cid" <<'PY'
 import json, subprocess, sys
 preset, cid = sys.argv[1:3]
@@ -579,6 +579,30 @@ assert info["State"]["OOMKilled"] is False, f"{preset}: judge-engine was OOMKill
 print(f"[PASS] {preset}: judge-engine stayed stable (RestartCount=0, OOMKilled=false)")
 PY
 
+  local drain_job_id="s1-dod-drain-${preset}-$$"
+  local drain_reply_to="judge:results:${drain_job_id}"
+  run_it_suite \
+    -e "JUDGE_DRAIN_TEST_PHASE=enqueue" \
+    -e "JUDGE_DRAIN_JOB_ID=$drain_job_id" \
+    -e "JUDGE_DRAIN_REPLY_TO=$drain_reply_to" \
+    -- -test.v -test.count=1 -test.run '^TestScheduler_GracefulShutdownDrainPhase$'
+
+  docker stop -t 25 "$engine_cid" >/dev/null
+  local exit_code
+  exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$engine_cid")"
+  if [[ "$exit_code" != "0" ]]; then
+    docker logs "$engine_cid" >&2 || true
+    fail "$preset: judge-engine exited with code $exit_code after SIGTERM (expected 0)"
+  fi
+
+  run_it_suite \
+    -e "JUDGE_DRAIN_TEST_PHASE=verify" \
+    -e "JUDGE_DRAIN_JOB_ID=$drain_job_id" \
+    -e "JUDGE_DRAIN_REPLY_TO=$drain_reply_to" \
+    -- -test.v -test.count=1 -test.run '^TestScheduler_GracefulShutdownDrainPhase$'
+  pass "$preset: graceful SIGTERM drain completed in-flight job, XACKed it, leaked 0 fileIDs, and exited 0"
+
+  echo "--- $preset Phase E: Structured single-line JSON log schema, shutdown log sequence, and redaction audit ---"
   local logs_file="$TMP_ROOT/${preset}-engine.log"
   docker logs "$engine_cid" >"$logs_file" 2>&1
 
@@ -600,6 +624,7 @@ valid_levels = {"debug", "info", "warn", "error"}
 job_lines = 0
 seen_job_types = set()
 seen_langs = set()
+msgs = []
 
 for idx, line in enumerate(lines, 1):
     try:
@@ -614,6 +639,7 @@ for idx, line in enumerate(lines, 1):
     assert isinstance(ts, str) and ts, f"{preset}: line {idx} missing ts"
     datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
     assert isinstance(obj.get("msg"), str), f"{preset}: line {idx} missing msg"
+    msgs.append(obj["msg"])
 
     if "job_id" in obj:
         job_lines += 1
@@ -630,7 +656,9 @@ want_jt = {"custom_run", "submission", "batch_run"}
 want_langs = {"cpp17", "cpp20", "python3", "java21", "go"}
 assert want_jt <= seen_job_types, f"{preset}: job logs missing job_types {want_jt - seen_job_types}"
 assert want_langs <= seen_langs, f"{preset}: job logs missing languages {want_langs - seen_langs}"
-print(f"[PASS] {preset}: audited {len(lines)} JSON log lines ({job_lines} job logs); 0 secret/source_code leaks")
+for expected in ("shutdown signal received", "scheduler draining in-flight jobs", "judge-engine stopped cleanly"):
+    assert expected in msgs, f"{preset}: missing expected shutdown log {expected!r} in {msgs[-15:]}"
+print(f"[PASS] {preset}: audited {len(lines)} JSON log lines ({job_lines} job logs, clean shutdown sequence); 0 secret/source_code leaks")
 PY
 
   # Tear down this preset completely and verify zero leftover resources.

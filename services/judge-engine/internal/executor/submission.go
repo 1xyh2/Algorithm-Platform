@@ -158,6 +158,11 @@ func (e *SubmissionExecutor) Execute(ctx context.Context, env contract.JobEnvelo
 
 	compileStart := time.Now()
 	compileRes, err := e.sandbox.Exec(ctx, compileReq)
+	compileDur := compileRes.WallTime
+	if err != nil || compileDur <= 0 {
+		compileDur = time.Since(compileStart)
+	}
+	e.hooks.OnCompileCompleted(contract.JobTypeSubmission, payload.Language, compileDur)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return Outcome{Verdict: contract.VerdictSE, Language: payload.Language}, err
@@ -185,10 +190,6 @@ func (e *SubmissionExecutor) Execute(ctx context.Context, env contract.JobEnvelo
 		}
 	}
 
-	compileDur := compileRes.WallTime
-	if compileDur <= 0 {
-		compileDur = time.Since(compileStart)
-	}
 	compileMS := compileDur.Milliseconds()
 
 	if compileRes.Status == sandbox.StatusInternalError {
@@ -198,8 +199,6 @@ func (e *SubmissionExecutor) Execute(ctx context.Context, env contract.JobEnvelo
 		}
 		return emitSE(payload.Language, msg, nil, nil, nil)
 	}
-
-	e.hooks.OnCompileCompleted(contract.JobTypeSubmission, payload.Language, compileDur)
 
 	if compileRes.Status != sandbox.StatusAccepted {
 		if cleanupBin != nil {

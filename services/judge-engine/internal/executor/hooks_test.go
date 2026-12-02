@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,5 +181,137 @@ func TestExecutors_HooksRecordCompileAndCaseMetricsWithoutLoggingSourceCode(t *t
 
 	if strings.Contains(logBuf.String(), canary) {
 		t.Fatalf("user source_code canary leaked in executor logs: %s", logBuf.String())
+	}
+}
+
+func TestExecutors_CompileDurationRecordedOnErrorAndInternalError(t *testing.T) {
+	langReg := lang.NewDefaultRegistry()
+	logger := obs.NewLogger(&bytes.Buffer{}, obs.ParseLogLevel("info"), nil)
+
+	dir := t.TempDir()
+	in1 := filepath.Join(dir, "1.in")
+	out1 := filepath.Join(dir, "1.out")
+	_ = os.WriteFile(in1, []byte("1\n"), 0o644)
+	_ = os.WriteFile(out1, []byte("1\n"), 0o644)
+	bundle := &store.TestBundle{
+		BundleID: "b-err",
+		Version:  "v1",
+		Cases: []store.TestCase{
+			{CaseID: "001", InputPath: in1, OutputPath: out1, Weight: 1},
+		},
+	}
+
+	cases := []struct {
+		name        string
+		sb          func() *fakeSandbox
+		wantWallDur time.Duration
+	}{
+		{
+			name: "compile_rpc_error",
+			sb: func() *fakeSandbox {
+				return &fakeSandbox{
+					errs: []error{errors.New("sandbox rpc unavailable")},
+				}
+			},
+		},
+		{
+			name: "compile_internal_error",
+			sb: func() *fakeSandbox {
+				return &fakeSandbox{
+					results: []sandbox.RunResult{
+						{
+							Status:   sandbox.StatusInternalError,
+							WallTime: 45 * time.Millisecond,
+							Error:    "cgroup init failed",
+						},
+					},
+				}
+			},
+			wantWallDur: 45 * time.Millisecond,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("custom_run/"+tc.name, func(t *testing.T) {
+			hooks := &recordingExecHooks{}
+			exec := executor.NewCustomRunExecutor(tc.sb(), langReg, logger).WithHooks(hooks)
+			rawPayload, _ := json.Marshal(contract.CustomRunPayload{
+				Language:      contract.LangCPP17,
+				SourceCode:    "int main(){return 0;}\n",
+				TimeLimitMS:   1000,
+				MemoryLimitKB: 65536,
+			})
+			out, err := exec.Execute(context.Background(), contract.JobEnvelope{
+				JobID:   "cr-compile-err",
+				JobType: contract.JobTypeCustomRun,
+				Payload: rawPayload,
+			}, func(context.Context, contract.ResultEvent) error { return nil })
+			if err != nil || out.Verdict != contract.VerdictSE {
+				t.Fatalf("custom_run outcome=(%+v, %v), want SE", out, err)
+			}
+			if len(hooks.compiles) != 1 || hooks.compiles[0].jobType != contract.JobTypeCustomRun || hooks.compiles[0].lang != contract.LangCPP17 {
+				t.Fatalf("unexpected compile hooks: %+v", hooks.compiles)
+			}
+			if tc.wantWallDur > 0 && hooks.compiles[0].dur != tc.wantWallDur {
+				t.Fatalf("compile duration = %v, want %v", hooks.compiles[0].dur, tc.wantWallDur)
+			}
+		})
+
+		t.Run("submission/"+tc.name, func(t *testing.T) {
+			hooks := &recordingExecHooks{}
+			exec := executor.NewSubmissionExecutor(tc.sb(), langReg, &stubStore{bundle: bundle}, checker.NewRouter(), logger).WithHooks(hooks)
+			rawPayload, _ := json.Marshal(contract.SubmissionPayload{
+				Language:      contract.LangPython3,
+				SourceCode:    "print(1)\n",
+				TimeLimitMS:   1000,
+				MemoryLimitKB: 65536,
+				TestBundle:    contract.TestBundleRef{BundleID: "b-err", Version: "v1"},
+			})
+			out, err := exec.Execute(context.Background(), contract.JobEnvelope{
+				JobID:   "sub-compile-err",
+				JobType: contract.JobTypeSubmission,
+				Payload: rawPayload,
+			}, func(context.Context, contract.ResultEvent) error { return nil })
+			if err != nil || out.Verdict != contract.VerdictSE {
+				t.Fatalf("submission outcome=(%+v, %v), want SE", out, err)
+			}
+			if len(hooks.compiles) != 1 || hooks.compiles[0].jobType != contract.JobTypeSubmission || hooks.compiles[0].lang != contract.LangPython3 {
+				t.Fatalf("unexpected compile hooks: %+v", hooks.compiles)
+			}
+			if tc.wantWallDur > 0 && hooks.compiles[0].dur != tc.wantWallDur {
+				t.Fatalf("compile duration = %v, want %v", hooks.compiles[0].dur, tc.wantWallDur)
+			}
+		})
+
+		t.Run("batch_run/"+tc.name, func(t *testing.T) {
+			st, err := staging.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			hooks := &recordingExecHooks{}
+			exec := executor.NewBatchRunExecutor(tc.sb(), langReg, st, logger).WithHooks(hooks)
+			in := "1\n"
+			rawPayload, _ := json.Marshal(contract.BatchRunPayload{
+				Language:      contract.LangGo,
+				SourceCode:    "package main\nfunc main(){}\n",
+				TimeLimitMS:   1000,
+				MemoryLimitKB: 65536,
+				Inputs:        []contract.BatchInputItem{{CaseID: "c1", Inline: &in}},
+			})
+			out, err := exec.Execute(context.Background(), contract.JobEnvelope{
+				JobID:   "batch-compile-err",
+				JobType: contract.JobTypeBatchRun,
+				Payload: rawPayload,
+			}, func(context.Context, contract.ResultEvent) error { return nil })
+			if err != nil || out.Verdict != contract.VerdictSE {
+				t.Fatalf("batch_run outcome=(%+v, %v), want SE", out, err)
+			}
+			if len(hooks.compiles) != 1 || hooks.compiles[0].jobType != contract.JobTypeBatchRun || hooks.compiles[0].lang != contract.LangGo {
+				t.Fatalf("unexpected compile hooks: %+v", hooks.compiles)
+			}
+			if tc.wantWallDur > 0 && hooks.compiles[0].dur != tc.wantWallDur {
+				t.Fatalf("compile duration = %v, want %v", hooks.compiles[0].dur, tc.wantWallDur)
+			}
+		})
 	}
 }
