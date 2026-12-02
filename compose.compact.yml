@@ -1,0 +1,39 @@
+# Compact preset override for 4 vCPU / 8 GiB hosts (ADR-0014).
+# Usage: docker compose -f docker-compose.yml -f compose.compact.yml up -d
+services:
+  judge-sandbox:
+    cpus: 2.0
+    mem_limit: 2252m
+    memswap_limit: 2252m
+    shm_size: 512m
+    command:
+      - -release
+      - -enable-grpc
+      - -grpc-addr=:5051
+      - -http-addr=:5050
+      - -no-fallback
+      - -auth-token=${JUDGE_SANDBOX_AUTH_TOKEN:?JUDGE_SANDBOX_AUTH_TOKEN is required}
+      - -time-limit-checker-interval=20ms
+      - -src-prefix=/data/testcases
+      - -file-timeout=10m
+      - -mount-conf=/opt/mount.yaml
+      - -parallelism=2
+      - -grpc-msg-size=128m
+
+  redis-mq:
+    cpus: 0.25
+    mem_limit: 256m
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_MQ_PASSWORD:?REDIS_MQ_PASSWORD is required}
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --aof-use-rdb-preamble
+      - "yes"
+      - --maxmemory
+      - 192m

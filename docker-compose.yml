@@ -1,0 +1,90 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+services:
+  judge-sandbox:
+    build:
+      context: ./services/judge-engine
+      dockerfile: Dockerfile.sandbox
+    restart: unless-stopped
+    privileged: true
+    cpus: 4.0
+    mem_limit: 4608m
+    memswap_limit: 4608m
+    shm_size: 1g
+    pids_limit: 512
+    command:
+      - -release
+      - -enable-grpc
+      - -grpc-addr=:5051
+      - -http-addr=:5050
+      - -no-fallback
+      - -auth-token=${JUDGE_SANDBOX_AUTH_TOKEN:?JUDGE_SANDBOX_AUTH_TOKEN is required}
+      - -time-limit-checker-interval=20ms
+      - -src-prefix=/data/testcases
+      - -file-timeout=10m
+      - -mount-conf=/opt/mount.yaml
+      - -parallelism=${JUDGE_SANDBOX_PARALLELISM:-4}
+      - -grpc-msg-size=128m
+    volumes:
+      - ${JUDGE_TESTCASES_DIR:-./var/testcases}:/data/testcases:ro
+    networks:
+      - judge-internal
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5050/version', timeout=2).read()"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    logging: *default-logging
+
+  redis-mq:
+    image: redis:7-alpine
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 512m
+    environment:
+      REDIS_MQ_PASSWORD: ${REDIS_MQ_PASSWORD:?REDIS_MQ_PASSWORD is required}
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_MQ_PASSWORD:?REDIS_MQ_PASSWORD is required}
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --aof-use-rdb-preamble
+      - "yes"
+      - --maxmemory
+      - 384m
+    volumes:
+      - redis_mq_data:/data
+    networks:
+      - judge-mq
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'redis-cli --no-auth-warning -a "$$REDIS_MQ_PASSWORD" ping | grep -q PONG'
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    logging: *default-logging
+
+networks:
+  judge-mq:
+    internal: true
+  judge-internal:
+    internal: true
+
+volumes:
+  redis_mq_data:

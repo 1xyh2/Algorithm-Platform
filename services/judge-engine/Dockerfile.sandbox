@@ -1,0 +1,107 @@
+FROM debian:bookworm-slim AS downloader
+
+ARG TARGETARCH
+
+ARG GO_JUDGE_VERSION=1.14.2
+ARG GO_VERSION=1.27.4
+ARG GO_SHA256_AMD64=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+ARG GO_SHA256_ARM64=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92
+
+# Debian 12 (bookworm) does not package openjdk-21-jdk-headless; fetch pinned
+# headless Eclipse Temurin OpenJDK 21 LTS tarballs instead.
+ARG TEMURIN_RELEASE_TAG=jdk-21.0.13.1%2B2
+ARG TEMURIN_FILE_VERSION=21.0.13.1_2
+ARG TEMURIN_SHA256_AMD64=bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e
+ARG TEMURIN_SHA256_ARM64=8c72816a6b308842d5ed1f13e5826b69c567da4784f7238d7e800efa71fe54b1
+
+ARG TESTLIB_COMMIT=4f3df1d02ff0d5c8c29195b3c7dbec6db45118df
+ARG TESTLIB_SHA256=70683174e7e4d99a5ee46d47aa4fa2d12fc85631443181a12a2e5023152397f0
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /tmp/dl
+
+RUN set -eux; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+      amd64) \
+        go_sha="$GO_SHA256_AMD64"; \
+        temurin_arch="x64"; \
+        temurin_sha="$TEMURIN_SHA256_AMD64"; \
+        ;; \
+      arm64) \
+        go_sha="$GO_SHA256_ARM64"; \
+        temurin_arch="aarch64"; \
+        temurin_sha="$TEMURIN_SHA256_ARM64"; \
+        ;; \
+      *) \
+        echo "Unsupported architecture: $arch" >&2; \
+        exit 1; \
+        ;; \
+    esac; \
+    \
+    gj_bin="go-judge_${GO_JUDGE_VERSION}_linux_${arch}"; \
+    curl -fsSL -o checksums.txt \
+      "https://github.com/criyle/go-judge/releases/download/v${GO_JUDGE_VERSION}/checksums.txt"; \
+    curl -fsSL -o "$gj_bin" \
+      "https://github.com/criyle/go-judge/releases/download/v${GO_JUDGE_VERSION}/${gj_bin}"; \
+    grep "  ${gj_bin}\$" checksums.txt | sha256sum -c -; \
+    install -Dm755 "$gj_bin" /out/opt/go-judge; \
+    \
+    go_tgz="go${GO_VERSION}.linux-${arch}.tar.gz"; \
+    curl -fsSL -o "$go_tgz" "https://go.dev/dl/${go_tgz}"; \
+    echo "${go_sha}  ${go_tgz}" | sha256sum -c -; \
+    mkdir -p /out/usr/local; \
+    tar -C /out/usr/local -xzf "$go_tgz"; \
+    \
+    jdk_tgz="OpenJDK21U-jdk_${temurin_arch}_linux_hotspot_${TEMURIN_FILE_VERSION}.tar.gz"; \
+    curl -fsSL -o "$jdk_tgz" \
+      "https://github.com/adoptium/temurin21-binaries/releases/download/${TEMURIN_RELEASE_TAG}/${jdk_tgz}"; \
+    echo "${temurin_sha}  ${jdk_tgz}" | sha256sum -c -; \
+    mkdir -p /out/usr/lib/jvm/java-21-openjdk; \
+    tar -C /out/usr/lib/jvm/java-21-openjdk --strip-components=1 -xzf "$jdk_tgz"; \
+    \
+    curl -fsSL -o testlib.h \
+      "https://raw.githubusercontent.com/MikeMirzayanov/testlib/${TESTLIB_COMMIT}/testlib.h"; \
+    echo "${TESTLIB_SHA256}  testlib.h" | sha256sum -c -; \
+    install -Dm644 testlib.h /out/usr/local/include/testlib.h
+
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      g++ \
+      python3 \
+      zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=downloader /out/opt/go-judge /opt/go-judge
+COPY --from=downloader /out/usr/local/go /usr/local/go
+COPY --from=downloader /out/usr/lib/jvm/java-21-openjdk /usr/lib/jvm/java-21-openjdk
+COPY --from=downloader /out/usr/local/include/testlib.h /usr/local/include/testlib.h
+
+# Pre-warm the full Go standard library into a read-only GOCACHE so sandboxed
+# `go build` with read-only /opt/gocache can import any stdlib package cleanly.
+RUN set -eux; \
+    update-alternatives --install /usr/bin/java java /usr/lib/jvm/java-21-openjdk/bin/java 2100; \
+    update-alternatives --install /usr/bin/javac javac /usr/lib/jvm/java-21-openjdk/bin/javac 2100; \
+    ln -s /usr/lib/jvm/java-21-openjdk/conf /etc/java-21-openjdk; \
+    ln -s /usr/local/go/bin/go /usr/local/bin/go; \
+    ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt; \
+    mkdir -p /opt/gocache /tmp/go-warmup; \
+    CGO_ENABLED=0 GOCACHE=/opt/gocache GOPATH=/tmp/go-warmup/gopath GOMAXPROCS=2 \
+      /usr/local/go/bin/go build std; \
+    rm -rf /tmp/go-warmup; \
+    chmod -R a+rX,a-w /opt/gocache; \
+    mkdir -p /data/testcases
+
+COPY mount.yaml /opt/mount.yaml
+
+ENV PATH="/usr/local/go/bin:${PATH}"
+
+WORKDIR /opt
+ENTRYPOINT ["/opt/go-judge"]
