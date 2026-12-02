@@ -23,10 +23,11 @@ func almostEq(a, b float64) bool {
 }
 
 type mockSandbox struct {
-	mu      sync.Mutex
-	execFn  func(ctx context.Context, req sandbox.RunRequest) (sandbox.RunResult, error)
-	calls   []sandbox.RunRequest
-	deleted []string
+	mu       sync.Mutex
+	execFn   func(ctx context.Context, req sandbox.RunRequest) (sandbox.RunResult, error)
+	onDelete func(fileID string)
+	calls    []sandbox.RunRequest
+	deleted  []string
 }
 
 func (m *mockSandbox) Exec(ctx context.Context, req sandbox.RunRequest) (sandbox.RunResult, error) {
@@ -40,7 +41,11 @@ func (m *mockSandbox) Exec(ctx context.Context, req sandbox.RunRequest) (sandbox
 func (m *mockSandbox) FileDelete(_ context.Context, fileID string) error {
 	m.mu.Lock()
 	m.deleted = append(m.deleted, fileID)
+	cb := m.onDelete
 	m.mu.Unlock()
+	if cb != nil {
+		cb(fileID)
+	}
 	return nil
 }
 
@@ -162,6 +167,13 @@ func TestMapResult_TestlibExitCodesAndStatuses(t *testing.T) {
 			res:       sandbox.RunResult{Status: sandbox.StatusNonZeroExit, ExitStatus: 7, Files: map[string][]byte{"stderr": []byte("note: extra\npoints 0.75 ok\n")}},
 			wantV:     contract.VerdictWA,
 			wantRatio: 0.75,
+		},
+		{
+			name:      "exit 7 points on middle line with leading and trailing lines -> WA 0.5",
+			res:       sandbox.RunResult{Status: sandbox.StatusNonZeroExit, ExitStatus: 7, Files: map[string][]byte{"stderr": []byte("checking result\npoints 0.5 partial credit\nsecond line\n")}},
+			wantV:     contract.VerdictWA,
+			wantRatio: 0.5,
+			wantSub:   "points 0.5 partial credit",
 		},
 		{
 			name:      "exit 7 points NaN -> SE",
@@ -825,6 +837,284 @@ func TestChecker_EvictionRecoveryAndSingleRetryBound(t *testing.T) {
 		}
 		if got := compiles.Load(); got != 2 {
 			t.Fatalf("compiles = %d, want 2 (stale fid-1 must not invalidate fid-2)", got)
+		}
+	})
+}
+
+func TestChecker_CacheKeyStructAvoidsDelimiterCollision(t *testing.T) {
+	var compiles atomic.Int32
+	var runFIDs []string
+	var runMu sync.Mutex
+
+	sb := &mockSandbox{
+		execFn: func(_ context.Context, req sandbox.RunRequest) (sandbox.RunResult, error) {
+			if isCompileReq(req) {
+				n := compiles.Add(1)
+				return sandbox.RunResult{
+					Status:  sandbox.StatusAccepted,
+					FileIDs: map[string]string{"checker": fmt.Sprintf("fid-%d", n)},
+				}, nil
+			}
+			runMu.Lock()
+			runFIDs = append(runFIDs, req.CopyIn["checker"].CachedFileID)
+			runMu.Unlock()
+			return sandbox.RunResult{Status: sandbox.StatusAccepted}, nil
+		},
+	}
+
+	chk := spj.New(sb, spj.Config{})
+
+	reqA := checker.CheckRequest{
+		BundleID:      "round:qual",
+		BundleVersion: "v1",
+		InputPath:     "/data/testcases/round-qual/v1/cases/001.in",
+		ExpectedPath:  "/data/testcases/round-qual/v1/cases/001.out",
+		SPJSourcePath: "/data/testcases/round-qual/v1/spj/checker.cpp",
+	}
+	reqB := checker.CheckRequest{
+		BundleID:      "round",
+		BundleVersion: "qual:v1",
+		InputPath:     "/data/testcases/round/qual-v1/cases/001.in",
+		ExpectedPath:  "/data/testcases/round/qual-v1/cases/001.out",
+		SPJSourcePath: "/data/testcases/round/qual-v1/spj/checker.cpp",
+	}
+
+	for i, req := range []checker.CheckRequest{reqA, reqB, reqA, reqB} {
+		res, err := chk.Check(context.Background(), req)
+		if err != nil || res.Verdict != contract.VerdictAC {
+			t.Fatalf("check %d failed: res=%+v err=%v", i, res, err)
+		}
+	}
+
+	if got := compiles.Load(); got != 2 {
+		t.Fatalf("compile count = %d, want 2 (distinct cache keys must not collide)", got)
+	}
+	wantFIDs := []string{"fid-1", "fid-2", "fid-1", "fid-2"}
+	if len(runFIDs) != len(wantFIDs) {
+		t.Fatalf("runFIDs = %v, want %v", runFIDs, wantFIDs)
+	}
+	for i := range wantFIDs {
+		if runFIDs[i] != wantFIDs[i] {
+			t.Fatalf("runFIDs[%d] = %q, want %q (all=%v)", i, runFIDs[i], wantFIDs[i], runFIDs)
+		}
+	}
+}
+
+func TestChecker_CancelledCompileDoesNotOverwriteOrDeleteNewerCache(t *testing.T) {
+	baseReq := checker.CheckRequest{
+		BundleID:      "cancel-race",
+		BundleVersion: "v1",
+		InputPath:     "/data/testcases/cancel-race/v1/cases/001.in",
+		ExpectedPath:  "/data/testcases/cancel-race/v1/cases/001.out",
+		SPJSourcePath: "/data/testcases/cancel-race/v1/spj/checker.cpp",
+	}
+
+	t.Run("stale call1 finishes after call2 succeeds", func(t *testing.T) {
+		var compiles atomic.Int32
+		call1Started := make(chan struct{})
+		releaseCall1 := make(chan struct{})
+		deletedCh := make(chan string, 4)
+
+		var runMu sync.Mutex
+		var runFIDs []string
+
+		sb := &mockSandbox{
+			onDelete: func(fileID string) {
+				deletedCh <- fileID
+			},
+			execFn: func(_ context.Context, req sandbox.RunRequest) (sandbox.RunResult, error) {
+				if isCompileReq(req) {
+					n := compiles.Add(1)
+					if n == 1 {
+						close(call1Started)
+						// Simulate compile RPC completing after waiter cancellation.
+						<-releaseCall1
+						return sandbox.RunResult{
+							Status:  sandbox.StatusAccepted,
+							FileIDs: map[string]string{"checker": "fid-1"},
+						}, nil
+					}
+					return sandbox.RunResult{
+						Status:  sandbox.StatusAccepted,
+						FileIDs: map[string]string{"checker": fmt.Sprintf("fid-%d", n)},
+					}, nil
+				}
+				runMu.Lock()
+				runFIDs = append(runFIDs, req.CopyIn["checker"].CachedFileID)
+				runMu.Unlock()
+				return sandbox.RunResult{Status: sandbox.StatusAccepted}, nil
+			},
+		}
+
+		chk := spj.New(sb, spj.Config{})
+
+		// Start call1 and cancel its only waiter.
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		err1Ch := make(chan error, 1)
+		go func() {
+			_, err := chk.Check(ctx1, baseReq)
+			err1Ch <- err
+		}()
+		<-call1Started
+		cancel1()
+		if err := <-err1Ch; !errors.Is(err, context.Canceled) {
+			t.Fatalf("call1 waiter err = %v, want context.Canceled", err)
+		}
+
+		// Start call2, which compiles and caches fid-2.
+		res2, err := chk.Check(context.Background(), baseReq)
+		if err != nil || res2.Verdict != contract.VerdictAC {
+			t.Fatalf("call2 check failed: res=%+v err=%v", res2, err)
+		}
+
+		// Now let stale call1 finish returning fid-1.
+		close(releaseCall1)
+		select {
+		case del := <-deletedCh:
+			if del != "fid-1" {
+				t.Fatalf("deleted %q, want fid-1", del)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for orphan fid-1 deletion")
+		}
+
+		// Subsequent check must reuse cached fid-2 without recompiling.
+		res3, err := chk.Check(context.Background(), baseReq)
+		if err != nil || res3.Verdict != contract.VerdictAC {
+			t.Fatalf("post-race check failed: res=%+v err=%v", res3, err)
+		}
+
+		if got := compiles.Load(); got != 2 {
+			t.Fatalf("compiles = %d, want 2", got)
+		}
+		sb.mu.Lock()
+		deleted := append([]string(nil), sb.deleted...)
+		sb.mu.Unlock()
+		if len(deleted) != 1 || deleted[0] != "fid-1" {
+			t.Fatalf("deleted = %v, want [fid-1]", deleted)
+		}
+		runMu.Lock()
+		gotRuns := append([]string(nil), runFIDs...)
+		runMu.Unlock()
+		if len(gotRuns) != 2 || gotRuns[0] != "fid-2" || gotRuns[1] != "fid-2" {
+			t.Fatalf("runFIDs = %v, want [fid-2 fid-2]", gotRuns)
+		}
+	})
+
+	t.Run("stale call1 finishes while call2 is still in flight", func(t *testing.T) {
+		var compiles atomic.Int32
+		call1Started := make(chan struct{})
+		releaseCall1 := make(chan struct{})
+		call2Started := make(chan struct{})
+		releaseCall2 := make(chan struct{})
+		deletedCh := make(chan string, 4)
+
+		var runMu sync.Mutex
+		var runFIDs []string
+
+		sb := &mockSandbox{
+			onDelete: func(fileID string) {
+				deletedCh <- fileID
+			},
+			execFn: func(_ context.Context, req sandbox.RunRequest) (sandbox.RunResult, error) {
+				if isCompileReq(req) {
+					n := compiles.Add(1)
+					if n == 1 {
+						close(call1Started)
+						<-releaseCall1
+						return sandbox.RunResult{
+							Status:  sandbox.StatusAccepted,
+							FileIDs: map[string]string{"checker": "fid-1"},
+						}, nil
+					}
+					if n == 2 {
+						close(call2Started)
+						<-releaseCall2
+						return sandbox.RunResult{
+							Status:  sandbox.StatusAccepted,
+							FileIDs: map[string]string{"checker": "fid-2"},
+						}, nil
+					}
+					return sandbox.RunResult{
+						Status:  sandbox.StatusAccepted,
+						FileIDs: map[string]string{"checker": fmt.Sprintf("fid-%d", n)},
+					}, nil
+				}
+				runMu.Lock()
+				runFIDs = append(runFIDs, req.CopyIn["checker"].CachedFileID)
+				runMu.Unlock()
+				return sandbox.RunResult{Status: sandbox.StatusAccepted}, nil
+			},
+		}
+
+		chk := spj.New(sb, spj.Config{})
+
+		// Start call1 and cancel its only waiter.
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		err1Ch := make(chan error, 1)
+		go func() {
+			_, err := chk.Check(ctx1, baseReq)
+			err1Ch <- err
+		}()
+		<-call1Started
+		cancel1()
+		if err := <-err1Ch; !errors.Is(err, context.Canceled) {
+			t.Fatalf("call1 waiter err = %v, want context.Canceled", err)
+		}
+
+		// Start call2 and hold it in flight.
+		err2Ch := make(chan error, 1)
+		go func() {
+			res, err := chk.Check(context.Background(), baseReq)
+			if err != nil {
+				err2Ch <- err
+				return
+			}
+			if res.Verdict != contract.VerdictAC {
+				err2Ch <- fmt.Errorf("verdict=%s", res.Verdict)
+				return
+			}
+			err2Ch <- nil
+		}()
+		<-call2Started
+
+		// Let stale call1 complete BEFORE call2 finishes.
+		close(releaseCall1)
+		select {
+		case del := <-deletedCh:
+			if del != "fid-1" {
+				t.Fatalf("deleted %q, want fid-1", del)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for orphan fid-1 deletion")
+		}
+
+		// Now let call2 finish; it must cache and use fid-2 without deleting it.
+		close(releaseCall2)
+		if err := <-err2Ch; err != nil {
+			t.Fatalf("call2 failed: %v", err)
+		}
+
+		// Subsequent check must reuse cached fid-2 without recompiling.
+		res3, err := chk.Check(context.Background(), baseReq)
+		if err != nil || res3.Verdict != contract.VerdictAC {
+			t.Fatalf("post-race check failed: res=%+v err=%v", res3, err)
+		}
+
+		if got := compiles.Load(); got != 2 {
+			t.Fatalf("compiles = %d, want 2", got)
+		}
+		sb.mu.Lock()
+		deleted := append([]string(nil), sb.deleted...)
+		sb.mu.Unlock()
+		if len(deleted) != 1 || deleted[0] != "fid-1" {
+			t.Fatalf("deleted = %v, want [fid-1]", deleted)
+		}
+		runMu.Lock()
+		gotRuns := append([]string(nil), runFIDs...)
+		runMu.Unlock()
+		if len(gotRuns) != 2 || gotRuns[0] != "fid-2" || gotRuns[1] != "fid-2" {
+			t.Fatalf("runFIDs = %v, want [fid-2 fid-2]", gotRuns)
 		}
 	})
 }

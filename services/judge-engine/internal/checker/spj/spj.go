@@ -58,6 +58,11 @@ type Config struct {
 	Hooks Hooks
 }
 
+type cacheKey struct {
+	bundleID string
+	version  string
+}
+
 type inFlightCompile struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
@@ -67,15 +72,15 @@ type inFlightCompile struct {
 }
 
 // Checker compiles and executes Testlib-compatible Special Judge binaries
-// inside the sandbox, caching compiled fileIds by <bundle_id>:<version> with
+// inside the sandbox, caching compiled fileIds by (bundle_id, version) with
 // single-flight deduplication and transparent single-retry eviction recovery.
 type Checker struct {
 	sandbox sandbox.SandboxRunner
 	cfg     Config
 
 	mu       sync.Mutex
-	cache    map[string]string
-	inFlight map[string]*inFlightCompile
+	cache    map[cacheKey]string
+	inFlight map[cacheKey]*inFlightCompile
 }
 
 var _ checker.Checker = (*Checker)(nil)
@@ -118,8 +123,8 @@ func New(sb sandbox.SandboxRunner, cfg Config) *Checker {
 	return &Checker{
 		sandbox:  sb,
 		cfg:      cfg,
-		cache:    make(map[string]string),
-		inFlight: make(map[string]*inFlightCompile),
+		cache:    make(map[cacheKey]string),
+		inFlight: make(map[cacheKey]*inFlightCompile),
 	}
 }
 
@@ -140,7 +145,7 @@ func (c *Checker) Check(ctx context.Context, req checker.CheckRequest) (checker.
 		return checker.CheckResult{Verdict: contract.VerdictSE}, errors.New("spj requires non-empty input and expected paths")
 	}
 
-	key := cacheKey(req.BundleID, req.BundleVersion)
+	key := cacheKey{bundleID: req.BundleID, version: req.BundleVersion}
 	fileID, err := c.getOrCompile(ctx, key, req.SPJSourcePath)
 	if err != nil {
 		return checker.CheckResult{Verdict: contract.VerdictSE}, err
@@ -188,7 +193,7 @@ func (c *Checker) Close(ctx context.Context) {
 	}
 }
 
-func (c *Checker) getOrCompile(ctx context.Context, key, sourcePath string) (string, error) {
+func (c *Checker) getOrCompile(ctx context.Context, key cacheKey, sourcePath string) (string, error) {
 	c.mu.Lock()
 	if fid, ok := c.cache[key]; ok {
 		c.mu.Unlock()
@@ -201,7 +206,7 @@ func (c *Checker) getOrCompile(ctx context.Context, key, sourcePath string) (str
 	return c.waitCompile(ctx, key, call)
 }
 
-func (c *Checker) invalidateAndRecompile(ctx context.Context, key, evictedFileID, sourcePath string) (string, error) {
+func (c *Checker) invalidateAndRecompile(ctx context.Context, key cacheKey, evictedFileID, sourcePath string) (string, error) {
 	c.mu.Lock()
 	if cur, ok := c.cache[key]; ok {
 		if cur != evictedFileID {
@@ -217,7 +222,7 @@ func (c *Checker) invalidateAndRecompile(ctx context.Context, key, evictedFileID
 	return c.waitCompile(ctx, key, call)
 }
 
-func (c *Checker) invalidateIfMatch(key, fileID string) {
+func (c *Checker) invalidateIfMatch(key cacheKey, fileID string) {
 	c.mu.Lock()
 	if cur, ok := c.cache[key]; ok && cur == fileID {
 		delete(c.cache, key)
@@ -225,7 +230,7 @@ func (c *Checker) invalidateIfMatch(key, fileID string) {
 	c.mu.Unlock()
 }
 
-func (c *Checker) joinOrStartCompileLocked(key, sourcePath string) *inFlightCompile {
+func (c *Checker) joinOrStartCompileLocked(key cacheKey, sourcePath string) *inFlightCompile {
 	if call, ok := c.inFlight[key]; ok {
 		call.waiters++
 		return call
@@ -245,18 +250,29 @@ func (c *Checker) joinOrStartCompileLocked(key, sourcePath string) *inFlightComp
 
 		var orphanFID string
 		c.mu.Lock()
-		if c.inFlight[key] == call {
+		active := c.inFlight[key] == call
+		if active {
 			delete(c.inFlight, key)
-		}
-		if err == nil && fid != "" {
-			if _, exists := c.cache[key]; !exists {
-				c.cache[key] = fid
+			if err == nil && fid != "" {
+				if cur, exists := c.cache[key]; !exists {
+					c.cache[key] = fid
+					call.fileID = fid
+				} else {
+					orphanFID = fid
+					call.fileID = cur
+				}
 			} else {
+				call.err = err
+			}
+		} else {
+			if err == nil && fid != "" {
 				orphanFID = fid
 			}
+			if err == nil {
+				err = context.Canceled
+			}
+			call.err = err
 		}
-		call.fileID = fid
-		call.err = err
 		close(call.done)
 		c.mu.Unlock()
 
@@ -270,7 +286,7 @@ func (c *Checker) joinOrStartCompileLocked(key, sourcePath string) *inFlightComp
 	return call
 }
 
-func (c *Checker) waitCompile(ctx context.Context, key string, call *inFlightCompile) (string, error) {
+func (c *Checker) waitCompile(ctx context.Context, key cacheKey, call *inFlightCompile) (string, error) {
 	select {
 	case <-call.done:
 		return call.fileID, call.err
@@ -364,10 +380,6 @@ func (c *Checker) notifyMiss() {
 	if c.cfg.Hooks.OnCacheMiss != nil {
 		c.cfg.Hooks.OnCacheMiss()
 	}
-}
-
-func cacheKey(bundleID, version string) string {
-	return bundleID + ":" + version
 }
 
 func formatCompileError(res sandbox.RunResult) string {

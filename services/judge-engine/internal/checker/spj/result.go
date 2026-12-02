@@ -114,8 +114,14 @@ func mapExitCode(exitCode int, rawStderr, truncatedMsg string) checker.CheckResu
 
 // ParsePoints extracts the finite floating-point score from Testlib's
 // `points <val>` stderr directive (emitted by quitp with exit code 7).
+// All non-empty lines are scanned and the last `points` directive wins,
+// handling both leading debug lines and multi-line trailing messages.
 func ParsePoints(stderr string) (float64, bool) {
-	var firstLine, lastLine string
+	var (
+		foundVal float64
+		foundOK  bool
+		matched  bool
+	)
 	rest := stderr
 	for len(rest) > 0 {
 		var line string
@@ -130,24 +136,16 @@ func ParsePoints(stderr string) (float64, bool) {
 		if line == "" {
 			continue
 		}
-		if firstLine == "" {
-			firstLine = line
+		if val, isPoints, ok := parsePointsLine(line); isPoints {
+			foundVal = val
+			foundOK = ok
+			matched = true
 		}
-		lastLine = line
 	}
-	if firstLine == "" {
+	if !matched || !foundOK {
 		return 0, false
 	}
-
-	if val, matched, ok := parsePointsLine(firstLine); matched {
-		return val, ok
-	}
-	if lastLine != firstLine {
-		if val, matched, ok := parsePointsLine(lastLine); matched {
-			return val, ok
-		}
-	}
-	return 0, false
+	return foundVal, true
 }
 
 func parsePointsLine(line string) (val float64, matched bool, ok bool) {
