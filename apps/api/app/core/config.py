@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=None,
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    app_env: Literal["development", "test", "production"] = "production"
+    service_name: str = "api"
+    api_log_level: Literal["debug", "info", "warn", "warning", "error"] = "info"
+    uvicorn_workers: int = Field(default=4, ge=1, le=32)
+
+    mysql_host: str = "mysql"
+    mysql_port: int = Field(default=3306, ge=1, le=65535)
+    mysql_database: str = "algorithm_platform"
+    mysql_user: str = "algo_app"
+    mysql_password: SecretStr
+    database_url: SecretStr | None = None
+
+    db_pool_size: int = Field(default=8, ge=1, le=100)
+    db_max_overflow: int = Field(default=8, ge=0, le=100)
+    db_pool_recycle: int = Field(default=1800, ge=60)
+    db_connect_timeout_seconds: float = Field(default=3.0, gt=0.0, le=30.0)
+
+    redis_cache_host: str = "redis-cache"
+    redis_cache_port: int = Field(default=6379, ge=1, le=65535)
+    redis_cache_password: SecretStr
+    redis_cache_db: int = Field(default=0, ge=0, le=15)
+
+    redis_mq_host: str = "redis-mq"
+    redis_mq_port: int = Field(default=6379, ge=1, le=65535)
+    redis_mq_password: SecretStr
+    redis_mq_db: int = Field(default=0, ge=0, le=15)
+
+    redis_socket_timeout_seconds: float = Field(default=2.0, gt=0.0, le=30.0)
+
+    session_secret_salt: SecretStr
+    fortune_secret_salt: SecretStr
+    cookie_secure: bool = True
+    forwarded_allow_ips: str = "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+
+    testcases_dir: str = "/data/testcases"
+    assets_dir: str = "/data/assets"
+    staging_dir: str = "/data/staging"
+
+    api_worker_http_addr: str = "0.0.0.0:8001"
+    api_worker_heartbeat_interval_seconds: float = Field(default=5.0, gt=0.1, le=60.0)
+    api_worker_heartbeat_max_age_seconds: float = Field(default=20.0, gt=0.5, le=300.0)
+
+    @field_validator(
+        "mysql_password",
+        "redis_cache_password",
+        "redis_mq_password",
+        "session_secret_salt",
+        "fortune_secret_salt",
+    )
+    @classmethod
+    def _reject_blank_secret(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError("secret setting must not be blank")
+        return value
+
+    def sqlalchemy_url(self) -> URL:
+        if self.database_url is not None and self.database_url.get_secret_value().strip():
+            return make_url(self.database_url.get_secret_value().strip())
+        return URL.create(
+            drivername="mysql+pymysql",
+            username=self.mysql_user,
+            password=self.mysql_password.get_secret_value(),
+            host=self.mysql_host,
+            port=self.mysql_port,
+            database=self.mysql_database,
+            query={"charset": "utf8mb4"},
+        )
+
+    def secret_values(self) -> tuple[str, ...]:
+        values: list[str] = []
+        for secret in (
+            self.mysql_password,
+            self.redis_cache_password,
+            self.redis_mq_password,
+            self.session_secret_salt,
+            self.fortune_secret_salt,
+        ):
+            raw = secret.get_secret_value()
+            if raw:
+                values.append(raw)
+        if self.database_url is not None:
+            raw_url = self.database_url.get_secret_value().strip()
+            if raw_url:
+                parsed = make_url(raw_url)
+                if parsed.password:
+                    values.append(parsed.password)
+        return tuple(dict.fromkeys(values))
+
+    def worker_bind_address(self) -> tuple[str, int]:
+        return parse_host_port(self.api_worker_http_addr)
+
+
+def parse_host_port(addr: str) -> tuple[str, int]:
+    raw = addr.strip()
+    if ":" not in raw:
+        raise ValueError(f"expected host:port, got {addr!r}")
+    host_part, port_part = raw.rsplit(":", 1)
+    host = host_part.strip() or "0.0.0.0"
+    port = int(port_part.strip())
+    if not (1 <= port <= 65535):
+        raise ValueError(f"port out of range: {port}")
+    return host, port
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

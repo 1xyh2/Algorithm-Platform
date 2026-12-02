@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+import json
+import logging
+import signal
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import Settings, get_settings
+from app.core.db import check_mysql, create_db_engine, create_session_factory
+from app.core.logging import Redactor, configure_logging
+from app.core.redis_clients import RedisClients, check_redis, create_redis_clients
+from app.modules.health.service import DependencyStatus, evaluate_readiness
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class WorkerContext:
+    settings: Settings
+    db_engine: Engine
+    session_factory: sessionmaker[Session]
+    redis_clients: RedisClients
+    redactor: Redactor
+
+
+@dataclass(frozen=True)
+class WorkerTask:
+    name: str
+    interval_seconds: float
+    run_once: Callable[[WorkerContext], None]
+
+
+class WorkerRuntime:
+    def __init__(
+        self,
+        settings: Settings,
+        tasks: list[WorkerTask] | None = None,
+    ) -> None:
+        self._settings = settings
+        self._service_name = settings.service_name or "api-worker"
+        self._redactor = configure_logging(
+            service_name=self._service_name,
+            level=settings.api_log_level,
+            secrets=settings.secret_values(),
+        )
+        self._db_engine = create_db_engine(settings)
+        self._session_factory = create_session_factory(self._db_engine)
+        self._redis_clients = create_redis_clients(settings)
+        self._context = WorkerContext(
+            settings=settings,
+            db_engine=self._db_engine,
+            session_factory=self._session_factory,
+            redis_clients=self._redis_clients,
+            redactor=self._redactor,
+        )
+        self._tasks: list[WorkerTask] = list(tasks or [])
+        self._task_next_run: dict[str, float] = {}
+        self._stop_event = threading.Event()
+        self._heartbeat_lock = threading.Lock()
+        self._last_heartbeat: float | None = None
+        self._http_server: ThreadingHTTPServer | None = None
+        self._http_thread: threading.Thread | None = None
+
+    def register_task(self, task: WorkerTask) -> None:
+        self._tasks.append(task)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def _record_heartbeat(self) -> None:
+        with self._heartbeat_lock:
+            self._last_heartbeat = time.monotonic()
+
+    def _check_heartbeat(self) -> DependencyStatus:
+        max_age_ms = int(self._settings.api_worker_heartbeat_max_age_seconds * 1000)
+        with self._heartbeat_lock:
+            hb = self._last_heartbeat
+        if hb is None:
+            return DependencyStatus(
+                status="error",
+                max_age_ms=max_age_ms,
+                error="worker loop has not started",
+            )
+        age_ms = max(0, int((time.monotonic() - hb) * 1000))
+        if age_ms > max_age_ms:
+            return DependencyStatus(
+                status="error",
+                age_ms=age_ms,
+                max_age_ms=max_age_ms,
+                error=f"worker heartbeat stale ({age_ms}ms > {max_age_ms}ms)",
+            )
+        return DependencyStatus(status="ok", age_ms=age_ms, max_age_ms=max_age_ms)
+
+    def evaluate_ready(self) -> tuple[int, dict[str, Any]]:
+        status_code, report = evaluate_readiness(
+            probes={
+                "mysql": lambda: check_mysql(self._db_engine),
+                "redis_cache": lambda: check_redis(self._redis_clients.cache),
+                "redis_mq": lambda: check_redis(self._redis_clients.mq),
+            },
+            redactor=self._redactor,
+            extra_checks={"worker_loop": self._check_heartbeat},
+        )
+        return status_code, report.to_dict()
+
+    def _build_handler(self) -> type[BaseHTTPRequestHandler]:
+        runtime = self
+
+        class WorkerHealthHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                path = self.path.split("?", 1)[0]
+                if path == "/healthz":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"status": "ok", "service": runtime._service_name},
+                    )
+                    return
+                if path == "/readyz":
+                    code, payload = runtime.evaluate_ready()
+                    self._send_json(code, payload)
+                    return
+                self._send_json(HTTPStatus.NOT_FOUND, {"detail": "not found"})
+
+            def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+                body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                logger.debug(
+                    "worker http request",
+                    extra={"http_message": format % args},
+                )
+
+        return WorkerHealthHandler
+
+    def _start_http_server(self) -> None:
+        host, port = self._settings.worker_bind_address()
+        server = ThreadingHTTPServer((host, port), self._build_handler())
+        server.daemon_threads = True
+        thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.2},
+            name="api-worker-http",
+            daemon=True,
+        )
+        thread.start()
+        self._http_server = server
+        self._http_thread = thread
+        logger.info("api-worker health server started", extra={"bind_addr": f"{host}:{port}"})
+
+    def _run_due_tasks(self) -> None:
+        now = time.monotonic()
+        for task in self._tasks:
+            if self._stop_event.is_set():
+                break
+            due_at = self._task_next_run.get(task.name, 0.0)
+            if now < due_at:
+                continue
+            try:
+                task.run_once(self._context)
+            except Exception:
+                logger.exception("worker task failed", extra={"task_name": task.name})
+            self._task_next_run[task.name] = time.monotonic() + task.interval_seconds
+
+    def run_forever(self) -> None:
+        self._start_http_server()
+        self._record_heartbeat()
+        logger.info("api-worker started", extra={"task_count": len(self._tasks)})
+        interval = self._settings.api_worker_heartbeat_interval_seconds
+        try:
+            while not self._stop_event.is_set():
+                self._run_due_tasks()
+                self._record_heartbeat()
+                self._stop_event.wait(timeout=interval)
+        finally:
+            self._shutdown()
+
+    def _shutdown(self) -> None:
+        if self._http_server is not None:
+            self._http_server.shutdown()
+            self._http_server.server_close()
+        if self._http_thread is not None:
+            self._http_thread.join(timeout=5.0)
+        self._redis_clients.close()
+        self._db_engine.dispose()
+        logger.info("api-worker stopped cleanly")
+
+
+def main() -> None:
+    settings = get_settings()
+    if settings.service_name == "api":
+        settings = settings.model_copy(update={"service_name": "api-worker"})
+
+    runtime = WorkerRuntime(settings=settings)
+
+    def _handle_signal(signum: int, _frame: Any) -> None:
+        logger.info("shutdown signal received", extra={"signal": signal.Signals(signum).name})
+        runtime.stop()
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+    runtime.run_forever()
+
+
+if __name__ == "__main__":
+    main()
