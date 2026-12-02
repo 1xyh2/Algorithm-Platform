@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/checker"
+	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/checker/spj"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/contract"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/executor"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/lang"
@@ -77,6 +78,8 @@ func main() {
 		os.Exit(1)
 	}
 	checkerRouter := checker.NewRouter()
+	spjChecker := spj.New(sbClient, spj.Config{})
+	checkerRouter.Register(contract.CheckerModeCustomSPJ, spjChecker)
 
 	langReg := lang.NewDefaultRegistry()
 	execReg := executor.NewRegistry()
@@ -152,6 +155,10 @@ func main() {
 			logger.Warn("timed out waiting for worker loop to stop")
 		}
 	}
+
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	spjChecker.Close(cleanupCtx)
+	cleanupCancel()
 
 	if exitErr != nil {
 		logger.Error("judge-engine exiting with error", "error", exitErr)

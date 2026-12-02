@@ -113,6 +113,9 @@ func (e *SubmissionExecutor) Execute(ctx context.Context, env contract.JobEnvelo
 	if err != nil {
 		return emitSE(payload.Language, err.Error(), nil, nil, nil)
 	}
+	if checkerSpec.Mode == contract.CheckerModeCustomSPJ && bundle.SPJSourcePath == "" {
+		return emitSE(payload.Language, "custom_spj requires spj_source in test bundle", nil, nil, nil)
+	}
 	if supporter, ok := e.checker.(checkerModeSupporter); ok && !supporter.Supports(checkerSpec.Mode) {
 		return emitSE(payload.Language, fmt.Sprintf("unsupported checker mode %q", checkerSpec.Mode), nil, nil, nil)
 	}

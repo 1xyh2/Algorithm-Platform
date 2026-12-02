@@ -2,8 +2,13 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrCachedFileNotFound indicates a referenced sandbox CachedFileID was evicted
+// or no longer exists in the sandbox file cache.
+var ErrCachedFileNotFound = errors.New("sandbox cached file not found")
 
 type Status string
 

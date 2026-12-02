@@ -435,3 +435,77 @@ func TestStore_LoadBundle_ManifestAndChecksumValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestStore_LoadBundle_CustomSPJDefaultsAndValidation(t *testing.T) {
+	outerDir := t.TempDir()
+	secretFile := filepath.Join(outerDir, "outside.cpp")
+	writeFile(t, secretFile, []byte("int main(){}\n"))
+
+	root := filepath.Join(outerDir, "testcases")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("mkdir root: %v", err)
+	}
+	st, err := fsstore.New(root)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	t.Run("custom_spj omits spj_source and resolves default spj/checker.cpp", func(t *testing.T) {
+		bDir := filepath.Join(root, "spj-default", "v1")
+		writeFile(t, filepath.Join(bDir, "cases", "001.in"), []byte("1\n"))
+		writeFile(t, filepath.Join(bDir, "cases", "001.out"), []byte("1\n"))
+		writeFile(t, filepath.Join(bDir, "spj", "checker.cpp"), []byte("int main(){}\n"))
+		writeFile(t, filepath.Join(bDir, "manifest.json"), []byte(`{
+			"schema_version": "1.0",
+			"checker": {"mode": "custom_spj"},
+			"cases": [{"case_id": "001", "input_file": "cases/001.in", "output_file": "cases/001.out"}]
+		}`))
+
+		bundle, err := st.LoadBundle(context.Background(), contract.TestBundleRef{BundleID: "spj-default", Version: "v1"})
+		if err != nil {
+			t.Fatalf("LoadBundle: %v", err)
+		}
+		want := filepath.Join(root, "spj-default", "v1", "spj", "checker.cpp")
+		if bundle.SPJSourcePath != want {
+			t.Fatalf("SPJSourcePath = %q, want %q", bundle.SPJSourcePath, want)
+		}
+	})
+
+	t.Run("custom_spj omits spj_source and missing default spj/checker.cpp returns ErrNotFound", func(t *testing.T) {
+		bDir := filepath.Join(root, "spj-missing", "v1")
+		writeFile(t, filepath.Join(bDir, "cases", "001.in"), []byte("1\n"))
+		writeFile(t, filepath.Join(bDir, "cases", "001.out"), []byte("1\n"))
+		writeFile(t, filepath.Join(bDir, "manifest.json"), []byte(`{
+			"schema_version": "1.0",
+			"checker": {"mode": "custom_spj"},
+			"cases": [{"case_id": "001", "input_file": "cases/001.in", "output_file": "cases/001.out"}]
+		}`))
+
+		_, err := st.LoadBundle(context.Background(), contract.TestBundleRef{BundleID: "spj-missing", Version: "v1"})
+		if !errors.Is(err, fsstore.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("custom_spj omits spj_source and escaping spj/checker.cpp symlink returns ErrInvalidPath", func(t *testing.T) {
+		bDir := filepath.Join(root, "spj-escape", "v1")
+		writeFile(t, filepath.Join(bDir, "cases", "001.in"), []byte("1\n"))
+		writeFile(t, filepath.Join(bDir, "cases", "001.out"), []byte("1\n"))
+		if err := os.MkdirAll(filepath.Join(bDir, "spj"), 0o755); err != nil {
+			t.Fatalf("mkdir spj: %v", err)
+		}
+		if err := os.Symlink(secretFile, filepath.Join(bDir, "spj", "checker.cpp")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		writeFile(t, filepath.Join(bDir, "manifest.json"), []byte(`{
+			"schema_version": "1.0",
+			"checker": {"mode": "custom_spj"},
+			"cases": [{"case_id": "001", "input_file": "cases/001.in", "output_file": "cases/001.out"}]
+		}`))
+
+		_, err := st.LoadBundle(context.Background(), contract.TestBundleRef{BundleID: "spj-escape", Version: "v1"})
+		if !errors.Is(err, fsstore.ErrInvalidPath) {
+			t.Fatalf("expected ErrInvalidPath, got %v", err)
+		}
+	})
+}
