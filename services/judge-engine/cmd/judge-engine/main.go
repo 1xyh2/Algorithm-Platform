@@ -90,6 +90,7 @@ func main() {
 		LastHeartbeat: runner.LastHeartbeat,
 		Redactor:      redactor,
 	})
+	opsServer.Mux().Handle("GET /v1/languages", obs.NewLanguagesHandler(langReg))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

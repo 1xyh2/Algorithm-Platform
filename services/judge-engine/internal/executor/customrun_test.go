@@ -221,3 +221,228 @@ func TestCustomRunExecutor_CollectSizeExceededMapsCleanly(t *testing.T) {
 		t.Fatalf("expected stdout_truncated=true, got %+v", events[0])
 	}
 }
+
+func TestCustomRunExecutor_Python3PrecheckAndSourceRunWithoutCachedArtifact(t *testing.T) {
+	sb := &fakeSandbox{
+		results: []sandbox.RunResult{
+			{Status: sandbox.StatusAccepted, WallTime: 25 * time.Millisecond},
+			{
+				Status:      sandbox.StatusAccepted,
+				CPUTime:     12 * time.Millisecond,
+				MemoryBytes: 8 << 20,
+				Files:       map[string][]byte{"stdout": []byte("42\n")},
+			},
+		},
+	}
+	exec := executor.NewCustomRunExecutor(sb, lang.NewDefaultRegistry(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	src := "print(42)\n"
+	var events []contract.ResultEvent
+	env := makeCustomRunEnvelope(t, contract.CustomRunPayload{
+		Language: contract.LangPython3, SourceCode: src, TimeLimitMS: 1000, MemoryLimitKB: 65536,
+	})
+	outcome, err := exec.Execute(context.Background(), env, func(_ context.Context, ev contract.ResultEvent) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if outcome.Verdict != contract.VerdictAC {
+		t.Fatalf("verdict = %s, want AC", outcome.Verdict)
+	}
+	if len(sb.calls) != 2 {
+		t.Fatalf("expected 2 sandbox calls (precheck + run), got %d", len(sb.calls))
+	}
+	if len(sb.calls[0].CopyOutCached) != 0 {
+		t.Fatalf("python3 precheck should not request CopyOutCached, got %+v", sb.calls[0].CopyOutCached)
+	}
+	if string(sb.calls[1].CopyIn["main.py"].Content) != src || sb.calls[1].CopyIn["main.py"].CachedFileID != "" {
+		t.Fatalf("python3 run should copy in inline source main.py, got %+v", sb.calls[1].CopyIn)
+	}
+	if len(sb.deleted) != 0 {
+		t.Fatalf("expected 0 FileDelete calls for python3, got %v", sb.deleted)
+	}
+	if len(events) != 1 || events[0].Stdout == nil || *events[0].Stdout != "42\n" {
+		t.Fatalf("unexpected events: %+v", events)
+	}
+}
+
+func TestCustomRunExecutor_Python3SyntaxErrorMapsToCE(t *testing.T) {
+	sb := &fakeSandbox{
+		results: []sandbox.RunResult{
+			{
+				Status:     sandbox.StatusNonZeroExit,
+				ExitStatus: 1,
+				WallTime:   20 * time.Millisecond,
+				Files:      map[string][]byte{"stderr": []byte("SyntaxError: invalid syntax\n")},
+			},
+		},
+	}
+	exec := executor.NewCustomRunExecutor(sb, lang.NewDefaultRegistry(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var events []contract.ResultEvent
+	env := makeCustomRunEnvelope(t, contract.CustomRunPayload{
+		Language: contract.LangPython3, SourceCode: "def broken(:\n", TimeLimitMS: 1000, MemoryLimitKB: 65536,
+	})
+	outcome, err := exec.Execute(context.Background(), env, func(_ context.Context, ev contract.ResultEvent) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if outcome.Verdict != contract.VerdictCE {
+		t.Fatalf("verdict = %s, want CE", outcome.Verdict)
+	}
+	if len(sb.calls) != 1 {
+		t.Fatalf("expected run step skipped after py_compile failure, got %d sandbox calls", len(sb.calls))
+	}
+	if events[0].Compile == nil || events[0].Compile.OK || !strings.Contains(events[0].Compile.Message, "SyntaxError") {
+		t.Fatalf("unexpected compile result: %+v", events[0].Compile)
+	}
+}
+
+func TestCustomRunExecutor_Java21RuntimeMLEAndOffHeapBuffer(t *testing.T) {
+	cases := []struct {
+		name        string
+		runResult   sandbox.RunResult
+		wantVerdict contract.Verdict
+	}{
+		{
+			name: "non-zero exit with OutOfMemoryError maps to MLE",
+			runResult: sandbox.RunResult{
+				Status:     sandbox.StatusNonZeroExit,
+				ExitStatus: 1,
+				Files:      map[string][]byte{"stderr": []byte(`Exception in thread "main" java.lang.OutOfMemoryError: Java heap space`)},
+			},
+			wantVerdict: contract.VerdictMLE,
+		},
+		{
+			name: "signalled with OutOfMemoryError maps to MLE",
+			runResult: sandbox.RunResult{
+				Status:     sandbox.StatusSignalled,
+				ExitStatus: 6,
+				Files:      map[string][]byte{"stderr": []byte("java.lang.OutOfMemoryError: Metaspace")},
+			},
+			wantVerdict: contract.VerdictMLE,
+		},
+		{
+			name: "collect size exceeded with OutOfMemoryError maps to MLE",
+			runResult: sandbox.RunResult{
+				Status:     sandbox.StatusOutputLimitExceeded,
+				ExitStatus: 1,
+				Files:      map[string][]byte{"stderr": []byte("java.lang.OutOfMemoryError: Java heap space")},
+				FileErrors: []sandbox.FileError{{Name: "stdout", Type: "CollectSizeExceeded"}},
+			},
+			wantVerdict: contract.VerdictMLE,
+		},
+		{
+			name: "time limit exceeded after worker thread OutOfMemoryError maps to MLE",
+			runResult: sandbox.RunResult{
+				Status:     sandbox.StatusTimeLimitExceeded,
+				ExitStatus: 9,
+				Files:      map[string][]byte{"stderr": []byte(`Exception in thread "Thread-0" java.lang.OutOfMemoryError: Java heap space`)},
+			},
+			wantVerdict: contract.VerdictMLE,
+		},
+		{
+			name: "time limit exceeded without OOM stderr stays TLE",
+			runResult: sandbox.RunResult{
+				Status:     sandbox.StatusTimeLimitExceeded,
+				ExitStatus: 9,
+				Files:      map[string][]byte{"stderr": []byte("")},
+			},
+			wantVerdict: contract.VerdictTLE,
+		},
+		{
+			name: "cgroup memory peak breach maps to MLE without OOM stderr",
+			runResult: sandbox.RunResult{
+				Status:      sandbox.StatusMemoryLimitExceeded,
+				ExitStatus:  9,
+				MemoryBytes: (64 + 96 + 2) << 20,
+			},
+			wantVerdict: contract.VerdictMLE,
+		},
+		{
+			name: "non-OOM Java exception stays RE",
+			runResult: sandbox.RunResult{
+				Status:     sandbox.StatusNonZeroExit,
+				ExitStatus: 1,
+				Files:      map[string][]byte{"stderr": []byte(`Exception in thread "main" java.lang.NullPointerException`)},
+			},
+			wantVerdict: contract.VerdictRE,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sb := &fakeSandbox{
+				results: []sandbox.RunResult{
+					{Status: sandbox.StatusAccepted, WallTime: 100 * time.Millisecond, FileIDs: map[string]string{"Main.jar": "fid-jar"}},
+					tc.runResult,
+				},
+			}
+			exec := executor.NewCustomRunExecutor(sb, lang.NewDefaultRegistry(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+			var events []contract.ResultEvent
+			env := makeCustomRunEnvelope(t, contract.CustomRunPayload{
+				Language: contract.LangJava21, SourceCode: "public class Main {}", TimeLimitMS: 2000, MemoryLimitKB: 65536,
+			})
+			outcome, err := exec.Execute(context.Background(), env, func(_ context.Context, ev contract.ResultEvent) error {
+				events = append(events, ev)
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if outcome.Verdict != tc.wantVerdict {
+				t.Fatalf("verdict = %s, want %s", outcome.Verdict, tc.wantVerdict)
+			}
+			wantCgroupMem := uint64(65536*1024) + uint64(96<<20)
+			if sb.calls[1].MemoryLimitBytes != wantCgroupMem {
+				t.Fatalf("java21 run MemoryLimitBytes = %d, want %d (+96 MiB)", sb.calls[1].MemoryLimitBytes, wantCgroupMem)
+			}
+			if len(sb.deleted) != 1 || sb.deleted[0] != "fid-jar" {
+				t.Fatalf("expected fid-jar deleted, got %v", sb.deleted)
+			}
+		})
+	}
+}
+
+func TestCustomRunExecutor_GoProfilePassesGoMemLimitAndCleansUpArtifact(t *testing.T) {
+	sb := &fakeSandbox{
+		results: []sandbox.RunResult{
+			{Status: sandbox.StatusAccepted, WallTime: 150 * time.Millisecond, FileIDs: map[string]string{"main": "fid-go"}},
+			{
+				Status:      sandbox.StatusAccepted,
+				CPUTime:     5 * time.Millisecond,
+				MemoryBytes: 4 << 20,
+				Files:       map[string][]byte{"stdout": []byte("ok\n")},
+			},
+		},
+	}
+	exec := executor.NewCustomRunExecutor(sb, lang.NewDefaultRegistry(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var events []contract.ResultEvent
+	env := makeCustomRunEnvelope(t, contract.CustomRunPayload{
+		Language: contract.LangGo, SourceCode: "package main\nfunc main(){}\n", TimeLimitMS: 1000, MemoryLimitKB: 131072,
+	})
+	outcome, err := exec.Execute(context.Background(), env, func(_ context.Context, ev contract.ResultEvent) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if outcome.Verdict != contract.VerdictAC {
+		t.Fatalf("verdict = %s, want AC", outcome.Verdict)
+	}
+	runEnv := strings.Join(sb.calls[1].Env, " ")
+	if !strings.Contains(runEnv, "GOMAXPROCS=1") || !strings.Contains(runEnv, "GOMEMLIMIT=114085068") {
+		t.Fatalf("go run env missing GOMAXPROCS/GOMEMLIMIT: %v", sb.calls[1].Env)
+	}
+	if len(sb.deleted) != 1 || sb.deleted[0] != "fid-go" {
+		t.Fatalf("expected fid-go deleted, got %v", sb.deleted)
+	}
+}

@@ -15,8 +15,11 @@ func NewRegistry() *Registry {
 
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
-	r.Register(newCPPProfile(contract.LangCPP17, "C++17", "c++17"))
-	r.Register(newCPPProfile(contract.LangCPP20, "C++20", "c++20"))
+	r.Register(newCPPProfile(contract.LangCPP17, "C++17 (GCC 12)", "c++17"))
+	r.Register(newCPPProfile(contract.LangCPP20, "C++20 (GCC 12)", "c++20"))
+	r.Register(newPythonProfile())
+	r.Register(newJavaProfile())
+	r.Register(newGoProfile())
 	return r
 }
 

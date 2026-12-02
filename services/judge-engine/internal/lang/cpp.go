@@ -22,6 +22,7 @@ func newCPPProfile(id contract.LanguageID, name, stdFlag string) Profile {
 			ID:                     id,
 			Name:                   name,
 			Compiler:               "g++ -O2 -std=" + stdFlag + " -fmax-errors=20",
+			Runtime:                "Native ELF (g++ 12)",
 			SourceFile:             "main.cpp",
 			MaxSourceBytes:         contract.MaxSourceCodeBytes,
 			CompileCPULimitMS:      cppCompileCPU.Milliseconds(),

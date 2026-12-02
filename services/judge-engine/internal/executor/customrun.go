@@ -95,17 +95,27 @@ func (e *CustomRunExecutor) Execute(ctx context.Context, env contract.JobEnvelop
 	}
 
 	var binID string
-	var cleanupBin func()
 	if profile.Compile.ArtifactFilename != "" {
 		binID = compileRes.FileIDs[profile.Compile.ArtifactFilename]
-		if binID != "" {
+	}
+	var cleanupBin func()
+	if len(compileRes.FileIDs) > 0 {
+		fileIDs := make([]string, 0, len(compileRes.FileIDs))
+		for _, fid := range compileRes.FileIDs {
+			if fid != "" {
+				fileIDs = append(fileIDs, fid)
+			}
+		}
+		if len(fileIDs) > 0 {
 			cleaned := false
 			cleanupBin = func() {
 				if cleaned {
 					return
 				}
 				cleaned = true
-				e.deleteCachedFile(env.JobID, binID)
+				for _, fid := range fileIDs {
+					e.deleteCachedFile(env.JobID, fid)
+				}
 			}
 			defer cleanupBin()
 		}
@@ -301,13 +311,24 @@ func normalizeExitCode(status sandbox.Status, rawExit int) int {
 
 func mapCustomRunVerdict(profile lang.Profile, res sandbox.RunResult, rawStderr string, exitCode int) contract.Verdict {
 	switch res.Status {
-	case sandbox.StatusAccepted:
+	case sandbox.StatusMemoryLimitExceeded:
+		return contract.VerdictMLE
+	case sandbox.StatusAccepted,
+		sandbox.StatusTimeLimitExceeded,
+		sandbox.StatusOutputLimitExceeded,
+		sandbox.StatusNonZeroExit,
+		sandbox.StatusSignalled,
+		sandbox.StatusDangerousSyscall:
 		if profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr) {
 			return contract.VerdictMLE
 		}
+	default:
+		return contract.VerdictSE
+	}
+
+	switch res.Status {
+	case sandbox.StatusAccepted:
 		return contract.VerdictAC
-	case sandbox.StatusMemoryLimitExceeded:
-		return contract.VerdictMLE
 	case sandbox.StatusTimeLimitExceeded:
 		return contract.VerdictTLE
 	case sandbox.StatusOutputLimitExceeded:
@@ -319,9 +340,6 @@ func mapCustomRunVerdict(profile lang.Profile, res sandbox.RunResult, rawStderr 
 		}
 		return contract.VerdictOLE
 	case sandbox.StatusNonZeroExit, sandbox.StatusSignalled, sandbox.StatusDangerousSyscall:
-		if profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr) {
-			return contract.VerdictMLE
-		}
 		return contract.VerdictRE
 	default:
 		return contract.VerdictSE
