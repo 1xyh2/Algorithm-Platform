@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,7 +14,12 @@ import (
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/transport"
 )
 
-const payloadField = "payload"
+const (
+	payloadField           = "payload"
+	dlqStreamMaxLen        = int64(10000)
+	defaultAutoClaimCount  = int64(10)
+	defaultAutoClaimCursor = "0-0"
+)
 
 type Client struct {
 	rdb *redis.Client
@@ -59,12 +65,23 @@ func (c *Client) EnsureGroups(ctx context.Context, streams []string, group strin
 }
 
 func (c *Client) ReadLane(ctx context.Context, stream, group, consumer string, block time.Duration) (*transport.Message, error) {
+	// go-redis treats Block >= 0 as BLOCK <ms> (with 0 blocking forever) and
+	// Block < 0 as non-blocking (omitting BLOCK).
+	redisBlock := time.Duration(-1)
+	if block > 0 {
+		if block < time.Millisecond {
+			redisBlock = time.Millisecond
+		} else {
+			redisBlock = block
+		}
+	}
+
 	res, err := c.rdb.XReadGroup(ctx, &redis.XReadGroupArgs{
 		Group:    group,
 		Consumer: consumer,
 		Streams:  []string{stream, ">"},
 		Count:    1,
-		Block:    block,
+		Block:    redisBlock,
 	}).Result()
 	if errors.Is(err, redis.Nil) {
 		return nil, nil
@@ -107,6 +124,96 @@ func (c *Client) PublishResult(ctx context.Context, replyTo string, payload []by
 func (c *Client) Ack(ctx context.Context, stream, group, msgID string) error {
 	if err := c.rdb.XAck(ctx, stream, group, msgID).Err(); err != nil {
 		return fmt.Errorf("xack %q on %q: %w", msgID, stream, err)
+	}
+	return nil
+}
+
+// RenewLease resets the pending entry's idle time to 0 without incrementing
+// delivery_count by using Redis XCLAIM ... IDLE 0 JUSTID.
+func (c *Client) RenewLease(ctx context.Context, stream, group, consumer, msgID string) error {
+	ids, err := c.rdb.Do(ctx, "XCLAIM", stream, group, consumer, 0, msgID, "IDLE", 0, "JUSTID").StringSlice()
+	if err != nil {
+		return fmt.Errorf("xclaim renew lease %q on %q: %w", msgID, stream, err)
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("xclaim renew lease %q on %q: message not pending", msgID, stream)
+	}
+	return nil
+}
+
+func (c *Client) AutoClaim(ctx context.Context, stream, group, consumer string, minIdle time.Duration, start string, count int64) ([]*transport.Message, string, error) {
+	if strings.TrimSpace(start) == "" {
+		start = defaultAutoClaimCursor
+	}
+	if count <= 0 {
+		count = defaultAutoClaimCount
+	}
+	if minIdle < 0 {
+		minIdle = 0
+	}
+
+	xmsgs, nextStart, err := c.rdb.XAutoClaim(ctx, &redis.XAutoClaimArgs{
+		Stream:   stream,
+		Group:    group,
+		Consumer: consumer,
+		MinIdle:  minIdle,
+		Start:    start,
+		Count:    count,
+	}).Result()
+	if err != nil {
+		return nil, "", fmt.Errorf("xautoclaim on %q: %w", stream, err)
+	}
+
+	msgs := make([]*transport.Message, 0, len(xmsgs))
+	for _, m := range xmsgs {
+		msgs = append(msgs, &transport.Message{
+			Stream:  stream,
+			ID:      m.ID,
+			Payload: extractPayloadBytes(m.Values[payloadField]),
+		})
+	}
+	return msgs, nextStart, nil
+}
+
+func (c *Client) PendingDeliveryCount(ctx context.Context, stream, group, msgID string) (int64, error) {
+	entries, err := c.rdb.XPendingExt(ctx, &redis.XPendingExtArgs{
+		Stream: stream,
+		Group:  group,
+		Start:  msgID,
+		End:    msgID,
+		Count:  1,
+	}).Result()
+	if err != nil {
+		return 0, fmt.Errorf("xpending %q on %q: %w", msgID, stream, err)
+	}
+	if len(entries) == 0 {
+		return 0, nil
+	}
+	return entries[0].RetryCount, nil
+}
+
+func (c *Client) PublishDLQ(ctx context.Context, record transport.DLQRecord) error {
+	ts := record.Timestamp
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	err := c.rdb.XAdd(ctx, &redis.XAddArgs{
+		Stream: contract.StreamJobsDLQ,
+		MaxLen: dlqStreamMaxLen,
+		Approx: true,
+		ID:     "*",
+		Values: map[string]any{
+			"stream":         record.Stream,
+			"message_id":     record.MessageID,
+			"job_id":         record.JobID,
+			"delivery_count": strconv.FormatInt(record.DeliveryCount, 10),
+			"reason":         record.Reason,
+			"ts":             ts.UTC().Format(time.RFC3339),
+			"raw_payload":    string(record.RawPayload),
+		},
+	}).Err()
+	if err != nil {
+		return fmt.Errorf("xadd to dlq %q: %w", contract.StreamJobsDLQ, err)
 	}
 	return nil
 }

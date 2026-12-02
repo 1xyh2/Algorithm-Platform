@@ -28,15 +28,22 @@ import (
 )
 
 type config struct {
-	redisAddr        string
-	redisPassword    string
-	sandboxGRPCAddr  string
-	sandboxAuthToken string
-	stagingRoot      string
-	httpAddr         string
-	logLevel         string
-	testcasesRoot    string
-	slots            int
+	redisAddr            string
+	redisPassword        string
+	sandboxGRPCAddr      string
+	sandboxAuthToken     string
+	stagingRoot          string
+	testcasesRoot        string
+	httpAddr             string
+	logLevel             string
+	slots                int
+	customRunTimeout     time.Duration
+	submissionTimeout    time.Duration
+	batchRunTimeout      time.Duration
+	leaseRenewInterval   time.Duration
+	recoveryInterval     time.Duration
+	recoveryMinIdle      time.Duration
+	shutdownDrainTimeout time.Duration
 }
 
 func main() {
@@ -101,13 +108,22 @@ func main() {
 	}
 	consumerName := fmt.Sprintf("%s-%d", hostname, os.Getpid())
 
-	runner := scheduler.NewRunner(mqClient, execReg, logger, scheduler.Config{
-		ConsumerName:      consumerName,
-		Group:             contract.ConsumerGroupWorkers,
-		CustomRunTimeout:  contract.CustomRunHardTimeout,
-		SubmissionTimeout: contract.SubmissionHardTimeout,
-		BatchRunTimeout:   contract.BatchRunHardTimeout,
+	runner, err := scheduler.NewRunner(mqClient, execReg, logger, scheduler.Config{
+		ConsumerName:         consumerName,
+		Group:                contract.ConsumerGroupWorkers,
+		Slots:                cfg.slots,
+		CustomRunTimeout:     cfg.customRunTimeout,
+		SubmissionTimeout:    cfg.submissionTimeout,
+		BatchRunTimeout:      cfg.batchRunTimeout,
+		LeaseRenewInterval:   cfg.leaseRenewInterval,
+		RecoveryInterval:     cfg.recoveryInterval,
+		RecoveryMinIdle:      cfg.recoveryMinIdle,
+		ShutdownDrainTimeout: cfg.shutdownDrainTimeout,
 	})
+	if err != nil {
+		logger.Error("failed to initialize priority slot scheduler", "error", err)
+		os.Exit(1)
+	}
 
 	opsServer := obs.NewServer(cfg.httpAddr, obs.ReadinessDeps{
 		RedisPing:     mqClient.Ping,
@@ -156,13 +172,14 @@ func main() {
 	}
 
 	if !runnerDone {
+		waitTimeout := cfg.shutdownDrainTimeout + 10*time.Second
 		select {
 		case err := <-runErrCh:
 			if err != nil && exitErr == nil {
 				exitErr = err
 			}
-		case <-time.After(10 * time.Second):
-			logger.Warn("timed out waiting for worker loop to stop")
+		case <-time.After(waitTimeout):
+			logger.Warn("timed out waiting for worker loop to stop", "timeout", waitTimeout.String())
 		}
 	}
 
@@ -187,7 +204,7 @@ func loadConfig() (config, error) {
 		httpAddr:         envOrDefault("JUDGE_HTTP_ADDR", ":8080"),
 		logLevel:         envOrDefault("JUDGE_LOG_LEVEL", "info"),
 		testcasesRoot:    envOrDefault("JUDGE_TESTCASES_ROOT", fsstore.DefaultRootDir),
-		slots:            4,
+		slots:            scheduler.DefaultSlots,
 	}
 
 	if strings.TrimSpace(cfg.redisPassword) == "" {
@@ -198,10 +215,33 @@ func loadConfig() (config, error) {
 	}
 	if rawSlots := strings.TrimSpace(os.Getenv("JUDGE_SLOTS")); rawSlots != "" {
 		n, err := strconv.Atoi(rawSlots)
-		if err != nil || n < 1 {
-			return config{}, fmt.Errorf("JUDGE_SLOTS must be an integer >= 1 (got %q)", rawSlots)
+		if err != nil || n < 2 {
+			return config{}, fmt.Errorf("JUDGE_SLOTS must be an integer >= 2 (got %q)", rawSlots)
 		}
 		cfg.slots = n
+	}
+
+	var err error
+	if cfg.customRunTimeout, err = envDurationOrDefault("JUDGE_CUSTOM_RUN_TIMEOUT", contract.CustomRunHardTimeout); err != nil {
+		return config{}, err
+	}
+	if cfg.submissionTimeout, err = envDurationOrDefault("JUDGE_SUBMISSION_TIMEOUT", contract.SubmissionHardTimeout); err != nil {
+		return config{}, err
+	}
+	if cfg.batchRunTimeout, err = envDurationOrDefault("JUDGE_BATCH_RUN_TIMEOUT", contract.BatchRunHardTimeout); err != nil {
+		return config{}, err
+	}
+	if cfg.leaseRenewInterval, err = envDurationOrDefault("JUDGE_LEASE_RENEW_INTERVAL", scheduler.DefaultLeaseRenewInterval); err != nil {
+		return config{}, err
+	}
+	if cfg.recoveryInterval, err = envDurationOrDefault("JUDGE_RECOVERY_INTERVAL", scheduler.DefaultRecoveryInterval); err != nil {
+		return config{}, err
+	}
+	if cfg.recoveryMinIdle, err = envDurationOrDefault("JUDGE_RECOVERY_MIN_IDLE", scheduler.DefaultRecoveryMinIdle); err != nil {
+		return config{}, err
+	}
+	if cfg.shutdownDrainTimeout, err = envDurationOrDefault("JUDGE_SHUTDOWN_DRAIN_TIMEOUT", scheduler.DefaultShutdownDrainTimeout); err != nil {
+		return config{}, err
 	}
 
 	return cfg, nil
@@ -212,6 +252,18 @@ func envOrDefault(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envDurationOrDefault(key string, fallback time.Duration) (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration (got %q)", key, raw)
+	}
+	return d, nil
 }
 
 func runHealthcheck(httpAddr string) error {

@@ -40,15 +40,20 @@ func (f *fakeTransport) EnsureGroups(_ context.Context, streams []string, _ stri
 	return nil
 }
 
-func (f *fakeTransport) ReadLane(ctx context.Context, _ string, _, _ string, block time.Duration) (*transport.Message, error) {
+func (f *fakeTransport) ReadLane(ctx context.Context, stream string, _, _ string, block time.Duration) (*transport.Message, error) {
 	f.mu.Lock()
-	if len(f.queue) > 0 {
-		m := f.queue[0]
-		f.queue = f.queue[1:]
-		f.mu.Unlock()
-		return m, nil
+	for i, m := range f.queue {
+		if m.Stream == stream {
+			f.queue = append(f.queue[:i], f.queue[i+1:]...)
+			f.mu.Unlock()
+			return m, nil
+		}
 	}
 	f.mu.Unlock()
+
+	if block <= 0 {
+		return nil, nil
+	}
 
 	select {
 	case <-ctx.Done():
@@ -82,6 +87,22 @@ func (f *fakeTransport) Ack(_ context.Context, _, _, msgID string) error {
 	if cb != nil {
 		cb()
 	}
+	return nil
+}
+
+func (f *fakeTransport) RenewLease(context.Context, string, string, string, string) error {
+	return nil
+}
+
+func (f *fakeTransport) AutoClaim(context.Context, string, string, string, time.Duration, string, int64) ([]*transport.Message, string, error) {
+	return nil, "0-0", nil
+}
+
+func (f *fakeTransport) PendingDeliveryCount(context.Context, string, string, string) (int64, error) {
+	return 1, nil
+}
+
+func (f *fakeTransport) PublishDLQ(context.Context, transport.DLQRecord) error {
 	return nil
 }
 
@@ -127,11 +148,15 @@ func TestRunner_MalformedEnvelopeAndTimeoutEmitSEAndAck(t *testing.T) {
 	reg := executor.NewRegistry()
 	reg.Register(contract.JobTypeCustomRun, slowExecutor{})
 
-	runner := scheduler.NewRunner(tr, reg, slog.New(slog.NewTextHandler(io.Discard, nil)), scheduler.Config{
+	runner, err := scheduler.NewRunner(tr, reg, slog.New(slog.NewTextHandler(io.Discard, nil)), scheduler.Config{
 		ConsumerName:     "test-worker",
+		Slots:            2,
 		ReadBlock:        20 * time.Millisecond,
 		CustomRunTimeout: 60 * time.Millisecond,
 	})
+	if err != nil {
+		t.Fatalf("NewRunner error: %v", err)
+	}
 
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("runner.Run error: %v", err)
@@ -153,13 +178,21 @@ func TestRunner_MalformedEnvelopeAndTimeoutEmitSEAndAck(t *testing.T) {
 		t.Fatalf("expected 2 published SE events, got %d", len(tr.published))
 	}
 
-	for i, wantID := range []string{"bad-1", "slow-1"} {
+	gotByID := make(map[string]contract.ResultEvent, len(tr.published))
+	for i, pm := range tr.published {
 		var ev contract.ResultEvent
-		if err := json.Unmarshal(tr.published[i].payload, &ev); err != nil {
+		if err := json.Unmarshal(pm.payload, &ev); err != nil {
 			t.Fatalf("event %d invalid JSON: %v", i, err)
 		}
-		if ev.JobID != wantID || ev.Verdict != contract.VerdictSE || !ev.IsFinal || ev.Seq != 1 {
-			t.Fatalf("event %d unexpected: %+v", i, ev)
+		gotByID[ev.JobID] = ev
+	}
+	for _, wantID := range []string{"bad-1", "slow-1"} {
+		ev, ok := gotByID[wantID]
+		if !ok {
+			t.Fatalf("missing SE event for %q (got %+v)", wantID, gotByID)
+		}
+		if ev.Verdict != contract.VerdictSE || !ev.IsFinal || ev.Seq != 1 {
+			t.Fatalf("event for %q unexpected: %+v", wantID, ev)
 		}
 	}
 }
@@ -232,11 +265,15 @@ func TestRunner_DoesNotAckWhenPublishResultFails(t *testing.T) {
 	reg.Register(contract.JobTypeCustomRun, emittingExecutor{})
 	reg.Register(contract.JobTypeSubmission, silentExecutor{})
 
-	runner := scheduler.NewRunner(tr, reg, slog.New(slog.NewTextHandler(io.Discard, nil)), scheduler.Config{
+	runner, err := scheduler.NewRunner(tr, reg, slog.New(slog.NewTextHandler(io.Discard, nil)), scheduler.Config{
 		ConsumerName:     "test-worker",
+		Slots:            2,
 		ReadBlock:        20 * time.Millisecond,
 		CustomRunTimeout: 100 * time.Millisecond,
 	})
+	if err != nil {
+		t.Fatalf("NewRunner error: %v", err)
+	}
 
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("runner.Run error: %v", err)
@@ -300,6 +337,22 @@ func (l *laneTransport) Ack(_ context.Context, _, _, msgID string) error {
 	return nil
 }
 
+func (l *laneTransport) RenewLease(context.Context, string, string, string, string) error {
+	return nil
+}
+
+func (l *laneTransport) AutoClaim(context.Context, string, string, string, time.Duration, string, int64) ([]*transport.Message, string, error) {
+	return nil, "0-0", nil
+}
+
+func (l *laneTransport) PendingDeliveryCount(context.Context, string, string, string) (int64, error) {
+	return 1, nil
+}
+
+func (l *laneTransport) PublishDLQ(context.Context, transport.DLQRecord) error {
+	return nil
+}
+
 func (l *laneTransport) Ping(context.Context) error { return nil }
 
 func TestRunner_PollsHighAndNormalAndAppliesSubmissionTimeout(t *testing.T) {
@@ -340,12 +393,16 @@ func TestRunner_PollsHighAndNormalAndAppliesSubmissionTimeout(t *testing.T) {
 	reg.Register(contract.JobTypeCustomRun, emittingExecutor{})
 	reg.Register(contract.JobTypeSubmission, slowExecutor{})
 
-	runner := scheduler.NewRunner(tr, reg, slog.New(slog.NewTextHandler(io.Discard, nil)), scheduler.Config{
+	runner, err := scheduler.NewRunner(tr, reg, slog.New(slog.NewTextHandler(io.Discard, nil)), scheduler.Config{
 		ConsumerName:      "test-worker",
+		Slots:             2,
 		ReadBlock:         20 * time.Millisecond,
 		CustomRunTimeout:  200 * time.Millisecond,
 		SubmissionTimeout: 50 * time.Millisecond,
 	})
+	if err != nil {
+		t.Fatalf("NewRunner error: %v", err)
+	}
 
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("runner.Run error: %v", err)
@@ -353,17 +410,34 @@ func TestRunner_PollsHighAndNormalAndAppliesSubmissionTimeout(t *testing.T) {
 
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	if len(tr.acked) != 2 || tr.acked[0] != "h-1" || tr.acked[1] != "n-1" {
-		t.Fatalf("expected high then normal acked, got %v", tr.acked)
+	if len(tr.acked) != 2 {
+		t.Fatalf("expected 2 acked messages, got %v", tr.acked)
+	}
+	ackedSet := map[string]bool{}
+	for _, id := range tr.acked {
+		ackedSet[id] = true
+	}
+	if !ackedSet["h-1"] || !ackedSet["n-1"] {
+		t.Fatalf("expected h-1 and n-1 acked, got %v", tr.acked)
 	}
 	if len(tr.published) != 2 {
 		t.Fatalf("expected 2 published events, got %d", len(tr.published))
 	}
-	var evSub contract.ResultEvent
-	if err := json.Unmarshal(tr.published[1].payload, &evSub); err != nil {
-		t.Fatalf("unmarshal submission event: %v", err)
+	var foundSub bool
+	for _, p := range tr.published {
+		if p.replyTo != "r:n" {
+			continue
+		}
+		var evSub contract.ResultEvent
+		if err := json.Unmarshal(p.payload, &evSub); err != nil {
+			t.Fatalf("unmarshal submission event: %v", err)
+		}
+		if evSub.JobID != "norm-1" || evSub.Verdict != contract.VerdictSE || !evSub.IsFinal {
+			t.Fatalf("expected timed-out submission SE event, got %+v", evSub)
+		}
+		foundSub = true
 	}
-	if evSub.JobID != "norm-1" || evSub.Verdict != contract.VerdictSE || !evSub.IsFinal {
-		t.Fatalf("expected timed-out submission SE event, got %+v", evSub)
+	if !foundSub {
+		t.Fatalf("expected published event on r:n, got %+v", tr.published)
 	}
 }
