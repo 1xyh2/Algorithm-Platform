@@ -1,11 +1,14 @@
 package gojudge
 
 import (
+	"context"
 	"testing"
 
 	"github.com/criyle/go-judge/pb"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/sandbox"
 )
@@ -223,4 +226,57 @@ func TestIsMissingCachedFileClassification(t *testing.T) {
 			t.Fatalf("local CopyInOpenFile FileError must not match")
 		}
 	})
+}
+
+type failingExecutorClient struct {
+	pb.ExecutorClient
+	err error
+}
+
+func (f failingExecutorClient) Exec(context.Context, *pb.Request, ...grpc.CallOption) (*pb.Response, error) {
+	return nil, f.err
+}
+
+func (f failingExecutorClient) FileList(context.Context, *emptypb.Empty, ...grpc.CallOption) (*pb.FileListType, error) {
+	return nil, f.err
+}
+
+func (f failingExecutorClient) FileDelete(context.Context, *pb.FileID, ...grpc.CallOption) (*emptypb.Empty, error) {
+	return nil, f.err
+}
+
+func TestClient_ErrorHookInvokedOnGRPCErrors(t *testing.T) {
+	type callRec struct {
+		op   string
+		code string
+	}
+	var got []callRec
+	c := &Client{
+		exec:      failingExecutorClient{err: status.Error(codes.Unavailable, "dial failed")},
+		authToken: "secret-token",
+	}
+	WithErrorHook(func(op, code string) {
+		got = append(got, callRec{op: op, code: code})
+	})(c)
+
+	ctx := context.Background()
+	_ = c.Ping(ctx)
+	_, _ = c.FileList(ctx)
+	_ = c.FileDelete(ctx, "fid-1")
+	_, _ = c.Exec(ctx, sandbox.RunRequest{Args: []string{"/bin/true"}})
+
+	want := []callRec{
+		{op: "ping", code: "Unavailable"},
+		{op: "file_list", code: "Unavailable"},
+		{op: "file_delete", code: "Unavailable"},
+		{op: "exec", code: "Unavailable"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("recorded errors = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("error[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
 }

@@ -24,6 +24,7 @@ type BatchRunExecutor struct {
 	langs   *lang.Registry
 	staging *staging.Store
 	logger  *slog.Logger
+	hooks   Hooks
 }
 
 func NewBatchRunExecutor(sb sandbox.SandboxRunner, langs *lang.Registry, st *staging.Store, logger *slog.Logger) *BatchRunExecutor {
@@ -35,7 +36,17 @@ func NewBatchRunExecutor(sb sandbox.SandboxRunner, langs *lang.Registry, st *sta
 		langs:   langs,
 		staging: st,
 		logger:  logger,
+		hooks:   NopHooks{},
 	}
+}
+
+func (e *BatchRunExecutor) WithHooks(h Hooks) *BatchRunExecutor {
+	if h == nil {
+		e.hooks = NopHooks{}
+	} else {
+		e.hooks = h
+	}
+	return e
 }
 
 func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope, emit EventSink) (Outcome, error) {
@@ -114,10 +125,11 @@ func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope
 		}
 	}
 
-	compileMS := compileRes.WallTime.Milliseconds()
-	if compileMS <= 0 {
-		compileMS = time.Since(compileStart).Milliseconds()
+	compileDur := compileRes.WallTime
+	if compileDur <= 0 {
+		compileDur = time.Since(compileStart)
 	}
+	compileMS := compileDur.Milliseconds()
 
 	if compileRes.Status == sandbox.StatusInternalError {
 		if cleanupBin != nil {
@@ -129,6 +141,8 @@ func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope
 		}
 		return e.emitSystemError(ctx, env.JobID, payload.Language, msg, emit)
 	}
+
+	e.hooks.OnCompileCompleted(contract.JobTypeBatchRun, payload.Language, compileDur)
 
 	if compileRes.Status != sandbox.StatusAccepted {
 		if cleanupBin != nil {
@@ -217,6 +231,7 @@ func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope
 			if ctx.Err() != nil {
 				return Outcome{Verdict: contract.VerdictSE, Language: payload.Language}, runErr
 			}
+			e.hooks.OnCaseCompleted(contract.JobTypeBatchRun, payload.Language, contract.VerdictSE)
 			return e.emitSystemError(ctx, env.JobID, payload.Language, fmt.Sprintf("sandbox run error for case %q: %v", item.CaseID, runErr), emit)
 		}
 
@@ -228,6 +243,7 @@ func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope
 
 		exitCode := normalizeExitCode(runRes.Status, runRes.ExitStatus)
 		caseVerdict := mapBatchRunVerdict(profile, runRes, rawStdout, rawStderr, exitCode)
+		e.hooks.OnCaseCompleted(contract.JobTypeBatchRun, payload.Language, caseVerdict)
 
 		timeMS := runRes.CPUTime.Milliseconds()
 		memKB := int64(runRes.MemoryBytes / 1024)

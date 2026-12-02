@@ -68,12 +68,13 @@ type recoveredItem struct {
 }
 
 type Runner struct {
-	transport     transport.JobTransport
-	executors     *executor.Registry
-	logger        *slog.Logger
-	cfg           Config
-	hooks         Hooks
-	lastHeartbeat atomic.Int64
+	transport             transport.JobTransport
+	executors             *executor.Registry
+	logger                *slog.Logger
+	cfg                   Config
+	hooks                 Hooks
+	lastHeartbeat         atomic.Int64
+	lastRecoveryHeartbeat atomic.Int64
 
 	lowSem      chan struct{}
 	recovered   map[contract.Priority]chan recoveredItem
@@ -185,8 +186,20 @@ func (r *Runner) LastHeartbeat() time.Time {
 	return time.Unix(0, ns)
 }
 
+func (r *Runner) LastRecoveryHeartbeat() time.Time {
+	ns := r.lastRecoveryHeartbeat.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
 func (r *Runner) touchHeartbeat() {
 	r.lastHeartbeat.Store(time.Now().UnixNano())
+}
+
+func (r *Runner) touchRecoveryHeartbeat() {
+	r.lastRecoveryHeartbeat.Store(time.Now().UnixNano())
 }
 
 func (r *Runner) Run(ctx context.Context) error {
@@ -486,7 +499,7 @@ func (r *Runner) sweepRecovery(ctx context.Context) {
 		}
 	}
 	if allOK && ctx.Err() == nil {
-		r.touchHeartbeat()
+		r.touchRecoveryHeartbeat()
 	}
 }
 
@@ -586,6 +599,7 @@ func (r *Runner) handleRecoveredMessage(ctx context.Context, msg *transport.Mess
 }
 
 func (r *Runner) moveToDLQ(msg *transport.Message, lane contract.Priority, deliveries int64) {
+	start := time.Now()
 	meta := contract.ExtractReplyMeta(msg.Payload)
 	reason := fmt.Sprintf("exceeded max deliveries (%d > %d)", deliveries, r.cfg.MaxDeliveries)
 
@@ -596,6 +610,11 @@ func (r *Runner) moveToDLQ(msg *transport.Message, lane contract.Priority, deliv
 				"stream", msg.Stream,
 				"msg_id", msg.ID,
 				"job_id", meta.JobID,
+				"caller_id", meta.CallerID,
+				"job_type", string(meta.JobType),
+				"language", string(meta.Language),
+				"verdict", string(contract.VerdictSE),
+				"latency_ms", time.Since(start).Milliseconds(),
 				"reply_to", meta.ReplyTo,
 				"delivery_count", deliveries,
 				"error", pubErr.Error(),
@@ -621,6 +640,11 @@ func (r *Runner) moveToDLQ(msg *transport.Message, lane contract.Priority, deliv
 			"stream", msg.Stream,
 			"msg_id", msg.ID,
 			"job_id", meta.JobID,
+			"caller_id", meta.CallerID,
+			"job_type", string(meta.JobType),
+			"language", string(meta.Language),
+			"verdict", string(contract.VerdictSE),
+			"latency_ms", time.Since(start).Milliseconds(),
 			"delivery_count", deliveries,
 			"error", err.Error(),
 		)
@@ -636,7 +660,9 @@ func (r *Runner) moveToDLQ(msg *transport.Message, lane contract.Priority, deliv
 		"job_id", meta.JobID,
 		"caller_id", meta.CallerID,
 		"job_type", string(meta.JobType),
+		"language", string(meta.Language),
 		"verdict", string(contract.VerdictSE),
+		"latency_ms", time.Since(start).Milliseconds(),
 		"delivery_count", deliveries,
 		"reason", reason,
 	)
@@ -729,7 +755,7 @@ func (r *Runner) executeMessage(drainCtx context.Context, msg *transport.Message
 					"job_id", meta.JobID,
 					"caller_id", meta.CallerID,
 					"job_type", string(meta.JobType),
-					"language", "",
+					"language", string(meta.Language),
 					"verdict", string(contract.VerdictSE),
 					"latency_ms", time.Since(start).Milliseconds(),
 					"error", pubErr.Error(),
@@ -741,12 +767,12 @@ func (r *Runner) executeMessage(drainCtx context.Context, msg *transport.Message
 			"job_id", meta.JobID,
 			"caller_id", meta.CallerID,
 			"job_type", string(meta.JobType),
-			"language", "",
+			"language", string(meta.Language),
 			"verdict", string(contract.VerdictSE),
 			"latency_ms", time.Since(start).Milliseconds(),
 			"error", err.Error(),
 		)
-		r.hooks.OnJobCompleted(lane, meta.JobType, "", contract.VerdictSE, time.Since(start))
+		r.hooks.OnJobCompleted(lane, meta.JobType, meta.Language, contract.VerdictSE, time.Since(start))
 		stopLease()
 		r.ackDetached(msg)
 		return

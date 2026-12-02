@@ -27,6 +27,7 @@ type SubmissionExecutor struct {
 	store   store.TestCaseStore
 	checker checker.Checker
 	logger  *slog.Logger
+	hooks   Hooks
 }
 
 func NewSubmissionExecutor(
@@ -45,7 +46,17 @@ func NewSubmissionExecutor(
 		store:   tcStore,
 		checker: chk,
 		logger:  logger,
+		hooks:   NopHooks{},
 	}
+}
+
+func (e *SubmissionExecutor) WithHooks(h Hooks) *SubmissionExecutor {
+	if h == nil {
+		e.hooks = NopHooks{}
+	} else {
+		e.hooks = h
+	}
+	return e
 }
 
 func (e *SubmissionExecutor) Execute(ctx context.Context, env contract.JobEnvelope, emit EventSink) (Outcome, error) {
@@ -174,10 +185,11 @@ func (e *SubmissionExecutor) Execute(ctx context.Context, env contract.JobEnvelo
 		}
 	}
 
-	compileMS := compileRes.WallTime.Milliseconds()
-	if compileMS <= 0 {
-		compileMS = time.Since(compileStart).Milliseconds()
+	compileDur := compileRes.WallTime
+	if compileDur <= 0 {
+		compileDur = time.Since(compileStart)
 	}
+	compileMS := compileDur.Milliseconds()
 
 	if compileRes.Status == sandbox.StatusInternalError {
 		msg := "sandbox internal error during compilation"
@@ -186,6 +198,8 @@ func (e *SubmissionExecutor) Execute(ctx context.Context, env contract.JobEnvelo
 		}
 		return emitSE(payload.Language, msg, nil, nil, nil)
 	}
+
+	e.hooks.OnCompileCompleted(contract.JobTypeSubmission, payload.Language, compileDur)
 
 	if compileRes.Status != sandbox.StatusAccepted {
 		if cleanupBin != nil {
@@ -262,6 +276,7 @@ func (e *SubmissionExecutor) Execute(ctx context.Context, env contract.JobEnvelo
 		}
 
 		results = append(results, caseRes)
+		e.hooks.OnCaseCompleted(contract.JobTypeSubmission, payload.Language, caseRes.Verdict)
 		caseCopy := caseRes
 		if err := emitNext(contract.ResultEvent{
 			EventType: contract.EventTypeTestcaseProgress,

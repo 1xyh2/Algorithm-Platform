@@ -66,6 +66,8 @@ func main() {
 
 	redactor := obs.NewRedactor(cfg.redisPassword, cfg.sandboxAuthToken)
 	logger := obs.NewLogger(os.Stdout, obs.ParseLogLevel(cfg.logLevel), redactor)
+	metrics := obs.NewMetrics()
+	redismq.SetLogger(logger)
 
 	mqClient, err := redismq.New(cfg.redisAddr, cfg.redisPassword)
 	if err != nil {
@@ -74,7 +76,7 @@ func main() {
 	}
 	defer func() { _ = mqClient.Close() }()
 
-	sbClient, err := gojudge.New(cfg.sandboxGRPCAddr, cfg.sandboxAuthToken)
+	sbClient, err := gojudge.New(cfg.sandboxGRPCAddr, cfg.sandboxAuthToken, gojudge.WithErrorHook(metrics.RecordSandboxGRPCError))
 	if err != nil {
 		logger.Error("failed to initialize judge-sandbox client", "error", err)
 		os.Exit(1)
@@ -87,7 +89,12 @@ func main() {
 		os.Exit(1)
 	}
 	checkerRouter := checker.NewRouter()
-	spjChecker := spj.New(sbClient, spj.Config{})
+	spjChecker := spj.New(sbClient, spj.Config{
+		Hooks: spj.Hooks{
+			OnCacheHit:  metrics.OnSPJCacheHit,
+			OnCacheMiss: metrics.OnSPJCacheMiss,
+		},
+	})
 	checkerRouter.Register(contract.CheckerModeCustomSPJ, spjChecker)
 
 	stagingStore, err := staging.NewStore(cfg.stagingRoot)
@@ -98,9 +105,9 @@ func main() {
 
 	langReg := lang.NewDefaultRegistry()
 	execReg := executor.NewRegistry()
-	execReg.Register(contract.JobTypeCustomRun, executor.NewCustomRunExecutor(sbClient, langReg, logger))
-	execReg.Register(contract.JobTypeSubmission, executor.NewSubmissionExecutor(sbClient, langReg, tcStore, checkerRouter, logger))
-	execReg.Register(contract.JobTypeBatchRun, executor.NewBatchRunExecutor(sbClient, langReg, stagingStore, logger))
+	execReg.Register(contract.JobTypeCustomRun, executor.NewCustomRunExecutor(sbClient, langReg, logger).WithHooks(metrics))
+	execReg.Register(contract.JobTypeSubmission, executor.NewSubmissionExecutor(sbClient, langReg, tcStore, checkerRouter, logger).WithHooks(metrics))
+	execReg.Register(contract.JobTypeBatchRun, executor.NewBatchRunExecutor(sbClient, langReg, stagingStore, logger).WithHooks(metrics))
 
 	hostname, _ := os.Hostname()
 	if hostname == "" {
@@ -119,6 +126,7 @@ func main() {
 		RecoveryInterval:     cfg.recoveryInterval,
 		RecoveryMinIdle:      cfg.recoveryMinIdle,
 		ShutdownDrainTimeout: cfg.shutdownDrainTimeout,
+		Hooks:                metrics,
 	})
 	if err != nil {
 		logger.Error("failed to initialize priority slot scheduler", "error", err)
@@ -126,12 +134,16 @@ func main() {
 	}
 
 	opsServer := obs.NewServer(cfg.httpAddr, obs.ReadinessDeps{
-		RedisPing:     mqClient.Ping,
-		SandboxPing:   sbClient.Ping,
-		LastHeartbeat: runner.LastHeartbeat,
-		Redactor:      redactor,
+		RedisPing:               mqClient.Ping,
+		SandboxPing:             sbClient.Ping,
+		LastHeartbeat:           runner.LastHeartbeat,
+		LastRecoveryHeartbeat:   runner.LastRecoveryHeartbeat,
+		RecoveryHeartbeatMaxAge: 2*cfg.recoveryInterval + 15*time.Second,
+		Redactor:                redactor,
+		Logger:                  logger,
 	})
 	opsServer.Mux().Handle("GET /v1/languages", obs.NewLanguagesHandler(langReg))
+	opsServer.Mux().Handle("GET /metrics", metrics.Handler())
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

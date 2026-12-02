@@ -1,17 +1,20 @@
 package scheduler_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/contract"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/executor"
+	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/obs"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/scheduler"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/transport"
 )
@@ -164,6 +167,9 @@ func TestRunner_MalformedEnvelopeAndTimeoutEmitSEAndAck(t *testing.T) {
 
 	if runner.LastHeartbeat().IsZero() {
 		t.Fatalf("expected non-zero heartbeat")
+	}
+	if runner.LastRecoveryHeartbeat().IsZero() {
+		t.Fatalf("expected non-zero recovery heartbeat")
 	}
 
 	tr.mu.Lock()
@@ -440,4 +446,107 @@ func TestRunner_PollsHighAndNormalAndAppliesSubmissionTimeout(t *testing.T) {
 	if !foundSub {
 		t.Fatalf("expected published event on r:n, got %+v", tr.published)
 	}
+}
+
+func TestRunner_JobLogsSchemaAndSourceCodeRedaction(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const canary = "RUNNER_SOURCE_CANARY_NEVER_LOG"
+	var logBuf bytes.Buffer
+	var logMu sync.Mutex
+	safeWriter := &lockedBuffer{mu: &logMu, buf: &logBuf}
+	logger := obs.NewLogger(safeWriter, obs.ParseLogLevel("info"), obs.NewRedactor("redis-secret", "sandbox-secret"))
+
+	tr := newMockTransport()
+	goodRaw, _ := json.Marshal(contract.JobEnvelope{
+		SchemaVersion: contract.SchemaVersionV1,
+		JobID:         "log-good-1",
+		CallerID:      "caller-a",
+		JobType:       contract.JobTypeCustomRun,
+		Priority:      contract.PriorityHigh,
+		ReplyTo:       "judge:results:log-good-1",
+		Payload:       json.RawMessage(`{"language":"cpp17","source_code":"` + canary + `"}`),
+	})
+	tr.enqueueRaw(contract.StreamJobsHigh, "1-0", goodRaw)
+
+	badRaw := []byte(`{"schema_version":"9.9","job_id":"log-bad-1","caller_id":"caller-b","job_type":"custom_run","reply_to":"judge:results:log-bad-1","payload":{"language":"python3","source_code":"` + canary + `"}}`)
+	tr.enqueueRaw(contract.StreamJobsHigh, "2-0", badRaw)
+
+	dlqRaw := []byte(`{"schema_version":"1.0","job_id":"log-dlq-1","caller_id":"caller-c","job_type":"submission","reply_to":"judge:results:log-dlq-1","payload":{"language":"java21","source_code":"` + canary + `"}}`)
+	tr.addAutoClaim(contract.StreamJobsNormal, "3-0", 4, dlqRaw)
+
+	var ackMu sync.Mutex
+	acks := 0
+	tr.onAck = func(_, _ string) {
+		ackMu.Lock()
+		acks++
+		done := acks == 3
+		ackMu.Unlock()
+		if done {
+			cancel()
+		}
+	}
+
+	reg := executor.NewRegistry()
+	reg.Register(contract.JobTypeCustomRun, emittingExecutor{})
+
+	runner, err := scheduler.NewRunner(tr, reg, logger, scheduler.Config{
+		Slots:               2,
+		ReadBlock:           10 * time.Millisecond,
+		GeneralPollInterval: 5 * time.Millisecond,
+		RecoveryInterval:    15 * time.Millisecond,
+		RecoveryMinIdle:     10 * time.Millisecond,
+		MaxDeliveries:       3,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	logMu.Lock()
+	rawLogs := logBuf.String()
+	logMu.Unlock()
+
+	if strings.Contains(rawLogs, canary) {
+		t.Fatalf("source_code canary leaked into scheduler logs: %s", rawLogs)
+	}
+
+	requiredJobKeys := []string{"ts", "level", "service", "job_id", "caller_id", "job_type", "language", "verdict", "latency_ms", "msg"}
+	seenJobs := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(rawLogs), "\n") {
+		if line == "" {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(line), &obj); err != nil {
+			t.Fatalf("invalid JSON log line %q: %v", line, err)
+		}
+		if jid, ok := obj["job_id"].(string); ok {
+			seenJobs[jid] = true
+			for _, k := range requiredJobKeys {
+				if _, exists := obj[k]; !exists {
+					t.Fatalf("job log for %q missing required key %q: %s", jid, k, line)
+				}
+			}
+		}
+	}
+	for _, want := range []string{"log-good-1", "log-bad-1", "log-dlq-1"} {
+		if !seenJobs[want] {
+			t.Fatalf("missing job log entry for %q in logs:\n%s", want, rawLogs)
+		}
+	}
+}
+
+type lockedBuffer struct {
+	mu  *sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (w *lockedBuffer) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
 }

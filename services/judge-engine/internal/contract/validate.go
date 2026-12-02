@@ -12,6 +12,7 @@ type ReplyMeta struct {
 	JobID    string
 	CallerID string
 	JobType  JobType
+	Language LanguageID
 	ReplyTo  string
 }
 
@@ -78,6 +79,17 @@ func ExtractReplyMeta(raw []byte) ReplyMeta {
 	s = ""
 	if v, ok := fields["reply_to"]; ok && json.Unmarshal(v, &s) == nil {
 		meta.ReplyTo = strings.TrimSpace(s)
+	}
+	if v, ok := fields["payload"]; ok {
+		var payloadMeta struct {
+			Language string `json:"language"`
+		}
+		if json.Unmarshal(v, &payloadMeta) == nil {
+			langID := LanguageID(strings.TrimSpace(payloadMeta.Language))
+			if langID.Valid() {
+				meta.Language = langID
+			}
+		}
 	}
 	return meta
 }
