@@ -250,7 +250,7 @@ int main() {
 		OutputDir:     job1 + "/out",
 		Inputs: []contract.BatchInputItem{
 			{CaseID: "001", Inline: batchStrPtr("42\n")},
-			{CaseID: "002", StagingPath: filepath.ToSlash(filepath.Join(inRelDir, "large.in"))},
+			{CaseID: "002", StagingPath: batchStrPtr(filepath.ToSlash(filepath.Join(inRelDir, "large.in")))},
 			{CaseID: "003", Inline: batchStrPtr("")},
 		},
 	}, 30*time.Second)
@@ -454,13 +454,18 @@ int main() {
 			t.Fatalf("case[%d] (%s) verdict = %s, want %s (case=%+v)", i, evAll.Cases[i].CaseID, evAll.Cases[i].Verdict, want, evAll.Cases[i])
 		}
 	}
+	// Verify AC case explicitly includes empty stderr and stderr_truncated=false.
+	okCase := evAll.Cases[0]
+	if okCase.Stderr == nil || *okCase.Stderr != "" || okCase.StderrTruncated == nil || *okCase.StderrTruncated {
+		t.Fatalf("c_ok stderr invalid: stderr=%v trunc=%v", okCase.Stderr, okCase.StderrTruncated)
+	}
 	// Verify RE case exit_code and UTF-8 truncated stderr.
 	reCase := evAll.Cases[1]
 	if reCase.ExitCode == nil || *reCase.ExitCode != 7 {
 		t.Fatalf("c_re exit_code = %v, want 7", reCase.ExitCode)
 	}
-	if !reCase.StderrTruncated || len(reCase.Stderr) > contract.MaxCustomRunStderrBytes || !utf8.ValidString(reCase.Stderr) {
-		t.Fatalf("c_re stderr invalid: trunc=%v len=%d valid=%v", reCase.StderrTruncated, len(reCase.Stderr), utf8.ValidString(reCase.Stderr))
+	if reCase.Stderr == nil || reCase.StderrTruncated == nil || !*reCase.StderrTruncated || len(*reCase.Stderr) > contract.MaxCustomRunStderrBytes || !utf8.ValidString(*reCase.Stderr) {
+		t.Fatalf("c_re stderr invalid: trunc=%v stderr=%v", reCase.StderrTruncated, reCase.Stderr)
 	}
 	// Verify SIGSEGV normalized exit_code == 139.
 	if evAll.Cases[2].ExitCode == nil || *evAll.Cases[2].ExitCode != 139 {
@@ -546,7 +551,7 @@ func TestBatchRun_PathTraversalSymlinkRejection_AndTestcasesImmutable(t *testing
 			jobID: env.runPrefix + "-atk-dotdot-in",
 			payload: contract.BatchRunPayload{
 				Language: contract.LangCPP17, SourceCode: src, TimeLimitMS: 1000, MemoryLimitKB: 65536,
-				Inputs: []contract.BatchInputItem{{CaseID: "1", StagingPath: "../testcases/canary.txt"}},
+				Inputs: []contract.BatchInputItem{{CaseID: "1", StagingPath: batchStrPtr("../testcases/canary.txt")}},
 			},
 		},
 		{
@@ -554,7 +559,7 @@ func TestBatchRun_PathTraversalSymlinkRejection_AndTestcasesImmutable(t *testing
 			jobID: env.runPrefix + "-atk-abs-in",
 			payload: contract.BatchRunPayload{
 				Language: contract.LangCPP17, SourceCode: src, TimeLimitMS: 1000, MemoryLimitKB: 65536,
-				Inputs: []contract.BatchInputItem{{CaseID: "1", StagingPath: "/etc/passwd"}},
+				Inputs: []contract.BatchInputItem{{CaseID: "1", StagingPath: batchStrPtr("/etc/passwd")}},
 			},
 		},
 		{
@@ -562,7 +567,7 @@ func TestBatchRun_PathTraversalSymlinkRejection_AndTestcasesImmutable(t *testing
 			jobID: env.runPrefix + "-atk-sym-in",
 			payload: contract.BatchRunPayload{
 				Language: contract.LangCPP17, SourceCode: src, TimeLimitMS: 1000, MemoryLimitKB: 65536,
-				Inputs: []contract.BatchInputItem{{CaseID: "1", StagingPath: env.runPrefix + "-sym/escape_in"}},
+				Inputs: []contract.BatchInputItem{{CaseID: "1", StagingPath: batchStrPtr(env.runPrefix + "-sym/escape_in")}},
 			},
 		},
 		{
@@ -597,7 +602,7 @@ func TestBatchRun_PathTraversalSymlinkRejection_AndTestcasesImmutable(t *testing
 			jobID: env.runPrefix + "-atk-mutex",
 			payload: contract.BatchRunPayload{
 				Language: contract.LangCPP17, SourceCode: src, TimeLimitMS: 1000, MemoryLimitKB: 65536,
-				Inputs: []contract.BatchInputItem{{CaseID: "1", Inline: batchStrPtr("x"), StagingPath: "a.in"}},
+				Inputs: []contract.BatchInputItem{{CaseID: "1", Inline: batchStrPtr("x"), StagingPath: batchStrPtr("a.in")}},
 			},
 		},
 	}

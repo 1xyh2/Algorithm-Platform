@@ -83,7 +83,7 @@ func TestBatchRunExecutor_CompileOnce_InlineAndStagingOutputs(t *testing.T) {
 		OutputDir:     "job-b1/out",
 		Inputs: []contract.BatchInputItem{
 			{CaseID: "c1", Inline: strPtr("1 2\n")},
-			{CaseID: "c2", StagingPath: "in/case2.in"},
+			{CaseID: "c2", StagingPath: strPtr("in/case2.in")},
 		},
 	})
 
@@ -130,6 +130,9 @@ func TestBatchRunExecutor_CompileOnce_InlineAndStagingOutputs(t *testing.T) {
 	if c1.Stdout != "small-ok\n" || c1.OutputPath != "job-b1/out/c1.out" || c1.SizeBytes != 9 {
 		t.Fatalf("case 1 unexpected: %+v", c1)
 	}
+	if c1.Stderr == nil || *c1.Stderr != "" || c1.StderrTruncated == nil || *c1.StderrTruncated {
+		t.Fatalf("case 1 stderr unexpected: stderr=%v trunc=%v", c1.Stderr, c1.StderrTruncated)
+	}
 	wantSmallSum := sha256.Sum256([]byte("small-ok\n"))
 	if c1.SHA256 != hex.EncodeToString(wantSmallSum[:]) {
 		t.Fatalf("case 1 sha256 = %q, want %q", c1.SHA256, hex.EncodeToString(wantSmallSum[:]))
@@ -147,8 +150,8 @@ func TestBatchRunExecutor_CompileOnce_InlineAndStagingOutputs(t *testing.T) {
 	if c2.SHA256 != hex.EncodeToString(wantLargeSum[:]) {
 		t.Fatalf("case 2 sha256 = %q, want %q", c2.SHA256, hex.EncodeToString(wantLargeSum[:]))
 	}
-	if !c2.StderrTruncated || len(c2.Stderr) > contract.MaxCustomRunStderrBytes || !utf8.ValidString(c2.Stderr) {
-		t.Fatalf("case 2 stderr truncation invalid: trunc=%v len=%d valid=%v", c2.StderrTruncated, len(c2.Stderr), utf8.ValidString(c2.Stderr))
+	if c2.Stderr == nil || c2.StderrTruncated == nil || !*c2.StderrTruncated || len(*c2.Stderr) > contract.MaxCustomRunStderrBytes || !utf8.ValidString(*c2.Stderr) {
+		t.Fatalf("case 2 stderr truncation invalid: trunc=%v stderr=%v", c2.StderrTruncated, c2.Stderr)
 	}
 	stagedBytes, err := os.ReadFile(filepath.Join(root, "job-b1", "out", "c2.out"))
 	if err != nil || !bytes.Equal(stagedBytes, largeOut) {
@@ -285,7 +288,7 @@ func TestBatchRunExecutor_UpfrontPathTraversalRejectsWithSEBeforeCompile(t *test
 			name: "staging_path traversal",
 			payload: contract.BatchRunPayload{
 				Language: contract.LangCPP17, SourceCode: "int main(){}", TimeLimitMS: 1000, MemoryLimitKB: 65536,
-				Inputs: []contract.BatchInputItem{{CaseID: "1", StagingPath: "../etc/passwd"}},
+				Inputs: []contract.BatchInputItem{{CaseID: "1", StagingPath: strPtr("../etc/passwd")}},
 			},
 		},
 		{
@@ -315,5 +318,174 @@ func TestBatchRunExecutor_UpfrontPathTraversalRejectsWithSEBeforeCompile(t *test
 				t.Fatalf("expected 0 sandbox calls when upfront path validation fails, got %d", len(sb.calls))
 			}
 		})
+	}
+}
+
+func TestBatchRunExecutor_NonACLargeOutputStagedAtomically(t *testing.T) {
+	root := t.TempDir()
+	st, err := staging.NewStore(root)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	reLargeOut := bytes.Repeat([]byte("RE-BULK-LINE-0123456789\n"), 6000) // ~144 KiB (> 64 KiB)
+	tleLargeOut := bytes.Repeat([]byte("TLE-BULK-LINE-9876543210\n"), 3000)
+	reSmallOut := []byte("partial-re-output\n")
+
+	sb := &fakeSandbox{
+		results: []sandbox.RunResult{
+			{Status: sandbox.StatusAccepted, WallTime: 25 * time.Millisecond, FileIDs: map[string]string{"main": "fid-re-stage"}},
+			{
+				Status:      sandbox.StatusNonZeroExit,
+				ExitStatus:  7,
+				CPUTime:     20 * time.Millisecond,
+				MemoryBytes: 4096 * 1024,
+				Files:       map[string][]byte{"stdout": reLargeOut, "stderr": []byte("fatal: assertion failed\n")},
+			},
+			{
+				Status:      sandbox.StatusTimeLimitExceeded,
+				CPUTime:     1000 * time.Millisecond,
+				MemoryBytes: 4096 * 1024,
+				Files:       map[string][]byte{"stdout": tleLargeOut, "stderr": []byte("")},
+			},
+			{
+				Status:      sandbox.StatusNonZeroExit,
+				ExitStatus:  2,
+				CPUTime:     10 * time.Millisecond,
+				MemoryBytes: 2048 * 1024,
+				Files:       map[string][]byte{"stdout": reSmallOut, "stderr": []byte("minor err\n")},
+			},
+		},
+	}
+
+	exec := executor.NewBatchRunExecutor(sb, lang.NewDefaultRegistry(), st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	env := makeBatchRunEnvelope(t, "job-re-stage", contract.BatchRunPayload{
+		Language:      contract.LangCPP17,
+		SourceCode:    "int main(){}",
+		TimeLimitMS:   1000,
+		MemoryLimitKB: 65536,
+		OutputDir:     "job-re-stage/out",
+		Inputs: []contract.BatchInputItem{
+			{CaseID: "c_re_big", Inline: strPtr("1")},
+			{CaseID: "c_tle_big", Inline: strPtr("2")},
+			{CaseID: "c_re_small", Inline: strPtr("3")},
+		},
+	})
+
+	var events []contract.ResultEvent
+	out, err := exec.Execute(context.Background(), env, func(_ context.Context, ev contract.ResultEvent) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Execute error: %v", err)
+	}
+	if out.Verdict != contract.VerdictRE || len(events) != 1 || len(events[0].Cases) != 3 {
+		t.Fatalf("unexpected outcome/events: out=%+v events=%+v", out, events)
+	}
+
+	// Ensure bulk stdout bytes are NOT embedded in serialized Redis event JSON.
+	rawEvent, err := json.Marshal(events[0])
+	if err != nil {
+		t.Fatalf("marshal result event: %v", err)
+	}
+	if len(rawEvent) > 8192 {
+		t.Fatalf("serialized ResultEvent too large (%d bytes); bulk non-AC stdout must not be embedded in Redis", len(rawEvent))
+	}
+
+	// Case 0: RE with > 64 KiB stdout -> atomically staged, no inline stdout, exact sha256, stderr preserved.
+	c0 := events[0].Cases[0]
+	if c0.Verdict != contract.VerdictRE || c0.ExitCode == nil || *c0.ExitCode != 7 {
+		t.Fatalf("c_re_big verdict/exit unexpected: %+v", c0)
+	}
+	if c0.Stdout != "" || c0.StdoutTruncated {
+		t.Fatalf("c_re_big must stage >64KiB stdout without inline bytes or truncation flag: %+v", c0)
+	}
+	wantRESum := sha256.Sum256(reLargeOut)
+	if c0.OutputPath != "job-re-stage/out/c_re_big.out" || c0.SizeBytes != int64(len(reLargeOut)) || c0.SHA256 != hex.EncodeToString(wantRESum[:]) {
+		t.Fatalf("c_re_big staged metadata mismatch: %+v", c0)
+	}
+	if c0.Stderr == nil || *c0.Stderr != "fatal: assertion failed\n" || c0.StderrTruncated == nil || *c0.StderrTruncated {
+		t.Fatalf("c_re_big stderr unexpected: stderr=%v trunc=%v", c0.Stderr, c0.StderrTruncated)
+	}
+	stagedRE, err := os.ReadFile(filepath.Join(root, "job-re-stage", "out", "c_re_big.out"))
+	if err != nil || !bytes.Equal(stagedRE, reLargeOut) {
+		t.Fatalf("staged c_re_big.out content mismatch (err=%v)", err)
+	}
+
+	// Case 1: TLE with > 64 KiB stdout -> atomically staged, no inline stdout, exact sha256.
+	c1 := events[0].Cases[1]
+	wantTLESum := sha256.Sum256(tleLargeOut)
+	if c1.Verdict != contract.VerdictTLE || c1.Stdout != "" || c1.OutputPath != "job-re-stage/out/c_tle_big.out" ||
+		c1.SizeBytes != int64(len(tleLargeOut)) || c1.SHA256 != hex.EncodeToString(wantTLESum[:]) {
+		t.Fatalf("c_tle_big unexpected: %+v", c1)
+	}
+	stagedTLE, err := os.ReadFile(filepath.Join(root, "job-re-stage", "out", "c_tle_big.out"))
+	if err != nil || !bytes.Equal(stagedTLE, tleLargeOut) {
+		t.Fatalf("staged c_tle_big.out content mismatch (err=%v)", err)
+	}
+
+	// Case 2: RE with <= 64 KiB stdout + explicit output_dir -> inline AND staged.
+	c2 := events[0].Cases[2]
+	wantSmallSum := sha256.Sum256(reSmallOut)
+	if c2.Verdict != contract.VerdictRE || c2.Stdout != string(reSmallOut) ||
+		c2.OutputPath != "job-re-stage/out/c_re_small.out" || c2.SizeBytes != int64(len(reSmallOut)) ||
+		c2.SHA256 != hex.EncodeToString(wantSmallSum[:]) {
+		t.Fatalf("c_re_small unexpected: %+v", c2)
+	}
+}
+
+func TestBatchRunExecutor_TargetSymlinkRejectedWithSE(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	st, err := staging.NewStore(root)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	outDir := filepath.Join(root, "job-sym-target", "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatalf("mkdir outDir: %v", err)
+	}
+	victim := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(victim, []byte("untouched"), 0o644); err != nil {
+		t.Fatalf("write victim: %v", err)
+	}
+	if err := os.Symlink(victim, filepath.Join(outDir, "c1.out")); err != nil {
+		t.Fatalf("symlink c1.out: %v", err)
+	}
+
+	sb := &fakeSandbox{
+		results: []sandbox.RunResult{
+			{Status: sandbox.StatusAccepted, FileIDs: map[string]string{"main": "fid-sym"}},
+			{Status: sandbox.StatusAccepted, Files: map[string][]byte{"stdout": []byte("hello\n")}},
+		},
+	}
+	exec := executor.NewBatchRunExecutor(sb, lang.NewDefaultRegistry(), st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	env := makeBatchRunEnvelope(t, "job-sym-target", contract.BatchRunPayload{
+		Language:      contract.LangCPP17,
+		SourceCode:    "int main(){}",
+		TimeLimitMS:   1000,
+		MemoryLimitKB: 65536,
+		OutputDir:     "job-sym-target/out",
+		Inputs:        []contract.BatchInputItem{{CaseID: "c1", Inline: strPtr("")}},
+	})
+
+	var events []contract.ResultEvent
+	out, err := exec.Execute(context.Background(), env, func(_ context.Context, ev contract.ResultEvent) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Execute error: %v", err)
+	}
+	if out.Verdict != contract.VerdictSE || len(events) != 1 || events[0].Verdict != contract.VerdictSE || !events[0].IsFinal {
+		t.Fatalf("expected terminal SE for symlink target, got out=%+v events=%+v", out, events)
+	}
+	if len(sb.deleted) != 1 || sb.deleted[0] != "fid-sym" {
+		t.Fatalf("expected cached file fid-sym cleaned up on SE, got %v", sb.deleted)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "untouched" {
+		t.Fatalf("victim file was modified: %q", string(got))
 	}
 }

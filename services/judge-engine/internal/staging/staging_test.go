@@ -29,8 +29,11 @@ func TestStore_ResolveInputPath(t *testing.T) {
 		t.Fatalf("write outside file: %v", err)
 	}
 
-	if err := os.Symlink(validFile, filepath.Join(root, "internal_link.in")); err != nil {
+	if err := os.Symlink("inputs/001.in", filepath.Join(root, "internal_link.in")); err != nil {
 		t.Fatalf("symlink internal: %v", err)
+	}
+	if err := os.Symlink(validFile, filepath.Join(root, "abs_internal_link.in")); err != nil {
+		t.Fatalf("symlink abs internal: %v", err)
 	}
 	if err := os.Symlink(outsideFile, filepath.Join(root, "escape_file.in")); err != nil {
 		t.Fatalf("symlink escape file: %v", err)
@@ -58,10 +61,14 @@ func TestStore_ResolveInputPath(t *testing.T) {
 
 	gotInternal, err := store.ResolveInputPath("internal_link.in")
 	if err != nil {
-		t.Fatalf("ResolveInputPath internal symlink: %v", err)
+		t.Fatalf("ResolveInputPath internal relative symlink: %v", err)
 	}
 	if gotInternal != got {
 		t.Fatalf("internal symlink resolved to %q, want %q", gotInternal, got)
+	}
+	dataInternal, err := store.ReadInputFile("internal_link.in", 1024)
+	if err != nil || string(dataInternal) != "1 2\n" {
+		t.Fatalf("ReadInputFile internal relative symlink = (%q, %v), want (%q, nil)", string(dataInternal), err, "1 2\n")
 	}
 
 	rejected := []struct {
@@ -81,6 +88,7 @@ func TestStore_ResolveInputPath(t *testing.T) {
 		{name: "double slash", path: "inputs//001.in"},
 		{name: "directory target", path: "inputs"},
 		{name: "missing file", path: "inputs/missing.in"},
+		{name: "absolute internal symlink", path: "abs_internal_link.in"},
 		{name: "escaping file symlink", path: "escape_file.in"},
 		{name: "escaping dir symlink", path: "escape_dir/secret.txt"},
 		{name: "broken symlink", path: "broken_link.in"},
@@ -90,6 +98,9 @@ func TestStore_ResolveInputPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if resolved, err := store.ResolveInputPath(tc.path); err == nil {
 				t.Fatalf("ResolveInputPath(%q) succeeded (%q), want error", tc.path, resolved)
+			}
+			if _, err := store.ReadInputFile(tc.path, 1024); err == nil {
+				t.Fatalf("ReadInputFile(%q) succeeded, want error", tc.path)
 			}
 		})
 	}
@@ -258,5 +269,156 @@ func TestStore_WriteAtomic_AndSHA256(t *testing.T) {
 	}
 	if _, _, _, err := store.WriteAtomic(outside, "job-atomic", "case02.out", []byte("x")); err == nil {
 		t.Fatalf("WriteAtomic accepted absDir outside staging root")
+	}
+}
+
+func TestStore_WriteAtomic_RejectsTargetSymlinkAndCrossJobOutputDir(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	store, err := staging.NewStore(root)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	jobDir := filepath.Join(root, "job-a")
+	outDir := filepath.Join(jobDir, "out")
+	otherJobDir := filepath.Join(root, "other-job")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatalf("mkdir outDir: %v", err)
+	}
+	if err := os.MkdirAll(otherJobDir, 0o755); err != nil {
+		t.Fatalf("mkdir otherJobDir: %v", err)
+	}
+
+	outsideVictim := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(outsideVictim, []byte("untouched-outside"), 0o644); err != nil {
+		t.Fatalf("write outsideVictim: %v", err)
+	}
+	otherJobVictim := filepath.Join(otherJobDir, "victim.out")
+	if err := os.WriteFile(otherJobVictim, []byte("untouched-other-job"), 0o644); err != nil {
+		t.Fatalf("write otherJobVictim: %v", err)
+	}
+	sameJobFile := filepath.Join(outDir, "legit.out")
+	if err := os.WriteFile(sameJobFile, []byte("untouched-same-job"), 0o644); err != nil {
+		t.Fatalf("write sameJobFile: %v", err)
+	}
+
+	// (a) Target <case_id>.out already being a symlink must be rejected instead of overwritten by rename.
+	symlinkTargets := []struct {
+		name     string
+		filename string
+		target   string
+	}{
+		{name: "symlink to outside file", filename: "c_outside.out", target: outsideVictim},
+		{name: "symlink to other job file", filename: "c_other_job.out", target: filepath.Join("..", "..", "other-job", "victim.out")},
+		{name: "symlink to same job file", filename: "c_same_job.out", target: "legit.out"},
+		{name: "dangling symlink", filename: "c_dangling.out", target: "does-not-exist.out"},
+	}
+
+	absOutDir, relOutDir, err := store.ResolveOutputDir("job-a", "job-a/out")
+	if err != nil {
+		t.Fatalf("ResolveOutputDir: %v", err)
+	}
+	for _, tc := range symlinkTargets {
+		t.Run(tc.name, func(t *testing.T) {
+			linkPath := filepath.Join(outDir, tc.filename)
+			if err := os.Symlink(tc.target, linkPath); err != nil {
+				t.Fatalf("create target symlink: %v", err)
+			}
+			if _, _, _, err := store.WriteAtomic(absOutDir, relOutDir, tc.filename, []byte("pwned")); err == nil {
+				t.Fatalf("WriteAtomic(%q) succeeded on existing symlink, want error", tc.filename)
+			}
+			fi, lstatErr := os.Lstat(linkPath)
+			if lstatErr != nil || fi.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("existing symlink %q was modified or removed (err=%v mode=%v)", tc.filename, lstatErr, fi.Mode())
+			}
+		})
+	}
+
+	// Verify victims and directory cleanliness (no leftover .tmp-* files).
+	if got, _ := os.ReadFile(outsideVictim); string(got) != "untouched-outside" {
+		t.Fatalf("outside victim modified: %q", string(got))
+	}
+	if got, _ := os.ReadFile(otherJobVictim); string(got) != "untouched-other-job" {
+		t.Fatalf("other-job victim modified: %q", string(got))
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatalf("ReadDir outDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".tmp-") {
+			t.Fatalf("found leaked temp file %q after rejected WriteAtomic", e.Name())
+		}
+	}
+
+	// (b) output_dir symlink pointing to another <other_job_id> directory must be rejected
+	// by both ResolveOutputDir and WriteAtomic (job-dir containment).
+	crossRelLink := filepath.Join(jobDir, "cross-rel")
+	if err := os.Symlink(filepath.Join("..", "other-job"), crossRelLink); err != nil {
+		t.Fatalf("symlink cross-rel: %v", err)
+	}
+	crossAbsLink := filepath.Join(jobDir, "cross-abs")
+	if err := os.Symlink(otherJobDir, crossAbsLink); err != nil {
+		t.Fatalf("symlink cross-abs: %v", err)
+	}
+	jobRootCrossLink := filepath.Join(root, "job-alias")
+	if err := os.Symlink("other-job", jobRootCrossLink); err != nil {
+		t.Fatalf("symlink job-alias: %v", err)
+	}
+
+	crossCases := []struct {
+		name      string
+		jobID     string
+		outputDir string
+		absDir    string
+		relDir    string
+	}{
+		{
+			name:      "relative output_dir symlink to other job",
+			jobID:     "job-a",
+			outputDir: "job-a/cross-rel",
+			absDir:    crossRelLink,
+			relDir:    "job-a/cross-rel",
+		},
+		{
+			name:      "nested under relative output_dir symlink to other job",
+			jobID:     "job-a",
+			outputDir: "job-a/cross-rel/nested",
+			absDir:    filepath.Join(crossRelLink, "nested"),
+			relDir:    "job-a/cross-rel/nested",
+		},
+		{
+			name:      "absolute output_dir symlink to other job",
+			jobID:     "job-a",
+			outputDir: "job-a/cross-abs",
+			absDir:    crossAbsLink,
+			relDir:    "job-a/cross-abs",
+		},
+		{
+			name:      "job dir itself is symlink to other job",
+			jobID:     "job-alias",
+			outputDir: "job-alias",
+			absDir:    jobRootCrossLink,
+			relDir:    "job-alias",
+		},
+	}
+
+	for _, tc := range crossCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if absDir, relDir, err := store.ResolveOutputDir(tc.jobID, tc.outputDir); err == nil {
+				t.Fatalf("ResolveOutputDir(%q, %q) succeeded (%q, %q), want error", tc.jobID, tc.outputDir, absDir, relDir)
+			}
+			if _, _, _, err := store.WriteAtomic(tc.absDir, tc.relDir, "escape.out", []byte("cross-job-write")); err == nil {
+				t.Fatalf("WriteAtomic(%q, %q) succeeded across job boundary, want error", tc.absDir, tc.relDir)
+			}
+			if _, err := os.Lstat(filepath.Join(otherJobDir, "escape.out")); err == nil {
+				t.Fatalf("WriteAtomic wrote escape.out into other-job directory!")
+			}
+			if _, err := os.Lstat(filepath.Join(otherJobDir, "nested")); err == nil {
+				t.Fatalf("WriteAtomic created nested directory inside other-job!")
+			}
+		})
 	}
 }

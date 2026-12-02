@@ -187,7 +187,7 @@ type SubmissionPayload struct {
 type BatchInputItem struct {
 	CaseID      string  `json:"case_id"`
 	Inline      *string `json:"inline,omitempty"`
-	StagingPath string  `json:"staging_path,omitempty"`
+	StagingPath *string `json:"staging_path,omitempty"`
 }
 
 type BatchRunPayload struct {
@@ -227,8 +227,8 @@ type CaseResult struct {
 	OutputPath      string  `json:"output_path,omitempty"`
 	SizeBytes       int64   `json:"size_bytes,omitempty"`
 	SHA256          string  `json:"sha256,omitempty"`
-	Stderr          string  `json:"stderr,omitempty"`
-	StderrTruncated bool    `json:"stderr_truncated,omitempty"`
+	Stderr          *string `json:"stderr,omitempty"`
+	StderrTruncated *bool   `json:"stderr_truncated,omitempty"`
 }
 
 type ResultEvent struct {

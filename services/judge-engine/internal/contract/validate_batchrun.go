@@ -22,6 +22,9 @@ func ParseBatchRunPayload(raw json.RawMessage) (BatchRunPayload, error) {
 	if !p.Language.Valid() {
 		return BatchRunPayload{}, fmt.Errorf("invalid language %q", p.Language)
 	}
+	if strings.TrimSpace(p.SourceCode) == "" {
+		return BatchRunPayload{}, errors.New("source_code is required")
+	}
 	if len(p.SourceCode) > MaxSourceCodeBytes {
 		return BatchRunPayload{}, fmt.Errorf("source_code exceeds limit (%d > %d bytes)", len(p.SourceCode), MaxSourceCodeBytes)
 	}
@@ -46,15 +49,15 @@ func ParseBatchRunPayload(raw json.RawMessage) (BatchRunPayload, error) {
 		seen[item.CaseID] = struct{}{}
 
 		hasInline := item.Inline != nil
-		hasStaging := item.StagingPath != ""
+		hasStaging := item.StagingPath != nil
 		if hasInline && hasStaging {
 			return BatchRunPayload{}, fmt.Errorf("inputs[%d] (%s): inline and staging_path are mutually exclusive", i, item.CaseID)
 		}
 		if !hasInline && !hasStaging {
 			return BatchRunPayload{}, fmt.Errorf("inputs[%d] (%s): exactly one of inline or staging_path is required", i, item.CaseID)
 		}
-		if hasStaging && strings.TrimSpace(item.StagingPath) == "" {
-			return BatchRunPayload{}, fmt.Errorf("inputs[%d] (%s): staging_path cannot be blank", i, item.CaseID)
+		if hasStaging && strings.TrimSpace(*item.StagingPath) == "" {
+			return BatchRunPayload{}, fmt.Errorf("inputs[%d] (%s): staging_path cannot be empty or blank", i, item.CaseID)
 		}
 	}
 

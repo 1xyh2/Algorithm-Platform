@@ -64,7 +64,7 @@ func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope
 	}
 	for _, item := range payload.Inputs {
 		if item.Inline == nil {
-			if _, err := e.staging.ResolveInputPath(item.StagingPath); err != nil {
+			if _, err := e.staging.ResolveInputPath(*item.StagingPath); err != nil {
 				return e.emitSystemError(ctx, env.JobID, payload.Language, fmt.Sprintf("invalid staging_path for case %q: %v", item.CaseID, err), emit)
 			}
 		}
@@ -183,7 +183,7 @@ func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope
 		if item.Inline != nil {
 			stdinBytes = []byte(*item.Inline)
 		} else {
-			data, readErr := e.staging.ReadInputFile(item.StagingPath, contract.MaxOutputLimitBytes)
+			data, readErr := e.staging.ReadInputFile(*item.StagingPath, contract.MaxOutputLimitBytes)
 			if readErr != nil {
 				if cleanupBin != nil {
 					cleanupBin()
@@ -239,37 +239,35 @@ func (e *BatchRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope
 		}
 
 		exitCopy := exitCode
+		stderrCopy := stderrStr
+		stderrTruncCopy := stderrTruncated
 		cr := contract.CaseResult{
 			CaseID:          item.CaseID,
 			Verdict:         caseVerdict,
 			TimeMS:          timeMS,
 			MemoryKB:        memKB,
 			ExitCode:        &exitCopy,
-			Stderr:          stderrStr,
-			StderrTruncated: stderrTruncated,
+			Stderr:          &stderrCopy,
+			StderrTruncated: &stderrTruncCopy,
 		}
 
 		if caseVerdict != contract.VerdictOLE && caseVerdict != contract.VerdictSE {
 			if len(rawStdout) > contract.MaxBatchInlineStdoutBytes {
-				if caseVerdict == contract.VerdictAC {
-					relPath, sizeBytes, shaHex, writeErr := e.staging.WriteAtomic(outAbsDir, outRelDir, item.CaseID+".out", rawStdout)
-					if writeErr != nil {
-						if cleanupBin != nil {
-							cleanupBin()
-						}
-						return e.emitSystemError(ctx, env.JobID, payload.Language, fmt.Sprintf("write staged output for case %q: %v", item.CaseID, writeErr), emit)
+				relPath, sizeBytes, shaHex, writeErr := e.staging.WriteAtomic(outAbsDir, outRelDir, item.CaseID+".out", rawStdout)
+				if writeErr != nil {
+					if cleanupBin != nil {
+						cleanupBin()
 					}
-					cr.OutputPath = relPath
-					cr.SizeBytes = sizeBytes
-					cr.SHA256 = shaHex
-				} else {
-					cr.StdoutTruncated = true
+					return e.emitSystemError(ctx, env.JobID, payload.Language, fmt.Sprintf("write staged output for case %q: %v", item.CaseID, writeErr), emit)
 				}
+				cr.OutputPath = relPath
+				cr.SizeBytes = sizeBytes
+				cr.SHA256 = shaHex
 			} else {
 				inlineOut, outTrunc := contract.TruncateUTF8(string(rawStdout), contract.MaxBatchInlineStdoutBytes)
 				cr.Stdout = inlineOut
 				cr.StdoutTruncated = outTrunc
-				if writeAllOutputs && caseVerdict == contract.VerdictAC {
+				if writeAllOutputs && (caseVerdict == contract.VerdictAC || len(rawStdout) > 0) {
 					relPath, sizeBytes, shaHex, writeErr := e.staging.WriteAtomic(outAbsDir, outRelDir, item.CaseID+".out", rawStdout)
 					if writeErr != nil {
 						if cleanupBin != nil {
