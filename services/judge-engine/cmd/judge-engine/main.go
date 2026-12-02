@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -58,6 +59,8 @@ func main() {
 		os.Exit(0)
 	}
 
+	configureMemoryLimitFromCgroup()
+
 	cfg, err := loadConfig()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "invalid configuration: %v\n", err)
@@ -66,6 +69,8 @@ func main() {
 
 	redactor := obs.NewRedactor(cfg.redisPassword, cfg.sandboxAuthToken)
 	logger := obs.NewLogger(os.Stdout, obs.ParseLogLevel(cfg.logLevel), redactor)
+	metrics := obs.NewMetrics()
+	redismq.SetLogger(logger)
 
 	mqClient, err := redismq.New(cfg.redisAddr, cfg.redisPassword)
 	if err != nil {
@@ -74,7 +79,7 @@ func main() {
 	}
 	defer func() { _ = mqClient.Close() }()
 
-	sbClient, err := gojudge.New(cfg.sandboxGRPCAddr, cfg.sandboxAuthToken)
+	sbClient, err := gojudge.New(cfg.sandboxGRPCAddr, cfg.sandboxAuthToken, gojudge.WithErrorHook(metrics.RecordSandboxGRPCError))
 	if err != nil {
 		logger.Error("failed to initialize judge-sandbox client", "error", err)
 		os.Exit(1)
@@ -87,7 +92,12 @@ func main() {
 		os.Exit(1)
 	}
 	checkerRouter := checker.NewRouter()
-	spjChecker := spj.New(sbClient, spj.Config{})
+	spjChecker := spj.New(sbClient, spj.Config{
+		Hooks: spj.Hooks{
+			OnCacheHit:  metrics.OnSPJCacheHit,
+			OnCacheMiss: metrics.OnSPJCacheMiss,
+		},
+	})
 	checkerRouter.Register(contract.CheckerModeCustomSPJ, spjChecker)
 
 	stagingStore, err := staging.NewStore(cfg.stagingRoot)
@@ -98,9 +108,9 @@ func main() {
 
 	langReg := lang.NewDefaultRegistry()
 	execReg := executor.NewRegistry()
-	execReg.Register(contract.JobTypeCustomRun, executor.NewCustomRunExecutor(sbClient, langReg, logger))
-	execReg.Register(contract.JobTypeSubmission, executor.NewSubmissionExecutor(sbClient, langReg, tcStore, checkerRouter, logger))
-	execReg.Register(contract.JobTypeBatchRun, executor.NewBatchRunExecutor(sbClient, langReg, stagingStore, logger))
+	execReg.Register(contract.JobTypeCustomRun, executor.NewCustomRunExecutor(sbClient, langReg, logger).WithHooks(metrics))
+	execReg.Register(contract.JobTypeSubmission, executor.NewSubmissionExecutor(sbClient, langReg, tcStore, checkerRouter, logger).WithHooks(metrics))
+	execReg.Register(contract.JobTypeBatchRun, executor.NewBatchRunExecutor(sbClient, langReg, stagingStore, logger).WithHooks(metrics))
 
 	hostname, _ := os.Hostname()
 	if hostname == "" {
@@ -119,6 +129,7 @@ func main() {
 		RecoveryInterval:     cfg.recoveryInterval,
 		RecoveryMinIdle:      cfg.recoveryMinIdle,
 		ShutdownDrainTimeout: cfg.shutdownDrainTimeout,
+		Hooks:                metrics,
 	})
 	if err != nil {
 		logger.Error("failed to initialize priority slot scheduler", "error", err)
@@ -126,12 +137,16 @@ func main() {
 	}
 
 	opsServer := obs.NewServer(cfg.httpAddr, obs.ReadinessDeps{
-		RedisPing:     mqClient.Ping,
-		SandboxPing:   sbClient.Ping,
-		LastHeartbeat: runner.LastHeartbeat,
-		Redactor:      redactor,
+		RedisPing:               mqClient.Ping,
+		SandboxPing:             sbClient.Ping,
+		LastHeartbeat:           runner.LastHeartbeat,
+		LastRecoveryHeartbeat:   runner.LastRecoveryHeartbeat,
+		RecoveryHeartbeatMaxAge: 2*cfg.recoveryInterval + 15*time.Second,
+		Redactor:                redactor,
+		Logger:                  logger,
 	})
 	opsServer.Mux().Handle("GET /v1/languages", obs.NewLanguagesHandler(langReg))
+	opsServer.Mux().Handle("GET /metrics", metrics.Handler())
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -264,6 +279,33 @@ func envDurationOrDefault(key string, fallback time.Duration) (time.Duration, er
 		return 0, fmt.Errorf("%s must be a positive duration (got %q)", key, raw)
 	}
 	return d, nil
+}
+
+func configureMemoryLimitFromCgroup() int64 {
+	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) != "" {
+		return 0
+	}
+	raw, err := os.ReadFile("/sys/fs/cgroup/memory.max")
+	if err != nil {
+		return 0
+	}
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "max" {
+		return 0
+	}
+	limitBytes, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || limitBytes <= 0 {
+		return 0
+	}
+	// Reserve headroom for transient gRPC/protobuf buffers (e.g. 64 MiB OLE
+	// stdout responses under compact 192 MiB cgroup limits) so Go GC and page
+	// scavenging run well before Linux OOM kills the container.
+	softLimit := limitBytes * 65 / 100
+	if softLimit < 32<<20 {
+		return 0
+	}
+	debug.SetMemoryLimit(softLimit)
+	return softLimit
 }
 
 func runHealthcheck(httpAddr string) error {

@@ -53,14 +53,14 @@ func NewLogger(w io.Writer, level slog.Level, redactor *Redactor) *slog.Logger {
 	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{
 		Level: level,
 		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-			switch a.Key {
-			case slog.TimeKey:
+			switch {
+			case a.Key == slog.TimeKey:
 				t := a.Value.Time().UTC()
 				return slog.String("ts", t.Format(time.RFC3339Nano))
-			case slog.LevelKey:
+			case a.Key == slog.LevelKey:
 				return slog.String("level", strings.ToLower(a.Value.String()))
-			case "source_code":
-				return slog.String("source_code", "[REDACTED]")
+			case strings.EqualFold(a.Key, "source_code"):
+				return slog.String(a.Key, "[REDACTED]")
 			}
 
 			switch a.Value.Kind() {
@@ -69,6 +69,9 @@ func NewLogger(w io.Writer, level slog.Level, redactor *Redactor) *slog.Logger {
 			case slog.KindAny:
 				if err, ok := a.Value.Any().(error); ok {
 					return slog.String(a.Key, redactor.Redact(err.Error()))
+				}
+				if b, ok := a.Value.Any().([]byte); ok {
+					return slog.String(a.Key, redactor.Redact(string(b)))
 				}
 				if s, ok := a.Value.Any().(fmt.Stringer); ok {
 					return slog.String(a.Key, redactor.Redact(s.String()))

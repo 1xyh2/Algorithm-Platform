@@ -16,6 +16,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/contract"
+	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/obs"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/sandbox/gojudge"
 )
 
@@ -220,20 +221,24 @@ func TestOpsEndpoints_HealthzAndReadyz(t *testing.T) {
 	if rResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /readyz status = %d, want 200", rResp.StatusCode)
 	}
-	var rz struct {
-		Status       string                       `json:"status"`
-		Dependencies map[string]map[string]string `json:"dependencies"`
-	}
+	var rz obs.ReadyResponse
 	if err := json.NewDecoder(rResp.Body).Decode(&rz); err != nil {
 		t.Fatalf("decode /readyz: %v", err)
 	}
 	if rz.Status != "ready" {
 		t.Fatalf("/readyz status = %q, want ready (body=%+v)", rz.Status, rz)
 	}
-	for _, dep := range []string{"redis_mq", "judge_sandbox", "consumer"} {
-		if rz.Dependencies[dep]["status"] != "ok" {
-			t.Fatalf("/readyz dep %s = %+v, want ok", dep, rz.Dependencies[dep])
+	for _, dep := range []string{"redis_mq", "judge_sandbox"} {
+		d, ok := rz.Dependencies[dep]
+		if !ok || d.Status != "ok" || d.LatencyMS == nil || *d.LatencyMS < 0 {
+			t.Fatalf("/readyz dep %s = %+v, want ok with non-negative latency_ms", dep, d)
 		}
+	}
+	consumer, ok := rz.Dependencies["consumer"]
+	if !ok || consumer.Status != "ok" ||
+		consumer.AgeMS == nil || consumer.MaxAgeMS == nil || *consumer.MaxAgeMS <= 0 ||
+		consumer.RecoveryAgeMS == nil || consumer.RecoveryMaxAgeMS == nil || *consumer.RecoveryMaxAgeMS <= 0 {
+		t.Fatalf("/readyz dep consumer = %+v, want ok with heartbeat & recovery age diagnostics", consumer)
 	}
 }
 

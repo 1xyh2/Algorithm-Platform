@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -313,9 +314,18 @@ func TestScheduler_ReservedFastSlotIsolationUnderSaturation(t *testing.T) {
 	env := setupEnv(t)
 	env.assertZeroPendingAllStreams(t)
 
-	// With JUDGE_SLOTS=4: 1 reserved fast slot (high) + 3 general slots (low cap = 1).
-	// Saturate all 3 general slots with slow 3s C++ jobs across normal (2) and low (1),
-	// plus queued backlog on normal & low.
+	slots := 4
+	if raw := strings.TrimSpace(os.Getenv("JUDGE_SLOTS")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 2 {
+			t.Fatalf("invalid JUDGE_SLOTS=%q", raw)
+		}
+		slots = n
+	}
+	generalSlots := slots - 1
+
+	// Saturate all general slots (slots - 1) with slow 3s C++ jobs across normal
+	// and low lanes, plus queued backlog, leaving only the reserved fast slot free.
 	type jobRef struct {
 		jobID   string
 		replyTo string
@@ -329,7 +339,11 @@ func TestScheduler_ReservedFastSlotIsolationUnderSaturation(t *testing.T) {
 		Stdin:         "3\n",
 	}
 
-	for i := 0; i < 3; i++ {
+	normalCount := generalSlots
+	if normalCount < 2 {
+		normalCount = 2
+	}
+	for i := 0; i < normalCount; i++ {
 		jid := fmt.Sprintf("%s-sat-norm-%d", env.runPrefix, i)
 		rt := "judge:results:" + jid
 		env.enqueueOnStream(t, contract.StreamJobsNormal, env.marshalCustomRunEnvelope(t, jid, rt, contract.PriorityNormal, slowPayload))
@@ -342,17 +356,17 @@ func TestScheduler_ReservedFastSlotIsolationUnderSaturation(t *testing.T) {
 		slowJobs = append(slowJobs, jobRef{jobID: jid, replyTo: rt})
 	}
 
-	// Wait until all 3 general slots are actively executing slow jobs.
+	// Wait until all general slots are actively executing slow jobs.
 	satDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(satDeadline) {
-		if env.pendingCount(t, contract.StreamJobsNormal)+env.pendingCount(t, contract.StreamJobsLow) >= 3 {
+		if env.pendingCount(t, contract.StreamJobsNormal)+env.pendingCount(t, contract.StreamJobsLow) >= int64(generalSlots) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	busyGeneral := env.pendingCount(t, contract.StreamJobsNormal) + env.pendingCount(t, contract.StreamJobsLow)
-	if busyGeneral < 3 {
-		t.Fatalf("expected all 3 general slots saturated (pending >= 3), got %d", busyGeneral)
+	if busyGeneral < int64(generalSlots) {
+		t.Fatalf("expected all %d general slots saturated (pending >= %d), got %d", generalSlots, generalSlots, busyGeneral)
 	}
 
 	// Enqueue an interactive high job; the reserved fast slot must execute it immediately.

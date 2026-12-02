@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,26 @@ import (
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/contract"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/transport"
 )
+
+type slogRedisLogger struct {
+	logger *slog.Logger
+}
+
+func (l slogRedisLogger) Printf(_ context.Context, format string, v ...any) {
+	if l.logger == nil {
+		return
+	}
+	l.logger.Warn(strings.TrimSpace(fmt.Sprintf(format, v...)), "component", "go-redis")
+}
+
+// SetLogger routes go-redis internal diagnostics through the structured JSON
+// logger so stderr never emits unredacted plaintext lines.
+func SetLogger(logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	redis.SetLogger(slogRedisLogger{logger: logger})
+}
 
 const (
 	payloadField           = "payload"

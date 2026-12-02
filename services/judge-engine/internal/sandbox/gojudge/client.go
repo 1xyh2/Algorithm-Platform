@@ -25,16 +25,27 @@ const (
 	defaultPipeMaxBytes     = 64 * 1024
 )
 
+type Option func(*Client)
+
+// WithErrorHook registers a callback invoked whenever a gRPC RPC to
+// judge-sandbox returns a non-nil error.
+func WithErrorHook(fn func(op, code string)) Option {
+	return func(c *Client) {
+		c.onGRPCError = fn
+	}
+}
+
 type Client struct {
 	conn                    *grpc.ClientConn
 	exec                    pb.ExecutorClient
 	authToken               string
 	defaultExtraMemoryBytes uint64
+	onGRPCError             func(op, code string)
 }
 
 var _ sandbox.SandboxRunner = (*Client)(nil)
 
-func New(addr, authToken string) (*Client, error) {
+func New(addr, authToken string, opts ...Option) (*Client, error) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		return nil, errors.New("go-judge gRPC address is required")
@@ -55,12 +66,38 @@ func New(addr, authToken string) (*Client, error) {
 		return nil, fmt.Errorf("create go-judge gRPC client: %w", err)
 	}
 
-	return &Client{
+	c := &Client{
 		conn:                    conn,
 		exec:                    pb.NewExecutorClient(conn),
 		authToken:               authToken,
 		defaultExtraMemoryBytes: defaultExtraMemoryBytes,
-	}, nil
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c, nil
+}
+
+func (c *Client) recordGRPCError(op string, err error) {
+	if err == nil || c.onGRPCError == nil {
+		return
+	}
+	c.onGRPCError(op, grpcErrorCode(err))
+}
+
+func grpcErrorCode(err error) string {
+	if st, ok := status.FromError(err); ok {
+		return st.Code().String()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return codes.DeadlineExceeded.String()
+	}
+	if errors.Is(err, context.Canceled) {
+		return codes.Canceled.String()
+	}
+	return codes.Unknown.String()
 }
 
 func (c *Client) Close() error {
@@ -77,6 +114,7 @@ func (c *Client) withAuth(ctx context.Context) context.Context {
 func (c *Client) Ping(ctx context.Context) error {
 	_, err := c.exec.FileList(c.withAuth(ctx), &emptypb.Empty{})
 	if err != nil {
+		c.recordGRPCError("ping", err)
 		return fmt.Errorf("go-judge ping failed: %w", err)
 	}
 	return nil
@@ -85,6 +123,7 @@ func (c *Client) Ping(ctx context.Context) error {
 func (c *Client) FileList(ctx context.Context) (map[string]string, error) {
 	resp, err := c.exec.FileList(c.withAuth(ctx), &emptypb.Empty{})
 	if err != nil {
+		c.recordGRPCError("file_list", err)
 		return nil, fmt.Errorf("go-judge file list failed: %w", err)
 	}
 	out := make(map[string]string, len(resp.GetFileIDs()))
@@ -100,6 +139,7 @@ func (c *Client) FileDelete(ctx context.Context, fileID string) error {
 	}
 	_, err := c.exec.FileDelete(c.withAuth(ctx), pb.FileID_builder{FileID: fileID}.Build())
 	if err != nil {
+		c.recordGRPCError("file_delete", err)
 		return fmt.Errorf("go-judge file delete %q failed: %w", fileID, err)
 	}
 	return nil
@@ -115,6 +155,7 @@ func (c *Client) Exec(ctx context.Context, req sandbox.RunRequest) (sandbox.RunR
 		Cmd: []*pb.Request_CmdType{cmd},
 	}.Build())
 	if err != nil {
+		c.recordGRPCError("exec", err)
 		if isMissingCachedFileRPC(req, err) {
 			return sandbox.RunResult{}, fmt.Errorf("%w: go-judge exec RPC failed: %w", sandbox.ErrCachedFileNotFound, err)
 		}

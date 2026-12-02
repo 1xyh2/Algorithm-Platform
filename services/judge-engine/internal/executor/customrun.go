@@ -24,6 +24,7 @@ type CustomRunExecutor struct {
 	sandbox sandbox.SandboxRunner
 	langs   *lang.Registry
 	logger  *slog.Logger
+	hooks   Hooks
 }
 
 func NewCustomRunExecutor(sb sandbox.SandboxRunner, langs *lang.Registry, logger *slog.Logger) *CustomRunExecutor {
@@ -34,7 +35,17 @@ func NewCustomRunExecutor(sb sandbox.SandboxRunner, langs *lang.Registry, logger
 		sandbox: sb,
 		langs:   langs,
 		logger:  logger,
+		hooks:   NopHooks{},
 	}
+}
+
+func (e *CustomRunExecutor) WithHooks(h Hooks) *CustomRunExecutor {
+	if h == nil {
+		e.hooks = NopHooks{}
+	} else {
+		e.hooks = h
+	}
+	return e
 }
 
 func (e *CustomRunExecutor) Execute(ctx context.Context, env contract.JobEnvelope, emit EventSink) (Outcome, error) {
@@ -84,6 +95,11 @@ func (e *CustomRunExecutor) Execute(ctx context.Context, env contract.JobEnvelop
 
 	compileStart := time.Now()
 	compileRes, err := e.sandbox.Exec(ctx, compileReq)
+	compileDur := compileRes.WallTime
+	if err != nil || compileDur <= 0 {
+		compileDur = time.Since(compileStart)
+	}
+	e.hooks.OnCompileCompleted(contract.JobTypeCustomRun, payload.Language, compileDur)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Outcome{Verdict: contract.VerdictSE, Language: payload.Language}, err
@@ -121,10 +137,7 @@ func (e *CustomRunExecutor) Execute(ctx context.Context, env contract.JobEnvelop
 		}
 	}
 
-	compileMS := compileRes.WallTime.Milliseconds()
-	if compileMS <= 0 {
-		compileMS = time.Since(compileStart).Milliseconds()
-	}
+	compileMS := compileDur.Milliseconds()
 
 	if compileRes.Status == sandbox.StatusInternalError {
 		msg := "sandbox internal error during compilation"
@@ -195,6 +208,7 @@ func (e *CustomRunExecutor) Execute(ctx context.Context, env contract.JobEnvelop
 		if ctx.Err() != nil {
 			return Outcome{Verdict: contract.VerdictSE, Language: payload.Language}, err
 		}
+		e.hooks.OnCaseCompleted(contract.JobTypeCustomRun, payload.Language, contract.VerdictSE)
 		if emitErr := emit(ctx, contract.NewSystemErrorEvent(env.JobID, fmt.Sprintf("sandbox run error: %v", err))); emitErr != nil {
 			return Outcome{Verdict: contract.VerdictSE, Language: payload.Language}, emitErr
 		}
@@ -211,6 +225,7 @@ func (e *CustomRunExecutor) Execute(ctx context.Context, env contract.JobEnvelop
 
 	exitCode := normalizeExitCode(runRes.Status, runRes.ExitStatus)
 	verdict := mapCustomRunVerdict(profile, runRes, rawStderr, exitCode)
+	e.hooks.OnCaseCompleted(contract.JobTypeCustomRun, payload.Language, verdict)
 
 	ev := buildCustomRunEvent(
 		env.JobID,

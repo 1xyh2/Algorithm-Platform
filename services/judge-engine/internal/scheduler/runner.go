@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,12 +69,13 @@ type recoveredItem struct {
 }
 
 type Runner struct {
-	transport     transport.JobTransport
-	executors     *executor.Registry
-	logger        *slog.Logger
-	cfg           Config
-	hooks         Hooks
-	lastHeartbeat atomic.Int64
+	transport             transport.JobTransport
+	executors             *executor.Registry
+	logger                *slog.Logger
+	cfg                   Config
+	hooks                 Hooks
+	lastHeartbeat         atomic.Int64
+	lastRecoveryHeartbeat atomic.Int64
 
 	lowSem      chan struct{}
 	recovered   map[contract.Priority]chan recoveredItem
@@ -185,8 +187,20 @@ func (r *Runner) LastHeartbeat() time.Time {
 	return time.Unix(0, ns)
 }
 
+func (r *Runner) LastRecoveryHeartbeat() time.Time {
+	ns := r.lastRecoveryHeartbeat.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
 func (r *Runner) touchHeartbeat() {
 	r.lastHeartbeat.Store(time.Now().UnixNano())
+}
+
+func (r *Runner) touchRecoveryHeartbeat() {
+	r.lastRecoveryHeartbeat.Store(time.Now().UnixNano())
 }
 
 func (r *Runner) Run(ctx context.Context) error {
@@ -486,7 +500,7 @@ func (r *Runner) sweepRecovery(ctx context.Context) {
 		}
 	}
 	if allOK && ctx.Err() == nil {
-		r.touchHeartbeat()
+		r.touchRecoveryHeartbeat()
 	}
 }
 
@@ -586,16 +600,28 @@ func (r *Runner) handleRecoveredMessage(ctx context.Context, msg *transport.Mess
 }
 
 func (r *Runner) moveToDLQ(msg *transport.Message, lane contract.Priority, deliveries int64) {
+	start := time.Now()
 	meta := contract.ExtractReplyMeta(msg.Payload)
 	reason := fmt.Sprintf("exceeded max deliveries (%d > %d)", deliveries, r.cfg.MaxDeliveries)
+	logMeta := publishLogMeta{
+		callerID: meta.CallerID,
+		jobType:  meta.JobType,
+		language: meta.Language,
+		start:    start,
+	}
 
 	if meta.ReplyTo != "" {
 		seMsg := fmt.Sprintf("job moved to dead-letter queue: %s", reason)
-		if pubErr := r.publishEventDetached(meta.ReplyTo, contract.NewSystemErrorEvent(meta.JobID, seMsg)); pubErr != nil {
+		if pubErr := r.publishEventDetached(meta.ReplyTo, contract.NewSystemErrorEvent(meta.JobID, seMsg), logMeta); pubErr != nil {
 			r.logger.Error("leaving poison message unacked after terminal SE publish failure",
 				"stream", msg.Stream,
 				"msg_id", msg.ID,
 				"job_id", meta.JobID,
+				"caller_id", meta.CallerID,
+				"job_type", string(meta.JobType),
+				"language", string(meta.Language),
+				"verdict", string(contract.VerdictSE),
+				"latency_ms", time.Since(start).Milliseconds(),
 				"reply_to", meta.ReplyTo,
 				"delivery_count", deliveries,
 				"error", pubErr.Error(),
@@ -621,13 +647,20 @@ func (r *Runner) moveToDLQ(msg *transport.Message, lane contract.Priority, deliv
 			"stream", msg.Stream,
 			"msg_id", msg.ID,
 			"job_id", meta.JobID,
+			"caller_id", meta.CallerID,
+			"job_type", string(meta.JobType),
+			"language", string(meta.Language),
+			"verdict", string(contract.VerdictSE),
+			"latency_ms", time.Since(start).Milliseconds(),
 			"delivery_count", deliveries,
 			"error", err.Error(),
 		)
 		return
 	}
 
+	duration := time.Since(start)
 	r.hooks.OnDLQ(lane)
+	r.hooks.OnJobCompleted(lane, meta.JobType, meta.Language, contract.VerdictSE, duration)
 
 	r.logger.Warn("moved poison message to DLQ",
 		"stream", msg.Stream,
@@ -636,7 +669,9 @@ func (r *Runner) moveToDLQ(msg *transport.Message, lane contract.Priority, deliv
 		"job_id", meta.JobID,
 		"caller_id", meta.CallerID,
 		"job_type", string(meta.JobType),
+		"language", string(meta.Language),
 		"verdict", string(contract.VerdictSE),
+		"latency_ms", duration.Milliseconds(),
 		"delivery_count", deliveries,
 		"reason", reason,
 	)
@@ -723,13 +758,19 @@ func (r *Runner) executeMessage(drainCtx context.Context, msg *transport.Message
 	env, err := contract.ParseJobEnvelope(msg.Payload)
 	if err != nil {
 		meta := contract.ExtractReplyMeta(msg.Payload)
+		logMeta := publishLogMeta{
+			callerID: meta.CallerID,
+			jobType:  meta.JobType,
+			language: meta.Language,
+			start:    start,
+		}
 		if meta.ReplyTo != "" {
-			if pubErr := r.publishEventDetached(meta.ReplyTo, contract.NewSystemErrorEvent(meta.JobID, err.Error())); pubErr != nil {
+			if pubErr := r.publishEventDetached(meta.ReplyTo, contract.NewSystemErrorEvent(meta.JobID, err.Error()), logMeta); pubErr != nil {
 				r.logger.Warn("leaving malformed job envelope unacked after publish failure",
 					"job_id", meta.JobID,
 					"caller_id", meta.CallerID,
 					"job_type", string(meta.JobType),
-					"language", "",
+					"language", string(meta.Language),
 					"verdict", string(contract.VerdictSE),
 					"latency_ms", time.Since(start).Milliseconds(),
 					"error", pubErr.Error(),
@@ -741,26 +782,34 @@ func (r *Runner) executeMessage(drainCtx context.Context, msg *transport.Message
 			"job_id", meta.JobID,
 			"caller_id", meta.CallerID,
 			"job_type", string(meta.JobType),
-			"language", "",
+			"language", string(meta.Language),
 			"verdict", string(contract.VerdictSE),
 			"latency_ms", time.Since(start).Milliseconds(),
 			"error", err.Error(),
 		)
-		r.hooks.OnJobCompleted(lane, meta.JobType, "", contract.VerdictSE, time.Since(start))
+		r.hooks.OnJobCompleted(lane, meta.JobType, meta.Language, contract.VerdictSE, time.Since(start))
 		stopLease()
 		r.ackDetached(msg)
 		return
 	}
 
+	payloadLang := extractPayloadLanguage(env.Payload)
+
 	exec, ok := r.executors.Lookup(env.JobType)
 	if !ok {
 		errMsg := fmt.Sprintf("unsupported job_type %q", env.JobType)
-		if pubErr := r.publishEventDetached(env.ReplyTo, contract.NewSystemErrorEvent(env.JobID, errMsg)); pubErr != nil {
+		logMeta := publishLogMeta{
+			callerID: env.CallerID,
+			jobType:  env.JobType,
+			language: payloadLang,
+			start:    start,
+		}
+		if pubErr := r.publishEventDetached(env.ReplyTo, contract.NewSystemErrorEvent(env.JobID, errMsg), logMeta); pubErr != nil {
 			r.logger.Warn("leaving unsupported job unacked after publish failure",
 				"job_id", env.JobID,
 				"caller_id", env.CallerID,
 				"job_type", string(env.JobType),
-				"language", "",
+				"language", string(payloadLang),
 				"verdict", string(contract.VerdictSE),
 				"latency_ms", time.Since(start).Milliseconds(),
 				"error", pubErr.Error(),
@@ -771,12 +820,12 @@ func (r *Runner) executeMessage(drainCtx context.Context, msg *transport.Message
 			"job_id", env.JobID,
 			"caller_id", env.CallerID,
 			"job_type", string(env.JobType),
-			"language", "",
+			"language", string(payloadLang),
 			"verdict", string(contract.VerdictSE),
 			"latency_ms", time.Since(start).Milliseconds(),
 			"error", errMsg,
 		)
-		r.hooks.OnJobCompleted(lane, env.JobType, "", contract.VerdictSE, time.Since(start))
+		r.hooks.OnJobCompleted(lane, env.JobType, payloadLang, contract.VerdictSE, time.Since(start))
 		stopLease()
 		r.ackDetached(msg)
 		return
@@ -789,7 +838,12 @@ func (r *Runner) executeMessage(drainCtx context.Context, msg *transport.Message
 	var emittedFinal atomic.Bool
 	var lastSeq atomic.Int64
 	emit := func(_ context.Context, event contract.ResultEvent) error {
-		if err := r.publishEventDetached(env.ReplyTo, event); err != nil {
+		if err := r.publishEventDetached(env.ReplyTo, event, publishLogMeta{
+			callerID: env.CallerID,
+			jobType:  env.JobType,
+			language: payloadLang,
+			start:    start,
+		}); err != nil {
 			return err
 		}
 		if int64(event.Seq) > lastSeq.Load() {
@@ -802,6 +856,9 @@ func (r *Runner) executeMessage(drainCtx context.Context, msg *transport.Message
 	}
 
 	outcome, execErr := exec.Execute(jobCtx, env, emit)
+	if outcome.Language == "" {
+		outcome.Language = payloadLang
+	}
 	if execErr != nil {
 		// If the drain timeout cancelled this job before finalization, leave it
 		// unacknowledged so XAUTOCLAIM can recover it.
@@ -825,7 +882,13 @@ func (r *Runner) executeMessage(drainCtx context.Context, msg *transport.Message
 			}
 			fallback := contract.NewSystemErrorEvent(env.JobID, errMsg)
 			fallback.Seq = int(lastSeq.Load()) + 1
-			if pubErr := r.publishEventDetached(env.ReplyTo, fallback); pubErr != nil {
+			logMeta := publishLogMeta{
+				callerID: env.CallerID,
+				jobType:  env.JobType,
+				language: outcome.Language,
+				start:    start,
+			}
+			if pubErr := r.publishEventDetached(env.ReplyTo, fallback, logMeta); pubErr != nil {
 				r.logger.Warn("leaving job unacked after fallback publish failure",
 					"job_id", env.JobID,
 					"caller_id", env.CallerID,
@@ -843,7 +906,13 @@ func (r *Runner) executeMessage(drainCtx context.Context, msg *transport.Message
 	} else if !emittedFinal.Load() {
 		fallback := contract.NewSystemErrorEvent(env.JobID, "executor completed without final event")
 		fallback.Seq = int(lastSeq.Load()) + 1
-		if pubErr := r.publishEventDetached(env.ReplyTo, fallback); pubErr != nil {
+		logMeta := publishLogMeta{
+			callerID: env.CallerID,
+			jobType:  env.JobType,
+			language: outcome.Language,
+			start:    start,
+		}
+		if pubErr := r.publishEventDetached(env.ReplyTo, fallback, logMeta); pubErr != nil {
 			r.logger.Warn("leaving job unacked after fallback publish failure",
 				"job_id", env.JobID,
 				"caller_id", env.CallerID,
@@ -891,11 +960,41 @@ func (r *Runner) hardTimeoutFor(jobType contract.JobType) time.Duration {
 	}
 }
 
-func (r *Runner) publishEventDetached(replyTo string, event contract.ResultEvent) error {
+type publishLogMeta struct {
+	callerID string
+	jobType  contract.JobType
+	language contract.LanguageID
+	start    time.Time
+}
+
+func extractPayloadLanguage(raw json.RawMessage) contract.LanguageID {
+	var meta struct {
+		Language string `json:"language"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return ""
+	}
+	langID := contract.LanguageID(strings.TrimSpace(meta.Language))
+	if !langID.Valid() {
+		return ""
+	}
+	return langID
+}
+
+func (r *Runner) publishEventDetached(replyTo string, event contract.ResultEvent, logMeta publishLogMeta) error {
+	verdict := event.Verdict
+	if verdict == "" && event.Case != nil {
+		verdict = event.Case.Verdict
+	}
 	raw, err := json.Marshal(event)
 	if err != nil {
 		r.logger.Error("failed to marshal result event",
 			"job_id", event.JobID,
+			"caller_id", logMeta.callerID,
+			"job_type", string(logMeta.jobType),
+			"language", string(logMeta.language),
+			"verdict", string(verdict),
+			"latency_ms", time.Since(logMeta.start).Milliseconds(),
 			"error", err.Error(),
 		)
 		return err
@@ -905,6 +1004,11 @@ func (r *Runner) publishEventDetached(replyTo string, event contract.ResultEvent
 	if err := r.transport.PublishResult(pubCtx, replyTo, raw); err != nil {
 		r.logger.Error("failed to publish result event",
 			"job_id", event.JobID,
+			"caller_id", logMeta.callerID,
+			"job_type", string(logMeta.jobType),
+			"language", string(logMeta.language),
+			"verdict", string(verdict),
+			"latency_ms", time.Since(logMeta.start).Milliseconds(),
 			"reply_to", replyTo,
 			"error", err.Error(),
 		)

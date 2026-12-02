@@ -2,9 +2,22 @@ package executor
 
 import (
 	"context"
+	"time"
 
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/contract"
 )
+
+// Hooks receives executor lifecycle callbacks for compile duration and case metrics.
+type Hooks interface {
+	OnCompileCompleted(jobType contract.JobType, language contract.LanguageID, duration time.Duration)
+	OnCaseCompleted(jobType contract.JobType, language contract.LanguageID, verdict contract.Verdict)
+}
+
+// NopHooks is a no-op Hooks implementation used by default.
+type NopHooks struct{}
+
+func (NopHooks) OnCompileCompleted(contract.JobType, contract.LanguageID, time.Duration) {}
+func (NopHooks) OnCaseCompleted(contract.JobType, contract.LanguageID, contract.Verdict) {}
 
 type EventSink func(ctx context.Context, event contract.ResultEvent) error
 
