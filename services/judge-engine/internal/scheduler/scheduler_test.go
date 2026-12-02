@@ -3,6 +3,7 @@ package scheduler_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,10 +29,12 @@ type mockTransport struct {
 	renewals     map[string]int
 	readNotifier chan struct{}
 
-	onAck       func(stream, msgID string)
-	onRenew     func(stream, msgID string)
-	onDLQ       func(rec transport.DLQRecord)
-	onAutoClaim func(stream string)
+	onAck           func(stream, msgID string)
+	onRenew         func(stream, msgID string)
+	onDLQ           func(rec transport.DLQRecord)
+	onAutoClaim     func(stream string)
+	publishResultFn func(ctx context.Context, replyTo string, payload []byte) error
+	autoClaimFn     func(ctx context.Context, stream, group, consumer string, minIdle time.Duration, start string, count int64) ([]*transport.Message, string, error)
 }
 
 func newMockTransport() *mockTransport {
@@ -116,7 +119,13 @@ func (m *mockTransport) ReadLane(ctx context.Context, stream, _, _ string, block
 	}
 }
 
-func (m *mockTransport) PublishResult(_ context.Context, replyTo string, payload []byte) error {
+func (m *mockTransport) PublishResult(ctx context.Context, replyTo string, payload []byte) error {
+	m.mu.Lock()
+	fn := m.publishResultFn
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, replyTo, payload)
+	}
 	m.mu.Lock()
 	m.published = append(m.published, publishedMsg{replyTo: replyTo, payload: append([]byte(nil), payload...)})
 	m.mu.Unlock()
@@ -145,9 +154,18 @@ func (m *mockTransport) RenewLease(_ context.Context, stream, _, _, msgID string
 	return nil
 }
 
-func (m *mockTransport) AutoClaim(_ context.Context, stream, _, _ string, _ time.Duration, _ string, count int64) ([]*transport.Message, string, error) {
+func (m *mockTransport) AutoClaim(ctx context.Context, stream, group, consumer string, minIdle time.Duration, start string, count int64) ([]*transport.Message, string, error) {
 	m.mu.Lock()
+	fn := m.autoClaimFn
 	cb := m.onAutoClaim
+	if fn != nil {
+		m.mu.Unlock()
+		msgs, next, err := fn(ctx, stream, group, consumer, minIdle, start, count)
+		if cb != nil {
+			cb(stream)
+		}
+		return msgs, next, err
+	}
 	q := m.autoClaim[stream]
 	if len(q) == 0 {
 		m.mu.Unlock()
@@ -486,7 +504,9 @@ func TestScheduler_GeneralSlotStrictPriorityOrderHighNormalLow(t *testing.T) {
 	var execOrder []string
 	var doneCount atomic.Int32
 
-	tr.enqueue(contract.StreamJobsHigh, "h-block", makeEnvelope("fast-blocker", contract.JobTypeCustomRun, contract.PriorityHigh))
+	// Enqueue ONLY the general-slot blocker first so the fast slot (which reads
+	// high exclusively) cannot touch it and the general slot cannot race to steal
+	// the high blocker before becoming occupied.
 	tr.enqueue(contract.StreamJobsNormal, "n-block", makeEnvelope("gen-blocker", contract.JobTypeSubmission, contract.PriorityNormal))
 
 	reg := executor.NewRegistry()
@@ -541,8 +561,21 @@ func TestScheduler_GeneralSlotStrictPriorityOrderHighNormalLow(t *testing.T) {
 	runDone := make(chan error, 1)
 	go func() { runDone <- runner.Run(ctx) }()
 
-	<-fastOccupied
-	<-generalOccupied
+	// Wait until the general slot is demonstrably occupied before enqueuing the
+	// high blocker so it is guaranteed to run on the reserved fast slot.
+	select {
+	case <-generalOccupied:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for general slot to become occupied")
+	}
+
+	tr.enqueue(contract.StreamJobsHigh, "h-block", makeEnvelope("fast-blocker", contract.JobTypeCustomRun, contract.PriorityHigh))
+
+	select {
+	case <-fastOccupied:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for reserved fast slot to become occupied")
+	}
 
 	// Stage low, normal, high in reverse order while both slots are busy.
 	tr.enqueue(contract.StreamJobsLow, "l-1", makeEnvelope("job-low", contract.JobTypeBatchRun, contract.PriorityLow))
@@ -933,5 +966,190 @@ func TestScheduler_GracefulShutdownCancelsWhenDrainTimeoutExpires(t *testing.T) 
 	}
 	if len(tr.published) != 0 {
 		t.Fatalf("expected 0 published events when cancelled by drain timeout, got %d", len(tr.published))
+	}
+}
+
+func TestScheduler_AutoClaimPaginatesPastEmptyPages(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tr := newMockTransport()
+	hooks := newRecordingHooks()
+
+	jobRaw, err := json.Marshal(makeEnvelope("paged-job-1", contract.JobTypeSubmission, contract.PriorityNormal))
+	if err != nil {
+		t.Fatalf("marshal envelope: %v", err)
+	}
+	tr.mu.Lock()
+	tr.deliveries[contract.StreamJobsNormal+"|200-0"] = 2
+	tr.mu.Unlock()
+
+	var cursorMu sync.Mutex
+	var cursors []string
+	var claimedPage2 bool
+
+	tr.autoClaimFn = func(_ context.Context, stream, _, _ string, _ time.Duration, start string, _ int64) ([]*transport.Message, string, error) {
+		if stream != contract.StreamJobsNormal {
+			return nil, "0-0", nil
+		}
+		cursorMu.Lock()
+		defer cursorMu.Unlock()
+		cursors = append(cursors, start)
+		switch start {
+		case "0-0":
+			// Simulate >100 non-idle entries preceding an idle entry: empty page with non-zero nextCursor.
+			return nil, "100-0", nil
+		case "100-0":
+			if claimedPage2 {
+				return nil, "0-0", nil
+			}
+			claimedPage2 = true
+			return []*transport.Message{
+				{
+					Stream:  contract.StreamJobsNormal,
+					ID:      "200-0",
+					Payload: jobRaw,
+				},
+			}, "0-0", nil
+		default:
+			return nil, "0-0", nil
+		}
+	}
+
+	var executed atomic.Bool
+	tr.onAck = func(stream, msgID string) {
+		if stream == contract.StreamJobsNormal && msgID == "200-0" {
+			cancel()
+		}
+	}
+
+	reg := executor.NewRegistry()
+	reg.Register(contract.JobTypeSubmission, funcExecutor(func(ctx context.Context, env contract.JobEnvelope, emit executor.EventSink) (executor.Outcome, error) {
+		if env.JobID == "paged-job-1" {
+			executed.Store(true)
+		}
+		return emitAC(ctx, env.JobID, emit)
+	}))
+
+	runner, err := scheduler.NewRunner(tr, reg, discardLogger(), scheduler.Config{
+		Slots:               2,
+		ReadBlock:           10 * time.Millisecond,
+		GeneralPollInterval: 5 * time.Millisecond,
+		LeaseRenewInterval:  time.Hour,
+		RecoveryInterval:    time.Hour,
+		RecoveryMinIdle:     50 * time.Millisecond,
+		MaxDeliveries:       3,
+		Hooks:               hooks,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	cursorMu.Lock()
+	gotCursors := append([]string(nil), cursors...)
+	cursorMu.Unlock()
+	if len(gotCursors) != 2 || gotCursors[0] != "0-0" || gotCursors[1] != "100-0" {
+		t.Fatalf("expected XAUTOCLAIM cursors [0-0 100-0], got %v", gotCursors)
+	}
+	if !executed.Load() {
+		t.Fatalf("expected page-2 message paged-job-1 to be claimed and executed")
+	}
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if tr.acked[contract.StreamJobsNormal+"|200-0"] != 1 {
+		t.Fatalf("expected 200-0 to be acked once, got %d", tr.acked[contract.StreamJobsNormal+"|200-0"])
+	}
+	if len(tr.published) != 1 {
+		t.Fatalf("expected 1 published AC event, got %d", len(tr.published))
+	}
+
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	if hooks.recovered[contract.PriorityNormal] != 1 {
+		t.Fatalf("expected 1 OnRecovered hook on normal lane, got %d", hooks.recovered[contract.PriorityNormal])
+	}
+}
+
+func TestScheduler_DLQDoesNotPublishDLQOrAckWhenTerminalSEPublishFails(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tr := newMockTransport()
+	hooks := newRecordingHooks()
+
+	poisonEnv := makeEnvelope("poison-se-fail", contract.JobTypeSubmission, contract.PriorityNormal)
+	poisonRaw, err := json.Marshal(poisonEnv)
+	if err != nil {
+		t.Fatalf("marshal poison envelope: %v", err)
+	}
+	tr.addAutoClaim(contract.StreamJobsNormal, "401-0", 4, poisonRaw)
+
+	var publishAttempts atomic.Int32
+	var pubCheckMu sync.Mutex
+	var pubCheckErr error
+
+	tr.publishResultFn = func(_ context.Context, replyTo string, payload []byte) error {
+		publishAttempts.Add(1)
+		var ev contract.ResultEvent
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			pubCheckMu.Lock()
+			pubCheckErr = fmt.Errorf("unmarshal SE payload: %w", err)
+			pubCheckMu.Unlock()
+		} else if replyTo != poisonEnv.ReplyTo || ev.JobID != poisonEnv.JobID || ev.Verdict != contract.VerdictSE || !ev.IsFinal {
+			pubCheckMu.Lock()
+			pubCheckErr = fmt.Errorf("unexpected SE event: replyTo=%q ev=%+v", replyTo, ev)
+			pubCheckMu.Unlock()
+		}
+		cancel()
+		return errors.New("redis publish SE failed")
+	}
+
+	reg := executor.NewRegistry()
+	runner, err := scheduler.NewRunner(tr, reg, discardLogger(), scheduler.Config{
+		Slots:               2,
+		ReadBlock:           10 * time.Millisecond,
+		GeneralPollInterval: 5 * time.Millisecond,
+		LeaseRenewInterval:  time.Hour,
+		RecoveryInterval:    time.Hour,
+		RecoveryMinIdle:     50 * time.Millisecond,
+		MaxDeliveries:       3,
+		Hooks:               hooks,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	pubCheckMu.Lock()
+	checkErr := pubCheckErr
+	pubCheckMu.Unlock()
+	if checkErr != nil {
+		t.Fatal(checkErr)
+	}
+	if got := publishAttempts.Load(); got != 1 {
+		t.Fatalf("expected 1 terminal SE publish attempt, got %d", got)
+	}
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if len(tr.dlq) != 0 {
+		t.Fatalf("expected PublishDLQ NOT to be called when terminal SE publish fails, got %+v", tr.dlq)
+	}
+	if len(tr.acked) != 0 {
+		t.Fatalf("expected Ack NOT to be called when terminal SE publish fails, got %+v", tr.acked)
+	}
+
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	if hooks.dlq[contract.PriorityNormal] != 0 {
+		t.Fatalf("expected OnDLQ NOT to be called when terminal SE publish fails, got %d", hooks.dlq[contract.PriorityNormal])
 	}
 }

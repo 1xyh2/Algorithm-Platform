@@ -530,7 +530,7 @@ func (r *Runner) sweepStream(ctx context.Context, stream string) bool {
 			r.handleRecoveredMessage(ctx, msg, lane)
 		}
 
-		if len(msgs) == 0 || nextCursor == "" || nextCursor == "0-0" || nextCursor == cursor {
+		if nextCursor == "" || nextCursor == "0-0" || nextCursor == cursor {
 			return true
 		}
 		cursor = nextCursor
@@ -589,6 +589,21 @@ func (r *Runner) moveToDLQ(msg *transport.Message, lane contract.Priority, deliv
 	meta := contract.ExtractReplyMeta(msg.Payload)
 	reason := fmt.Sprintf("exceeded max deliveries (%d > %d)", deliveries, r.cfg.MaxDeliveries)
 
+	if meta.ReplyTo != "" {
+		seMsg := fmt.Sprintf("job moved to dead-letter queue: %s", reason)
+		if pubErr := r.publishEventDetached(meta.ReplyTo, contract.NewSystemErrorEvent(meta.JobID, seMsg)); pubErr != nil {
+			r.logger.Error("leaving poison message unacked after terminal SE publish failure",
+				"stream", msg.Stream,
+				"msg_id", msg.ID,
+				"job_id", meta.JobID,
+				"reply_to", meta.ReplyTo,
+				"delivery_count", deliveries,
+				"error", pubErr.Error(),
+			)
+			return
+		}
+	}
+
 	dlqCtx, cancel := context.WithTimeout(context.Background(), defaultPublishTimeout)
 	defer cancel()
 
@@ -613,19 +628,6 @@ func (r *Runner) moveToDLQ(msg *transport.Message, lane contract.Priority, deliv
 	}
 
 	r.hooks.OnDLQ(lane)
-
-	if meta.ReplyTo != "" {
-		seMsg := fmt.Sprintf("job moved to dead-letter queue: %s", reason)
-		if pubErr := r.publishEventDetached(meta.ReplyTo, contract.NewSystemErrorEvent(meta.JobID, seMsg)); pubErr != nil {
-			r.logger.Warn("failed to publish terminal SE for DLQ message",
-				"stream", msg.Stream,
-				"msg_id", msg.ID,
-				"job_id", meta.JobID,
-				"reply_to", meta.ReplyTo,
-				"error", pubErr.Error(),
-			)
-		}
-	}
 
 	r.logger.Warn("moved poison message to DLQ",
 		"stream", msg.Stream,
