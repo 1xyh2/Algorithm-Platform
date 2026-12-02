@@ -22,6 +22,7 @@ import (
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/obs"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/sandbox/gojudge"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/scheduler"
+	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/staging"
 	fsstore "github.com/1xyh2/algorithm-platform/services/judge-engine/internal/store/fs"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/transport/redismq"
 )
@@ -31,6 +32,7 @@ type config struct {
 	redisPassword    string
 	sandboxGRPCAddr  string
 	sandboxAuthToken string
+	stagingRoot      string
 	httpAddr         string
 	logLevel         string
 	testcasesRoot    string
@@ -81,10 +83,17 @@ func main() {
 	spjChecker := spj.New(sbClient, spj.Config{})
 	checkerRouter.Register(contract.CheckerModeCustomSPJ, spjChecker)
 
+	stagingStore, err := staging.NewStore(cfg.stagingRoot)
+	if err != nil {
+		logger.Error("failed to initialize staging store", "error", err)
+		os.Exit(1)
+	}
+
 	langReg := lang.NewDefaultRegistry()
 	execReg := executor.NewRegistry()
 	execReg.Register(contract.JobTypeCustomRun, executor.NewCustomRunExecutor(sbClient, langReg, logger))
 	execReg.Register(contract.JobTypeSubmission, executor.NewSubmissionExecutor(sbClient, langReg, tcStore, checkerRouter, logger))
+	execReg.Register(contract.JobTypeBatchRun, executor.NewBatchRunExecutor(sbClient, langReg, stagingStore, logger))
 
 	hostname, _ := os.Hostname()
 	if hostname == "" {
@@ -97,6 +106,7 @@ func main() {
 		Group:             contract.ConsumerGroupWorkers,
 		CustomRunTimeout:  contract.CustomRunHardTimeout,
 		SubmissionTimeout: contract.SubmissionHardTimeout,
+		BatchRunTimeout:   contract.BatchRunHardTimeout,
 	})
 
 	opsServer := obs.NewServer(cfg.httpAddr, obs.ReadinessDeps{
@@ -173,6 +183,7 @@ func loadConfig() (config, error) {
 		redisPassword:    os.Getenv("REDIS_MQ_PASSWORD"),
 		sandboxGRPCAddr:  envOrDefault("JUDGE_SANDBOX_GRPC_ADDR", "judge-sandbox:5051"),
 		sandboxAuthToken: os.Getenv("JUDGE_SANDBOX_AUTH_TOKEN"),
+		stagingRoot:      envOrDefault("JUDGE_STAGING_ROOT", "/data/staging"),
 		httpAddr:         envOrDefault("JUDGE_HTTP_ADDR", ":8080"),
 		logLevel:         envOrDefault("JUDGE_LOG_LEVEL", "info"),
 		testcasesRoot:    envOrDefault("JUDGE_TESTCASES_ROOT", fsstore.DefaultRootDir),

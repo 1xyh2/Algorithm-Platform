@@ -30,6 +30,7 @@ type Config struct {
 	ReadBlock         time.Duration
 	CustomRunTimeout  time.Duration
 	SubmissionTimeout time.Duration
+	BatchRunTimeout   time.Duration
 }
 
 type Runner struct {
@@ -58,6 +59,9 @@ func NewRunner(t transport.JobTransport, execs *executor.Registry, logger *slog.
 	}
 	if cfg.SubmissionTimeout <= 0 {
 		cfg.SubmissionTimeout = contract.SubmissionHardTimeout
+	}
+	if cfg.BatchRunTimeout <= 0 {
+		cfg.BatchRunTimeout = contract.BatchRunHardTimeout
 	}
 	return &Runner{
 		transport: t,
@@ -93,6 +97,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	pollLanes := []string{
 		contract.StreamJobsHigh,
 		contract.StreamJobsNormal,
+		contract.StreamJobsLow,
 	}
 	idleBlock := r.cfg.ReadBlock
 	if idleBlock > maxIdlePollBlock {
@@ -323,7 +328,7 @@ func (r *Runner) hardTimeoutFor(jobType contract.JobType) time.Duration {
 	case contract.JobTypeSubmission:
 		return r.cfg.SubmissionTimeout
 	case contract.JobTypeBatchRun:
-		return contract.BatchRunHardTimeout
+		return r.cfg.BatchRunTimeout
 	default:
 		return r.cfg.CustomRunTimeout
 	}
