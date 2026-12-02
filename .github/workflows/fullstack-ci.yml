@@ -1,0 +1,144 @@
+name: Full-Stack CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/fullstack-ci.yml"
+      - ".env.example"
+      - "docker-compose.yml"
+      - "compose.compact.yml"
+      - "deploy/**"
+      - "apps/api/**"
+      - "apps/web/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/fullstack-ci.yml"
+      - ".env.example"
+      - "docker-compose.yml"
+      - "compose.compact.yml"
+      - "deploy/**"
+      - "apps/api/**"
+      - "apps/web/**"
+  workflow_dispatch:
+
+concurrency:
+  group: fullstack-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  api-checks:
+    name: API unit tests & Alembic chain
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run unit tests
+        run: pytest -v tests/unit
+
+      - name: Verify single Alembic head
+        run: |
+          heads="$(alembic heads)"
+          printf '%s\n' "$heads"
+          count="$(printf '%s\n' "$heads" | grep -c '(head)' || true)"
+          test "$count" -eq 1
+
+  web-checks:
+    name: Web typecheck & standalone build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and build standalone output
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          npx next typegen
+          npm run typecheck
+          npm run build
+          test -f .next/standalone/server.js
+
+  infra-checks:
+    name: Nginx syntax, env init & Compose presets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Shell syntax check
+        run: bash -n deploy/scripts/*.sh
+
+      - name: Validate init-env.sh and Compose budgets
+        run: |
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          ENV_FILE="$tmp_dir/ci.env" ENV_EXAMPLE_FILE=".env.example" ./deploy/scripts/init-env.sh >/dev/null
+          test "$(stat -c '%a' "$tmp_dir/ci.env")" = "600"
+
+          std_json="$(docker compose --env-file "$tmp_dir/ci.env" -f docker-compose.yml config --format json)"
+          cmp_json="$(docker compose --env-file "$tmp_dir/ci.env" -f docker-compose.yml -f compose.compact.yml config --format json)"
+          proxy_json="$(docker compose --env-file "$tmp_dir/ci.env" --profile proxy -f docker-compose.yml config --format json)"
+
+          python3 - "$std_json" "$cmp_json" "$proxy_json" <<'PY'
+          import json
+          import sys
+
+          std, cmp_cfg, proxy_cfg = (json.loads(arg) for arg in sys.argv[1:4])
+
+          assert "nginx" not in std["services"], "nginx must be opt-in via --profile proxy"
+          assert "nginx" in proxy_cfg["services"], "nginx must load under --profile proxy"
+
+          assert set(std["networks"].keys()) == {"edge", "app", "judge-mq", "judge-internal"}
+          assert std["networks"]["judge-mq"].get("internal") is True
+          assert std["networks"]["judge-internal"].get("internal") is True
+
+          assert std["services"]["api"]["environment"]["UVICORN_WORKERS"] == "4"
+          assert cmp_cfg["services"]["api"]["environment"]["UVICORN_WORKERS"] == "2"
+          assert "--max-old-space-size=768" in std["services"]["web"]["environment"]["NODE_OPTIONS"]
+          assert "--max-old-space-size=384" in cmp_cfg["services"]["web"]["environment"]["NODE_OPTIONS"]
+          assert "--innodb-buffer-pool-size=2G" in std["services"]["mysql"]["command"]
+          assert "--innodb-buffer-pool-size=768M" in cmp_cfg["services"]["mysql"]["command"]
+          assert "--max-connections=150" in std["services"]["mysql"]["command"]
+          assert "--max-connections=80" in cmp_cfg["services"]["mysql"]["command"]
+          assert "512m" in std["services"]["redis-cache"]["command"]
+          assert "256m" in cmp_cfg["services"]["redis-cache"]["command"]
+          print("Full-stack Compose budgets & profiles verified")
+          PY
+
+      - name: Validate canonical Nginx configuration
+        run: |
+          docker run --rm \
+            -v "$PWD/deploy/nginx/algorithm-platform.conf:/etc/nginx/conf.d/default.conf:ro" \
+            nginx:1.26-alpine nginx -t
