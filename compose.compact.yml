@@ -1,6 +1,53 @@
 # Compact preset override for 4 vCPU / 8 GiB hosts (ADR-0014).
 # Usage: docker compose -f docker-compose.yml -f compose.compact.yml up -d
 services:
+  mysql:
+    cpus: 1.0
+    mem_limit: 1536m
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+      - --ngram-token-size=2
+      - --innodb-buffer-pool-size=768M
+      - --max-connections=80
+
+  redis-cache:
+    cpus: 0.25
+    mem_limit: 384m
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_CACHE_PASSWORD:?REDIS_CACHE_PASSWORD is required}
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 256m
+
+  api:
+    cpus: 1.0
+    mem_limit: 1024m
+    environment:
+      UVICORN_WORKERS: "2"
+
+  api-worker:
+    cpus: 0.5
+    mem_limit: 512m
+
+  web:
+    cpus: 0.5
+    mem_limit: 512m
+    environment:
+      NODE_OPTIONS: "--max-old-space-size=384"
+
+  nginx:
+    cpus: 0.25
+    mem_limit: 128m
+
   judge-sandbox:
     cpus: 2.0
     mem_limit: 2252m

@@ -52,8 +52,12 @@ generate_secret() {
 
 is_secret_key() {
   case "$1" in
-    REDIS_MQ_PASSWORD|JUDGE_SANDBOX_AUTH_TOKEN) return 0 ;;
-    *) return 1 ;;
+    MYSQL_ROOT_PASSWORD|MYSQL_PASSWORD|REDIS_CACHE_PASSWORD|REDIS_MQ_PASSWORD|JUDGE_SANDBOX_AUTH_TOKEN|SESSION_SECRET_SALT|FORTUNE_SECRET_SALT)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
   esac
 }
 
