@@ -281,6 +281,104 @@ func TestSubmissionExecutor_StopOnFirstFailureAndOLE(t *testing.T) {
 	}
 }
 
+func TestSubmissionExecutor_Python3InterpretedAndJava21RuntimeMLE(t *testing.T) {
+	dir := t.TempDir()
+	out1 := filepath.Join(dir, "001.out")
+	if err := os.WriteFile(out1, []byte("42\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundle := &store.TestBundle{
+		BundleID: "prob-lang",
+		Version:  "v1",
+		Cases: []store.TestCase{
+			{CaseID: "001", InputPath: "/data/testcases/prob-lang/v1/cases/001.in", OutputPath: out1, Weight: 1.0},
+		},
+	}
+
+	t.Run("python3 uses CopyInSourceName without cached artifact", func(t *testing.T) {
+		sb := &fakeSandbox{
+			results: []sandbox.RunResult{
+				{Status: sandbox.StatusAccepted, WallTime: 20 * time.Millisecond},
+				{Status: sandbox.StatusAccepted, CPUTime: 15 * time.Millisecond, MemoryBytes: 4096 * 1024, Files: map[string][]byte{"stdout": []byte("42\n")}},
+			},
+		}
+		exec := executor.NewSubmissionExecutor(sb, lang.NewDefaultRegistry(), &stubStore{bundle: bundle}, checker.NewRouter(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		src := "print(42)\n"
+		env := makeSubmissionEnvelope(t, contract.SubmissionPayload{
+			Language:      contract.LangPython3,
+			SourceCode:    src,
+			TimeLimitMS:   1000,
+			MemoryLimitKB: 65536,
+			TestBundle:    contract.TestBundleRef{BundleID: "prob-lang", Version: "v1"},
+		})
+
+		outcome, err := exec.Execute(context.Background(), env, func(_ context.Context, _ contract.ResultEvent) error { return nil })
+		if err != nil || outcome.Verdict != contract.VerdictAC {
+			t.Fatalf("expected AC for python3, got verdict=%s err=%v", outcome.Verdict, err)
+		}
+		if len(sb.calls) != 2 {
+			t.Fatalf("expected 2 sandbox calls, got %d", len(sb.calls))
+		}
+		if len(sb.calls[0].CopyOutCached) != 0 {
+			t.Fatalf("expected no CopyOutCached for python3 compile, got %+v", sb.calls[0].CopyOutCached)
+		}
+		if string(sb.calls[1].CopyIn["main.py"].Content) != src {
+			t.Fatalf("expected main.py source content in run CopyIn, got %+v", sb.calls[1].CopyIn)
+		}
+		if len(sb.deleted) != 0 {
+			t.Fatalf("expected no FileDelete calls for python3, got %v", sb.deleted)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status sandbox.Status
+	}{
+		{name: "java21 OutOfMemoryError on TLE classifies as MLE", status: sandbox.StatusTimeLimitExceeded},
+		{name: "java21 OutOfMemoryError on NonZeroExit classifies as MLE", status: sandbox.StatusNonZeroExit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sb := &fakeSandbox{
+				results: []sandbox.RunResult{
+					{Status: sandbox.StatusAccepted, WallTime: 50 * time.Millisecond, FileIDs: map[string]string{"Main.jar": "fid-jar"}},
+					{
+						Status:     tc.status,
+						ExitStatus: 1,
+						Files: map[string][]byte{
+							"stderr": []byte("Exception in thread \"main\" java.lang.OutOfMemoryError: Java heap space\n"),
+						},
+					},
+				},
+			}
+			exec := executor.NewSubmissionExecutor(sb, lang.NewDefaultRegistry(), &stubStore{bundle: bundle}, checker.NewRouter(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			env := makeSubmissionEnvelope(t, contract.SubmissionPayload{
+				Language:      contract.LangJava21,
+				SourceCode:    "public class Main { public static void main(String[] a) {} }",
+				TimeLimitMS:   1000,
+				MemoryLimitKB: 65536,
+				TestBundle:    contract.TestBundleRef{BundleID: "prob-lang", Version: "v1"},
+			})
+
+			var finalEv contract.ResultEvent
+			outcome, err := exec.Execute(context.Background(), env, func(_ context.Context, ev contract.ResultEvent) error {
+				if ev.IsFinal {
+					finalEv = ev
+				}
+				return nil
+			})
+			if err != nil || outcome.Verdict != contract.VerdictMLE {
+				t.Fatalf("expected MLE, got verdict=%s err=%v", outcome.Verdict, err)
+			}
+			if len(finalEv.Cases) != 1 || finalEv.Cases[0].Verdict != contract.VerdictMLE {
+				t.Fatalf("expected single MLE case result, got %+v", finalEv.Cases)
+			}
+			if len(sb.deleted) != 1 || sb.deleted[0] != "fid-jar" {
+				t.Fatalf("expected Main.jar cached file cleanup, got %v", sb.deleted)
+			}
+		})
+	}
+}
+
 func TestSubmissionExecutor_CheckerOverrideAndStoreErrorSE(t *testing.T) {
 	dir := t.TempDir()
 	out1 := filepath.Join(dir, "001.out")

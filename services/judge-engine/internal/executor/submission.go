@@ -367,44 +367,19 @@ func (e *SubmissionExecutor) runCase(
 		return caseRes, msg, nil
 	}
 
-	if runRes.Status != sandbox.StatusMemoryLimitExceeded &&
-		runRes.Status != sandbox.StatusDangerousSyscall &&
-		hasCollectSizeExceeded(runRes.FileErrors, "stdout") {
-		caseRes.Verdict = contract.VerdictOLE
-		return caseRes, "", nil
-	}
-
 	rawStderr := string(runRes.Files["stderr"])
 	runtimeMLE := profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr)
 
 	switch runRes.Status {
-	case sandbox.StatusOutputLimitExceeded:
-		if !hasCollectSizeExceeded(runRes.FileErrors, "stderr") {
-			caseRes.Verdict = contract.VerdictOLE
-			return caseRes, "", nil
-		}
-		if runtimeMLE {
-			caseRes.Verdict = contract.VerdictMLE
-			return caseRes, "", nil
-		}
-		if normalizeExitCode(runRes.Status, runRes.ExitStatus) != 0 {
-			caseRes.Verdict = contract.VerdictRE
-			return caseRes, "", nil
-		}
 	case sandbox.StatusMemoryLimitExceeded:
 		caseRes.Verdict = contract.VerdictMLE
 		return caseRes, "", nil
-	case sandbox.StatusTimeLimitExceeded:
-		caseRes.Verdict = contract.VerdictTLE
-		return caseRes, "", nil
-	case sandbox.StatusNonZeroExit, sandbox.StatusSignalled, sandbox.StatusDangerousSyscall:
-		if runtimeMLE {
-			caseRes.Verdict = contract.VerdictMLE
-			return caseRes, "", nil
-		}
-		caseRes.Verdict = contract.VerdictRE
-		return caseRes, "", nil
-	case sandbox.StatusAccepted:
+	case sandbox.StatusAccepted,
+		sandbox.StatusTimeLimitExceeded,
+		sandbox.StatusOutputLimitExceeded,
+		sandbox.StatusNonZeroExit,
+		sandbox.StatusSignalled,
+		sandbox.StatusDangerousSyscall:
 		if runtimeMLE {
 			caseRes.Verdict = contract.VerdictMLE
 			return caseRes, "", nil
@@ -415,6 +390,31 @@ func (e *SubmissionExecutor) runCase(
 		caseRes.Verdict = contract.VerdictSE
 		caseRes.CheckerMessage = chkMsg
 		return caseRes, msg, nil
+	}
+
+	if runRes.Status != sandbox.StatusDangerousSyscall &&
+		hasCollectSizeExceeded(runRes.FileErrors, "stdout") {
+		caseRes.Verdict = contract.VerdictOLE
+		return caseRes, "", nil
+	}
+
+	switch runRes.Status {
+	case sandbox.StatusOutputLimitExceeded:
+		if !hasCollectSizeExceeded(runRes.FileErrors, "stderr") {
+			caseRes.Verdict = contract.VerdictOLE
+			return caseRes, "", nil
+		}
+		if normalizeExitCode(runRes.Status, runRes.ExitStatus) != 0 {
+			caseRes.Verdict = contract.VerdictRE
+			return caseRes, "", nil
+		}
+	case sandbox.StatusTimeLimitExceeded:
+		caseRes.Verdict = contract.VerdictTLE
+		return caseRes, "", nil
+	case sandbox.StatusNonZeroExit, sandbox.StatusSignalled, sandbox.StatusDangerousSyscall:
+		caseRes.Verdict = contract.VerdictRE
+		return caseRes, "", nil
+	case sandbox.StatusAccepted:
 	}
 
 	chkRes, chkErr := e.checker.Check(ctx, checker.CheckRequest{
