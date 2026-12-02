@@ -80,6 +80,50 @@ services:
       start_period: 5s
     logging: *default-logging
 
+  judge-engine:
+    build:
+      context: ./services/judge-engine
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 256m
+    cap_drop:
+      - ALL
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    environment:
+      JUDGE_REDIS_MQ_ADDR: ${JUDGE_REDIS_MQ_ADDR:-redis-mq:6379}
+      REDIS_MQ_PASSWORD: ${REDIS_MQ_PASSWORD:?REDIS_MQ_PASSWORD is required}
+      JUDGE_SANDBOX_GRPC_ADDR: ${JUDGE_SANDBOX_GRPC_ADDR:-judge-sandbox:5051}
+      JUDGE_SANDBOX_AUTH_TOKEN: ${JUDGE_SANDBOX_AUTH_TOKEN:?JUDGE_SANDBOX_AUTH_TOKEN is required}
+      JUDGE_HTTP_ADDR: ${JUDGE_HTTP_ADDR:-:8080}
+      JUDGE_LOG_LEVEL: ${JUDGE_LOG_LEVEL:-info}
+      JUDGE_SLOTS: ${JUDGE_SLOTS:-4}
+    volumes:
+      - ${JUDGE_TESTCASES_DIR:-./var/testcases}:/data/testcases:ro
+      - ${JUDGE_STAGING_DIR:-./var/staging}:/data/staging:rw
+    networks:
+      - judge-mq
+      - judge-internal
+    depends_on:
+      redis-mq:
+        condition: service_healthy
+      judge-sandbox:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - /judge-engine
+        - -healthcheck
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    logging: *default-logging
+
 networks:
   judge-mq:
     internal: true

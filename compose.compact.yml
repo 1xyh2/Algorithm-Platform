@@ -37,3 +37,9 @@ services:
       - "yes"
       - --maxmemory
       - 192m
+
+  judge-engine:
+    cpus: 0.25
+    mem_limit: 192m
+    environment:
+      JUDGE_SLOTS: 2

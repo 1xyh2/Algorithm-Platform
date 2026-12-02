@@ -173,7 +173,7 @@ cmp_cfg = json.loads(sys.argv[2])
 
 for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
     services = cfg["services"]
-    assert set(services.keys()) == {"judge-sandbox", "redis-mq"}, f"{name}: unexpected services {set(services)}"
+    assert {"judge-sandbox", "redis-mq"} <= set(services.keys()), f"{name}: missing S0 services in {set(services)}"
     networks = cfg["networks"]
     for net in ("judge-mq", "judge-internal"):
         assert networks[net].get("internal") is True, f"{name}: network {net} must be internal: true"
@@ -220,7 +220,7 @@ pass "preflight-check.sh fails on real read-only cgroup2 bind mount"
 
 echo "=== 5. Standard preset real-container verification ==="
 docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" \
-  -f "$REPO_ROOT/docker-compose.yml" up -d --no-build
+  -f "$REPO_ROOT/docker-compose.yml" up -d --no-build judge-sandbox redis-mq
 
 std_redis="$(docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" \
   -f "$REPO_ROOT/docker-compose.yml" ps -q redis-mq)"
@@ -379,7 +379,7 @@ pass "Verified live per-execution child cgroup $child_swap_hit"
 
 echo "=== 6. Compact preset real-container verification ==="
 docker compose -p "$CMP_PROJECT" --env-file "$TMP_ROOT/cmp.env" \
-  -f "$REPO_ROOT/docker-compose.yml" -f "$REPO_ROOT/compose.compact.yml" up -d --no-build
+  -f "$REPO_ROOT/docker-compose.yml" -f "$REPO_ROOT/compose.compact.yml" up -d --no-build judge-sandbox redis-mq
 
 cmp_redis="$(docker compose -p "$CMP_PROJECT" --env-file "$TMP_ROOT/cmp.env" \
   -f "$REPO_ROOT/docker-compose.yml" -f "$REPO_ROOT/compose.compact.yml" ps -q redis-mq)"
