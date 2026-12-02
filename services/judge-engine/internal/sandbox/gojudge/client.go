@@ -198,10 +198,10 @@ func (c *Client) buildCmd(req sandbox.RunRequest) (*pb.Request_CmdType, error) {
 		Files: []*pb.Request_File{
 			stdinFile,
 			pb.Request_File_builder{
-				Pipe: pb.Request_PipeCollector_builder{Name: "stdout", Max: stdoutMax}.Build(),
+				Pipe: pb.Request_PipeCollector_builder{Name: "stdout", Max: stdoutMax, Pipe: true}.Build(),
 			}.Build(),
 			pb.Request_File_builder{
-				Pipe: pb.Request_PipeCollector_builder{Name: "stderr", Max: stderrMax}.Build(),
+				Pipe: pb.Request_PipeCollector_builder{Name: "stderr", Max: stderrMax, Pipe: true}.Build(),
 			}.Build(),
 		},
 		CpuTimeLimit:      cpuLimit,

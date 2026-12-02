@@ -14,12 +14,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/checker"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/contract"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/executor"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/lang"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/obs"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/sandbox/gojudge"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/scheduler"
+	fsstore "github.com/1xyh2/algorithm-platform/services/judge-engine/internal/store/fs"
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/transport/redismq"
 )
 
@@ -30,6 +32,7 @@ type config struct {
 	sandboxAuthToken string
 	httpAddr         string
 	logLevel         string
+	testcasesRoot    string
 	slots            int
 }
 
@@ -68,9 +71,17 @@ func main() {
 	}
 	defer func() { _ = sbClient.Close() }()
 
+	tcStore, err := fsstore.New(cfg.testcasesRoot)
+	if err != nil {
+		logger.Error("failed to initialize test case store", "error", err)
+		os.Exit(1)
+	}
+	checkerRouter := checker.NewRouter()
+
 	langReg := lang.NewDefaultRegistry()
 	execReg := executor.NewRegistry()
 	execReg.Register(contract.JobTypeCustomRun, executor.NewCustomRunExecutor(sbClient, langReg, logger))
+	execReg.Register(contract.JobTypeSubmission, executor.NewSubmissionExecutor(sbClient, langReg, tcStore, checkerRouter, logger))
 
 	hostname, _ := os.Hostname()
 	if hostname == "" {
@@ -79,9 +90,10 @@ func main() {
 	consumerName := fmt.Sprintf("%s-%d", hostname, os.Getpid())
 
 	runner := scheduler.NewRunner(mqClient, execReg, logger, scheduler.Config{
-		ConsumerName:     consumerName,
-		Group:            contract.ConsumerGroupWorkers,
-		CustomRunTimeout: contract.CustomRunHardTimeout,
+		ConsumerName:      consumerName,
+		Group:             contract.ConsumerGroupWorkers,
+		CustomRunTimeout:  contract.CustomRunHardTimeout,
+		SubmissionTimeout: contract.SubmissionHardTimeout,
 	})
 
 	opsServer := obs.NewServer(cfg.httpAddr, obs.ReadinessDeps{
@@ -156,6 +168,7 @@ func loadConfig() (config, error) {
 		sandboxAuthToken: os.Getenv("JUDGE_SANDBOX_AUTH_TOKEN"),
 		httpAddr:         envOrDefault("JUDGE_HTTP_ADDR", ":8080"),
 		logLevel:         envOrDefault("JUDGE_LOG_LEVEL", "info"),
+		testcasesRoot:    envOrDefault("JUDGE_TESTCASES_ROOT", fsstore.DefaultRootDir),
 		slots:            4,
 	}
 
