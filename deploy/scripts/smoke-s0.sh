@@ -9,6 +9,9 @@ CMP_PROJECT="s0-smoke-compact-$$"
 PROBE_IMAGE="algorithm-platform-s0-probe:$$"
 SANDBOX_BASE_IMAGE="algorithm-platform-judge-sandbox:s0"
 
+if [[ -n "${TMPDIR:-}" ]]; then
+  mkdir -p "$TMPDIR"
+fi
 TMP_ROOT="$(mktemp -d)"
 
 cleanup() {
@@ -103,8 +106,15 @@ fi
 pass "preflight-check.sh fails when memory.swap.max is missing"
 
 printf 'max\n' > "$TMP_ROOT/cg-noswap/system.slice/memory.swap.max"
+chmod 444 "$TMP_ROOT/cg-noswap/system.slice/memory.swap.max"
+if PREFLIGHT_CGROUP_ROOT="$TMP_ROOT/cg-noswap" "$REPO_ROOT/deploy/scripts/preflight-check.sh" >/dev/null 2>&1; then
+  fail "preflight-check.sh unexpectedly passed on read-only (0444) memory.swap.max"
+fi
+pass "preflight-check.sh fails when memory.swap.max is read-only (0444)"
+
+chmod 644 "$TMP_ROOT/cg-noswap/system.slice/memory.swap.max"
 PREFLIGHT_CGROUP_ROOT="$TMP_ROOT/cg-noswap" "$REPO_ROOT/deploy/scripts/preflight-check.sh" >/dev/null
-pass "preflight-check.sh accepts child cgroup memory.swap.max"
+pass "preflight-check.sh accepts writable child cgroup memory.swap.max"
 
 echo "=== 2. init-env.sh permissions, credentials, and idempotency ==="
 TEST_ENV="$TMP_ROOT/init-test.env"
@@ -136,7 +146,17 @@ printf '42 57\n' > "$TMP_ROOT/testcases/smoke/sample.in"
 
 ENV_FILE="$TMP_ROOT/std.env" ENV_EXAMPLE_FILE="$REPO_ROOT/.env.example" \
   "$REPO_ROOT/deploy/scripts/init-env.sh" >/dev/null
-sed -i "s|^JUDGE_TESTCASES_DIR=.*|JUDGE_TESTCASES_DIR=$TMP_ROOT/testcases|" "$TMP_ROOT/std.env"
+python3 - "$TMP_ROOT/std.env" "$TMP_ROOT/testcases" <<'PY'
+import pathlib, sys
+env_path = pathlib.Path(sys.argv[1])
+tc_dir = sys.argv[2].replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+lines = env_path.read_text(encoding="utf-8").splitlines()
+out = [
+    f'JUDGE_TESTCASES_DIR="{tc_dir}"' if line.startswith("JUDGE_TESTCASES_DIR=") else line
+    for line in lines
+]
+env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+PY
 cp "$TMP_ROOT/std.env" "$TMP_ROOT/cmp.env"
 chmod 600 "$TMP_ROOT/std.env" "$TMP_ROOT/cmp.env"
 
@@ -188,6 +208,15 @@ docker_build_with_proxy \
   -t "$PROBE_IMAGE" \
   "$REPO_ROOT/deploy/scripts/s0-probe"
 pass "Built judge-sandbox image and static Go gRPC probe"
+
+if docker run --rm --entrypoint bash \
+  --mount type=bind,source=/sys/fs/cgroup,target=/mnt/cg,readonly \
+  -v "$REPO_ROOT/deploy/scripts/preflight-check.sh:/tmp/preflight-check.sh:ro" \
+  -e PREFLIGHT_CGROUP_ROOT=/mnt/cg \
+  "$SANDBOX_BASE_IMAGE" /tmp/preflight-check.sh >/dev/null 2>&1; then
+  fail "preflight-check.sh unexpectedly passed on a real read-only cgroup2 bind mount"
+fi
+pass "preflight-check.sh fails on real read-only cgroup2 bind mount"
 
 echo "=== 5. Standard preset real-container verification ==="
 docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" \
@@ -276,7 +305,15 @@ print(f"[PASS] judge-sandbox /config verified cgroup v2, swap limit, seccomp, an
 PY
 
 net_out="$(docker exec -i "$std_sandbox" python3 - <<'PY'
-import socket, sys
+import errno, socket, sys
+
+with open("/proc/net/route", "r", encoding="utf-8") as f:
+    rows = [line.strip().split() for line in f if line.strip()][1:]
+default_routes = [cols for cols in rows if len(cols) >= 2 and cols[1] == "00000000"]
+if default_routes:
+    print(f"FAIL: judge-sandbox has default route(s) in /proc/net/route: {default_routes}", file=sys.stderr)
+    sys.exit(1)
+
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 s.settimeout(2)
 try:
@@ -284,7 +321,10 @@ try:
     print("FAIL: judge-sandbox reached public internet", file=sys.stderr)
     sys.exit(1)
 except OSError as e:
-    print(f"[PASS] judge-sandbox container cannot reach public internet ({type(e).__name__}: {e})")
+    if isinstance(e, TimeoutError) or e.errno != errno.ENETUNREACH:
+        print(f"FAIL: expected ENETUNREACH ({errno.ENETUNREACH}), got {type(e).__name__} errno={e.errno}: {e}", file=sys.stderr)
+        sys.exit(1)
+    print(f"[PASS] judge-sandbox has no default route and outbound connect failed with ENETUNREACH ({e})")
 PY
 )"
 [[ "$net_out" == *"[PASS]"* ]] || fail "judge-sandbox container network check produced no confirmation"
@@ -299,7 +339,43 @@ docker run --rm --network "${STD_PROJECT}_judge-internal" \
 
 swap_max="$(docker exec "$std_sandbox" cat /sys/fs/cgroup/memory.swap.max)"
 [[ "$swap_max" == "0" ]] || fail "Expected judge-sandbox /sys/fs/cgroup/memory.swap.max == 0, got '$swap_max'"
-pass "Verified judge-sandbox cgroup v2 /sys/fs/cgroup/memory.swap.max=0"
+pass "Verified judge-sandbox outer cgroup /sys/fs/cgroup/memory.swap.max=0"
+
+docker run --rm --network "${STD_PROJECT}_judge-internal" \
+  -e "JUDGE_SANDBOX_AUTH_TOKEN=$JUDGE_SANDBOX_AUTH_TOKEN" \
+  "$PROBE_IMAGE" \
+  -addr=judge-sandbox:5051 \
+  -mode=sleep &
+sleep_probe_pid=$!
+
+child_swap_hit="$(docker exec -i "$std_sandbox" python3 - <<'PY'
+import glob, os, time
+
+deadline = time.monotonic() + 8.0
+while time.monotonic() < deadline:
+    for swap_path in glob.glob("/sys/fs/cgroup/*/containers/*/memory.swap.max"):
+        cg_dir = os.path.dirname(swap_path)
+        procs_path = os.path.join(cg_dir, "cgroup.procs")
+        try:
+            with open(procs_path, "r", encoding="utf-8") as fp:
+                procs = [p.strip() for p in fp if p.strip()]
+            if not procs:
+                continue
+            with open(swap_path, "r", encoding="utf-8") as fs:
+                val = fs.read().strip()
+        except OSError:
+            continue
+        if val == "0":
+            print(f"{swap_path}=0 (procs={','.join(procs)})")
+            raise SystemExit(0)
+    time.sleep(0.1)
+raise SystemExit(1)
+PY
+)" || child_swap_hit=""
+
+wait "$sleep_probe_pid" || fail "Sleep probe failed during per-execution cgroup swap inspection"
+[[ -n "$child_swap_hit" ]] || fail "Did not observe any active go-judge per-execution child cgroup with memory.swap.max=0"
+pass "Verified live per-execution child cgroup $child_swap_hit"
 
 echo "=== 6. Compact preset real-container verification ==="
 docker compose -p "$CMP_PROJECT" --env-file "$TMP_ROOT/cmp.env" \

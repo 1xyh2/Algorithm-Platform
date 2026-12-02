@@ -25,7 +25,7 @@ const (
 func main() {
 	addr := flag.String("addr", "judge-sandbox:5051", "judge-sandbox gRPC address")
 	token := flag.String("token", "", "judge-sandbox bearer auth token")
-	mode := flag.String("mode", "full", "probe mode: full or quick")
+	mode := flag.String("mode", "full", "probe mode: full, quick, or sleep")
 	testcaseFile := flag.String("testcase-file", "/data/testcases/smoke/sample.in", "mounted testcase path under -src-prefix")
 	flag.Parse()
 
@@ -43,6 +43,11 @@ func main() {
 	defer conn.Close()
 
 	client := pb.NewExecutorClient(conn)
+
+	if *mode == "sleep" {
+		runSleepProbe(client, *token)
+		return
+	}
 
 	checkAuthRejection(client, *token)
 	checkCpp(client, *token, "c++17")
@@ -514,29 +519,30 @@ print('ISOLATED')
 		fatalf("LocalFile -src-prefix run: expected stdout '99', got %q", got)
 	}
 
-	// 3. LocalFile outside -src-prefix must be rejected.
-	ctx, cancel := authCtx(token, 10*time.Second)
-	defer cancel()
-	badResp, badErr := client.Exec(ctx, pb.Request_builder{
-		Cmd: []*pb.Request_CmdType{
-			pb.Request_CmdType_builder{
-				Args:           []string{"/usr/bin/python3", "-c", "import sys; print(sys.stdin.read())"},
-				Env:            []string{"PATH=/usr/bin:/bin"},
-				Files:          []*pb.Request_File{localFile("/etc/hostname"), pipeOut("stdout", 4096), pipeOut("stderr", 4096)},
-				CpuTimeLimit:   2 * sec,
-				ClockTimeLimit: 5 * sec,
-				MemoryLimit:    128 * mib,
-				ProcLimit:      16,
-			}.Build(),
-		},
-	}.Build())
-	if badErr == nil && badResp.GetError() == "" {
-		if len(badResp.GetResults()) > 0 && badResp.GetResults()[0].GetStatus() == pb.Response_Result_Accepted {
-			fatalf("LocalFile outside -src-prefix unexpectedly succeeded")
+	// 3. LocalFile outside -src-prefix (including path traversal) must be rejected with InvalidArgument.
+	for _, badPath := range []string{"/etc/hostname", "/data/testcases/../etc/hostname"} {
+		ctx, cancel := authCtx(token, 10*time.Second)
+		_, badErr := client.Exec(ctx, pb.Request_builder{
+			Cmd: []*pb.Request_CmdType{
+				pb.Request_CmdType_builder{
+					Args:           []string{"/usr/bin/python3", "-c", "import sys; print(sys.stdin.read())"},
+					Env:            []string{"PATH=/usr/bin:/bin"},
+					Files:          []*pb.Request_File{localFile(badPath), pipeOut("stdout", 4096), pipeOut("stderr", 4096)},
+					CpuTimeLimit:   2 * sec,
+					ClockTimeLimit: 5 * sec,
+					MemoryLimit:    128 * mib,
+					ProcLimit:      16,
+				}.Build(),
+			},
+		}.Build())
+		cancel()
+		if status.Code(badErr) != codes.InvalidArgument {
+			fatalf("LocalFile(%q) outside -src-prefix: expected InvalidArgument, got code=%v err=%v",
+				badPath, status.Code(badErr), badErr)
 		}
 	}
 
-	fmt.Println("[PASS] /data/testcases hidden from sandbox while -src-prefix LocalFile works and rejects other paths")
+	fmt.Println("[PASS] /data/testcases hidden from sandbox while -src-prefix LocalFile works and rejects invalid paths with InvalidArgument")
 }
 
 func checkMemoryLimitNoSwap(client pb.ExecutorClient, token string) {
@@ -586,7 +592,7 @@ int main() {
 }
 
 func checkSandboxNoNetwork(client pb.ExecutorClient, token string) {
-	netSrc := `import socket, sys
+	netSrc := `import errno, socket, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 s.settimeout(2)
 try:
@@ -594,7 +600,10 @@ try:
     print("CONNECTED")
     sys.exit(2)
 except OSError as e:
-    print(f"BLOCKED:{type(e).__name__}")
+    if isinstance(e, TimeoutError) or e.errno != errno.ENETUNREACH:
+        print(f"UNEXPECTED:{type(e).__name__}:errno={e.errno}:{e}", file=sys.stderr)
+        sys.exit(3)
+    print(f"BLOCKED:ENETUNREACH:{e.errno}")
 `
 	res := execSingle(client, token, 15*time.Second, pb.Request_CmdType_builder{
 		Args:           []string{"/usr/bin/python3", "net.py"},
@@ -608,10 +617,24 @@ except OSError as e:
 	}.Build())
 	requireAccepted("sandbox network isolation probe", res)
 	out := strings.TrimSpace(string(res.GetFiles()["stdout"]))
-	if !strings.HasPrefix(out, "BLOCKED:") {
-		fatalf("sandbox network isolation probe: expected BLOCKED, got %q", out)
+	if !strings.HasPrefix(out, "BLOCKED:ENETUNREACH:") {
+		fatalf("sandbox network isolation probe: expected BLOCKED:ENETUNREACH:<errno>, got %q (stderr=%q)",
+			out, string(res.GetFiles()["stderr"]))
 	}
 	fmt.Printf("[PASS] sandboxed code cannot reach public internet (%s)\n", out)
+}
+
+func runSleepProbe(client pb.ExecutorClient, token string) {
+	res := execSingle(client, token, 15*time.Second, pb.Request_CmdType_builder{
+		Args:           []string{"/usr/bin/python3", "-c", "import time; time.sleep(2.5)"},
+		Env:            []string{"PATH=/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1"},
+		Files:          []*pb.Request_File{memFile(""), pipeOut("stdout", 4096), pipeOut("stderr", 4096)},
+		CpuTimeLimit:   5 * sec,
+		ClockTimeLimit: 10 * sec,
+		MemoryLimit:    128 * mib,
+		ProcLimit:      16,
+	}.Build())
+	requireAccepted("sleep probe for per-run cgroup inspection", res)
 }
 
 func fatalf(format string, args ...any) {
