@@ -349,40 +349,41 @@ func (e *BatchRunExecutor) deleteCachedFile(jobID, fileID string) {
 }
 
 func mapBatchRunVerdict(profile lang.Profile, res sandbox.RunResult, rawStdout []byte, rawStderr string, exitCode int) contract.Verdict {
-	if res.Status == sandbox.StatusInternalError {
+	switch res.Status {
+	case sandbox.StatusMemoryLimitExceeded:
+		return contract.VerdictMLE
+	case sandbox.StatusAccepted,
+		sandbox.StatusTimeLimitExceeded,
+		sandbox.StatusOutputLimitExceeded,
+		sandbox.StatusNonZeroExit,
+		sandbox.StatusSignalled,
+		sandbox.StatusDangerousSyscall:
+		if profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr) {
+			return contract.VerdictMLE
+		}
+	default:
 		return contract.VerdictSE
 	}
-	if res.Status == sandbox.StatusMemoryLimitExceeded {
-		return contract.VerdictMLE
-	}
-	if res.Status == sandbox.StatusTimeLimitExceeded {
-		return contract.VerdictTLE
-	}
-	if len(rawStdout) > contract.MaxOutputLimitBytes || hasCollectSizeExceeded(res.FileErrors, "stdout") {
+
+	if res.Status != sandbox.StatusDangerousSyscall &&
+		(len(rawStdout) > contract.MaxOutputLimitBytes || hasCollectSizeExceeded(res.FileErrors, "stdout")) {
 		return contract.VerdictOLE
 	}
 
 	switch res.Status {
 	case sandbox.StatusOutputLimitExceeded:
 		if hasCollectSizeExceeded(res.FileErrors, "stderr") {
-			if profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr) {
-				return contract.VerdictMLE
-			}
 			if exitCode == 0 {
 				return contract.VerdictAC
 			}
 			return contract.VerdictRE
 		}
 		return contract.VerdictOLE
+	case sandbox.StatusTimeLimitExceeded:
+		return contract.VerdictTLE
 	case sandbox.StatusAccepted:
-		if profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr) {
-			return contract.VerdictMLE
-		}
 		return contract.VerdictAC
 	case sandbox.StatusNonZeroExit, sandbox.StatusSignalled, sandbox.StatusDangerousSyscall:
-		if profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr) {
-			return contract.VerdictMLE
-		}
 		return contract.VerdictRE
 	default:
 		return contract.VerdictSE

@@ -489,3 +489,101 @@ func TestBatchRunExecutor_TargetSymlinkRejectedWithSE(t *testing.T) {
 		t.Fatalf("victim file was modified: %q", string(got))
 	}
 }
+
+func TestBatchRunExecutor_Python3InterpretedAndJava21RuntimeMLE(t *testing.T) {
+	t.Run("python3 runs via CopyInSourceName with EnforceStdoutLimit", func(t *testing.T) {
+		st, err := staging.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		sb := &fakeSandbox{
+			results: []sandbox.RunResult{
+				{Status: sandbox.StatusAccepted, WallTime: 15 * time.Millisecond},
+				{Status: sandbox.StatusAccepted, CPUTime: 10 * time.Millisecond, MemoryBytes: 2048 * 1024, Files: map[string][]byte{"stdout": []byte("ok\n")}},
+			},
+		}
+		exec := executor.NewBatchRunExecutor(sb, lang.NewDefaultRegistry(), st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		src := "print('ok')\n"
+		env := makeBatchRunEnvelope(t, "job-py", contract.BatchRunPayload{
+			Language:      contract.LangPython3,
+			SourceCode:    src,
+			TimeLimitMS:   1000,
+			MemoryLimitKB: 65536,
+			Inputs:        []contract.BatchInputItem{{CaseID: "c1", Inline: strPtr("")}},
+		})
+
+		var events []contract.ResultEvent
+		out, err := exec.Execute(context.Background(), env, func(_ context.Context, ev contract.ResultEvent) error {
+			events = append(events, ev)
+			return nil
+		})
+		if err != nil || out.Verdict != contract.VerdictAC {
+			t.Fatalf("expected AC for python3 batch_run, got verdict=%s err=%v", out.Verdict, err)
+		}
+		if len(sb.calls) != 2 {
+			t.Fatalf("expected 2 sandbox calls, got %d", len(sb.calls))
+		}
+		if len(sb.calls[0].CopyOutCached) != 0 {
+			t.Fatalf("expected no CopyOutCached for python3 compile, got %+v", sb.calls[0].CopyOutCached)
+		}
+		if string(sb.calls[1].CopyIn["main.py"].Content) != src {
+			t.Fatalf("expected main.py in CopyIn, got %+v", sb.calls[1].CopyIn)
+		}
+		if !sb.calls[1].EnforceStdoutLimit || sb.calls[1].StdoutMaxBytes != contract.MaxOutputLimitBytes {
+			t.Fatalf("expected EnforceStdoutLimit=true and MaxOutputLimitBytes, got enforce=%v max=%d", sb.calls[1].EnforceStdoutLimit, sb.calls[1].StdoutMaxBytes)
+		}
+		if len(sb.deleted) != 0 {
+			t.Fatalf("expected no FileDelete calls for python3, got %v", sb.deleted)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status sandbox.Status
+	}{
+		{name: "java21 OutOfMemoryError on TLE classifies as MLE", status: sandbox.StatusTimeLimitExceeded},
+		{name: "java21 OutOfMemoryError on NonZeroExit classifies as MLE", status: sandbox.StatusNonZeroExit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := staging.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			sb := &fakeSandbox{
+				results: []sandbox.RunResult{
+					{Status: sandbox.StatusAccepted, WallTime: 40 * time.Millisecond, FileIDs: map[string]string{"Main.jar": "fid-java-batch"}},
+					{
+						Status:     tc.status,
+						ExitStatus: 1,
+						Files: map[string][]byte{
+							"stderr": []byte("Exception in thread \"main\" java.lang.OutOfMemoryError: Java heap space\n"),
+						},
+					},
+				},
+			}
+			exec := executor.NewBatchRunExecutor(sb, lang.NewDefaultRegistry(), st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			env := makeBatchRunEnvelope(t, "job-java-oom", contract.BatchRunPayload{
+				Language:      contract.LangJava21,
+				SourceCode:    "public class Main { public static void main(String[] a) {} }",
+				TimeLimitMS:   1000,
+				MemoryLimitKB: 65536,
+				Inputs:        []contract.BatchInputItem{{CaseID: "c1", Inline: strPtr("")}},
+			})
+
+			var events []contract.ResultEvent
+			out, err := exec.Execute(context.Background(), env, func(_ context.Context, ev contract.ResultEvent) error {
+				events = append(events, ev)
+				return nil
+			})
+			if err != nil || out.Verdict != contract.VerdictMLE {
+				t.Fatalf("expected MLE, got verdict=%s err=%v", out.Verdict, err)
+			}
+			if len(events) != 1 || len(events[0].Cases) != 1 || events[0].Cases[0].Verdict != contract.VerdictMLE {
+				t.Fatalf("expected single MLE case result, got %+v", events)
+			}
+			if len(sb.deleted) != 1 || sb.deleted[0] != "fid-java-batch" {
+				t.Fatalf("expected Main.jar cached file cleanup, got %v", sb.deleted)
+			}
+		})
+	}
+}
