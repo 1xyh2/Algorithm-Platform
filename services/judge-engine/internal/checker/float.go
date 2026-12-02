@@ -58,9 +58,7 @@ func CompareFloatTolerance(expected, actual []byte, eps float64) (CheckResult, e
 			if !actOK {
 				return CheckResult{Verdict: contract.VerdictWA, ScoreRatio: 0.0}, nil
 			}
-			tol := eps * math.Max(1.0, math.Abs(expVal))
-			diff := math.Abs(actVal - expVal)
-			if math.IsNaN(diff) || diff > tol {
+			if !withinFloatTolerance(expVal, actVal, eps) {
 				return CheckResult{Verdict: contract.VerdictWA, ScoreRatio: 0.0}, nil
 			}
 		} else if !bytes.Equal(expTok, actTok) {
@@ -70,6 +68,19 @@ func CompareFloatTolerance(expected, actual []byte, eps float64) (CheckResult, e
 		expRest = nextExp
 		actRest = nextAct
 	}
+}
+
+func withinFloatTolerance(expected, actual, eps float64) bool {
+	scale := math.Max(1.0, math.Abs(expected))
+	diff := math.Abs(actual - expected)
+	if math.IsInf(diff, 0) {
+		diff = math.Abs(actual/2.0 - expected/2.0)
+		scale = math.Max(0.5, math.Abs(expected)/2.0)
+	}
+	if math.IsNaN(diff) || diff/scale > eps {
+		return false
+	}
+	return true
 }
 
 func validateEps(eps float64) error {

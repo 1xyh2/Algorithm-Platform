@@ -146,8 +146,8 @@ func TestSubmissionExecutor_MultiCaseAC_MonotonicSeqLocalFileAndCleanup(t *testi
 		sb.calls[2].Stdin.LocalPath != "/data/testcases/prob-1/v1/cases/002.in" {
 		t.Fatalf("expected LocalPath stdin, got %+v and %+v", sb.calls[1].Stdin, sb.calls[2].Stdin)
 	}
-	if sb.calls[1].StdoutMaxBytes != contract.MaxOutputLimitBytes {
-		t.Fatalf("StdoutMaxBytes = %d, want %d", sb.calls[1].StdoutMaxBytes, contract.MaxOutputLimitBytes)
+	if sb.calls[1].StdoutMaxBytes != contract.MaxOutputLimitBytes || !sb.calls[1].EnforceStdoutLimit {
+		t.Fatalf("StdoutMaxBytes = %d EnforceStdoutLimit = %v, want %d and true", sb.calls[1].StdoutMaxBytes, sb.calls[1].EnforceStdoutLimit, contract.MaxOutputLimitBytes)
 	}
 	if sb.calls[1].CopyIn["main"].CachedFileID != "fid-sub-1" || sb.calls[2].CopyIn["main"].CachedFileID != "fid-sub-1" {
 		t.Fatalf("expected cached fileId reuse across cases")

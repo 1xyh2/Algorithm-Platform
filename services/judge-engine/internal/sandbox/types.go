@@ -33,21 +33,22 @@ type CopyOutSpec struct {
 }
 
 type RunRequest struct {
-	Args             []string
-	Env              []string
-	Stdin            FileInput
-	StdoutMaxBytes   int64
-	StderrMaxBytes   int64
-	CPULimit         time.Duration
-	WallLimit        time.Duration
-	MemoryLimitBytes uint64
-	ExtraMemoryBytes uint64
-	StackLimitBytes  uint64
-	ProcLimit        uint64
-	CopyIn           map[string]FileInput
-	CopyOut          []CopyOutSpec
-	CopyOutCached    []CopyOutSpec
-	CopyOutMaxBytes  uint64
+	Args               []string
+	Env                []string
+	Stdin              FileInput
+	StdoutMaxBytes     int64
+	StderrMaxBytes     int64
+	EnforceStdoutLimit bool
+	CPULimit           time.Duration
+	WallLimit          time.Duration
+	MemoryLimitBytes   uint64
+	ExtraMemoryBytes   uint64
+	StackLimitBytes    uint64
+	ProcLimit          uint64
+	CopyIn             map[string]FileInput
+	CopyOut            []CopyOutSpec
+	CopyOutCached      []CopyOutSpec
+	CopyOutMaxBytes    uint64
 }
 
 type FileError struct {

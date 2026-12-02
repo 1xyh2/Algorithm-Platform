@@ -318,18 +318,19 @@ func (e *SubmissionExecutor) runCase(
 	checkerSpec contract.CheckerSpec,
 ) (contract.CaseResult, string, error) {
 	runReq := sandbox.RunRequest{
-		Args:             runSpec.Args,
-		Env:              runSpec.Env,
-		Stdin:            sandbox.FileInput{LocalPath: tc.InputPath},
-		StdoutMaxBytes:   contract.MaxOutputLimitBytes,
-		StderrMaxBytes:   submissionStderrPipeMax,
-		CPULimit:         runSpec.CPULimit,
-		WallLimit:        runSpec.WallLimit,
-		MemoryLimitBytes: runSpec.MemoryLimitBytes,
-		ExtraMemoryBytes: runSpec.ExtraMemoryBytes,
-		StackLimitBytes:  runSpec.StackLimitBytes,
-		ProcLimit:        runSpec.ProcLimit,
-		CopyIn:           copyIn,
+		Args:               runSpec.Args,
+		Env:                runSpec.Env,
+		Stdin:              sandbox.FileInput{LocalPath: tc.InputPath},
+		StdoutMaxBytes:     contract.MaxOutputLimitBytes,
+		StderrMaxBytes:     submissionStderrPipeMax,
+		EnforceStdoutLimit: true,
+		CPULimit:           runSpec.CPULimit,
+		WallLimit:          runSpec.WallLimit,
+		MemoryLimitBytes:   runSpec.MemoryLimitBytes,
+		ExtraMemoryBytes:   runSpec.ExtraMemoryBytes,
+		StackLimitBytes:    runSpec.StackLimitBytes,
+		ProcLimit:          runSpec.ProcLimit,
+		CopyIn:             copyIn,
 	}
 
 	runRes, err := e.sandbox.Exec(ctx, runReq)
@@ -366,7 +367,9 @@ func (e *SubmissionExecutor) runCase(
 		return caseRes, msg, nil
 	}
 
-	if hasCollectSizeExceeded(runRes.FileErrors, "stdout") {
+	if runRes.Status != sandbox.StatusMemoryLimitExceeded &&
+		runRes.Status != sandbox.StatusDangerousSyscall &&
+		hasCollectSizeExceeded(runRes.FileErrors, "stdout") {
 		caseRes.Verdict = contract.VerdictOLE
 		return caseRes, "", nil
 	}

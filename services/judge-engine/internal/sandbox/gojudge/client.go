@@ -230,6 +230,23 @@ func (c *Client) convertResult(req sandbox.RunRequest, r *pb.Response_Result) sa
 		status = sandbox.StatusMemoryLimitExceeded
 	}
 
+	// Under Pipe: true, go-judge drains excess stdout via io.Discard until exit
+	// or time limit; an infinite stdout loop hits TimeLimitExceeded while still
+	// recording FileError{Name: "stdout", Type: CollectSizeExceeded}. When the
+	// caller enforces a stdout output cap, promote stdout CollectSizeExceeded to
+	// StatusOutputLimitExceeded (preserving higher-priority errors and MLE).
+	// Note: go-judge/pb v1.4.1 Request.CmdType does not expose per-command
+	// RLIMIT_FSIZE; filesystem writes in /w and /tmp are bounded by go-judge's
+	// daemon-wide -output-limit (default 256 MiB) and tmpfs size.
+	if req.EnforceStdoutLimit && req.StdoutMaxBytes > 0 &&
+		hasPBFileError(r.GetFileError(), "stdout", pb.Response_FileError_CollectSizeExceeded) &&
+		status != sandbox.StatusInternalError &&
+		status != sandbox.StatusFileError &&
+		status != sandbox.StatusDangerousSyscall &&
+		status != sandbox.StatusMemoryLimitExceeded {
+		status = sandbox.StatusOutputLimitExceeded
+	}
+
 	files := make(map[string][]byte, len(r.GetFiles()))
 	for k, v := range r.GetFiles() {
 		files[k] = v
@@ -314,6 +331,15 @@ func mapStatus(st pb.Response_Result_StatusType) sandbox.Status {
 	default:
 		return sandbox.StatusInternalError
 	}
+}
+
+func hasPBFileError(errs []*pb.Response_FileError, name string, errType pb.Response_FileError_ErrorType) bool {
+	for _, fe := range errs {
+		if fe.GetName() == name && fe.GetType() == errType {
+			return true
+		}
+	}
+	return false
 }
 
 func safeDuration(ns uint64) time.Duration {

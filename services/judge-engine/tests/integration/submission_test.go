@@ -436,6 +436,49 @@ int main() {
 	env.assertZeroPendingAllLanes(t)
 }
 
+func TestSubmission_OLE_InfiniteStdoutLoop(t *testing.T) {
+	env := setupEnv(t)
+	tcRoot := testcasesHostMountDir(t)
+	bundleID := env.runPrefix + "-ole-inf"
+	bDir := filepath.Join(tcRoot, bundleID, "v1")
+	writeFixtureFile(t, filepath.Join(bDir, "cases", "001.in"), []byte("1\n"))
+	writeFixtureFile(t, filepath.Join(bDir, "cases", "001.out"), []byte("ok\n"))
+	writeFixtureFile(t, filepath.Join(bDir, "manifest.json"), []byte(`{
+		"schema_version": "1.0",
+		"cases": [{"case_id": "001", "input_file": "cases/001.in", "output_file": "cases/001.out"}]
+	}`))
+
+	// Infinite stdout loop under Pipe: true drains past 64 MiB until time limit
+	// fires; go-judge returns TimeLimitExceeded alongside stdout CollectSizeExceeded,
+	// which must still classify as OLE (not TLE).
+	src := `#include <cstring>
+#include <unistd.h>
+int main() {
+  char buf[65536];
+  std::memset(buf, 'A', sizeof(buf));
+  while (true) {
+    if (write(1, buf, sizeof(buf)) <= 0) break;
+  }
+  return 0;
+}
+`
+	events := env.enqueueSubmission(t, "ole-inf", contract.SubmissionPayload{
+		Language:      contract.LangCPP17,
+		SourceCode:    src,
+		TimeLimitMS:   1000,
+		MemoryLimitKB: 65536,
+		TestBundle:    contract.TestBundleRef{BundleID: bundleID, Version: "v1"},
+	}, 45*time.Second)
+
+	fin := events[len(events)-1]
+	if fin.Verdict != contract.VerdictOLE || len(fin.Cases) != 1 || fin.Cases[0].Verdict != contract.VerdictOLE {
+		t.Fatalf("expected OLE for infinite stdout loop, got verdict=%s cases=%+v", fin.Verdict, fin.Cases)
+	}
+
+	env.assertNoCachedFiles(t)
+	env.assertZeroPendingAllLanes(t)
+}
+
 func TestSubmission_TLE_MLE_RE_AndCE(t *testing.T) {
 	env := setupEnv(t)
 	tcRoot := testcasesHostMountDir(t)
