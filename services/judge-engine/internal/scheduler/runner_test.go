@@ -1,0 +1,253 @@
+package scheduler_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/contract"
+	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/executor"
+	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/scheduler"
+	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/transport"
+)
+
+type publishedMsg struct {
+	replyTo string
+	payload []byte
+}
+
+type fakeTransport struct {
+	mu           sync.Mutex
+	groups       []string
+	queue        []*transport.Message
+	published    []publishedMsg
+	publishErr   error
+	publishCalls int
+	onPublish    func(call int)
+	acked        []string
+	onAck        func()
+}
+
+func (f *fakeTransport) EnsureGroups(_ context.Context, streams []string, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.groups = append(f.groups, streams...)
+	return nil
+}
+
+func (f *fakeTransport) ReadLane(ctx context.Context, _ string, _, _ string, block time.Duration) (*transport.Message, error) {
+	f.mu.Lock()
+	if len(f.queue) > 0 {
+		m := f.queue[0]
+		f.queue = f.queue[1:]
+		f.mu.Unlock()
+		return m, nil
+	}
+	f.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(block):
+		return nil, nil
+	}
+}
+
+func (f *fakeTransport) PublishResult(_ context.Context, replyTo string, payload []byte) error {
+	f.mu.Lock()
+	f.publishCalls++
+	call := f.publishCalls
+	err := f.publishErr
+	cb := f.onPublish
+	if err == nil {
+		f.published = append(f.published, publishedMsg{replyTo: replyTo, payload: append([]byte(nil), payload...)})
+	}
+	f.mu.Unlock()
+	if cb != nil {
+		cb(call)
+	}
+	return err
+}
+
+func (f *fakeTransport) Ack(_ context.Context, _, _, msgID string) error {
+	f.mu.Lock()
+	f.acked = append(f.acked, msgID)
+	cb := f.onAck
+	f.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	return nil
+}
+
+func (f *fakeTransport) Ping(context.Context) error { return nil }
+
+type slowExecutor struct{}
+
+func (slowExecutor) Execute(ctx context.Context, _ contract.JobEnvelope, _ executor.EventSink) (executor.Outcome, error) {
+	<-ctx.Done()
+	return executor.Outcome{Verdict: contract.VerdictSE, Language: contract.LangCPP17}, ctx.Err()
+}
+
+func TestRunner_MalformedEnvelopeAndTimeoutEmitSEAndAck(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ackedCount := 0
+	var ackMu sync.Mutex
+	tr := &fakeTransport{
+		queue: []*transport.Message{
+			{
+				Stream:  contract.StreamJobsHigh,
+				ID:      "1-0",
+				Payload: []byte(`{"schema_version":"9.9","job_id":"bad-1","reply_to":"judge:results:test"}`),
+			},
+			{
+				Stream:  contract.StreamJobsHigh,
+				ID:      "2-0",
+				Payload: []byte(`{"schema_version":"1.0","job_id":"slow-1","job_type":"custom_run","reply_to":"judge:results:test","payload":{}}`),
+			},
+		},
+		onAck: func() {
+			ackMu.Lock()
+			ackedCount++
+			done := ackedCount == 2
+			ackMu.Unlock()
+			if done {
+				cancel()
+			}
+		},
+	}
+
+	reg := executor.NewRegistry()
+	reg.Register(contract.JobTypeCustomRun, slowExecutor{})
+
+	runner := scheduler.NewRunner(tr, reg, slog.New(slog.NewTextHandler(io.Discard, nil)), scheduler.Config{
+		ConsumerName:     "test-worker",
+		ReadBlock:        20 * time.Millisecond,
+		CustomRunTimeout: 60 * time.Millisecond,
+	})
+
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("runner.Run error: %v", err)
+	}
+
+	if runner.LastHeartbeat().IsZero() {
+		t.Fatalf("expected non-zero heartbeat")
+	}
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if len(tr.groups) != 3 {
+		t.Fatalf("expected 3 streams ensured, got %v", tr.groups)
+	}
+	if len(tr.acked) != 2 {
+		t.Fatalf("expected 2 acked messages, got %v", tr.acked)
+	}
+	if len(tr.published) != 2 {
+		t.Fatalf("expected 2 published SE events, got %d", len(tr.published))
+	}
+
+	for i, wantID := range []string{"bad-1", "slow-1"} {
+		var ev contract.ResultEvent
+		if err := json.Unmarshal(tr.published[i].payload, &ev); err != nil {
+			t.Fatalf("event %d invalid JSON: %v", i, err)
+		}
+		if ev.JobID != wantID || ev.Verdict != contract.VerdictSE || !ev.IsFinal || ev.Seq != 1 {
+			t.Fatalf("event %d unexpected: %+v", i, ev)
+		}
+	}
+}
+
+type emittingExecutor struct{}
+
+func (emittingExecutor) Execute(ctx context.Context, env contract.JobEnvelope, emit executor.EventSink) (executor.Outcome, error) {
+	ev := contract.ResultEvent{
+		SchemaVersion: contract.SchemaVersionV1,
+		JobID:         env.JobID,
+		Seq:           1,
+		EventType:     contract.EventTypeFinished,
+		IsFinal:       true,
+		Verdict:       contract.VerdictAC,
+	}
+	if err := emit(ctx, ev); err != nil {
+		return executor.Outcome{Verdict: contract.VerdictAC, Language: contract.LangCPP17}, err
+	}
+	return executor.Outcome{Verdict: contract.VerdictAC, Language: contract.LangCPP17}, nil
+}
+
+type silentExecutor struct{}
+
+func (silentExecutor) Execute(_ context.Context, _ contract.JobEnvelope, _ executor.EventSink) (executor.Outcome, error) {
+	return executor.Outcome{Verdict: contract.VerdictAC, Language: contract.LangCPP17}, nil
+}
+
+func TestRunner_DoesNotAckWhenPublishResultFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 4 messages:
+	// 1. malformed envelope with reply_to -> 1 publish attempt (SE)
+	// 2. unsupported job_type (batch_run not registered) -> 1 publish attempt (SE)
+	// 3. custom_run emitting AC -> 2 publish attempts (primary AC + fallback SE)
+	// 4. submission completing without final event -> 1 publish attempt (fallback SE)
+	// Total expected PublishResult attempts: 5.
+	tr := &fakeTransport{
+		publishErr: errors.New("WRONGTYPE Operation against a key holding the wrong kind of value"),
+		queue: []*transport.Message{
+			{
+				Stream:  contract.StreamJobsHigh,
+				ID:      "10-0",
+				Payload: []byte(`{"schema_version":"9.9","job_id":"bad-pub","reply_to":"judge:results:badkey"}`),
+			},
+			{
+				Stream:  contract.StreamJobsHigh,
+				ID:      "11-0",
+				Payload: []byte(`{"schema_version":"1.0","job_id":"unsup-pub","job_type":"batch_run","reply_to":"judge:results:badkey","payload":{}}`),
+			},
+			{
+				Stream:  contract.StreamJobsHigh,
+				ID:      "12-0",
+				Payload: []byte(`{"schema_version":"1.0","job_id":"exec-pub","job_type":"custom_run","reply_to":"judge:results:badkey","payload":{}}`),
+			},
+			{
+				Stream:  contract.StreamJobsHigh,
+				ID:      "13-0",
+				Payload: []byte(`{"schema_version":"1.0","job_id":"silent-pub","job_type":"submission","reply_to":"judge:results:badkey","payload":{}}`),
+			},
+		},
+		onPublish: func(call int) {
+			if call == 5 {
+				cancel()
+			}
+		},
+	}
+
+	reg := executor.NewRegistry()
+	reg.Register(contract.JobTypeCustomRun, emittingExecutor{})
+	reg.Register(contract.JobTypeSubmission, silentExecutor{})
+
+	runner := scheduler.NewRunner(tr, reg, slog.New(slog.NewTextHandler(io.Discard, nil)), scheduler.Config{
+		ConsumerName:     "test-worker",
+		ReadBlock:        20 * time.Millisecond,
+		CustomRunTimeout: 100 * time.Millisecond,
+	})
+
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("runner.Run error: %v", err)
+	}
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if tr.publishCalls != 5 {
+		t.Fatalf("expected 5 PublishResult attempts (including fallback SE), got %d", tr.publishCalls)
+	}
+	if len(tr.acked) != 0 {
+		t.Fatalf("expected 0 acked messages when PublishResult fails, got %v", tr.acked)
+	}
+}
