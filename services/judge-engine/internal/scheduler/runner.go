@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,22 +16,55 @@ import (
 )
 
 const (
-	defaultReadBlock       = 1 * time.Second
-	maxIdlePollBlock       = 100 * time.Millisecond
-	nonBlockingRead        = -1 * time.Millisecond
-	defaultErrorBackoff    = 250 * time.Millisecond
-	defaultPublishTimeout  = 5 * time.Second
-	defaultAckTimeout      = 5 * time.Second
-	heartbeatRefreshPeriod = 1 * time.Second
+	DefaultSlots                = 4
+	DefaultLeaseRenewInterval   = 15 * time.Second
+	DefaultRecoveryInterval     = 15 * time.Second
+	DefaultRecoveryMinIdle      = 45 * time.Second
+	DefaultShutdownDrainTimeout = 20 * time.Second
+	DefaultMaxDeliveries        = int64(3)
+
+	defaultReadBlock           = 200 * time.Millisecond
+	defaultGeneralPollInterval = 50 * time.Millisecond
+	defaultErrorBackoff        = 250 * time.Millisecond
+	defaultPublishTimeout      = 5 * time.Second
+	defaultAckTimeout          = 5 * time.Second
+	defaultLeaseRenewTimeout   = 5 * time.Second
+	defaultRecoveryBatchSize   = int64(10)
+	heartbeatRefreshPeriod     = 1 * time.Second
 )
 
+var allJobStreams = []string{
+	contract.StreamJobsHigh,
+	contract.StreamJobsNormal,
+	contract.StreamJobsLow,
+}
+
 type Config struct {
-	ConsumerName      string
-	Group             string
-	ReadBlock         time.Duration
-	CustomRunTimeout  time.Duration
-	SubmissionTimeout time.Duration
-	BatchRunTimeout   time.Duration
+	ConsumerName         string
+	Group                string
+	Slots                int
+	ReadBlock            time.Duration
+	GeneralPollInterval  time.Duration
+	CustomRunTimeout     time.Duration
+	SubmissionTimeout    time.Duration
+	BatchRunTimeout      time.Duration
+	LeaseRenewInterval   time.Duration
+	RecoveryInterval     time.Duration
+	RecoveryMinIdle      time.Duration
+	RecoveryBatchSize    int64
+	MaxDeliveries        int64
+	ShutdownDrainTimeout time.Duration
+	Hooks                Hooks
+}
+
+type msgKey struct {
+	stream string
+	id     string
+}
+
+type recoveredItem struct {
+	msg       *transport.Message
+	stopLease func()
 }
 
 type Runner struct {
@@ -38,10 +72,37 @@ type Runner struct {
 	executors     *executor.Registry
 	logger        *slog.Logger
 	cfg           Config
+	hooks         Hooks
 	lastHeartbeat atomic.Int64
+
+	lowSem      chan struct{}
+	recovered   map[contract.Priority]chan recoveredItem
+	wakeGeneral chan struct{}
+
+	inFlightMu sync.Mutex
+	inFlight   map[msgKey]struct{}
 }
 
-func NewRunner(t transport.JobTransport, execs *executor.Registry, logger *slog.Logger, cfg Config) *Runner {
+// LowLaneCap returns the maximum concurrent low-priority jobs for N slots:
+// max(1, floor(N * 0.25)).
+func LowLaneCap(slots int) int {
+	cap := slots / 4
+	if cap < 1 {
+		return 1
+	}
+	return cap
+}
+
+func NewRunner(t transport.JobTransport, execs *executor.Registry, logger *slog.Logger, cfg Config) (*Runner, error) {
+	if t == nil {
+		return nil, errors.New("job transport is required")
+	}
+	if execs == nil {
+		return nil, errors.New("executor registry is required")
+	}
+	if cfg.Slots < 2 {
+		return nil, fmt.Errorf("slots must be >= 2 (got %d)", cfg.Slots)
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -54,6 +115,13 @@ func NewRunner(t transport.JobTransport, execs *executor.Registry, logger *slog.
 	if cfg.ReadBlock <= 0 {
 		cfg.ReadBlock = defaultReadBlock
 	}
+	if cfg.GeneralPollInterval <= 0 {
+		if cfg.ReadBlock < defaultGeneralPollInterval {
+			cfg.GeneralPollInterval = cfg.ReadBlock
+		} else {
+			cfg.GeneralPollInterval = defaultGeneralPollInterval
+		}
+	}
 	if cfg.CustomRunTimeout <= 0 {
 		cfg.CustomRunTimeout = contract.CustomRunHardTimeout
 	}
@@ -63,12 +131,50 @@ func NewRunner(t transport.JobTransport, execs *executor.Registry, logger *slog.
 	if cfg.BatchRunTimeout <= 0 {
 		cfg.BatchRunTimeout = contract.BatchRunHardTimeout
 	}
+	if cfg.LeaseRenewInterval <= 0 {
+		cfg.LeaseRenewInterval = DefaultLeaseRenewInterval
+	}
+	if cfg.RecoveryInterval <= 0 {
+		cfg.RecoveryInterval = DefaultRecoveryInterval
+	}
+	if cfg.RecoveryMinIdle <= 0 {
+		cfg.RecoveryMinIdle = DefaultRecoveryMinIdle
+	}
+	if cfg.RecoveryBatchSize <= 0 {
+		cfg.RecoveryBatchSize = defaultRecoveryBatchSize
+	}
+	if cfg.MaxDeliveries <= 0 {
+		cfg.MaxDeliveries = DefaultMaxDeliveries
+	}
+	if cfg.ShutdownDrainTimeout <= 0 {
+		cfg.ShutdownDrainTimeout = DefaultShutdownDrainTimeout
+	}
+
+	hooks := cfg.Hooks
+	if hooks == nil {
+		hooks = NopHooks{}
+	}
+
+	recBuf := int(cfg.RecoveryBatchSize)
+	if cfg.Slots > recBuf {
+		recBuf = cfg.Slots
+	}
+
 	return &Runner{
 		transport: t,
 		executors: execs,
 		logger:    logger,
 		cfg:       cfg,
-	}
+		hooks:     hooks,
+		lowSem:    make(chan struct{}, LowLaneCap(cfg.Slots)),
+		recovered: map[contract.Priority]chan recoveredItem{
+			contract.PriorityHigh:   make(chan recoveredItem, recBuf),
+			contract.PriorityNormal: make(chan recoveredItem, recBuf),
+			contract.PriorityLow:    make(chan recoveredItem, recBuf),
+		},
+		wakeGeneral: make(chan struct{}, 1),
+		inFlight:    make(map[msgKey]struct{}),
+	}, nil
 }
 
 func (r *Runner) LastHeartbeat() time.Time {
@@ -84,48 +190,121 @@ func (r *Runner) touchHeartbeat() {
 }
 
 func (r *Runner) Run(ctx context.Context) error {
-	streams := []string{
-		contract.StreamJobsHigh,
-		contract.StreamJobsNormal,
-		contract.StreamJobsLow,
-	}
-	if err := r.transport.EnsureGroups(ctx, streams, r.cfg.Group); err != nil {
+	if err := r.transport.EnsureGroups(ctx, allJobStreams, r.cfg.Group); err != nil {
 		return fmt.Errorf("ensure consumer groups: %w", err)
 	}
 
 	r.touchHeartbeat()
-	pollLanes := []string{
-		contract.StreamJobsHigh,
-		contract.StreamJobsNormal,
-		contract.StreamJobsLow,
-	}
-	idleBlock := r.cfg.ReadBlock
-	if idleBlock > maxIdlePollBlock {
-		idleBlock = maxIdlePollBlock
-	}
-	r.logger.Info("worker consumer loop started",
+	r.logger.Info("priority slot scheduler started",
 		"consumer", r.cfg.ConsumerName,
 		"group", r.cfg.Group,
-		"streams", pollLanes,
+		"slots", r.cfg.Slots,
+		"low_cap", cap(r.lowSem),
+		"lease_renew_interval", r.cfg.LeaseRenewInterval.String(),
+		"recovery_interval", r.cfg.RecoveryInterval.String(),
+		"recovery_min_idle", r.cfg.RecoveryMinIdle.String(),
 	)
 
+	fetchCtx := ctx
+	drainCtx, cancelDrain := context.WithCancel(context.Background())
+	defer cancelDrain()
+
+	workersDone := make(chan struct{})
+	var drainWatcherWG sync.WaitGroup
+	drainWatcherWG.Add(1)
+	go func() {
+		defer drainWatcherWG.Done()
+		select {
+		case <-workersDone:
+			return
+		case <-fetchCtx.Done():
+		}
+		r.logger.Info("scheduler draining in-flight jobs", "drain_timeout", r.cfg.ShutdownDrainTimeout.String())
+		timer := time.NewTimer(r.cfg.ShutdownDrainTimeout)
+		defer timer.Stop()
+		select {
+		case <-workersDone:
+			return
+		case <-timer.C:
+			r.logger.Warn("scheduler drain timeout expired; cancelling remaining in-flight jobs")
+			cancelDrain()
+		}
+	}()
+
+	var recoveryWG sync.WaitGroup
+	recoveryWG.Add(1)
+	go func() {
+		defer recoveryWG.Done()
+		r.recoveryLoop(fetchCtx)
+	}()
+
+	var workerWG sync.WaitGroup
+	// Slot 0 is the reserved fast slot exclusively reading judge:jobs:high.
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		r.fastSlotLoop(fetchCtx, drainCtx)
+	}()
+
+	// Slots 1..N-1 are general slots polling strictly high -> normal -> low.
+	for slot := 1; slot < r.cfg.Slots; slot++ {
+		workerWG.Add(1)
+		go func(slotID int) {
+			defer workerWG.Done()
+			r.generalSlotLoop(fetchCtx, drainCtx, slotID)
+		}(slot)
+	}
+
+	recoveryWG.Wait()
+	workerWG.Wait()
+	close(workersDone)
+	drainWatcherWG.Wait()
+
+	// Release any buffered recovered messages that were never started before shutdown.
+	// Their leases stop renewing so another worker's XAUTOCLAIM reclaims them.
+	for _, ch := range r.recovered {
+		for {
+			select {
+			case item := <-ch:
+				if item.stopLease != nil {
+					item.stopLease()
+				}
+				r.unmarkInFlight(item.msg.Stream, item.msg.ID)
+			default:
+				goto nextLane
+			}
+		}
+	nextLane:
+	}
+
+	return nil
+}
+
+func (r *Runner) fastSlotLoop(fetchCtx, drainCtx context.Context) {
 	for {
-		if ctx.Err() != nil {
-			return nil
+		if fetchCtx.Err() != nil {
+			return
 		}
 
-		msg, readErr := r.pollNext(ctx, pollLanes, idleBlock)
-		if readErr != nil {
-			if ctx.Err() != nil {
-				return nil
+		if item, ok := r.popRecovered(contract.PriorityHigh); ok {
+			r.touchHeartbeat()
+			r.executeMessage(drainCtx, item.msg, item.stopLease)
+			r.unmarkInFlight(item.msg.Stream, item.msg.ID)
+			r.touchHeartbeat()
+			continue
+		}
+
+		msg, err := r.transport.ReadLane(fetchCtx, contract.StreamJobsHigh, r.cfg.Group, r.cfg.ConsumerName, r.cfg.ReadBlock)
+		if err != nil {
+			if fetchCtx.Err() != nil {
+				return
 			}
-			r.logger.Error("failed to read job from stream",
-				"error", readErr.Error(),
+			r.logger.Error("failed to read job from high lane",
+				"stream", contract.StreamJobsHigh,
+				"error", err.Error(),
 			)
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(defaultErrorBackoff):
+			if !sleepCtx(fetchCtx, defaultErrorBackoff) {
+				return
 			}
 			continue
 		}
@@ -134,27 +313,395 @@ func (r *Runner) Run(ctx context.Context) error {
 		if msg == nil {
 			continue
 		}
-
-		r.handleMessage(ctx, msg)
+		if msg.Stream == "" {
+			msg.Stream = contract.StreamJobsHigh
+		}
+		if !r.markInFlight(msg.Stream, msg.ID) {
+			continue
+		}
+		r.signalWakeGeneral()
+		r.executeMessage(drainCtx, msg, nil)
+		r.unmarkInFlight(msg.Stream, msg.ID)
 		r.touchHeartbeat()
 	}
 }
 
-func (r *Runner) pollNext(ctx context.Context, lanes []string, idleBlock time.Duration) (*transport.Message, error) {
-	for _, stream := range lanes {
-		msg, err := r.transport.ReadLane(ctx, stream, r.cfg.Group, r.cfg.ConsumerName, nonBlockingRead)
+func (r *Runner) generalSlotLoop(fetchCtx, drainCtx context.Context, _ int) {
+	for {
+		if fetchCtx.Err() != nil {
+			return
+		}
+
+		msg, stopLease, releaseLow, err := r.pollGeneralLanes(fetchCtx)
 		if err != nil {
-			return nil, err
+			if fetchCtx.Err() != nil {
+				return
+			}
+			r.logger.Error("failed to poll job lanes", "error", err.Error())
+			if !sleepCtx(fetchCtx, defaultErrorBackoff) {
+				return
+			}
+			continue
 		}
-		if msg != nil {
-			return msg, nil
+
+		r.touchHeartbeat()
+		if msg == nil {
+			if !r.waitGeneralPoll(fetchCtx) {
+				return
+			}
+			continue
 		}
+
+		r.executeMessage(drainCtx, msg, stopLease)
+		r.unmarkInFlight(msg.Stream, msg.ID)
+		if releaseLow != nil {
+			releaseLow()
+		}
+		r.touchHeartbeat()
 	}
-	return r.transport.ReadLane(ctx, contract.StreamJobsHigh, r.cfg.Group, r.cfg.ConsumerName, idleBlock)
 }
 
-func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
+// pollGeneralLanes checks high -> normal -> low (guarded by lowSem) strictly in
+// priority order without blocking multi-stream XREADGROUP calls.
+func (r *Runner) pollGeneralLanes(ctx context.Context) (*transport.Message, func(), func(), error) {
+	// 1. High lane
+	if item, ok := r.popRecovered(contract.PriorityHigh); ok {
+		return item.msg, item.stopLease, nil, nil
+	}
+	msg, err := r.transport.ReadLane(ctx, contract.StreamJobsHigh, r.cfg.Group, r.cfg.ConsumerName, 0)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if msg != nil {
+		if msg.Stream == "" {
+			msg.Stream = contract.StreamJobsHigh
+		}
+		if r.markInFlight(msg.Stream, msg.ID) {
+			return msg, nil, nil, nil
+		}
+	}
+
+	// 2. Normal lane
+	if item, ok := r.popRecovered(contract.PriorityNormal); ok {
+		return item.msg, item.stopLease, nil, nil
+	}
+	msg, err = r.transport.ReadLane(ctx, contract.StreamJobsNormal, r.cfg.Group, r.cfg.ConsumerName, 0)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if msg != nil {
+		if msg.Stream == "" {
+			msg.Stream = contract.StreamJobsNormal
+		}
+		if r.markInFlight(msg.Stream, msg.ID) {
+			return msg, nil, nil, nil
+		}
+	}
+
+	// 3. Low lane (only if global low semaphore has capacity)
+	select {
+	case r.lowSem <- struct{}{}:
+	default:
+		return nil, nil, nil, nil
+	}
+	releaseLow := func() { <-r.lowSem }
+
+	if item, ok := r.popRecovered(contract.PriorityLow); ok {
+		return item.msg, item.stopLease, releaseLow, nil
+	}
+	msg, err = r.transport.ReadLane(ctx, contract.StreamJobsLow, r.cfg.Group, r.cfg.ConsumerName, 0)
+	if err != nil {
+		releaseLow()
+		return nil, nil, nil, err
+	}
+	if msg == nil {
+		releaseLow()
+		return nil, nil, nil, nil
+	}
+	if msg.Stream == "" {
+		msg.Stream = contract.StreamJobsLow
+	}
+	if !r.markInFlight(msg.Stream, msg.ID) {
+		releaseLow()
+		return nil, nil, nil, nil
+	}
+	return msg, nil, releaseLow, nil
+}
+
+func (r *Runner) waitGeneralPoll(ctx context.Context) bool {
+	timer := time.NewTimer(r.cfg.GeneralPollInterval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-r.wakeGeneral:
+		return ctx.Err() == nil
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
+}
+
+func (r *Runner) signalWakeGeneral() {
+	select {
+	case r.wakeGeneral <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runner) popRecovered(lane contract.Priority) (recoveredItem, bool) {
+	select {
+	case item := <-r.recovered[lane]:
+		return item, true
+	default:
+		return recoveredItem{}, false
+	}
+}
+
+func (r *Runner) recoveryLoop(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	r.sweepRecovery(ctx)
+
+	ticker := time.NewTicker(r.cfg.RecoveryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			r.sweepRecovery(ctx)
+		}
+	}
+}
+
+func (r *Runner) sweepRecovery(ctx context.Context) {
+	allOK := true
+	for _, stream := range allJobStreams {
+		if ctx.Err() != nil {
+			return
+		}
+		if !r.sweepStream(ctx, stream) {
+			allOK = false
+		}
+	}
+	if allOK && ctx.Err() == nil {
+		r.touchHeartbeat()
+	}
+}
+
+func (r *Runner) sweepStream(ctx context.Context, stream string) bool {
+	lane := laneForStream(stream)
+	cursor := "0-0"
+
+	for {
+		if ctx.Err() != nil {
+			return false
+		}
+		ch := r.recovered[lane]
+		available := cap(ch) - len(ch)
+		if available <= 0 {
+			return true
+		}
+		count := r.cfg.RecoveryBatchSize
+		if int64(available) < count {
+			count = int64(available)
+		}
+
+		msgs, nextCursor, err := r.transport.AutoClaim(ctx, stream, r.cfg.Group, r.cfg.ConsumerName, r.cfg.RecoveryMinIdle, cursor, count)
+		if err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			r.logger.Error("failed to autoclaim idle messages",
+				"stream", stream,
+				"error", err.Error(),
+			)
+			return false
+		}
+
+		for _, msg := range msgs {
+			if msg == nil {
+				continue
+			}
+			if msg.Stream == "" {
+				msg.Stream = stream
+			}
+			r.handleRecoveredMessage(ctx, msg, lane)
+		}
+
+		if len(msgs) == 0 || nextCursor == "" || nextCursor == "0-0" || nextCursor == cursor {
+			return true
+		}
+		cursor = nextCursor
+	}
+}
+
+func (r *Runner) handleRecoveredMessage(ctx context.Context, msg *transport.Message, lane contract.Priority) {
+	if r.isInFlight(msg.Stream, msg.ID) {
+		return
+	}
+
+	deliveries, err := r.transport.PendingDeliveryCount(ctx, msg.Stream, r.cfg.Group, msg.ID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		r.logger.Warn("failed to inspect pending delivery count for recovered message",
+			"stream", msg.Stream,
+			"msg_id", msg.ID,
+			"error", err.Error(),
+		)
+		return
+	}
+	if deliveries == 0 {
+		return
+	}
+
+	if deliveries > r.cfg.MaxDeliveries {
+		r.moveToDLQ(msg, lane, deliveries)
+		return
+	}
+
+	if !r.markInFlight(msg.Stream, msg.ID) {
+		return
+	}
+
+	stopLease := r.startLeaseRenewer(msg, lane)
+	item := recoveredItem{msg: msg, stopLease: stopLease}
+	select {
+	case r.recovered[lane] <- item:
+		r.hooks.OnRecovered(lane)
+		r.signalWakeGeneral()
+		r.logger.Info("reclaimed idle message for re-execution",
+			"stream", msg.Stream,
+			"msg_id", msg.ID,
+			"lane", string(lane),
+			"delivery_count", deliveries,
+		)
+	default:
+		stopLease()
+		r.unmarkInFlight(msg.Stream, msg.ID)
+	}
+}
+
+func (r *Runner) moveToDLQ(msg *transport.Message, lane contract.Priority, deliveries int64) {
+	meta := contract.ExtractReplyMeta(msg.Payload)
+	reason := fmt.Sprintf("exceeded max deliveries (%d > %d)", deliveries, r.cfg.MaxDeliveries)
+
+	dlqCtx, cancel := context.WithTimeout(context.Background(), defaultPublishTimeout)
+	defer cancel()
+
+	err := r.transport.PublishDLQ(dlqCtx, transport.DLQRecord{
+		Stream:        msg.Stream,
+		MessageID:     msg.ID,
+		JobID:         meta.JobID,
+		DeliveryCount: deliveries,
+		Reason:        reason,
+		Timestamp:     time.Now().UTC(),
+		RawPayload:    msg.Payload,
+	})
+	if err != nil {
+		r.logger.Error("failed to append poison message to DLQ",
+			"stream", msg.Stream,
+			"msg_id", msg.ID,
+			"job_id", meta.JobID,
+			"delivery_count", deliveries,
+			"error", err.Error(),
+		)
+		return
+	}
+
+	r.hooks.OnDLQ(lane)
+
+	if meta.ReplyTo != "" {
+		seMsg := fmt.Sprintf("job moved to dead-letter queue: %s", reason)
+		if pubErr := r.publishEventDetached(meta.ReplyTo, contract.NewSystemErrorEvent(meta.JobID, seMsg)); pubErr != nil {
+			r.logger.Warn("failed to publish terminal SE for DLQ message",
+				"stream", msg.Stream,
+				"msg_id", msg.ID,
+				"job_id", meta.JobID,
+				"reply_to", meta.ReplyTo,
+				"error", pubErr.Error(),
+			)
+		}
+	}
+
+	r.logger.Warn("moved poison message to DLQ",
+		"stream", msg.Stream,
+		"msg_id", msg.ID,
+		"lane", string(lane),
+		"job_id", meta.JobID,
+		"caller_id", meta.CallerID,
+		"job_type", string(meta.JobType),
+		"verdict", string(contract.VerdictSE),
+		"delivery_count", deliveries,
+		"reason", reason,
+	)
+	r.ackDetached(msg)
+}
+
+func (r *Runner) startLeaseRenewer(msg *transport.Message, lane contract.Priority) func() {
+	leaseCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(r.cfg.LeaseRenewInterval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-leaseCtx.Done():
+				return
+			case <-ticker.C:
+				timeout := defaultLeaseRenewTimeout
+				if r.cfg.LeaseRenewInterval < timeout {
+					timeout = r.cfg.LeaseRenewInterval
+				}
+				if timeout < 100*time.Millisecond {
+					timeout = 100 * time.Millisecond
+				}
+				callCtx, callCancel := context.WithTimeout(leaseCtx, timeout)
+				err := r.transport.RenewLease(callCtx, msg.Stream, r.cfg.Group, r.cfg.ConsumerName, msg.ID)
+				callCancel()
+				if err != nil {
+					if leaseCtx.Err() != nil {
+						return
+					}
+					r.logger.Warn("failed to renew message lease",
+						"stream", msg.Stream,
+						"msg_id", msg.ID,
+						"error", err.Error(),
+					)
+					continue
+				}
+				r.hooks.OnLeaseRenewed(lane)
+			}
+		}
+	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+}
+
+func (r *Runner) executeMessage(drainCtx context.Context, msg *transport.Message, existingStopLease func()) {
 	start := time.Now()
+	lane := laneForStream(msg.Stream)
+
+	r.hooks.OnSlotActive(lane, 1)
+	defer r.hooks.OnSlotActive(lane, -1)
+
+	stopLease := existingStopLease
+	if stopLease == nil {
+		stopLease = r.startLeaseRenewer(msg, lane)
+	}
+	defer stopLease()
 
 	hbDone := make(chan struct{})
 	go func() {
@@ -197,6 +744,8 @@ func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
 			"latency_ms", time.Since(start).Milliseconds(),
 			"error", err.Error(),
 		)
+		r.hooks.OnJobCompleted(lane, meta.JobType, "", contract.VerdictSE, time.Since(start))
+		stopLease()
 		r.ackDetached(msg)
 		return
 	}
@@ -225,12 +774,14 @@ func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
 			"latency_ms", time.Since(start).Milliseconds(),
 			"error", errMsg,
 		)
+		r.hooks.OnJobCompleted(lane, env.JobType, "", contract.VerdictSE, time.Since(start))
+		stopLease()
 		r.ackDetached(msg)
 		return
 	}
 
 	deadline := r.hardTimeoutFor(env.JobType)
-	jobCtx, cancel := context.WithTimeout(ctx, deadline)
+	jobCtx, cancel := context.WithTimeout(drainCtx, deadline)
 	defer cancel()
 
 	var emittedFinal atomic.Bool
@@ -250,9 +801,9 @@ func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
 
 	outcome, execErr := exec.Execute(jobCtx, env, emit)
 	if execErr != nil {
-		// If the worker is shutting down before the job finalized, leave the
-		// entry unacknowledged so crash recovery can reclaim it.
-		if ctx.Err() != nil && !emittedFinal.Load() {
+		// If the drain timeout cancelled this job before finalization, leave it
+		// unacknowledged so XAUTOCLAIM can recover it.
+		if drainCtx.Err() != nil && !emittedFinal.Load() {
 			r.logger.Warn("job interrupted by shutdown before completion",
 				"job_id", env.JobID,
 				"caller_id", env.CallerID,
@@ -310,14 +861,18 @@ func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
 		return
 	}
 
+	duration := time.Since(start)
 	r.logger.Info("job completed",
 		"job_id", env.JobID,
 		"caller_id", env.CallerID,
 		"job_type", string(env.JobType),
+		"lane", string(lane),
 		"language", string(outcome.Language),
 		"verdict", string(outcome.Verdict),
-		"latency_ms", time.Since(start).Milliseconds(),
+		"latency_ms", duration.Milliseconds(),
 	)
+	r.hooks.OnJobCompleted(lane, env.JobType, outcome.Language, outcome.Verdict, duration)
+	stopLease()
 	r.ackDetached(msg)
 }
 
@@ -365,5 +920,53 @@ func (r *Runner) ackDetached(msg *transport.Message) {
 			"msg_id", msg.ID,
 			"error", err.Error(),
 		)
+	}
+}
+
+func (r *Runner) markInFlight(stream, id string) bool {
+	r.inFlightMu.Lock()
+	defer r.inFlightMu.Unlock()
+	k := msgKey{stream: stream, id: id}
+	if _, exists := r.inFlight[k]; exists {
+		return false
+	}
+	r.inFlight[k] = struct{}{}
+	return true
+}
+
+func (r *Runner) isInFlight(stream, id string) bool {
+	r.inFlightMu.Lock()
+	defer r.inFlightMu.Unlock()
+	_, exists := r.inFlight[msgKey{stream: stream, id: id}]
+	return exists
+}
+
+func (r *Runner) unmarkInFlight(stream, id string) {
+	r.inFlightMu.Lock()
+	defer r.inFlightMu.Unlock()
+	delete(r.inFlight, msgKey{stream: stream, id: id})
+}
+
+func laneForStream(stream string) contract.Priority {
+	switch stream {
+	case contract.StreamJobsHigh:
+		return contract.PriorityHigh
+	case contract.StreamJobsNormal:
+		return contract.PriorityNormal
+	case contract.StreamJobsLow:
+		return contract.PriorityLow
+	default:
+		return contract.PriorityNormal
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
