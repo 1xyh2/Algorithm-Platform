@@ -251,3 +251,119 @@ func TestRunner_DoesNotAckWhenPublishResultFails(t *testing.T) {
 		t.Fatalf("expected 0 acked messages when PublishResult fails, got %v", tr.acked)
 	}
 }
+
+type laneTransport struct {
+	mu        sync.Mutex
+	lanes     map[string][]*transport.Message
+	published []publishedMsg
+	acked     []string
+	onAck     func()
+}
+
+func (l *laneTransport) EnsureGroups(_ context.Context, _ []string, _ string) error { return nil }
+
+func (l *laneTransport) ReadLane(ctx context.Context, stream, _, _ string, block time.Duration) (*transport.Message, error) {
+	l.mu.Lock()
+	if q := l.lanes[stream]; len(q) > 0 {
+		m := q[0]
+		l.lanes[stream] = q[1:]
+		l.mu.Unlock()
+		return m, nil
+	}
+	l.mu.Unlock()
+	if block < 0 {
+		return nil, nil
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(block):
+		return nil, nil
+	}
+}
+
+func (l *laneTransport) PublishResult(_ context.Context, replyTo string, payload []byte) error {
+	l.mu.Lock()
+	l.published = append(l.published, publishedMsg{replyTo: replyTo, payload: append([]byte(nil), payload...)})
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *laneTransport) Ack(_ context.Context, _, _, msgID string) error {
+	l.mu.Lock()
+	l.acked = append(l.acked, msgID)
+	cb := l.onAck
+	l.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	return nil
+}
+
+func (l *laneTransport) Ping(context.Context) error { return nil }
+
+func TestRunner_PollsHighAndNormalAndAppliesSubmissionTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var ackCount int
+	var mu sync.Mutex
+	tr := &laneTransport{
+		lanes: map[string][]*transport.Message{
+			contract.StreamJobsHigh: {
+				{
+					Stream:  contract.StreamJobsHigh,
+					ID:      "h-1",
+					Payload: []byte(`{"schema_version":"1.0","job_id":"high-1","job_type":"custom_run","reply_to":"r:h","payload":{}}`),
+				},
+			},
+			contract.StreamJobsNormal: {
+				{
+					Stream:  contract.StreamJobsNormal,
+					ID:      "n-1",
+					Payload: []byte(`{"schema_version":"1.0","job_id":"norm-1","job_type":"submission","reply_to":"r:n","payload":{}}`),
+				},
+			},
+		},
+		onAck: func() {
+			mu.Lock()
+			ackCount++
+			done := ackCount == 2
+			mu.Unlock()
+			if done {
+				cancel()
+			}
+		},
+	}
+
+	reg := executor.NewRegistry()
+	reg.Register(contract.JobTypeCustomRun, emittingExecutor{})
+	reg.Register(contract.JobTypeSubmission, slowExecutor{})
+
+	runner := scheduler.NewRunner(tr, reg, slog.New(slog.NewTextHandler(io.Discard, nil)), scheduler.Config{
+		ConsumerName:      "test-worker",
+		ReadBlock:         20 * time.Millisecond,
+		CustomRunTimeout:  200 * time.Millisecond,
+		SubmissionTimeout: 50 * time.Millisecond,
+	})
+
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("runner.Run error: %v", err)
+	}
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if len(tr.acked) != 2 || tr.acked[0] != "h-1" || tr.acked[1] != "n-1" {
+		t.Fatalf("expected high then normal acked, got %v", tr.acked)
+	}
+	if len(tr.published) != 2 {
+		t.Fatalf("expected 2 published events, got %d", len(tr.published))
+	}
+	var evSub contract.ResultEvent
+	if err := json.Unmarshal(tr.published[1].payload, &evSub); err != nil {
+		t.Fatalf("unmarshal submission event: %v", err)
+	}
+	if evSub.JobID != "norm-1" || evSub.Verdict != contract.VerdictSE || !evSub.IsFinal {
+		t.Fatalf("expected timed-out submission SE event, got %+v", evSub)
+	}
+}

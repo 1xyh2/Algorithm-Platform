@@ -16,6 +16,8 @@ import (
 
 const (
 	defaultReadBlock       = 1 * time.Second
+	maxIdlePollBlock       = 100 * time.Millisecond
+	nonBlockingRead        = -1 * time.Millisecond
 	defaultErrorBackoff    = 250 * time.Millisecond
 	defaultPublishTimeout  = 5 * time.Second
 	defaultAckTimeout      = 5 * time.Second
@@ -23,10 +25,11 @@ const (
 )
 
 type Config struct {
-	ConsumerName     string
-	Group            string
-	ReadBlock        time.Duration
-	CustomRunTimeout time.Duration
+	ConsumerName      string
+	Group             string
+	ReadBlock         time.Duration
+	CustomRunTimeout  time.Duration
+	SubmissionTimeout time.Duration
 }
 
 type Runner struct {
@@ -52,6 +55,9 @@ func NewRunner(t transport.JobTransport, execs *executor.Registry, logger *slog.
 	}
 	if cfg.CustomRunTimeout <= 0 {
 		cfg.CustomRunTimeout = contract.CustomRunHardTimeout
+	}
+	if cfg.SubmissionTimeout <= 0 {
+		cfg.SubmissionTimeout = contract.SubmissionHardTimeout
 	}
 	return &Runner{
 		transport: t,
@@ -84,10 +90,18 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	r.touchHeartbeat()
+	pollLanes := []string{
+		contract.StreamJobsHigh,
+		contract.StreamJobsNormal,
+	}
+	idleBlock := r.cfg.ReadBlock
+	if idleBlock > maxIdlePollBlock {
+		idleBlock = maxIdlePollBlock
+	}
 	r.logger.Info("worker consumer loop started",
 		"consumer", r.cfg.ConsumerName,
 		"group", r.cfg.Group,
-		"stream", contract.StreamJobsHigh,
+		"streams", pollLanes,
 	)
 
 	for {
@@ -95,14 +109,13 @@ func (r *Runner) Run(ctx context.Context) error {
 			return nil
 		}
 
-		msg, err := r.transport.ReadLane(ctx, contract.StreamJobsHigh, r.cfg.Group, r.cfg.ConsumerName, r.cfg.ReadBlock)
-		if err != nil {
+		msg, readErr := r.pollNext(ctx, pollLanes, idleBlock)
+		if readErr != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
 			r.logger.Error("failed to read job from stream",
-				"stream", contract.StreamJobsHigh,
-				"error", err.Error(),
+				"error", readErr.Error(),
 			)
 			select {
 			case <-ctx.Done():
@@ -120,6 +133,19 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.handleMessage(ctx, msg)
 		r.touchHeartbeat()
 	}
+}
+
+func (r *Runner) pollNext(ctx context.Context, lanes []string, idleBlock time.Duration) (*transport.Message, error) {
+	for _, stream := range lanes {
+		msg, err := r.transport.ReadLane(ctx, stream, r.cfg.Group, r.cfg.ConsumerName, nonBlockingRead)
+		if err != nil {
+			return nil, err
+		}
+		if msg != nil {
+			return msg, nil
+		}
+	}
+	return r.transport.ReadLane(ctx, contract.StreamJobsHigh, r.cfg.Group, r.cfg.ConsumerName, idleBlock)
 }
 
 func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
@@ -203,9 +229,13 @@ func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
 	defer cancel()
 
 	var emittedFinal atomic.Bool
+	var lastSeq atomic.Int64
 	emit := func(_ context.Context, event contract.ResultEvent) error {
 		if err := r.publishEventDetached(env.ReplyTo, event); err != nil {
 			return err
+		}
+		if int64(event.Seq) > lastSeq.Load() {
+			lastSeq.Store(int64(event.Seq))
 		}
 		if event.IsFinal {
 			emittedFinal.Store(true)
@@ -235,7 +265,9 @@ func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
 			if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
 				errMsg = fmt.Sprintf("job exceeded hard timeout of %s", deadline)
 			}
-			if pubErr := r.publishEventDetached(env.ReplyTo, contract.NewSystemErrorEvent(env.JobID, errMsg)); pubErr != nil {
+			fallback := contract.NewSystemErrorEvent(env.JobID, errMsg)
+			fallback.Seq = int(lastSeq.Load()) + 1
+			if pubErr := r.publishEventDetached(env.ReplyTo, fallback); pubErr != nil {
 				r.logger.Warn("leaving job unacked after fallback publish failure",
 					"job_id", env.JobID,
 					"caller_id", env.CallerID,
@@ -251,7 +283,9 @@ func (r *Runner) handleMessage(ctx context.Context, msg *transport.Message) {
 			outcome.Verdict = contract.VerdictSE
 		}
 	} else if !emittedFinal.Load() {
-		if pubErr := r.publishEventDetached(env.ReplyTo, contract.NewSystemErrorEvent(env.JobID, "executor completed without final event")); pubErr != nil {
+		fallback := contract.NewSystemErrorEvent(env.JobID, "executor completed without final event")
+		fallback.Seq = int(lastSeq.Load()) + 1
+		if pubErr := r.publishEventDetached(env.ReplyTo, fallback); pubErr != nil {
 			r.logger.Warn("leaving job unacked after fallback publish failure",
 				"job_id", env.JobID,
 				"caller_id", env.CallerID,
@@ -287,7 +321,7 @@ func (r *Runner) hardTimeoutFor(jobType contract.JobType) time.Duration {
 	case contract.JobTypeCustomRun:
 		return r.cfg.CustomRunTimeout
 	case contract.JobTypeSubmission:
-		return contract.SubmissionHardTimeout
+		return r.cfg.SubmissionTimeout
 	case contract.JobTypeBatchRun:
 		return contract.BatchRunHardTimeout
 	default:
