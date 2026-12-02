@@ -311,20 +311,28 @@ func normalizeExitCode(status sandbox.Status, rawExit int) int {
 
 func mapCustomRunVerdict(profile lang.Profile, res sandbox.RunResult, rawStderr string, exitCode int) contract.Verdict {
 	switch res.Status {
-	case sandbox.StatusAccepted:
+	case sandbox.StatusMemoryLimitExceeded:
+		return contract.VerdictMLE
+	case sandbox.StatusAccepted,
+		sandbox.StatusTimeLimitExceeded,
+		sandbox.StatusOutputLimitExceeded,
+		sandbox.StatusNonZeroExit,
+		sandbox.StatusSignalled,
+		sandbox.StatusDangerousSyscall:
 		if profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr) {
 			return contract.VerdictMLE
 		}
+	default:
+		return contract.VerdictSE
+	}
+
+	switch res.Status {
+	case sandbox.StatusAccepted:
 		return contract.VerdictAC
-	case sandbox.StatusMemoryLimitExceeded:
-		return contract.VerdictMLE
 	case sandbox.StatusTimeLimitExceeded:
 		return contract.VerdictTLE
 	case sandbox.StatusOutputLimitExceeded:
 		if hasCollectSizeExceeded(res.FileErrors, "stdout") || hasCollectSizeExceeded(res.FileErrors, "stderr") {
-			if profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr) {
-				return contract.VerdictMLE
-			}
 			if exitCode == 0 {
 				return contract.VerdictAC
 			}
@@ -332,9 +340,6 @@ func mapCustomRunVerdict(profile lang.Profile, res sandbox.RunResult, rawStderr 
 		}
 		return contract.VerdictOLE
 	case sandbox.StatusNonZeroExit, sandbox.StatusSignalled, sandbox.StatusDangerousSyscall:
-		if profile.IsRuntimeMLE != nil && profile.IsRuntimeMLE(rawStderr) {
-			return contract.VerdictMLE
-		}
 		return contract.VerdictRE
 	default:
 		return contract.VerdictSE

@@ -338,6 +338,24 @@ func TestCustomRunExecutor_Java21RuntimeMLEAndOffHeapBuffer(t *testing.T) {
 			wantVerdict: contract.VerdictMLE,
 		},
 		{
+			name: "time limit exceeded after worker thread OutOfMemoryError maps to MLE",
+			runResult: sandbox.RunResult{
+				Status:     sandbox.StatusTimeLimitExceeded,
+				ExitStatus: 9,
+				Files:      map[string][]byte{"stderr": []byte(`Exception in thread "Thread-0" java.lang.OutOfMemoryError: Java heap space`)},
+			},
+			wantVerdict: contract.VerdictMLE,
+		},
+		{
+			name: "time limit exceeded without OOM stderr stays TLE",
+			runResult: sandbox.RunResult{
+				Status:     sandbox.StatusTimeLimitExceeded,
+				ExitStatus: 9,
+				Files:      map[string][]byte{"stderr": []byte("")},
+			},
+			wantVerdict: contract.VerdictTLE,
+		},
+		{
 			name: "cgroup memory peak breach maps to MLE without OOM stderr",
 			runResult: sandbox.RunResult{
 				Status:      sandbox.StatusMemoryLimitExceeded,
