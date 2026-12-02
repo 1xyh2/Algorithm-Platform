@@ -10,8 +10,10 @@ import (
 
 	"github.com/criyle/go-judge/pb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/sandbox"
@@ -113,9 +115,15 @@ func (c *Client) Exec(ctx context.Context, req sandbox.RunRequest) (sandbox.RunR
 		Cmd: []*pb.Request_CmdType{cmd},
 	}.Build())
 	if err != nil {
+		if isMissingCachedFileRPC(req, err) {
+			return sandbox.RunResult{}, fmt.Errorf("%w: go-judge exec RPC failed: %w", sandbox.ErrCachedFileNotFound, err)
+		}
 		return sandbox.RunResult{}, fmt.Errorf("go-judge exec RPC failed: %w", err)
 	}
 	if resp.GetError() != "" {
+		if isMissingCachedFileMessage(req, resp.GetError()) {
+			return sandbox.RunResult{}, fmt.Errorf("%w: go-judge exec error: %s", sandbox.ErrCachedFileNotFound, resp.GetError())
+		}
 		return sandbox.RunResult{}, fmt.Errorf("go-judge exec error: %s", resp.GetError())
 	}
 
@@ -124,7 +132,11 @@ func (c *Client) Exec(ctx context.Context, req sandbox.RunRequest) (sandbox.RunR
 		return sandbox.RunResult{}, fmt.Errorf("go-judge returned %d results (want 1)", len(results))
 	}
 
-	return c.convertResult(req, results[0]), nil
+	res := c.convertResult(req, results[0])
+	if isMissingCachedFileResult(req, res) {
+		return res, fmt.Errorf("%w: %s", sandbox.ErrCachedFileNotFound, describeFileErrors(res))
+	}
+	return res, nil
 }
 
 func (c *Client) buildCmd(req sandbox.RunRequest) (*pb.Request_CmdType, error) {
@@ -347,4 +359,88 @@ func safeDuration(ns uint64) time.Duration {
 		return time.Duration(math.MaxInt64)
 	}
 	return time.Duration(ns)
+}
+
+func isMissingCachedFileRPC(req sandbox.RunRequest, err error) bool {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.NotFound {
+		return false
+	}
+	return isMissingCachedFileMessage(req, st.Message())
+}
+
+func isMissingCachedFileMessage(req sandbox.RunRequest, msg string) bool {
+	ids := requestCachedFileIDs(req)
+	if len(ids) == 0 {
+		return false
+	}
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "file does not exist with id") {
+		return true
+	}
+	if strings.Contains(lower, "source file does not exist") {
+		return false
+	}
+	for _, id := range ids {
+		if strings.Contains(msg, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMissingCachedFileResult(req sandbox.RunRequest, res sandbox.RunResult) bool {
+	if res.Status != sandbox.StatusFileError {
+		return false
+	}
+	for _, fe := range res.FileErrors {
+		isCachedTarget := false
+		if fe.Name == "stdin" && req.Stdin.CachedFileID != "" {
+			isCachedTarget = true
+		} else if in, ok := req.CopyIn[fe.Name]; ok && in.CachedFileID != "" {
+			isCachedTarget = true
+		}
+		if !isCachedTarget {
+			continue
+		}
+		lowerMsg := strings.ToLower(fe.Message)
+		if fe.Type == pb.Response_FileError_CopyInOpenFile.String() ||
+			strings.Contains(lowerMsg, "not exist") ||
+			strings.Contains(lowerMsg, "not found") ||
+			strings.Contains(lowerMsg, "no such file") {
+			return true
+		}
+	}
+	return false
+}
+
+func requestCachedFileIDs(req sandbox.RunRequest) []string {
+	var ids []string
+	if req.Stdin.CachedFileID != "" {
+		ids = append(ids, req.Stdin.CachedFileID)
+	}
+	for _, in := range req.CopyIn {
+		if in.CachedFileID != "" {
+			ids = append(ids, in.CachedFileID)
+		}
+	}
+	return ids
+}
+
+func describeFileErrors(res sandbox.RunResult) string {
+	if len(res.FileErrors) == 0 {
+		if res.Error != "" {
+			return res.Error
+		}
+		return "sandbox file error"
+	}
+	parts := make([]string, 0, len(res.FileErrors))
+	for _, fe := range res.FileErrors {
+		if fe.Message != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s: %s)", fe.Name, fe.Type, fe.Message))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (%s)", fe.Name, fe.Type))
+		}
+	}
+	return strings.Join(parts, "; ")
 }

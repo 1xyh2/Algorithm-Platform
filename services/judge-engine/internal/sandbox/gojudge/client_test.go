@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/criyle/go-judge/pb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/1xyh2/algorithm-platform/services/judge-engine/internal/sandbox"
 )
@@ -155,4 +157,70 @@ func TestConvertResult_StdoutCollectSizeExceededPrecedence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIsMissingCachedFileClassification(t *testing.T) {
+	reqWithCached := sandbox.RunRequest{
+		CopyIn: map[string]sandbox.FileInput{
+			"checker":   {CachedFileID: "ANOA25IY"},
+			"input.txt": {LocalPath: "/data/testcases/p/v1/cases/001.in"},
+		},
+	}
+	reqWithoutCached := sandbox.RunRequest{
+		CopyIn: map[string]sandbox.FileInput{
+			"input.txt": {LocalPath: "/data/testcases/p/v1/cases/001.in"},
+		},
+	}
+
+	t.Run("gRPC NotFound for missing cached fileId matches", func(t *testing.T) {
+		err := status.Error(codes.NotFound, `file does not exist with id "ANOA25IY": file not found`)
+		if !isMissingCachedFileRPC(reqWithCached, err) {
+			t.Fatalf("expected missing cached fileId RPC to be detected")
+		}
+	})
+
+	t.Run("gRPC NotFound for missing local file does not match even when cached fileId present", func(t *testing.T) {
+		err := status.Error(codes.NotFound, `source file does not exist "/data/testcases/p/v1/cases/001.in": file not found`)
+		if isMissingCachedFileRPC(reqWithCached, err) {
+			t.Fatalf("missing local file must not be classified as ErrCachedFileNotFound")
+		}
+	})
+
+	t.Run("gRPC NotFound without cached fileId in request does not match", func(t *testing.T) {
+		err := status.Error(codes.NotFound, `file does not exist with id "ANOA25IY": file not found`)
+		if isMissingCachedFileRPC(reqWithoutCached, err) {
+			t.Fatalf("request without cached fileId must not match")
+		}
+	})
+
+	t.Run("non-NotFound gRPC error does not match", func(t *testing.T) {
+		err := status.Error(codes.Internal, `file does not exist with id "ANOA25IY": file not found`)
+		if isMissingCachedFileRPC(reqWithCached, err) {
+			t.Fatalf("Internal gRPC error must not match")
+		}
+	})
+
+	t.Run("StatusFileError CopyInOpenFile on cached CopyIn entry matches", func(t *testing.T) {
+		res := sandbox.RunResult{
+			Status: sandbox.StatusFileError,
+			FileErrors: []sandbox.FileError{
+				{Name: "checker", Type: pb.Response_FileError_CopyInOpenFile.String(), Message: "file not found"},
+			},
+		}
+		if !isMissingCachedFileResult(reqWithCached, res) {
+			t.Fatalf("expected cached CopyInOpenFile FileError to be detected")
+		}
+	})
+
+	t.Run("StatusFileError CopyInOpenFile on local CopyIn entry does not match", func(t *testing.T) {
+		res := sandbox.RunResult{
+			Status: sandbox.StatusFileError,
+			FileErrors: []sandbox.FileError{
+				{Name: "input.txt", Type: pb.Response_FileError_CopyInOpenFile.String(), Message: "no such file"},
+			},
+		}
+		if isMissingCachedFileResult(reqWithCached, res) {
+			t.Fatalf("local CopyInOpenFile FileError must not match")
+		}
+	})
 }

@@ -441,4 +441,34 @@ func TestSubmissionExecutor_CheckerOverrideAndStoreErrorSE(t *testing.T) {
 			t.Fatalf("expected 0 sandbox calls when bundle load fails")
 		}
 	})
+
+	t.Run("custom_spj override without bundle spj_source emits SE before compiling", func(t *testing.T) {
+		bundle := &store.TestBundle{
+			BundleID: "prob-nospj",
+			Version:  "v1",
+			Cases:    []store.TestCase{{CaseID: "001", InputPath: "/data/testcases/p/v1/001.in", OutputPath: out1, Weight: 1.0}},
+		}
+		sb := &fakeSandbox{}
+		router := checker.NewRouter()
+		exec := executor.NewSubmissionExecutor(sb, lang.NewDefaultRegistry(), &stubStore{bundle: bundle}, router, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		var events []contract.ResultEvent
+		env := makeSubmissionEnvelope(t, contract.SubmissionPayload{
+			Language:      contract.LangCPP17,
+			SourceCode:    "int main(){}",
+			TimeLimitMS:   1000,
+			MemoryLimitKB: 65536,
+			TestBundle:    contract.TestBundleRef{BundleID: "prob-nospj", Version: "v1"},
+			Checker:       &contract.CheckerSpec{Mode: contract.CheckerModeCustomSPJ},
+		})
+		outcome, err := exec.Execute(context.Background(), env, func(_ context.Context, ev contract.ResultEvent) error {
+			events = append(events, ev)
+			return nil
+		})
+		if err != nil || outcome.Verdict != contract.VerdictSE {
+			t.Fatalf("expected SE, got verdict=%s err=%v", outcome.Verdict, err)
+		}
+		if len(events) != 1 || events[0].Verdict != contract.VerdictSE || len(sb.calls) != 0 {
+			t.Fatalf("expected single SE without sandbox calls, got events=%+v calls=%d", events, len(sb.calls))
+		}
+	})
 }

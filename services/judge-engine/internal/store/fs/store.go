@@ -352,8 +352,12 @@ func (s *Store) LoadBundle(ctx context.Context, ref contract.TestBundleRef) (*st
 				}
 			}
 		}
-		if spec.SPJSource != "" {
-			_, relSPJ, err := resolveBundleFile(realBundleDir, "spj_source", spec.SPJSource)
+		spjRel := spec.SPJSource
+		if spjRel == "" && spec.Mode == contract.CheckerModeCustomSPJ {
+			spjRel = defaultSPJRel
+		}
+		if spjRel != "" {
+			_, relSPJ, err := resolveBundleFile(realBundleDir, "spj_source", spjRel)
 			if err != nil {
 				return nil, err
 			}
