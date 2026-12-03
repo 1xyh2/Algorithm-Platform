@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 MAX_FOLDER_DEPTH = 5
@@ -222,6 +222,41 @@ def build_problem_solution_filename(problem_code: str, language: str) -> str:
     return validate_node_name(candidate, "file")
 
 
+def iter_unique_name_candidates(
+    desired_name: str,
+    node_type: str,
+    *,
+    prefer_copy_suffix: bool = False,
+    include_desired: bool = True,
+) -> Iterator[str]:
+    if node_type == "file":
+        stem, ext = split_file_stem_and_ext(desired_name)
+    else:
+        stem, ext = desired_name, ""
+
+    if include_desired and not prefer_copy_suffix:
+        yield desired_name
+
+    max_stem_len = MAX_NODE_NAME_LENGTH - len(ext)
+    if prefer_copy_suffix:
+        first_suffix = "_copy"
+        trimmed = stem[: max(1, max_stem_len - len(first_suffix))]
+        yield f"{trimmed}{first_suffix}{ext}"
+        idx = 2
+        while True:
+            suffix = f"_copy_{idx}"
+            trimmed = stem[: max(1, max_stem_len - len(suffix))]
+            yield f"{trimmed}{suffix}{ext}"
+            idx += 1
+
+    idx = 2
+    while True:
+        suffix = f"_{idx}"
+        trimmed = stem[: max(1, max_stem_len - len(suffix))]
+        yield f"{trimmed}{suffix}{ext}"
+        idx += 1
+
+
 def build_unique_filename(
     desired_name: str,
     existing_sibling_names: Iterable[str],
@@ -229,49 +264,31 @@ def build_unique_filename(
     prefer_copy_suffix: bool = False,
 ) -> str:
     existing_lower = {name.lower() for name in existing_sibling_names}
-    stem, ext = split_file_stem_and_ext(desired_name)
-
-    if not prefer_copy_suffix and desired_name.lower() not in existing_lower:
-        return desired_name
-
-    max_stem_len = MAX_NODE_NAME_LENGTH - len(ext)
-    if prefer_copy_suffix:
-        first_suffix = "_copy"
-        trimmed = stem[: max(1, max_stem_len - len(first_suffix))]
-        first_candidate = f"{trimmed}{first_suffix}{ext}"
-        if first_candidate.lower() not in existing_lower:
-            return first_candidate
-        idx = 2
-        while True:
-            suffix = f"_copy_{idx}"
-            trimmed = stem[: max(1, max_stem_len - len(suffix))]
-            candidate = f"{trimmed}{suffix}{ext}"
-            if candidate.lower() not in existing_lower:
-                return candidate
-            idx += 1
-
-    idx = 2
-    while True:
-        suffix = f"_{idx}"
-        trimmed = stem[: max(1, max_stem_len - len(suffix))]
-        candidate = f"{trimmed}{suffix}{ext}"
+    for candidate in iter_unique_name_candidates(
+        desired_name,
+        "file",
+        prefer_copy_suffix=prefer_copy_suffix,
+    ):
         if candidate.lower() not in existing_lower:
             return candidate
-        idx += 1
+    raise AssertionError("unreachable")
 
 
-def build_unique_folder_name(desired_name: str, existing_sibling_names: Iterable[str]) -> str:
+def build_unique_folder_name(
+    desired_name: str,
+    existing_sibling_names: Iterable[str],
+    *,
+    prefer_copy_suffix: bool = False,
+) -> str:
     existing_lower = {name.lower() for name in existing_sibling_names}
-    if desired_name.lower() not in existing_lower:
-        return desired_name
-    idx = 2
-    while True:
-        suffix = f"_{idx}"
-        trimmed = desired_name[: max(1, MAX_NODE_NAME_LENGTH - len(suffix))]
-        candidate = f"{trimmed}{suffix}"
+    for candidate in iter_unique_name_candidates(
+        desired_name,
+        "folder",
+        prefer_copy_suffix=prefer_copy_suffix,
+    ):
         if candidate.lower() not in existing_lower:
             return candidate
-        idx += 1
+    raise AssertionError("unreachable")
 
 
 def measure_content(content: str) -> tuple[int, str]:

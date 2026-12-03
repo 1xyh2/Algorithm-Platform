@@ -73,9 +73,9 @@
 }
 
 .ws-sidebar {
-  width: 288px;
-  min-width: 240px;
-  max-width: 340px;
+  width: 308px;
+  min-width: 248px;
+  max-width: 360px;
   background: #0b1120;
   border-right: 1px solid #1e293b;
   display: flex;

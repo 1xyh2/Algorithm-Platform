@@ -13,6 +13,8 @@ from app.modules.workspace.schemas import (
     WorkspaceFileDuplicateRequest,
     WorkspaceFileSaveRequest,
     WorkspaceFolderCreateRequest,
+    WorkspaceNodeDuplicateRequest,
+    WorkspaceNodeDuplicateResponse,
     WorkspaceNodePatchRequest,
     WorkspaceNodePurgeResponse,
     WorkspaceNodeResponse,
@@ -25,6 +27,7 @@ from app.modules.workspace.service import (
     create_file,
     create_folder,
     duplicate_file,
+    duplicate_node,
     ensure_problem_file,
     get_file_detail,
     get_workspace_tree,
@@ -129,6 +132,20 @@ def workspace_duplicate_file(
     db: Session = Depends(get_db),
 ) -> WorkspaceFileDetailResponse:
     return duplicate_file(db, ctx, node_id, payload or WorkspaceFileDuplicateRequest())
+
+
+@router.post(
+    "/nodes/{node_id}/duplicate",
+    response_model=WorkspaceNodeDuplicateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def workspace_duplicate_node(
+    node_id: int,
+    payload: WorkspaceNodeDuplicateRequest | None = None,
+    ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+) -> WorkspaceNodeDuplicateResponse:
+    return duplicate_node(db, ctx, node_id, payload or WorkspaceNodeDuplicateRequest())
 
 
 @router.patch("/nodes/{node_id}", response_model=WorkspaceNodeResponse)

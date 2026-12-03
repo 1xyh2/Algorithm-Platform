@@ -21,6 +21,12 @@ export interface WorkspacePurgePayload {
   purged_ids: number[];
 }
 
+export interface WorkspaceNodeDuplicatePayload {
+  node: WorkspaceNodeSummary;
+  created_ids: number[];
+  file: WorkspaceFileDetail | null;
+}
+
 export function extractVersionConflictState(err: unknown): WorkspaceFileDetail | null {
   if (
     !(err instanceof ApiClientError) ||
@@ -179,6 +185,22 @@ export async function duplicateWorkspaceFile(
   } = {},
 ): Promise<WorkspaceFileDetail> {
   return apiFetch<WorkspaceFileDetail>(`/api/v1/workspace/files/${nodeId}/duplicate`, {
+    method: "POST",
+    body: payload,
+    includeStoredActingOrg: false,
+  });
+}
+
+export async function duplicateWorkspaceNode(
+  nodeId: number,
+  payload: {
+    name?: string;
+    parent_id?: number | null;
+    content?: string;
+    language?: WorkspaceLanguage;
+  } = {},
+): Promise<WorkspaceNodeDuplicatePayload> {
+  return apiFetch<WorkspaceNodeDuplicatePayload>(`/api/v1/workspace/nodes/${nodeId}/duplicate`, {
     method: "POST",
     body: payload,
     includeStoredActingOrg: false,

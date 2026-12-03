@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
@@ -40,6 +40,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
 
   const [boundFiles, setBoundFiles] = useState<WorkspaceNodeSummary[]>([]);
   const [activeFile, setActiveFile] = useState<WorkspaceFileDetail | null>(null);
+  const [fileReloadToken, setFileReloadToken] = useState(0);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [creatingFile, setCreatingFile] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -110,6 +111,14 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
       : null;
 
   const resolvedProblemId = problem?.id ?? null;
+  const resolvedProblemCode = problem?.problem_code ?? null;
+  const lazyProblemTarget = useMemo(
+    () =>
+      resolvedProblemId !== null && resolvedProblemCode !== null
+        ? { id: resolvedProblemId, problem_code: resolvedProblemCode }
+        : null,
+    [resolvedProblemCode, resolvedProblemId],
+  );
 
   useEffect(() => {
     if (resolvedProblemId === null) {
@@ -135,6 +144,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
           const detail = await fetchWorkspaceFile(matching[0].id, controller.signal);
           if (!controller.signal.aborted) {
             setActiveFile(detail);
+            setFileReloadToken((n) => n + 1);
           }
         } else {
           setActiveFile(null);
@@ -165,6 +175,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
     try {
       const detail = await fetchWorkspaceFile(nodeId);
       setActiveFile(detail);
+      setFileReloadToken((n) => n + 1);
     } catch (err: unknown) {
       setWorkspaceError(err instanceof Error ? err.message : "Failed to load selected file");
     } finally {
@@ -184,7 +195,9 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
   }, []);
 
   const handleFileUpdated = useCallback((updated: WorkspaceFileDetail) => {
-    setActiveFile(updated);
+    setActiveFile((prev) =>
+      prev && prev.node.id === updated.node.id ? updated : prev,
+    );
     setBoundFiles((prev) => prev.map((n) => (n.id === updated.node.id ? updated.node : n)));
   }, []);
 
@@ -284,7 +297,8 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
           <WorkspaceEditorPane
             userId={user.id}
             file={activeFile}
-            lazyProblem={{ id: problem.id, problem_code: problem.problem_code }}
+            reloadToken={fileReloadToken}
+            lazyProblem={lazyProblemTarget}
             preferredLanguage={preferredLanguage}
             actingOrgId={isSuperAdmin ? actingOrgId : undefined}
             flushSaveRef={flushSaveRef}

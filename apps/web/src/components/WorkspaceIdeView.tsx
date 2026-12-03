@@ -11,7 +11,7 @@ import type { ProblemDetail } from "@/lib/types";
 import {
   createWorkspaceFile,
   createWorkspaceFolder,
-  duplicateWorkspaceFile,
+  duplicateWorkspaceNode,
   extractRestoreConflictSuggestion,
   fetchWorkspaceFile,
   fetchWorkspaceTree,
@@ -98,6 +98,7 @@ export function WorkspaceIdeView({
 
   const [selectedFileId, setSelectedFileId] = useState<number | null>(initialFileId);
   const [activeFile, setActiveFile] = useState<WorkspaceFileDetail | null>(null);
+  const [fileReloadToken, setFileReloadToken] = useState(0);
   const [loadingFile, setLoadingFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
 
@@ -157,6 +158,7 @@ export function WorkspaceIdeView({
         return;
       }
       setActiveFile(detail);
+      setFileReloadToken((n) => n + 1);
     } catch (err: unknown) {
       if (seq !== fileLoadSeqRef.current || isAbortError(err)) {
         return;
@@ -268,7 +270,9 @@ export function WorkspaceIdeView({
 
   const handleFileUpdated = useCallback(
     (updated: WorkspaceFileDetail) => {
-      setActiveFile(updated);
+      setActiveFile((prev) =>
+        prev && prev.node.id === updated.node.id ? updated : prev,
+      );
       void refreshTree();
     },
     [refreshTree],
@@ -309,16 +313,20 @@ export function WorkspaceIdeView({
   };
 
   const handleQuickDuplicate = async (node: WorkspaceNodeSummary) => {
+    setTreeError(null);
     try {
-      const copy = await duplicateWorkspaceFile(node.id);
-      setSelectedFileId(copy.node.id);
-      setActiveFile(copy);
+      const result = await duplicateWorkspaceNode(node.id);
+      if (result.file) {
+        setSelectedFileId(result.file.node.id);
+        setActiveFile(result.file);
+        setFileReloadToken((n) => n + 1);
+      }
       await refreshTree();
     } catch (err: unknown) {
       setTreeError(
         err instanceof ApiClientError || err instanceof Error
           ? err.message
-          : "Failed to duplicate file",
+          : `Failed to duplicate ${node.node_type}`,
       );
     }
   };
@@ -568,18 +576,17 @@ export function WorkspaceIdeView({
                       +D
                     </button>
                   </>
-                ) : (
-                  <button
-                    type="button"
-                    className="ws-icon-btn"
-                    title="Duplicate file"
-                    aria-label={`Duplicate ${node.name}`}
-                    data-testid={`ws-action-duplicate-${node.id}`}
-                    onClick={() => void handleQuickDuplicate(node)}
-                  >
-                    Dup
-                  </button>
-                )}
+                ) : null}
+                <button
+                  type="button"
+                  className="ws-icon-btn"
+                  title={isFolder ? "Duplicate folder" : "Duplicate file"}
+                  aria-label={`Duplicate ${node.name}`}
+                  data-testid={`ws-action-duplicate-${node.id}`}
+                  onClick={() => void handleQuickDuplicate(node)}
+                >
+                  Dup
+                </button>
                 <button
                   type="button"
                   className="ws-icon-btn"
@@ -782,6 +789,7 @@ export function WorkspaceIdeView({
           <WorkspaceEditorPane
             userId={user.id}
             file={activeFile}
+            reloadToken={fileReloadToken}
             preferredLanguage={preferredLanguage}
             actingOrgId={isSuperAdmin ? actingOrgId : undefined}
             policyHooks={policyHooks}

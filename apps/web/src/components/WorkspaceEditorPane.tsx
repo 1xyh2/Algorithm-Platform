@@ -61,6 +61,7 @@ export interface LazyProblemTarget {
 export interface WorkspaceEditorPaneProps {
   userId: number;
   file: WorkspaceFileDetail | null;
+  reloadToken?: number;
   lazyProblem?: LazyProblemTarget | null;
   preferredLanguage: WorkspaceLanguage;
   actingOrgId?: number | null;
@@ -79,6 +80,7 @@ export interface WorkspaceEditorPaneProps {
 export function WorkspaceEditorPane({
   userId,
   file,
+  reloadToken = 0,
   lazyProblem = null,
   preferredLanguage,
   actingOrgId = null,
@@ -117,19 +119,35 @@ export function WorkspaceEditorPane({
 
   const fileRef = useRef<WorkspaceFileDetail | null>(file);
   const lazyProblemRef = useRef<LazyProblemTarget | null>(lazyProblem);
+  const preferredLanguageRef = useRef<WorkspaceLanguage>(preferredLanguage);
+  const reloadTokenRef = useRef<number>(reloadToken);
   const contentRef = useRef<string>(content);
   const languageRef = useRef<WorkspaceLanguage>(language);
-  const versionRef = useRef<number>(file?.version ?? 1);
+  const expectedVersionRef = useRef<number>(file?.version ?? 1);
+  const localEditSeqRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(false);
   const saveStateRef = useRef<WorkspaceSaveState>(saveState);
   const activeKeyRef = useRef<string>(activeTargetKey);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightPromiseRef = useRef<Promise<WorkspaceFileDetail | null> | null>(null);
   const pendingFollowupRef = useRef<boolean>(false);
+  const flushSaveInternalRef = useRef<() => Promise<WorkspaceFileDetail | null>>(
+    async () => null,
+  );
 
   const onFileMaterializedRef = useRef(onFileMaterialized);
   const onFileUpdatedRef = useRef(onFileUpdated);
   const onNodePatchedRef = useRef(onNodePatched);
+
+  fileRef.current = file;
+  lazyProblemRef.current = lazyProblem;
+  preferredLanguageRef.current = preferredLanguage;
+  reloadTokenRef.current = reloadToken;
+
+  const updateSaveState = useCallback((next: WorkspaceSaveState) => {
+    saveStateRef.current = next;
+    setSaveState(next);
+  }, []);
 
   useEffect(() => {
     onFileMaterializedRef.current = onFileMaterialized;
@@ -137,20 +155,20 @@ export function WorkspaceEditorPane({
     onNodePatchedRef.current = onNodePatched;
   }, [onFileMaterialized, onFileUpdated, onNodePatched]);
 
-  useEffect(() => {
-    lazyProblemRef.current = lazyProblem;
-  }, [lazyProblem]);
-
-  useEffect(() => {
-    saveStateRef.current = saveState;
-  }, [saveState]);
-
   const cancelDebounce = useCallback(() => {
     if (debounceTimerRef.current !== null) {
       clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
   }, []);
+
+  const scheduleAutoSave = useCallback(() => {
+    cancelDebounce();
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      void flushSaveInternalRef.current();
+    }, WORKSPACE_AUTOSAVE_DEBOUNCE_MS);
+  }, [cancelDebounce]);
 
   const currentDraftKey = useCallback(
     (langOverride?: WorkspaceLanguage): string | null => {
@@ -167,58 +185,65 @@ export function WorkspaceEditorPane({
     [userId],
   );
 
-  const prevTargetKeyRef = useRef<string>(activeTargetKey);
+  const loadedTargetRef = useRef<{
+    key: string;
+    reloadToken: number;
+    userId: number;
+  } | null>(null);
+
   useEffect(() => {
-    const prevKey = prevTargetKeyRef.current;
-    const isMaterializingSameProblem =
-      prevKey.startsWith("lazy:") &&
-      file !== null &&
-      lazyProblem !== null &&
-      prevKey === `lazy:${lazyProblem.id}`;
-
-    prevTargetKeyRef.current = activeTargetKey;
-    activeKeyRef.current = activeTargetKey;
-    fileRef.current = file;
-
-    if (isMaterializingSameProblem && file) {
-      versionRef.current = file.version;
-      setLanguage(normalizeWorkspaceLanguage(file.node.language));
-      languageRef.current = normalizeWorkspaceLanguage(file.node.language);
+    const loaded = loadedTargetRef.current;
+    if (
+      loaded !== null &&
+      loaded.key === activeTargetKey &&
+      loaded.reloadToken === reloadToken &&
+      loaded.userId === userId
+    ) {
       return;
     }
 
+    loadedTargetRef.current = { key: activeTargetKey, reloadToken, userId };
+    activeKeyRef.current = activeTargetKey;
+
+    const currentFile = fileRef.current;
+    const currentLazy = lazyProblemRef.current;
+    const currentPreferred = preferredLanguageRef.current;
+
     cancelDebounce();
+    pendingFollowupRef.current = false;
     setPendingLanguageSwitch(null);
     setActionError(null);
 
-    if (file) {
-      const nextLang = normalizeWorkspaceLanguage(file.node.language);
-      setContent(file.content);
-      contentRef.current = file.content;
+    if (currentFile) {
+      const nextLang = normalizeWorkspaceLanguage(currentFile.node.language);
+      setContent(currentFile.content);
+      contentRef.current = currentFile.content;
       setLanguage(nextLang);
       languageRef.current = nextLang;
-      versionRef.current = file.version;
+      expectedVersionRef.current = currentFile.version;
+      localEditSeqRef.current = 0;
       dirtyRef.current = false;
-      setSaveState({ kind: "saved", savedAt: file.updated_at });
+      updateSaveState({ kind: "saved", savedAt: currentFile.updated_at });
 
-      const draft = readEmergencyDraft(workspaceFileDraftKey(userId, file.node.id));
-      if (draft && draft.content !== file.content) {
+      const draft = readEmergencyDraft(workspaceFileDraftKey(userId, currentFile.node.id));
+      if (draft && draft.content !== currentFile.content) {
         setRecoverableDraft(draft);
       } else {
         setRecoverableDraft(null);
       }
-    } else if (lazyProblem) {
-      const starter = WORKSPACE_LANGUAGES[preferredLanguage].starterCode;
-      setLanguage(preferredLanguage);
-      languageRef.current = preferredLanguage;
+    } else if (currentLazy) {
+      const starter = WORKSPACE_LANGUAGES[currentPreferred].starterCode;
+      setLanguage(currentPreferred);
+      languageRef.current = currentPreferred;
       setContent(starter);
       contentRef.current = starter;
-      versionRef.current = 1;
+      expectedVersionRef.current = 1;
+      localEditSeqRef.current = 0;
       dirtyRef.current = false;
-      setSaveState({ kind: "saved", savedAt: null });
+      updateSaveState({ kind: "saved", savedAt: null });
 
       const draft = readEmergencyDraft(
-        workspaceProblemDraftKey(userId, lazyProblem.id, preferredLanguage),
+        workspaceProblemDraftKey(userId, currentLazy.id, currentPreferred),
       );
       if (draft && draft.content !== starter) {
         setRecoverableDraft(draft);
@@ -228,13 +253,12 @@ export function WorkspaceEditorPane({
     } else {
       setRecoverableDraft(null);
     }
-  }, [activeTargetKey, cancelDebounce, file, lazyProblem, preferredLanguage, userId]);
+  }, [activeTargetKey, cancelDebounce, reloadToken, updateSaveState, userId]);
 
   useEffect(() => {
     if (!file) {
       return;
     }
-    fileRef.current = file;
     const nextLang = normalizeWorkspaceLanguage(file.node.language);
     if (nextLang !== languageRef.current) {
       setLanguage(nextLang);
@@ -253,8 +277,11 @@ export function WorkspaceEditorPane({
     if (inFlightPromiseRef.current) {
       pendingFollowupRef.current = true;
       await inFlightPromiseRef.current;
+      if (inFlightPromiseRef.current) {
+        await inFlightPromiseRef.current;
+      }
       if (dirtyRef.current && !isConflict()) {
-        return flushSave();
+        return flushSaveInternalRef.current();
       }
       return fileRef.current;
     }
@@ -271,19 +298,21 @@ export function WorkspaceEditorPane({
       return null;
     }
 
+    const saveSeq = localEditSeqRef.current;
     const snapshotContent = contentRef.current;
     const snapshotLang = languageRef.current;
     const snapshotKey = activeKeyRef.current;
+    const snapshotExpectedVersion = expectedVersionRef.current;
 
     if (utf8ByteLength(snapshotContent) > WORKSPACE_MAX_FILE_BYTES) {
-      setSaveState({
+      updateSaveState({
         kind: "error",
         message: `File size exceeds maximum ${formatByteSize(WORKSPACE_MAX_FILE_BYTES)}.`,
       });
       return null;
     }
 
-    setSaveState({ kind: "saving" });
+    updateSaveState({ kind: "saving" });
     setActionError(null);
 
     const run = (async (): Promise<WorkspaceFileDetail | null> => {
@@ -302,16 +331,21 @@ export function WorkspaceEditorPane({
             return created;
           }
           clearEmergencyDraft(workspaceProblemDraftKey(userId, currentLazy.id, snapshotLang));
+          const materializedKey = `file:${created.node.id}`;
           fileRef.current = created;
-          versionRef.current = created.version;
-          activeKeyRef.current = `file:${created.node.id}`;
-          prevTargetKeyRef.current = `file:${created.node.id}`;
+          expectedVersionRef.current = created.version;
+          activeKeyRef.current = materializedKey;
+          loadedTargetRef.current = {
+            key: materializedKey,
+            reloadToken: reloadTokenRef.current,
+            userId,
+          };
 
-          const changedWhileSaving = contentRef.current !== snapshotContent;
-          dirtyRef.current = changedWhileSaving;
-          if (!changedWhileSaving) {
+          const hasNewerLocalEdits = localEditSeqRef.current > saveSeq;
+          dirtyRef.current = hasNewerLocalEdits;
+          if (!hasNewerLocalEdits) {
             clearEmergencyDraft(workspaceFileDraftKey(userId, created.node.id));
-            setSaveState({ kind: "saved", savedAt: created.updated_at });
+            updateSaveState({ kind: "saved", savedAt: created.updated_at });
           } else {
             writeEmergencyDraft(workspaceFileDraftKey(userId, created.node.id), {
               content: contentRef.current,
@@ -319,7 +353,7 @@ export function WorkspaceEditorPane({
               language: languageRef.current,
               updatedAt: new Date().toISOString(),
             });
-            setSaveState({ kind: "unsaved" });
+            updateSaveState({ kind: "unsaved" });
           }
           setRecoverableDraft(null);
           onFileMaterializedRef.current?.(created);
@@ -332,7 +366,7 @@ export function WorkspaceEditorPane({
 
         const saved = await saveWorkspaceFile(currentFile.node.id, {
           content: snapshotContent,
-          expected_version: versionRef.current,
+          expected_version: snapshotExpectedVersion,
           language: snapshotLang,
         });
         if (activeKeyRef.current !== snapshotKey) {
@@ -340,15 +374,21 @@ export function WorkspaceEditorPane({
         }
 
         fileRef.current = saved;
-        versionRef.current = saved.version;
-        const changedWhileSaving = contentRef.current !== snapshotContent;
-        dirtyRef.current = changedWhileSaving;
+        expectedVersionRef.current = saved.version;
+        const hasNewerLocalEdits = localEditSeqRef.current > saveSeq;
+        dirtyRef.current = hasNewerLocalEdits;
 
-        if (!changedWhileSaving) {
+        if (!hasNewerLocalEdits) {
           clearEmergencyDraft(workspaceFileDraftKey(userId, saved.node.id));
-          setSaveState({ kind: "saved", savedAt: saved.updated_at });
+          updateSaveState({ kind: "saved", savedAt: saved.updated_at });
         } else {
-          setSaveState({ kind: "unsaved" });
+          writeEmergencyDraft(workspaceFileDraftKey(userId, saved.node.id), {
+            content: contentRef.current,
+            baseVersion: saved.version,
+            language: languageRef.current,
+            updatedAt: new Date().toISOString(),
+          });
+          updateSaveState({ kind: "unsaved" });
         }
         setRecoverableDraft(null);
         onFileUpdatedRef.current?.(saved);
@@ -359,24 +399,27 @@ export function WorkspaceEditorPane({
         }
         const conflict = extractVersionConflictState(err);
         if (conflict) {
-          setSaveState({ kind: "conflict", serverState: conflict });
+          updateSaveState({ kind: "conflict", serverState: conflict });
           return null;
         }
         const message =
           err instanceof ApiClientError || err instanceof Error
             ? err.message
             : "Failed to save file";
-        setSaveState({ kind: "error", message });
+        updateSaveState({ kind: "error", message });
         return null;
       } finally {
         inFlightPromiseRef.current = null;
-        if (
-          pendingFollowupRef.current &&
-          dirtyRef.current &&
-          saveStateRef.current.kind !== "conflict"
-        ) {
-          pendingFollowupRef.current = false;
-          void flushSave();
+        const sameTarget =
+          activeKeyRef.current === snapshotKey ||
+          (snapshotKey.startsWith("lazy:") && activeKeyRef.current.startsWith("file:"));
+        if (sameTarget && dirtyRef.current && saveStateRef.current.kind !== "conflict") {
+          if (pendingFollowupRef.current) {
+            pendingFollowupRef.current = false;
+            void flushSaveInternalRef.current();
+          } else {
+            scheduleAutoSave();
+          }
         } else {
           pendingFollowupRef.current = false;
         }
@@ -385,7 +428,9 @@ export function WorkspaceEditorPane({
 
     inFlightPromiseRef.current = run;
     return run;
-  }, [actingOrgId, cancelDebounce, userId]);
+  }, [actingOrgId, cancelDebounce, scheduleAutoSave, updateSaveState, userId]);
+
+  flushSaveInternalRef.current = flushSave;
 
   useEffect(() => {
     if (flushSaveRef) {
@@ -401,12 +446,12 @@ export function WorkspaceEditorPane({
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
-        void flushSave();
+        void flushSaveInternalRef.current();
       }
     };
     const handleVisibility = () => {
       if (document.visibilityState === "hidden" && dirtyRef.current) {
-        void flushSave();
+        void flushSaveInternalRef.current();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -416,21 +461,14 @@ export function WorkspaceEditorPane({
       document.removeEventListener("visibilitychange", handleVisibility);
       cancelDebounce();
     };
-  }, [cancelDebounce, flushSave]);
-
-  const scheduleAutoSave = useCallback(() => {
-    cancelDebounce();
-    debounceTimerRef.current = setTimeout(() => {
-      debounceTimerRef.current = null;
-      void flushSave();
-    }, WORKSPACE_AUTOSAVE_DEBOUNCE_MS);
-  }, [cancelDebounce, flushSave]);
+  }, [cancelDebounce]);
 
   const handleEditorChange = useCallback(
     (nextValue: string) => {
       if (nextValue === contentRef.current) {
         return;
       }
+      localEditSeqRef.current += 1;
       setContent(nextValue);
       contentRef.current = nextValue;
       dirtyRef.current = true;
@@ -440,18 +478,18 @@ export function WorkspaceEditorPane({
       if (draftKey) {
         writeEmergencyDraft(draftKey, {
           content: nextValue,
-          baseVersion: versionRef.current,
+          baseVersion: expectedVersionRef.current,
           language: languageRef.current,
           updatedAt: new Date().toISOString(),
         });
       }
 
       if (saveStateRef.current.kind !== "conflict") {
-        setSaveState({ kind: "unsaved" });
+        updateSaveState({ kind: "unsaved" });
         scheduleAutoSave();
       }
     },
-    [currentDraftKey, scheduleAutoSave],
+    [currentDraftKey, scheduleAutoSave, updateSaveState],
   );
 
   const handleExplicitSave = useCallback(async () => {
@@ -465,13 +503,46 @@ export function WorkspaceEditorPane({
     if (!recoverableDraft) {
       return;
     }
-    setContent(recoverableDraft.content);
-    contentRef.current = recoverableDraft.content;
+    const draft = recoverableDraft;
+    const currentFile = fileRef.current;
+
+    cancelDebounce();
+    localEditSeqRef.current += 1;
+    setContent(draft.content);
+    contentRef.current = draft.content;
     dirtyRef.current = true;
     setRecoverableDraft(null);
-    setSaveState({ kind: "unsaved" });
+
+    if (currentFile) {
+      const validBaseVersion =
+        Number.isInteger(draft.baseVersion) && draft.baseVersion >= 1
+          ? draft.baseVersion
+          : null;
+      if (validBaseVersion !== null) {
+        expectedVersionRef.current = validBaseVersion;
+      }
+
+      if (validBaseVersion === null || validBaseVersion !== currentFile.version) {
+        if (validBaseVersion === null) {
+          updateSaveState({ kind: "conflict", serverState: currentFile });
+          return;
+        }
+        updateSaveState({ kind: "unsaved" });
+        void flushSaveInternalRef.current();
+        return;
+      }
+
+      updateSaveState({ kind: "unsaved" });
+      scheduleAutoSave();
+      return;
+    }
+
+    const draftLang = normalizeWorkspaceLanguage(draft.language);
+    setLanguage(draftLang);
+    languageRef.current = draftLang;
+    updateSaveState({ kind: "unsaved" });
     scheduleAutoSave();
-  }, [recoverableDraft, scheduleAutoSave]);
+  }, [cancelDebounce, recoverableDraft, scheduleAutoSave, updateSaveState]);
 
   const handleDiscardDraft = useCallback(() => {
     const key = currentDraftKey();
@@ -487,37 +558,53 @@ export function WorkspaceEditorPane({
     }
     const latest = saveState.serverState;
     cancelDebounce();
+    localEditSeqRef.current += 1;
     setContent(latest.content);
     contentRef.current = latest.content;
-    versionRef.current = latest.version;
+    expectedVersionRef.current = latest.version;
     fileRef.current = latest;
     dirtyRef.current = false;
     const key = workspaceFileDraftKey(userId, latest.node.id);
     clearEmergencyDraft(key);
     setRecoverableDraft(null);
-    setSaveState({ kind: "saved", savedAt: latest.updated_at });
+    updateSaveState({ kind: "saved", savedAt: latest.updated_at });
     onFileUpdatedRef.current?.(latest);
-  }, [cancelDebounce, saveState, userId]);
+  }, [cancelDebounce, saveState, updateSaveState, userId]);
 
   const handleConflictForceOverwrite = useCallback(async () => {
     if (saveState.kind !== "conflict" || !fileRef.current) {
       return;
     }
+    const saveSeq = localEditSeqRef.current;
+    const snapshotContent = contentRef.current;
+    const snapshotLang = languageRef.current;
     setActionBusy(true);
     setActionError(null);
     try {
       const saved = await saveWorkspaceFile(fileRef.current.node.id, {
-        content: contentRef.current,
+        content: snapshotContent,
         expected_version: saveState.serverState.version,
         force_overwrite: true,
-        language: languageRef.current,
+        language: snapshotLang,
       });
       fileRef.current = saved;
-      versionRef.current = saved.version;
-      dirtyRef.current = false;
-      clearEmergencyDraft(workspaceFileDraftKey(userId, saved.node.id));
+      expectedVersionRef.current = saved.version;
+      const hasNewerLocalEdits = localEditSeqRef.current > saveSeq;
+      dirtyRef.current = hasNewerLocalEdits;
+      if (!hasNewerLocalEdits) {
+        clearEmergencyDraft(workspaceFileDraftKey(userId, saved.node.id));
+        updateSaveState({ kind: "saved", savedAt: saved.updated_at });
+      } else {
+        writeEmergencyDraft(workspaceFileDraftKey(userId, saved.node.id), {
+          content: contentRef.current,
+          baseVersion: saved.version,
+          language: languageRef.current,
+          updatedAt: new Date().toISOString(),
+        });
+        updateSaveState({ kind: "unsaved" });
+        scheduleAutoSave();
+      }
       setRecoverableDraft(null);
-      setSaveState({ kind: "saved", savedAt: saved.updated_at });
       onFileUpdatedRef.current?.(saved);
     } catch (err: unknown) {
       setActionError(
@@ -528,7 +615,7 @@ export function WorkspaceEditorPane({
     } finally {
       setActionBusy(false);
     }
-  }, [saveState, userId]);
+  }, [saveState, scheduleAutoSave, updateSaveState, userId]);
 
   const handleConflictSaveAsCopy = useCallback(async () => {
     if (saveState.kind !== "conflict" || !fileRef.current) {
@@ -544,7 +631,7 @@ export function WorkspaceEditorPane({
       });
       clearEmergencyDraft(workspaceFileDraftKey(userId, origId));
       dirtyRef.current = false;
-      setSaveState({ kind: "saved", savedAt: copy.updated_at });
+      updateSaveState({ kind: "saved", savedAt: copy.updated_at });
       onFileMaterializedRef.current?.(copy);
     } catch (err: unknown) {
       setActionError(
@@ -555,7 +642,7 @@ export function WorkspaceEditorPane({
     } finally {
       setActionBusy(false);
     }
-  }, [saveState, userId]);
+  }, [saveState, updateSaveState, userId]);
 
   const applySameFamilyLanguage = useCallback(
     async (targetLang: WorkspaceLanguage) => {
@@ -882,7 +969,11 @@ export function WorkspaceEditorPane({
       {recoverableDraft && saveState.kind !== "conflict" ? (
         <div className="ws-draft-bar" role="status" data-testid="workspace-draft-recovery-bar">
           <span>
-            Unsaved offline draft found in this browser ({new Date(recoverableDraft.updatedAt).toLocaleString()}).
+            Unsaved offline draft found in this browser (
+            {new Date(recoverableDraft.updatedAt).toLocaleString()}).
+            {file && recoverableDraft.baseVersion !== file.version
+              ? ` Draft is based on v${recoverableDraft.baseVersion}; server is at v${file.version}.`
+              : ""}
           </span>
           <div className="ws-editor-toolbar-group">
             <button

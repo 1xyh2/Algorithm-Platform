@@ -3,12 +3,14 @@ from __future__ import annotations
 import datetime as dt
 import os
 import secrets
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 
 import httpx
 import pytest
-from sqlalchemy import event, inspect, select, update
+from sqlalchemy import event, func, inspect, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -24,10 +26,22 @@ from app.models import (
     WorkspaceFileContent,
     WorkspaceNode,
 )
+from app.modules.auth.errors import ApiError
 from app.modules.auth.passwords import hash_password
 from app.modules.auth.types import ActorUser, AuthContext, Role, UserStatus
 from app.modules.workspace.domain import MAX_FILE_BYTES, MAX_FILES_PER_USER, MAX_TOTAL_BYTES
-from app.modules.workspace.service import get_workspace_tree
+from app.modules.workspace.schemas import (
+    WorkspaceFileCreateRequest,
+    WorkspaceNodePatchRequest,
+    WorkspaceNodeRestoreRequest,
+)
+from app.modules.workspace.service import (
+    create_file,
+    get_workspace_tree,
+    patch_node,
+    purge_node,
+    restore_node,
+)
 from app.modules.workspace.trash_gc import purge_expired_trash_nodes
 
 pytestmark = pytest.mark.integration
@@ -143,6 +157,10 @@ def fixtures(db_engine: Engine) -> dict[str, object]:
         student_a2 = mk_user(org_a.id, f"ws_stu_a2_{suffix}", "student")
         student_quota = mk_user(org_a.id, f"ws_quota_{suffix}", "student")
         student_bytes = mk_user(org_a.id, f"ws_bytes_{suffix}", "student")
+        student_conc_quota = mk_user(org_a.id, f"ws_cquota_{suffix}", "student")
+        student_conc_ops = mk_user(org_a.id, f"ws_cops_{suffix}", "student")
+        student_dup_quota = mk_user(org_a.id, f"ws_dupq_{suffix}", "student")
+        student_dup_bytes = mk_user(org_a.id, f"ws_dupb_{suffix}", "student")
         org_admin_a = mk_user(org_a.id, f"ws_admin_a_{suffix}", "org_admin")
         teacher_b = mk_user(org_b.id, f"ws_tch_b_{suffix}", "teacher")
         student_b = mk_user(org_b.id, f"ws_stu_b_{suffix}", "student")
@@ -224,6 +242,10 @@ def fixtures(db_engine: Engine) -> dict[str, object]:
             "student_a2": (student_a2.id, student_a2.username),
             "student_quota": (student_quota.id, student_quota.username),
             "student_bytes": (student_bytes.id, student_bytes.username),
+            "student_conc_quota": (student_conc_quota.id, student_conc_quota.username),
+            "student_conc_ops": (student_conc_ops.id, student_conc_ops.username),
+            "student_dup_quota": (student_dup_quota.id, student_dup_quota.username),
+            "student_dup_bytes": (student_dup_bytes.id, student_dup_bytes.username),
             "org_admin_a": (org_admin_a.id, org_admin_a.username),
             "student_b": (student_b.id, student_b.username),
             "super_admin": (super_admin.id, super_admin.username),
@@ -258,8 +280,9 @@ def test_schema_and_split_table_tree_query_never_joins_file_contents(
         for fk in fks
     )
 
-    user_id, username = fixtures["student_a1"]  # type: ignore[misc]
+    user_id, username = fixtures["student_a2"]  # type: ignore[misc]
     org_a_id = fixtures["org_a_id"]  # type: ignore[assignment]
+    pub_id, pub_code = fixtures["pub_problem"]  # type: ignore[misc]
     ctx = AuthContext(
         actor_user=ActorUser(
             id=user_id,
@@ -280,6 +303,18 @@ def test_schema_and_split_table_tree_query_never_joins_file_contents(
         acting_org=None,
     )
 
+    with Session(db_engine) as session:
+        created_bound = create_file(
+            session,
+            ctx,
+            WorkspaceFileCreateRequest(
+                name="sql_check_bound.cpp",
+                content="// should never be joined by tree\n",
+                problem_id=pub_id,
+            ),
+        )
+        bound_node_id = created_bound.node.id
+
     executed_sql: list[str] = []
 
     def _capture(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
@@ -288,12 +323,28 @@ def test_schema_and_split_table_tree_query_never_joins_file_contents(
     event.listen(db_engine, "before_cursor_execute", _capture)
     try:
         with Session(db_engine) as session:
-            get_workspace_tree(session, ctx)
+            tree = get_workspace_tree(session, ctx)
     finally:
         event.remove(db_engine, "before_cursor_execute", _capture)
 
+    matched = [n for n in tree.nodes if n.id == bound_node_id]
+    assert len(matched) == 1
+    assert matched[0].problem_code == pub_code
+    assert matched[0].problem_title and "Public A+B" in matched[0].problem_title
+
     assert executed_sql, "expected at least one SQL query for workspace tree"
+    assert any("problem_statements" in sql for sql in executed_sql), executed_sql
     assert all("workspace_file_contents" not in sql for sql in executed_sql), executed_sql
+    for forbidden_col in (
+        "description_md",
+        "input_format_md",
+        "output_format_md",
+        "constraints_and_hints_md",
+        "samples_json",
+    ):
+        assert all(forbidden_col not in sql for sql in executed_sql), (
+            f"unexpected column {forbidden_col} queried by workspace tree: {executed_sql}"
+        )
 
 
 def test_folder_depth_limit_5_vs_6_and_cycle_guards(
@@ -771,6 +822,14 @@ def test_strict_owner_and_cross_org_404_isolation_and_super_admin_workspace(
                 == 404
             )
             assert (
+                intruder.request(
+                    "POST",
+                    f"/api/v1/workspace/nodes/{secret_folder_id}/duplicate",
+                    json={},
+                ).status_code
+                == 404
+            )
+            assert (
                 intruder.request("DELETE", f"/api/v1/workspace/nodes/{secret_file_id}").status_code
                 == 404
             )
@@ -809,3 +868,569 @@ def test_strict_owner_and_cross_org_404_isolation_and_super_admin_workspace(
         sa_file_id = sa_file.json()["node"]["id"]
         assert sa_client.request("DELETE", f"/api/v1/workspace/nodes/{sa_file_id}").status_code == 200
         assert sa_client.request("DELETE", f"/api/v1/workspace/nodes/{sa_file_id}/purge").status_code == 200
+
+
+def test_mysql_utf8mb4_accent_and_case_restore_collision_returns_suggested_name(
+    integration_settings: Settings,
+    fixtures: dict[str, object],
+) -> None:
+    _uid, username = fixtures["student_a1"]  # type: ignore[misc]
+    password = str(fixtures["password"])
+
+    with _SessionClient(integration_settings.session_cookie_name) as client:
+        assert client.login(username, password).status_code == 200
+
+        folder = client.request("POST", "/api/v1/workspace/folders", json={"name": "CollationDir"})
+        assert folder.status_code == 201, folder.text
+        folder_id = folder.json()["id"]
+
+        accented = client.request(
+            "POST",
+            "/api/v1/workspace/files",
+            json={
+                "name": "résumé.cpp",
+                "parent_id": folder_id,
+                "content": "// accented resume content\n",
+            },
+        )
+        assert accented.status_code == 201, accented.text
+        accented_id = accented.json()["node"]["id"]
+
+        assert client.request("DELETE", f"/api/v1/workspace/nodes/{accented_id}").status_code == 200
+
+        ascii_active = client.request(
+            "POST",
+            "/api/v1/workspace/files",
+            json={
+                "name": "resume.cpp",
+                "parent_id": folder_id,
+                "content": "// ascii active resume\n",
+            },
+        )
+        assert ascii_active.status_code == 201, ascii_active.text
+
+        conflict1 = client.request(
+            "POST",
+            f"/api/v1/workspace/nodes/{accented_id}/restore",
+            json={},
+        )
+        assert conflict1.status_code == 409, conflict1.text
+        c1_body = conflict1.json()
+        assert c1_body["code"] == "WORKSPACE_RESTORE_NAME_CONFLICT"
+        assert c1_body["suggested_name"] == "résumé_2.cpp"
+
+        ascii_active_2 = client.request(
+            "POST",
+            "/api/v1/workspace/files",
+            json={
+                "name": "RESUME_2.cpp",
+                "parent_id": folder_id,
+                "content": "// ascii second resume\n",
+            },
+        )
+        assert ascii_active_2.status_code == 201, ascii_active_2.text
+
+        conflict2 = client.request(
+            "POST",
+            f"/api/v1/workspace/nodes/{accented_id}/restore",
+            json={},
+        )
+        assert conflict2.status_code == 409, conflict2.text
+        c2_body = conflict2.json()
+        assert c2_body["code"] == "WORKSPACE_RESTORE_NAME_CONFLICT"
+        suggested = c2_body["suggested_name"]
+        assert suggested == "résumé_3.cpp"
+
+        restored = client.request(
+            "POST",
+            f"/api/v1/workspace/nodes/{accented_id}/restore",
+            json={"name": suggested},
+        )
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["node"]["name"] == suggested
+
+        detail = client.request("GET", f"/api/v1/workspace/files/{accented_id}")
+        assert detail.status_code == 200
+        assert detail.json()["content"] == "// accented resume content\n"
+
+
+def test_folder_duplicate_recursive_subtree_and_depth_quota_guards(
+    integration_settings: Settings,
+    db_engine: Engine,
+    fixtures: dict[str, object],
+) -> None:
+    password = str(fixtures["password"])
+    _a1_uid, a1_username = fixtures["student_a1"]  # type: ignore[misc]
+    dup_q_uid, dup_q_username = fixtures["student_dup_quota"]  # type: ignore[misc]
+    dup_b_uid, dup_b_username = fixtures["student_dup_bytes"]  # type: ignore[misc]
+    org_a_id = fixtures["org_a_id"]  # type: ignore[assignment]
+    pub_id, _pub_code = fixtures["pub_problem"]  # type: ignore[misc]
+
+    with _SessionClient(integration_settings.session_cookie_name) as client:
+        assert client.login(a1_username, password).status_code == 200
+
+        src_root = client.request(
+            "POST", "/api/v1/workspace/folders", json={"name": "Templates"}
+        ).json()["id"]
+        src_sub = client.request(
+            "POST",
+            "/api/v1/workspace/folders",
+            json={"name": "Graph", "parent_id": src_root},
+        ).json()["id"]
+        src_cpp = client.request(
+            "POST",
+            "/api/v1/workspace/files",
+            json={
+                "name": "dijkstra.cpp",
+                "parent_id": src_sub,
+                "content": "// dijkstra v1\n",
+                "problem_id": pub_id,
+            },
+        ).json()["node"]["id"]
+        src_py = client.request(
+            "POST",
+            "/api/v1/workspace/files",
+            json={"name": "bfs.py", "parent_id": src_root, "content": "# bfs\n"},
+        ).json()["node"]["id"]
+        trashed_child = client.request(
+            "POST",
+            "/api/v1/workspace/files",
+            json={"name": "trashed_inside.cpp", "parent_id": src_root, "content": "// trash"},
+        ).json()["node"]["id"]
+        assert client.request("DELETE", f"/api/v1/workspace/nodes/{trashed_child}").status_code == 200
+
+        dup_folder = client.request(
+            "POST",
+            f"/api/v1/workspace/nodes/{src_root}/duplicate",
+            json={},
+        )
+        assert dup_folder.status_code == 201, dup_folder.text
+        dup_body = dup_folder.json()
+        assert dup_body["node"]["node_type"] == "folder"
+        assert dup_body["node"]["name"] == "Templates_copy"
+        assert dup_body["node"]["path"] == "Templates_copy"
+        assert dup_body["file"] is None
+        assert len(dup_body["created_ids"]) == 4
+
+        tree = client.request("GET", "/api/v1/workspace/tree").json()
+        by_path = {n["path"]: n for n in tree["nodes"]}
+        assert "Templates_copy" in by_path
+        assert "Templates_copy/Graph" in by_path
+        assert "Templates_copy/Graph/dijkstra.cpp" in by_path
+        assert "Templates_copy/bfs.py" in by_path
+        assert "Templates_copy/trashed_inside.cpp" not in by_path
+
+        cloned_cpp = by_path["Templates_copy/Graph/dijkstra.cpp"]
+        assert cloned_cpp["id"] != src_cpp
+        assert cloned_cpp["problem_id"] == pub_id
+        cloned_detail = client.request("GET", f"/api/v1/workspace/files/{cloned_cpp['id']}").json()
+        assert cloned_detail["content"] == "// dijkstra v1\n"
+        assert cloned_detail["version"] == 1
+
+        dup_via_nodes_file = client.request(
+            "POST",
+            f"/api/v1/workspace/nodes/{src_py}/duplicate",
+            json={},
+        )
+        assert dup_via_nodes_file.status_code == 201, dup_via_nodes_file.text
+        assert dup_via_nodes_file.json()["file"]["content"] == "# bfs\n"
+        assert dup_via_nodes_file.json()["node"]["name"] == "bfs_copy.py"
+
+        cycle_dup = client.request(
+            "POST",
+            f"/api/v1/workspace/nodes/{src_root}/duplicate",
+            json={"parent_id": src_sub},
+        )
+        assert cycle_dup.status_code == 422
+        assert cycle_dup.json()["code"] == "WORKSPACE_CYCLE_DETECTED"
+
+        depth_parent: int | None = None
+        for lvl in range(1, 5):
+            depth_parent = client.request(
+                "POST",
+                "/api/v1/workspace/folders",
+                json={"name": f"DupDepth{lvl}", "parent_id": depth_parent},
+            ).json()["id"]
+        too_deep_dup = client.request(
+            "POST",
+            f"/api/v1/workspace/nodes/{src_root}/duplicate",
+            json={"parent_id": depth_parent},
+        )
+        assert too_deep_dup.status_code == 422
+        assert too_deep_dup.json()["code"] == "WORKSPACE_MAX_DEPTH_EXCEEDED"
+
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    with Session(db_engine) as session:
+        folder_q = WorkspaceNode(
+            org_id=org_a_id,
+            user_id=dup_q_uid,
+            parent_id=None,
+            node_type="folder",
+            name="PairFolder",
+            version=1,
+            size_bytes=0,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(folder_q)
+        session.flush()
+        nodes_q: list[WorkspaceNode] = []
+        for idx in range(MAX_FILES_PER_USER - 1):
+            node = WorkspaceNode(
+                org_id=org_a_id,
+                user_id=dup_q_uid,
+                parent_id=folder_q.id if idx < 2 else None,
+                node_type="file",
+                name=f"dq_{idx:03d}.cpp",
+                language="cpp20",
+                version=1,
+                size_bytes=4,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(node)
+            nodes_q.append(node)
+        session.flush()
+        for node in nodes_q:
+            session.add(
+                WorkspaceFileContent(
+                    node_id=node.id,
+                    content="//ok",
+                    size_bytes=4,
+                    sha256="0" * 64,
+                    updated_at=now,
+                )
+            )
+        session.commit()
+        folder_q_id = folder_q.id
+
+    with _SessionClient(integration_settings.session_cookie_name) as client:
+        assert client.login(dup_q_username, password).status_code == 200
+        over_files = client.request(
+            "POST",
+            f"/api/v1/workspace/nodes/{folder_q_id}/duplicate",
+            json={},
+        )
+        assert over_files.status_code == 422
+        assert over_files.json()["code"] == "WORKSPACE_FILE_LIMIT_EXCEEDED"
+        tree_q = client.request("GET", "/api/v1/workspace/tree").json()
+        assert tree_q["quota"]["file_count"] == MAX_FILES_PER_USER - 1
+        assert not any(n["name"] == "PairFolder_copy" for n in tree_q["nodes"])
+
+    with Session(db_engine) as session:
+        folder_b = WorkspaceNode(
+            org_id=org_a_id,
+            user_id=dup_b_uid,
+            parent_id=None,
+            node_type="folder",
+            name="HeavyFolder",
+            version=1,
+            size_bytes=0,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(folder_b)
+        session.flush()
+        nodes_b: list[WorkspaceNode] = []
+        for idx in range(79):
+            node = WorkspaceNode(
+                org_id=org_a_id,
+                user_id=dup_b_uid,
+                parent_id=folder_b.id if idx < 2 else None,
+                node_type="file",
+                name=f"db_{idx:02d}.cpp",
+                language="cpp20",
+                version=1,
+                size_bytes=MAX_FILE_BYTES,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(node)
+            nodes_b.append(node)
+        session.flush()
+        for node in nodes_b:
+            session.add(
+                WorkspaceFileContent(
+                    node_id=node.id,
+                    content="x",
+                    size_bytes=MAX_FILE_BYTES,
+                    sha256="1" * 64,
+                    updated_at=now,
+                )
+            )
+        session.commit()
+        folder_b_id = folder_b.id
+
+    with _SessionClient(integration_settings.session_cookie_name) as client:
+        assert client.login(dup_b_username, password).status_code == 200
+        over_bytes = client.request(
+            "POST",
+            f"/api/v1/workspace/nodes/{folder_b_id}/duplicate",
+            json={},
+        )
+        assert over_bytes.status_code == 422
+        assert over_bytes.json()["code"] == "WORKSPACE_STORAGE_QUOTA_EXCEEDED"
+        tree_b = client.request("GET", "/api/v1/workspace/tree").json()
+        assert not any(n["name"] == "HeavyFolder_copy" for n in tree_b["nodes"])
+
+
+def test_innodb_repeatable_read_concurrency_quota_cycles_and_restore_vs_purge(
+    integration_settings: Settings,
+    db_engine: Engine,
+    fixtures: dict[str, object],
+) -> None:
+    password = str(fixtures["password"])
+    org_a_id = fixtures["org_a_id"]  # type: ignore[assignment]
+    cquota_uid, cquota_username = fixtures["student_conc_quota"]  # type: ignore[misc]
+    cops_uid, cops_username = fixtures["student_conc_ops"]  # type: ignore[misc]
+
+    def _make_ctx(uid: int, uname: str) -> AuthContext:
+        return AuthContext(
+            actor_user=ActorUser(
+                id=uid,
+                org_id=org_a_id,
+                org_name="Alpha",
+                username=uname,
+                display_name=uname,
+                role=Role.STUDENT,
+                status=UserStatus.ACTIVE,
+                must_change_password=False,
+                avatar_url=None,
+                preferred_language="cpp20",
+                bio=None,
+            ),
+            effective_org_id=org_a_id,
+            is_acting_org=False,
+            session_id="conc-test",
+            acting_org=None,
+        )
+
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    with Session(db_engine) as session:
+        seeded: list[WorkspaceNode] = []
+        for idx in range(MAX_FILES_PER_USER - 1):
+            node = WorkspaceNode(
+                org_id=org_a_id,
+                user_id=cquota_uid,
+                parent_id=None,
+                node_type="file",
+                name=f"cq_{idx:03d}.cpp",
+                language="cpp20",
+                version=1,
+                size_bytes=4,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(node)
+            seeded.append(node)
+        session.flush()
+        for node in seeded:
+            session.add(
+                WorkspaceFileContent(
+                    node_id=node.id,
+                    content="//ok",
+                    size_bytes=4,
+                    sha256="0" * 64,
+                    updated_at=now,
+                )
+            )
+        session.commit()
+
+    cquota_ctx = _make_ctx(cquota_uid, cquota_username)
+    with Session(db_engine) as session_a, Session(db_engine) as session_b:
+        assert session_b.get(User, cquota_uid) is not None
+        created_300 = create_file(
+            session_a,
+            cquota_ctx,
+            WorkspaceFileCreateRequest(name="race_300_a.cpp", content="//a"),
+        )
+        assert created_300.node.name == "race_300_a.cpp"
+
+        with pytest.raises(ApiError) as over_exc:
+            create_file(
+                session_b,
+                cquota_ctx,
+                WorkspaceFileCreateRequest(name="race_300_b.cpp", content="//b"),
+            )
+        assert over_exc.value.status_code == 422
+        assert over_exc.value.code == "WORKSPACE_FILE_LIMIT_EXCEEDED"
+
+    with Session(db_engine) as session:
+        session.execute(
+            update(WorkspaceNode)
+            .where(WorkspaceNode.id == created_300.node.id)
+            .values(deleted_at=now)
+        )
+        session.commit()
+    with _SessionClient(integration_settings.session_cookie_name) as auth_client:
+        assert auth_client.login(cquota_username, password).status_code == 200
+        assert (
+            auth_client.request(
+                "DELETE", f"/api/v1/workspace/nodes/{created_300.node.id}/purge"
+            ).status_code
+            == 200
+        )
+        cookie_val = auth_client.session_id
+        assert cookie_val is not None
+
+    barrier_create = threading.Barrier(4)
+
+    def _fire_create(idx: int) -> tuple[int, str | None]:
+        with _SessionClient(integration_settings.session_cookie_name) as worker:
+            worker.session_id = cookie_val
+            barrier_create.wait()
+            resp = worker.request(
+                "POST",
+                "/api/v1/workspace/files",
+                json={"name": f"http_race_{idx}.cpp", "content": "//race"},
+            )
+            return resp.status_code, resp.json().get("code")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        create_results = list(pool.map(_fire_create, range(4)))
+
+    statuses = [st for st, _code in create_results]
+    assert statuses.count(201) == 1, create_results
+    assert statuses.count(422) == 3, create_results
+    assert all(
+        code == "WORKSPACE_FILE_LIMIT_EXCEEDED" for st, code in create_results if st == 422
+    ), create_results
+    with Session(db_engine) as session:
+        total_files = session.execute(
+            select(func.count(WorkspaceNode.id)).where(
+                WorkspaceNode.user_id == cquota_uid,
+                WorkspaceNode.node_type == "file",
+            )
+        ).scalar_one()
+        assert total_files == MAX_FILES_PER_USER
+
+    cops_ctx = _make_ctx(cops_uid, cops_username)
+    with _SessionClient(integration_settings.session_cookie_name) as ops_client:
+        assert ops_client.login(cops_username, password).status_code == 200
+        ops_cookie = ops_client.session_id
+        assert ops_cookie is not None
+
+        fa = ops_client.request("POST", "/api/v1/workspace/folders", json={"name": "CycleA"}).json()["id"]
+        fb = ops_client.request("POST", "/api/v1/workspace/folders", json={"name": "CycleB"}).json()["id"]
+
+        with Session(db_engine) as session_a, Session(db_engine) as session_b:
+            assert session_b.get(User, cops_uid) is not None
+            patch_node(session_a, cops_ctx, fa, WorkspaceNodePatchRequest(parent_id=fb))
+            with pytest.raises(ApiError) as cycle_exc:
+                patch_node(session_b, cops_ctx, fb, WorkspaceNodePatchRequest(parent_id=fa))
+            assert cycle_exc.value.status_code == 422
+            assert cycle_exc.value.code == "WORKSPACE_CYCLE_DETECTED"
+
+        for rnd in range(5):
+            f1 = ops_client.request(
+                "POST", "/api/v1/workspace/folders", json={"name": f"HttpCycA_{rnd}"}
+            ).json()["id"]
+            f2 = ops_client.request(
+                "POST", "/api/v1/workspace/folders", json={"name": f"HttpCycB_{rnd}"}
+            ).json()["id"]
+
+            barrier_move = threading.Barrier(2)
+
+            def _fire_move(args: tuple[int, int]) -> tuple[int, str | None]:
+                src_id, dst_id = args
+                with _SessionClient(integration_settings.session_cookie_name) as worker:
+                    worker.session_id = ops_cookie
+                    barrier_move.wait()
+                    resp = worker.request(
+                        "PATCH",
+                        f"/api/v1/workspace/nodes/{src_id}",
+                        json={"parent_id": dst_id},
+                    )
+                    return resp.status_code, resp.json().get("code")
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                move_results = list(pool.map(_fire_move, [(f1, f2), (f2, f1)]))
+
+            move_statuses = sorted(st for st, _ in move_results)
+            assert move_statuses == [200, 422], move_results
+            assert any(code == "WORKSPACE_CYCLE_DETECTED" for _, code in move_results), move_results
+            with Session(db_engine) as session:
+                n1 = session.get(WorkspaceNode, f1)
+                n2 = session.get(WorkspaceNode, f2)
+                assert n1 is not None and n2 is not None
+                assert not (n1.parent_id == f2 and n2.parent_id == f1)
+
+        rp_file = ops_client.request(
+            "POST",
+            "/api/v1/workspace/files",
+            json={"name": "det_restore_purge.cpp", "content": "// keep me safe\n"},
+        ).json()["node"]["id"]
+        assert ops_client.request("DELETE", f"/api/v1/workspace/nodes/{rp_file}").status_code == 200
+
+        with Session(db_engine) as session_restore, Session(db_engine) as session_purge:
+            assert session_purge.get(User, cops_uid) is not None
+            cached_trashed = session_purge.get(WorkspaceNode, rp_file)
+            assert cached_trashed is not None and cached_trashed.deleted_at is not None
+
+            restored = restore_node(
+                session_restore,
+                cops_ctx,
+                rp_file,
+                WorkspaceNodeRestoreRequest(),
+            )
+            assert restored.node.deleted_at is None
+
+            with pytest.raises(ApiError) as purge_exc:
+                purge_node(session_purge, cops_ctx, rp_file)
+            assert purge_exc.value.status_code == 409
+            assert purge_exc.value.code == "WORKSPACE_NOT_IN_TRASH"
+
+        with Session(db_engine) as session:
+            alive = session.get(WorkspaceNode, rp_file)
+            assert alive is not None and alive.deleted_at is None
+            alive_content = session.get(WorkspaceFileContent, rp_file)
+            assert alive_content is not None and alive_content.content == "// keep me safe\n"
+
+        for rnd in range(5):
+            race_file = ops_client.request(
+                "POST",
+                "/api/v1/workspace/files",
+                json={"name": f"http_rp_{rnd}.cpp", "content": f"// round {rnd}\n"},
+            ).json()["node"]["id"]
+            assert ops_client.request("DELETE", f"/api/v1/workspace/nodes/{race_file}").status_code == 200
+
+            barrier_rp = threading.Barrier(2)
+
+            def _fire_restore_or_purge(op: str) -> tuple[str, int, str | None]:
+                with _SessionClient(integration_settings.session_cookie_name) as worker:
+                    worker.session_id = ops_cookie
+                    barrier_rp.wait()
+                    if op == "restore":
+                        resp = worker.request(
+                            "POST",
+                            f"/api/v1/workspace/nodes/{race_file}/restore",
+                            json={},
+                        )
+                    else:
+                        resp = worker.request(
+                            "DELETE",
+                            f"/api/v1/workspace/nodes/{race_file}/purge",
+                        )
+                    return op, resp.status_code, resp.json().get("code")
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                rp_results = dict(
+                    (op, (st, code))
+                    for op, st, code in pool.map(_fire_restore_or_purge, ["restore", "purge"])
+                )
+
+            restore_st, restore_code = rp_results["restore"]
+            purge_st, purge_code = rp_results["purge"]
+            assert not (restore_st == 200 and purge_st == 200), rp_results
+
+            with Session(db_engine) as session:
+                db_row = session.get(WorkspaceNode, race_file)
+                if restore_st == 200:
+                    assert purge_st == 409 and purge_code == "WORKSPACE_NOT_IN_TRASH", rp_results
+                    assert db_row is not None and db_row.deleted_at is None
+                    db_content = session.get(WorkspaceFileContent, race_file)
+                    assert db_content is not None and db_content.content == f"// round {rnd}\n"
+                else:
+                    assert purge_st == 200, rp_results
+                    assert restore_st == 404 and restore_code == "WORKSPACE_TRASH_NODE_NOT_FOUND", rp_results
+                    assert db_row is None

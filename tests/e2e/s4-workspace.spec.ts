@@ -252,3 +252,208 @@ test("Multi-tab optimistic-lock 409 Conflict bar resolves non-destructively via 
     await context.close();
   }
 });
+
+test("Offline v1 localStorage draft applied against v2 server file triggers 409 Conflict bar without overwriting v2", async ({
+  page,
+}) => {
+  await loginViaUi(page, STUDENT_USERNAME, DEFAULT_PASSWORD);
+  await expect(page).toHaveURL(/\/dashboard$/);
+
+  const meResp = await page.request.get("/api/v1/auth/me");
+  expect(meResp.ok()).toBe(true);
+  const me = (await meResp.json()) as { user: { id: number } };
+
+  const fileName = `stale_draft_${Date.now().toString(36)}.cpp`;
+  const createdResp = await page.request.post("/api/v1/workspace/files", {
+    data: {
+      name: fileName,
+      language: "cpp20",
+      content: "// server v1 base\nint main() { return 0; }\n",
+    },
+  });
+  expect(createdResp.status()).toBe(201);
+  const created = (await createdResp.json()) as { node: { id: number }; version: number };
+  const fileId = created.node.id;
+
+  const v2Resp = await page.request.put(`/api/v1/workspace/files/${fileId}`, {
+    data: {
+      content: "// server v2 latest must stay intact\nint main() { return 2; }\n",
+      expected_version: 1,
+      language: "cpp20",
+    },
+  });
+  expect(v2Resp.status()).toBe(200);
+
+  const draftKey = `workspace_draft:${me.user.id}:${fileId}`;
+  await page.evaluate(
+    ({ key, payload }) => {
+      window.localStorage.setItem(key, JSON.stringify(payload));
+    },
+    {
+      key: draftKey,
+      payload: {
+        content: "// offline v1 draft recovered\nint main() { return 1; }\n",
+        baseVersion: 1,
+        language: "cpp20",
+        updatedAt: new Date().toISOString(),
+      },
+    },
+  );
+
+  await page.goto(`/workspace?file=${fileId}`);
+  await waitForMonacoReady(page);
+
+  await expect(page.getByTestId("workspace-draft-recovery-bar")).toBeVisible({ timeout: 10000 });
+  await page.getByTestId("draft-apply-btn").click();
+
+  await expect(page.getByTestId("workspace-conflict-bar")).toBeVisible({ timeout: 10000 });
+  await expect(page.getByTestId("conflict-load-latest-btn")).toBeVisible();
+  await expect(page.getByTestId("conflict-force-overwrite-btn")).toBeVisible();
+  await expect(page.getByTestId("conflict-save-copy-btn")).toBeVisible();
+
+  const serverCheck = (await (await page.request.get(`/api/v1/workspace/files/${fileId}`)).json()) as {
+    version: number;
+    content: string;
+  };
+  expect(serverCheck.version).toBe(2);
+  expect(serverCheck.content).toContain("server v2 latest must stay intact");
+  expect(serverCheck.content).not.toContain("offline v1 draft recovered");
+
+  await page.getByTestId("conflict-save-copy-btn").click();
+  await expect(page.getByTestId("workspace-conflict-bar")).toHaveCount(0);
+  await expect(page.getByTestId("editor-file-path")).toContainText("_copy.cpp");
+
+  const origFinal = (await (await page.request.get(`/api/v1/workspace/files/${fileId}`)).json()) as {
+    version: number;
+    content: string;
+  };
+  expect(origFinal.version).toBe(2);
+  expect(origFinal.content).toContain("server v2 latest must stay intact");
+});
+
+test("Typing during an in-flight PUT save is preserved in Monaco and auto-saves to the server", async ({
+  page,
+}) => {
+  await loginViaUi(page, STUDENT_USERNAME, DEFAULT_PASSWORD);
+  await expect(page).toHaveURL(/\/dashboard$/);
+
+  const fileName = `inflight_${Date.now().toString(36)}.cpp`;
+  const createdResp = await page.request.post("/api/v1/workspace/files", {
+    data: {
+      name: fileName,
+      language: "cpp20",
+      content: "// base\nint main() { return 0; }\n",
+    },
+  });
+  expect(createdResp.status()).toBe(201);
+  const fileId = ((await createdResp.json()) as { node: { id: number } }).node.id;
+
+  let putCount = 0;
+  let resolveFirstPutStarted!: () => void;
+  const firstPutStarted = new Promise<void>((resolve) => {
+    resolveFirstPutStarted = resolve;
+  });
+  let releaseFirstPut!: () => void;
+  const firstPutGate = new Promise<void>((resolve) => {
+    releaseFirstPut = resolve;
+  });
+
+  await page.route(`**/api/v1/workspace/files/${fileId}`, async (route) => {
+    if (route.request().method() === "PUT") {
+      putCount += 1;
+      if (putCount === 1) {
+        resolveFirstPutStarted();
+        await firstPutGate;
+      }
+    }
+    await route.continue();
+  });
+
+  await page.goto(`/workspace?file=${fileId}`);
+  await waitForMonacoReady(page);
+
+  await typeInMonaco(page, "// first-edit-in-put");
+  await page.getByTestId("workspace-save-btn").click();
+  await firstPutStarted;
+
+  await typeInMonaco(page, "// second-edit-while-saving");
+  await expect(page.getByTestId("workspace-save-indicator")).toHaveText("Unsaved changes");
+
+  releaseFirstPut();
+
+  await expect.poll(() => putCount, { timeout: 12000 }).toBeGreaterThanOrEqual(2);
+  await expect(page.getByTestId("workspace-save-indicator")).toHaveText("Saved", { timeout: 12000 });
+  await expect(page.locator('[data-testid="monaco-code-editor"] .view-lines')).toContainText(
+    "second-edit-while-saving",
+    { timeout: 10000 },
+  );
+
+  const savedAfter = (await (await page.request.get(`/api/v1/workspace/files/${fileId}`)).json()) as {
+    version: number;
+    content: string;
+  };
+  expect(savedAfter.version).toBeGreaterThanOrEqual(3);
+  expect(savedAfter.content).toContain("first-edit-in-put");
+  expect(savedAfter.content).toContain("second-edit-while-saving");
+});
+
+test("Folder Duplicate clones nested subtree recursively from Workspace tree UI", async ({
+  page,
+}) => {
+  const suffix = Date.now().toString(36).slice(-5);
+  const folderName = `GraphPack_${suffix}`;
+  const subName = "ShortestPath";
+  const fileName = "dijkstra.cpp";
+  const marker = `// folder-dup-marker-${suffix}`;
+
+  await loginViaUi(page, STUDENT_USERNAME, DEFAULT_PASSWORD);
+  await expect(page).toHaveURL(/\/dashboard$/);
+
+  const rootRes = await page.request.post("/api/v1/workspace/folders", {
+    data: { name: folderName },
+  });
+  expect(rootRes.status()).toBe(201);
+  const rootId = ((await rootRes.json()) as { id: number }).id;
+
+  const subRes = await page.request.post("/api/v1/workspace/folders", {
+    data: { name: subName, parent_id: rootId },
+  });
+  expect(subRes.status()).toBe(201);
+  const subId = ((await subRes.json()) as { id: number }).id;
+
+  const fileRes = await page.request.post("/api/v1/workspace/files", {
+    data: {
+      name: fileName,
+      parent_id: subId,
+      language: "cpp20",
+      content: `${marker}\nint main() { return 0; }\n`,
+    },
+  });
+  expect(fileRes.status()).toBe(201);
+
+  await page.goto("/workspace");
+  await expect(page.getByRole("heading", { name: "Coding Workspace" })).toBeVisible();
+  await expect(page.locator(`[data-testid="ws-node-${rootId}"]`)).toBeVisible();
+
+  await page.getByTestId(`ws-action-duplicate-${rootId}`).click();
+
+  const copyFolderRow = page.locator(`[data-node-name="${folderName}_copy"]`);
+  await expect(copyFolderRow).toBeVisible({ timeout: 10000 });
+
+  const treeData = (await (await page.request.get("/api/v1/workspace/tree")).json()) as {
+    nodes: Array<{ id: number; path: string; node_type: string }>;
+  };
+  const clonedFile = treeData.nodes.find(
+    (n) => n.path === `${folderName}_copy/${subName}/${fileName}`,
+  );
+  expect(clonedFile).toBeTruthy();
+
+  await page.locator(`[data-testid="ws-node-${clonedFile!.id}"] .ws-tree-main`).click();
+  await waitForMonacoReady(page);
+  await expect(page.getByTestId("editor-file-path")).toHaveText(
+    `${folderName}_copy/${subName}/${fileName}`,
+  );
+  await expect(page.locator('[data-testid="monaco-code-editor"] .view-lines')).toContainText(
+    marker,
+  );
+});

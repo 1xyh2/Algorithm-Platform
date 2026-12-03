@@ -140,11 +140,20 @@ def test_unique_name_generators_are_case_insensitive_and_bounded() -> None:
         == "main_copy_2.cpp"
     )
     assert build_unique_folder_name("DP", ["dp", "DP_2"]) == "DP_3"
+    assert build_unique_folder_name("DP", ["DP"], prefer_copy_suffix=True) == "DP_copy"
+    assert (
+        build_unique_folder_name("DP", ["DP", "dp_copy"], prefer_copy_suffix=True) == "DP_copy_2"
+    )
 
     long_name = ("x" * 124) + ".cpp"
     dup = build_unique_filename(long_name, [long_name], prefer_copy_suffix=True)
     assert len(dup) <= 128
     assert dup.endswith(".cpp")
+
+    long_folder = "f" * 128
+    dup_folder = build_unique_folder_name(long_folder, [long_folder], prefer_copy_suffix=True)
+    assert len(dup_folder) <= 128
+    assert dup_folder.endswith("_copy")
 
 
 def test_worker_registers_workspace_trash_gc_task(sample_settings: Settings) -> None:

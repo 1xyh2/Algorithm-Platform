@@ -95,6 +95,19 @@ class WorkspaceFileDuplicateRequest(BaseModel):
     language: str | None = None
 
 
+class WorkspaceNodeDuplicateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    parent_id: int | None = None
+    content: str | None = None
+    language: str | None = None
+
+
+class WorkspaceNodeDuplicateResponse(BaseModel):
+    node: WorkspaceNodeResponse
+    created_ids: list[int]
+    file: WorkspaceFileDetailResponse | None = None
+
+
 class WorkspaceSoftDeleteResponse(BaseModel):
     deleted_ids: list[int]
     deleted_at: dt.datetime
