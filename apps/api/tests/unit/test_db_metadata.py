@@ -7,7 +7,7 @@ from sqlalchemy import CheckConstraint, Column, ForeignKey, Index, Integer, Meta
 from app.core.config import Settings
 from app.core.db import NAMING_CONVENTION, Base
 from app.main import create_app
-from app.models import Organization, User
+from app.models import Classroom, ClassStudent, ClassTeacher, Organization, User
 
 
 def test_base_metadata_uses_adr0013_naming_convention() -> None:
@@ -79,4 +79,45 @@ def test_org_and_user_models_registered_with_expected_constraints() -> None:
     assert {ix.name for ix in users.indexes} == {
         "ix_users_org_id",
         "ix_users_org_id_role_status",
+    }
+
+
+def test_classroom_models_registered_with_expected_constraints() -> None:
+    assert "classes" in Base.metadata.tables
+    assert "class_teachers" in Base.metadata.tables
+    assert "class_students" in Base.metadata.tables
+
+    classes = Classroom.__table__
+    class_teachers = ClassTeacher.__table__
+    class_students = ClassStudent.__table__
+
+    assert classes.primary_key.name == "pk_classes"
+    assert {fk.name for fk in classes.foreign_key_constraints} == {
+        "fk_classes_org_id_organizations"
+    }
+    assert {c.name for c in classes.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_classes_status_valid"
+    }
+    assert {ix.name for ix in classes.indexes} == {"ix_classes_org_id_status"}
+
+    assert class_teachers.primary_key.name == "pk_class_teachers"
+    assert [col.name for col in class_teachers.primary_key.columns] == ["class_id", "teacher_id"]
+    assert {fk.name for fk in class_teachers.foreign_key_constraints} == {
+        "fk_class_teachers_class_id_classes",
+        "fk_class_teachers_teacher_id_users",
+        "fk_class_teachers_org_id_organizations",
+    }
+    assert {ix.name for ix in class_teachers.indexes} == {
+        "ix_class_teachers_org_id_teacher_id"
+    }
+
+    assert class_students.primary_key.name == "pk_class_students"
+    assert [col.name for col in class_students.primary_key.columns] == ["class_id", "student_id"]
+    assert {fk.name for fk in class_students.foreign_key_constraints} == {
+        "fk_class_students_class_id_classes",
+        "fk_class_students_student_id_users",
+        "fk_class_students_org_id_organizations",
+    }
+    assert {ix.name for ix in class_students.indexes} == {
+        "ix_class_students_org_id_student_id"
     }

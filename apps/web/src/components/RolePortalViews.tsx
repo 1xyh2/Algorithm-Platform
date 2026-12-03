@@ -21,7 +21,7 @@ import {
   type UserSummary,
 } from "@/lib/types";
 
-function ActingOrgRequiredCard({ scopeLabel }: { scopeLabel: string }) {
+export function ActingOrgRequiredCard({ scopeLabel }: { scopeLabel: string }) {
   const { organizations, loadingOrgs, busy, error, enterOrg } = useActingOrg();
   const [selectedOrgId, setSelectedOrgId] = useState<string>("");
 

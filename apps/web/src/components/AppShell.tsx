@@ -50,6 +50,7 @@ interface ActingOrgContextValue {
   error: string | null;
   enterOrg: (orgId: number) => Promise<void>;
   exitOrg: () => Promise<void>;
+  refreshOrganizations: () => Promise<void>;
 }
 
 const ActingOrgContext = createContext<ActingOrgContextValue | null>(null);
@@ -150,6 +151,36 @@ export function AppShell({ user, children }: AppShellProps) {
     return () => {
       controller.abort();
     };
+  }, [isSuperAdmin]);
+
+  const refreshOrganizations = useCallback(async () => {
+    if (!isSuperAdmin) {
+      return;
+    }
+    const requestId = ++orgListRequestIdRef.current;
+    try {
+      const orgs = await fetchAdminOrganizations();
+      if (requestId !== orgListRequestIdRef.current) {
+        return;
+      }
+      setOrganizations(orgs);
+      const storedId = readActingOrgId();
+      if (storedId !== null) {
+        const matched = orgs.find((o) => o.id === storedId) ?? null;
+        if (matched) {
+          setActingOrg(matched);
+        } else {
+          clearActingOrgId();
+          setActingOrg(null);
+        }
+      }
+      setError(null);
+    } catch (err: unknown) {
+      if (requestId !== orgListRequestIdRef.current || isAbortError(err)) {
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Failed to load organizations");
+    }
   }, [isSuperAdmin]);
 
   const enterOrg = useCallback(async (orgId: number) => {
@@ -256,8 +287,21 @@ export function AppShell({ user, children }: AppShellProps) {
       error,
       enterOrg,
       exitOrg,
+      refreshOrganizations,
     }),
-    [user, actingOrg, actingOrgId, organizations, loadingOrgs, switchingOrg, busy, error, enterOrg, exitOrg],
+    [
+      user,
+      actingOrg,
+      actingOrgId,
+      organizations,
+      loadingOrgs,
+      switchingOrg,
+      busy,
+      error,
+      enterOrg,
+      exitOrg,
+      refreshOrganizations,
+    ],
   );
 
   return (

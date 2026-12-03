@@ -26,7 +26,6 @@ from app.modules.auth.schemas import (
     ActingOrgResponse,
     AdminContextResponse,
     MemberActionResponse,
-    OrganizationSummaryResponse,
     OrgContextResponse,
     ResetPasswordRequest,
     TeachContextResponse,
@@ -44,22 +43,6 @@ from app.modules.auth.types import (
 router = APIRouter(tags=["rbac-context"])
 
 
-def _org_to_summary(org: Organization) -> OrganizationSummaryResponse:
-    return OrganizationSummaryResponse(
-        id=org.id,
-        name=org.name,
-        slug=org.slug,
-        timezone=org.timezone,
-        status=OrgStatus(org.status),
-        max_students=org.max_students,
-        max_teachers=org.max_teachers,
-        max_classes=org.max_classes,
-        max_storage_bytes=org.max_storage_bytes,
-        max_daily_judge_submissions=org.max_daily_judge_submissions,
-        storage_used_bytes=org.storage_used_bytes,
-    )
-
-
 def _user_row_to_summary(user: User, org_name: str | None) -> UserSummaryResponse:
     return UserSummaryResponse(
         id=user.id,
@@ -74,15 +57,6 @@ def _user_row_to_summary(user: User, org_name: str | None) -> UserSummaryRespons
         preferred_language=user.preferred_language,
         bio=user.bio,
     )
-
-
-@router.get("/api/v1/admin/organizations", response_model=list[OrganizationSummaryResponse])
-def list_admin_organizations(
-    _ctx: AuthContext = Depends(require_super_admin),
-    db: Session = Depends(get_db),
-) -> list[OrganizationSummaryResponse]:
-    orgs = db.execute(select(Organization).order_by(Organization.id.asc())).scalars().all()
-    return [_org_to_summary(org) for org in orgs]
 
 
 @router.get("/api/v1/admin/context", response_model=AdminContextResponse)
