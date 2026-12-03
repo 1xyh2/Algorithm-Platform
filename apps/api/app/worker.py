@@ -23,6 +23,7 @@ from app.core.redis_clients import (
     create_redis_clients,
     create_redis_mq_consumer_client,
 )
+from app.modules.custom_runs.result_handler import make_custom_run_result_handler
 from app.modules.health.service import DependencyStatus, evaluate_readiness
 from app.modules.judge_transport.consumer import (
     JudgeResultConsumer,
@@ -87,8 +88,15 @@ def build_default_result_dispatcher(
     redis_clients: RedisClients,
     settings: Settings,
 ) -> ResultDispatcher:
-    _ = (redis_clients, settings)
-    return ResultDispatcher()
+    dispatcher = ResultDispatcher()
+    dispatcher.register(
+        "custom_run",
+        make_custom_run_result_handler(
+            redis_clients.cache,
+            result_ttl_seconds=settings.custom_run_result_ttl_seconds,
+        ),
+    )
+    return dispatcher
 
 
 class WorkerRuntime:
