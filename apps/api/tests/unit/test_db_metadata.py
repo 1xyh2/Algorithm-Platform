@@ -7,7 +7,19 @@ from sqlalchemy import CheckConstraint, Column, ForeignKey, Index, Integer, Meta
 from app.core.config import Settings
 from app.core.db import NAMING_CONVENTION, Base
 from app.main import create_app
-from app.models import Classroom, ClassStudent, ClassTeacher, Organization, User
+from app.models import (
+    Classroom,
+    ClassStudent,
+    ClassTeacher,
+    MediaAsset,
+    Organization,
+    Problem,
+    ProblemStatement,
+    ProblemTopicTag,
+    TestBundle,
+    TopicTag,
+    User,
+)
 
 
 def test_base_metadata_uses_adr0013_naming_convention() -> None:
@@ -120,4 +132,71 @@ def test_classroom_models_registered_with_expected_constraints() -> None:
     }
     assert {ix.name for ix in class_students.indexes} == {
         "ix_class_students_org_id_student_id"
+    }
+
+
+def test_problem_bank_models_registered_with_expected_constraints() -> None:
+    expected_tables = {
+        "problems",
+        "problem_statements",
+        "topic_tags",
+        "problem_topic_tags",
+        "test_bundles",
+        "media_assets",
+    }
+    assert expected_tables <= set(Base.metadata.tables)
+
+    problems = Problem.__table__
+    statements = ProblemStatement.__table__
+    tags = TopicTag.__table__
+    problem_tags = ProblemTopicTag.__table__
+    bundles = TestBundle.__table__
+    assets = MediaAsset.__table__
+
+    assert problems.primary_key.name == "pk_problems"
+    assert {c.name for c in problems.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_problems_problem_code",
+        "uq_problems_dedup_scope_org_id_source_platform_external_id",
+    }
+    assert {c.name for c in problems.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_problems_visibility_valid",
+        "ck_problems_status_valid",
+        "ck_problems_difficulty_valid",
+    }
+    assert {ix.name for ix in problems.indexes} >= {
+        "ix_problems_status_visibility_origin_org_id_difficulty_id",
+        "ix_problems_contest_series_contest_year",
+    }
+
+    assert statements.primary_key.name == "pk_problem_statements"
+    assert {c.name for c in statements.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_problem_statements_problem_id_lang"
+    }
+    assert "ft_problem_statements_title" in {ix.name for ix in statements.indexes}
+
+    assert tags.primary_key.name == "pk_topic_tags"
+    assert {c.name for c in tags.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_topic_tags_slug"
+    }
+    assert [col.name for col in problem_tags.primary_key.columns] == ["problem_id", "tag_id"]
+    assert {ix.name for ix in problem_tags.indexes} == {
+        "ix_problem_topic_tags_tag_id_problem_id"
+    }
+
+    assert {c.name for c in bundles.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_test_bundles_bundle_id_version"
+    }
+    assert {c.name for c in bundles.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_test_bundles_checker_type_valid"
+    }
+
+    assert {c.name for c in assets.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_media_assets_public_id"
+    }
+    assert {c.name for c in assets.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_media_assets_status_valid"
+    }
+    assert {ix.name for ix in assets.indexes} == {
+        "ix_media_assets_status_created_at",
+        "ix_media_assets_problem_id",
     }
