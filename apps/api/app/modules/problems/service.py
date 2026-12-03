@@ -1010,12 +1010,11 @@ def verify_active_test_bundle_for_publish(
     spj_rel = checker.get("spj_source") if isinstance(checker, dict) else None
     if bundle.checker_type == "custom_spj" or checker_mode == "custom_spj" or spj_rel is not None:
         resolved_spj_rel = "spj/checker.cpp" if spj_rel is None else spj_rel
-        has_spj_hash = isinstance(checker, dict) and "spj_sha256" in checker
         _verify_manifest_referenced_file(
             bundle_dir,
             rel_path=resolved_spj_rel,
-            expected_sha256=checker.get("spj_sha256") if has_spj_hash else None,
-            require_sha256=has_spj_hash,
+            expected_sha256=checker.get("spj_sha256") if isinstance(checker, dict) else None,
+            require_sha256=True,
             label="checker spj_source",
         )
 

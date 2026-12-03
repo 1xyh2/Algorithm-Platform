@@ -830,3 +830,84 @@ def test_importer_rewrites_reference_style_markdown_images_and_rejects_svg(
             assert f"[fig]: {expected_url}" in prob.statements[0].constraints_and_hints_md
     finally:
         engine.dispose()
+
+
+def test_rewrite_markdown_handles_list_fences_and_blockquote_refs() -> None:
+    from app.modules.importer.service import _rewrite_markdown_bundled_assets
+
+    md = (
+        "- Step 1:\n"
+        "    ```markdown\n"
+        "    [code]: assets/diagram.png\n"
+        "    ```\n"
+        "![fig][fig]\n"
+        "[fig]: assets/diagram.png\n"
+        "> ![qfig][qfig]\n"
+        "> [qfig]: assets/diagram.png\n"
+    )
+    rewritten = _rewrite_markdown_bundled_assets(
+        md,
+        external_id="EXT1",
+        item_assets={"diagram.png": b"fake"},
+        resolve_url=lambda key: f"/api/v1/assets/uuid-{key}",
+    )
+    assert "    [code]: assets/diagram.png" in rewritten
+    assert "[fig]: /api/v1/assets/uuid-diagram.png" in rewritten
+    assert "> [qfig]: /api/v1/assets/uuid-diagram.png" in rewritten
+
+
+def test_publish_gate_rejects_custom_spj_manifest_missing_spj_sha256(tmp_path: Path) -> None:
+    from app.modules.auth.errors import ApiError
+    from app.models.problem import Problem, TestBundle
+    from app.modules.problems.service import verify_active_test_bundle_for_publish
+
+    case_in = b"1 2\n"
+    case_out = b"3\n"
+    spj_src = b"int main() { return 0; }\n"
+    bundle_dir = tmp_path / "B1" / "1"
+    (bundle_dir / "cases").mkdir(parents=True)
+    (bundle_dir / "spj").mkdir(parents=True)
+    (bundle_dir / "cases" / "1.in").write_bytes(case_in)
+    (bundle_dir / "cases" / "1.out").write_bytes(case_out)
+    (bundle_dir / "spj" / "checker.cpp").write_bytes(spj_src)
+    manifest_obj = {
+        "schema_version": "1.0",
+        "bundle_id": "B1",
+        "version": 1,
+        "checker": {"mode": "custom_spj", "spj_source": "spj/checker.cpp"},
+        "cases": [
+            {
+                "id": "1",
+                "input_file": "cases/1.in",
+                "input_sha256": hashlib.sha256(case_in).hexdigest(),
+                "output_file": "cases/1.out",
+                "output_sha256": hashlib.sha256(case_out).hexdigest(),
+            }
+        ],
+    }
+    manifest_bytes = json.dumps(manifest_obj).encode()
+    (bundle_dir / "manifest.json").write_bytes(manifest_bytes)
+    bundle = TestBundle(
+        id=1,
+        problem_id=1,
+        bundle_id="B1",
+        version=1,
+        provenance="manual",
+        checker_type="custom_spj",
+        checker_config_json={"mode": "custom_spj"},
+        testcase_count=1,
+        total_size_bytes=len(case_in) + len(case_out) + len(spj_src),
+        manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
+        storage_path="B1/1",
+        uploaded_by=1,
+    )
+    problem = Problem(id=1, active_test_bundle_id=1)
+
+    class _FakeDB:
+        def get(self, model, pk):
+            return bundle if pk == 1 else None
+
+    with pytest.raises(ApiError) as exc_info:
+        verify_active_test_bundle_for_publish(_FakeDB(), problem, testcases_dir=tmp_path)  # type: ignore[arg-type]
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.code == "TEST_BUNDLE_CORRUPT"

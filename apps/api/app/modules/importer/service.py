@@ -67,15 +67,18 @@ IMPORT_ZIP_LIMITS = ZipLimits(
 
 _ALLOWED_DIFFICULTIES: frozenset[str] = frozenset({"easy", "medium", "hard"})
 _MD_IMAGE_RE = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<inner>[^)]+)\)")
-_MD_FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(?P<fence>`{3,}|~{3,})(?P<info>[^\r\n]*)$")
+_MD_BQ_PREFIX_RE = re.compile(r"^(?:[ ]{0,3}>[ \t]?)*")
+_MD_FENCE_OPEN_RE = re.compile(
+    r"^(?P<bq>(?:[ ]{0,3}>[ \t]?)*)(?:[ \t]*(?:[-*+]|\d+[.)])[ \t]+)?[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>[^\r\n]*)$"
+)
 _MD_LINK_DEF_LINE_RE = re.compile(
-    r"^(?P<indent>[ ]{0,3})\[(?P<label>(?:[^\[\]\\]|\\.)+)\]:(?P<sep>[ \t]*)(?P<rest>[^\r\n]+?)(?P<eol>\r?\n?)$"
+    r"^(?P<indent>(?:[ ]{0,3}>[ \t]?)*[ ]{0,3})\[(?P<label>(?:[^\[\]\\]|\\.)+)\]:(?P<sep>[ \t]*)(?P<rest>[^\r\n]+?)(?P<eol>\r?\n?)$"
 )
 _MD_LINK_DEF_HEADER_ONLY_RE = re.compile(
-    r"^(?P<indent>[ ]{0,3})\[(?P<label>(?:[^\[\]\\]|\\.)+)\]:[ \t]*(?P<eol>\r?\n)$"
+    r"^(?P<indent>(?:[ ]{0,3}>[ \t]?)*[ ]{0,3})\[(?P<label>(?:[^\[\]\\]|\\.)+)\]:[ \t]*(?P<eol>\r?\n)$"
 )
 _MD_NEXT_LINE_TARGET_RE = re.compile(
-    r"^(?P<lead>[ \t]*)(?P<rest>[^\r\n]+?)(?P<eol>\r?\n?)$"
+    r"^(?P<lead>(?:[ ]{0,3}>[ \t]?)*[ \t]*)(?P<rest>[^\r\n]+?)(?P<eol>\r?\n?)$"
 )
 _MD_TITLE_RE = re.compile(
     r'^(?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|\((?:[^()\\]|\\.)*\))$'
@@ -781,7 +784,7 @@ def _rewrite_markdown_bundled_assets(
 
     lines = md.splitlines(keepends=True)
     out: list[str] = []
-    active_fence: tuple[str, int] | None = None
+    active_fence: tuple[str, int, int] | None = None
     idx = 0
 
     while idx < len(lines):
@@ -789,25 +792,30 @@ def _rewrite_markdown_bundled_assets(
         line_no_eol = line.rstrip("\r\n")
 
         if active_fence is not None:
-            fence_char, fence_len = active_fence
-            stripped_leading = line_no_eol.lstrip(" ")
-            leading_spaces = len(line_no_eol) - len(stripped_leading)
-            if (
-                leading_spaces <= 3
-                and stripped_leading.startswith(fence_char * fence_len)
-                and stripped_leading.rstrip(" \t").strip(fence_char) == ""
-            ):
+            fence_char, fence_len, fence_bq_depth = active_fence
+            bq_match = _MD_BQ_PREFIX_RE.match(line_no_eol)
+            bq_prefix = bq_match.group(0) if bq_match is not None else ""
+            bq_depth = bq_prefix.count(">")
+            if bq_depth < fence_bq_depth:
                 active_fence = None
-            out.append(line)
-            idx += 1
-            continue
+            else:
+                remainder = line_no_eol[len(bq_prefix):].lstrip(" \t")
+                if (
+                    remainder.startswith(fence_char * fence_len)
+                    and remainder.rstrip(" \t").strip(fence_char) == ""
+                ):
+                    active_fence = None
+                out.append(line)
+                idx += 1
+                continue
 
         fence_match = _MD_FENCE_OPEN_RE.match(line_no_eol)
         if fence_match is not None:
             fence = fence_match.group("fence")
             info = fence_match.group("info")
             if not (fence[0] == "`" and "`" in info):
-                active_fence = (fence[0], len(fence))
+                bq_depth = fence_match.group("bq").count(">")
+                active_fence = (fence[0], len(fence), bq_depth)
                 out.append(line)
                 idx += 1
                 continue
