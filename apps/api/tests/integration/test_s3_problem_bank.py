@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import os
 import secrets
 import struct
@@ -9,6 +11,7 @@ import time
 import zlib
 from collections.abc import Iterator
 from http.cookies import SimpleCookie
+from pathlib import Path
 
 import httpx
 import pytest
@@ -211,16 +214,44 @@ def s3_env() -> Iterator[dict[str, object]]:
 
 
 def _attach_dummy_test_bundle(engine: Engine, problem_id: int, uploaded_by: int, tag: str) -> int:
+    bundle_id = f"bundle-{problem_id}-{tag}"
+    storage_rel = f"{bundle_id}/1"
+    testcases_dir = Path(Settings().testcases_dir)
+    bundle_dir = testcases_dir / storage_rel
+    cases_dir = bundle_dir / "cases"
+    cases_dir.mkdir(parents=True, exist_ok=True)
+    in_bytes = b"1 2\n"
+    out_bytes = b"3\n"
+    (cases_dir / "1.in").write_bytes(in_bytes)
+    (cases_dir / "1.out").write_bytes(out_bytes)
+    manifest = {
+        "schema_version": "1.0",
+        "checker": {"mode": "standard"},
+        "cases": [
+            {
+                "case_id": "1",
+                "input_file": "cases/1.in",
+                "output_file": "cases/1.out",
+                "input_sha256": hashlib.sha256(in_bytes).hexdigest(),
+                "output_sha256": hashlib.sha256(out_bytes).hexdigest(),
+            }
+        ],
+    }
+    manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+    (bundle_dir / "manifest.json").write_bytes(manifest_bytes)
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+
     with Session(engine) as session:
         bundle = TestBundle(
             problem_id=problem_id,
-            bundle_id=f"bundle-{problem_id}-{tag}",
+            bundle_id=bundle_id,
             version=1,
+            provenance="manual",
             checker_type="standard",
-            testcase_count=5,
-            total_size_bytes=1024,
-            manifest_sha256="0" * 64,
-            storage_path=f"bundle-{problem_id}-{tag}/1",
+            testcase_count=1,
+            total_size_bytes=len(in_bytes) + len(out_bytes),
+            manifest_sha256=manifest_sha256,
+            storage_path=storage_rel,
             uploaded_by=uploaded_by,
         )
         session.add(bundle)

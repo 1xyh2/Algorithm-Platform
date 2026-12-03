@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
@@ -120,11 +120,18 @@ def get_problem_detail(
 def update_problem_direct(
     id_or_code: str,
     payload: ProblemUpdateRequest,
+    request: Request,
     ctx: AuthContext = Depends(require_min_role(Role.TEACHER)),
     db: Session = Depends(get_db),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
-    updated = create_or_update_problem(db, ctx=ctx, payload=payload, problem=problem)
+    updated = create_or_update_problem(
+        db,
+        ctx=ctx,
+        payload=payload,
+        problem=problem,
+        testcases_dir=request.app.state.settings.testcases_dir,
+    )
     return problem_to_detail(updated)
 
 
@@ -215,6 +222,7 @@ def get_teach_problem(
 def update_teach_problem(
     id_or_code: str,
     payload: ProblemUpdateRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
@@ -234,6 +242,7 @@ def update_teach_problem(
         payload=payload,
         problem=problem,
         origin_org_id=scoped.org_id,
+        testcases_dir=request.app.state.settings.testcases_dir,
     )
     record_super_admin_org_write(
         audit_recorder,
@@ -290,6 +299,7 @@ def restore_teach_problem(
 @router.post("/api/v1/teach/problems/{id_or_code}/publish", response_model=ProblemDetailResponse)
 def publish_teach_problem(
     id_or_code: str,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
@@ -297,7 +307,11 @@ def publish_teach_problem(
     problem = get_editable_problem_or_404(
         db, scoped.auth, id_or_code, require_org_id=scoped.org_id
     )
-    updated = publish_problem(db, problem)
+    updated = publish_problem(
+        db,
+        problem,
+        testcases_dir=request.app.state.settings.testcases_dir,
+    )
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -372,11 +386,18 @@ def get_admin_problem(
 def update_admin_problem(
     id_or_code: str,
     payload: ProblemUpdateRequest,
+    request: Request,
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
-    updated = create_or_update_problem(db, ctx=ctx, payload=payload, problem=problem)
+    updated = create_or_update_problem(
+        db,
+        ctx=ctx,
+        payload=payload,
+        problem=problem,
+        testcases_dir=request.app.state.settings.testcases_dir,
+    )
     return problem_to_detail(updated)
 
 
@@ -403,8 +424,15 @@ def restore_admin_problem(
 @router.post("/api/v1/admin/problems/{id_or_code}/publish", response_model=ProblemDetailResponse)
 def publish_admin_problem(
     id_or_code: str,
+    request: Request,
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
-    return problem_to_detail(publish_problem(db, problem))
+    return problem_to_detail(
+        publish_problem(
+            db,
+            problem,
+            testcases_dir=request.app.state.settings.testcases_dir,
+        )
+    )

@@ -187,7 +187,8 @@ def test_problem_bank_models_registered_with_expected_constraints() -> None:
         "uq_test_bundles_bundle_id_version"
     }
     assert {c.name for c in bundles.constraints if isinstance(c, CheckConstraint)} == {
-        "ck_test_bundles_checker_type_valid"
+        "ck_test_bundles_checker_type_valid",
+        "ck_test_bundles_provenance_valid",
     }
 
     assert {c.name for c in assets.constraints if isinstance(c, UniqueConstraint)} == {

@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections import defaultdict
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import and_, delete, exists, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
+
+from app.core.config import get_settings
 
 from app.models.org_user import Organization, utc_now
 from app.models.problem import (
@@ -533,6 +538,7 @@ def create_or_update_problem(
     problem: Problem | None = None,
     origin_org_id: int | None = None,
     commit: bool = True,
+    testcases_dir: str | Path | None = None,
 ) -> Problem:
     if problem is None:
         if not isinstance(payload, ProblemCreateRequest):
@@ -643,11 +649,14 @@ def create_or_update_problem(
         problem.visibility = payload.visibility
 
     if payload.status is not None:
-        if payload.status == "published" and problem.active_test_bundle_id is None:
-            raise ApiError(
-                422,
-                "TEST_BUNDLE_REQUIRED",
-                "A problem cannot be published without a bound test bundle",
+        if payload.status == "published":
+            resolved_tc_dir = (
+                testcases_dir if testcases_dir is not None else get_settings().testcases_dir
+            )
+            verify_active_test_bundle_for_publish(
+                db,
+                problem,
+                testcases_dir=resolved_tc_dir,
             )
         problem.status = payload.status
 
@@ -725,13 +734,115 @@ def restore_problem(db: Session, problem: Problem) -> Problem:
     return _reload_problem_fresh(db, problem)
 
 
-def publish_problem(db: Session, problem: Problem) -> Problem:
+def _resolve_manifest_path(testcases_dir: str | Path, storage_path: str) -> Path | None:
+    if not storage_path or storage_path.startswith("/") or "\\" in storage_path or "\x00" in storage_path:
+        return None
+    parts = storage_path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    root = Path(testcases_dir).resolve()
+    bundle_dir = (root / storage_path).resolve()
+    try:
+        bundle_dir.relative_to(root)
+    except ValueError:
+        return None
+    manifest_path = bundle_dir / "manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        return None
+    resolved_manifest = manifest_path.resolve()
+    try:
+        resolved_manifest.relative_to(bundle_dir)
+    except ValueError:
+        return None
+    return resolved_manifest
+
+
+def verify_active_test_bundle_for_publish(
+    db: Session,
+    problem: Problem,
+    *,
+    testcases_dir: str | Path,
+) -> TestBundle:
     if problem.active_test_bundle_id is None:
         raise ApiError(
             422,
             "TEST_BUNDLE_REQUIRED",
             "A problem cannot be published without a bound test bundle",
         )
+    bundle = db.get(TestBundle, problem.active_test_bundle_id)
+    if bundle is None or bundle.problem_id != problem.id or bundle.testcase_count <= 0:
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_REQUIRED",
+            "A problem cannot be published without a valid bound test bundle",
+        )
+
+    manifest_path = _resolve_manifest_path(testcases_dir, bundle.storage_path)
+    if manifest_path is None:
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_REQUIRED",
+            "Active test bundle manifest.json is missing on disk",
+        )
+
+    try:
+        raw_manifest = manifest_path.read_bytes()
+        parsed = json.loads(raw_manifest.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_REQUIRED",
+            "Active test bundle manifest.json is unreadable or invalid JSON",
+        ) from exc
+
+    digest = hashlib.sha256(raw_manifest).hexdigest()
+    if digest != bundle.manifest_sha256.lower():
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_REQUIRED",
+            "Active test bundle manifest.json checksum mismatch",
+        )
+
+    if (
+        not isinstance(parsed, dict)
+        or parsed.get("schema_version") != "1.0"
+        or not isinstance(parsed.get("cases"), list)
+        or len(parsed["cases"]) == 0
+    ):
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_REQUIRED",
+            "Active test bundle manifest.json does not declare valid test cases",
+        )
+
+    return bundle
+
+
+def test_bundle_to_summary(bundle: TestBundle) -> TestBundleSummary:
+    return TestBundleSummary(
+        id=bundle.id,
+        bundle_id=bundle.bundle_id,
+        version=bundle.version,
+        provenance=bundle.provenance,  # type: ignore[arg-type]
+        checker_type=bundle.checker_type,
+        checker_config=dict(bundle.checker_config_json)
+        if isinstance(bundle.checker_config_json, dict)
+        else None,
+        testcase_count=bundle.testcase_count,
+        total_size_bytes=bundle.total_size_bytes,
+        manifest_sha256=bundle.manifest_sha256,
+        created_at=bundle.created_at,
+    )
+
+
+def publish_problem(
+    db: Session,
+    problem: Problem,
+    *,
+    testcases_dir: str | Path | None = None,
+) -> Problem:
+    resolved_tc_dir = testcases_dir if testcases_dir is not None else get_settings().testcases_dir
+    verify_active_test_bundle_for_publish(db, problem, testcases_dir=resolved_tc_dir)
     problem.status = "published"
     db.commit()
     return _reload_problem_fresh(db, problem)
@@ -836,23 +947,11 @@ def problem_to_detail(problem: Problem) -> ProblemDetailResponse:
     ]
 
     bundle = problem.active_test_bundle
-    bundle_summary = (
-        TestBundleSummary(
-            id=bundle.id,
-            bundle_id=bundle.bundle_id,
-            version=bundle.version,
-            checker_type=bundle.checker_type,
-            testcase_count=bundle.testcase_count,
-            total_size_bytes=bundle.total_size_bytes,
-            manifest_sha256=bundle.manifest_sha256,
-            created_at=bundle.created_at,
-        )
-        if isinstance(bundle, TestBundle)
-        else None
-    )
+    bundle_summary = test_bundle_to_summary(bundle) if isinstance(bundle, TestBundle) else None
 
     return ProblemDetailResponse(
         **base.model_dump(),
+        active_bundle_id=problem.active_test_bundle_id,
         language_limit_overrides=parsed_overrides,
         effective_limits=eff_limits,
         statements=statements_out,
