@@ -49,8 +49,47 @@ def sweep_orphan_pending_assets(
         )
         db.commit()
         if claim.rowcount == 1:
-            asset_storage.delete(storage_rel_path)
+            try:
+                asset_storage.delete(storage_rel_path)
+            except OSError:
+                logger.warning(
+                    "failed to unlink claimed orphan media asset; will retry on next sweep",
+                    extra={"asset_id": asset_id},
+                )
+                continue
+            db.execute(
+                update(MediaAsset)
+                .where(MediaAsset.id == asset_id, MediaAsset.status == "deleted")
+                .values(storage_rel_path="")
+            )
+            db.commit()
             swept += 1
+
+    retry_rows = db.execute(
+        select(MediaAsset.id, MediaAsset.storage_rel_path)
+        .where(
+            MediaAsset.status == "deleted",
+            MediaAsset.storage_rel_path != "",
+        )
+        .order_by(MediaAsset.id.asc())
+        .limit(batch_size)
+    ).all()
+    for asset_id, storage_rel_path in retry_rows:
+        try:
+            asset_storage.delete(storage_rel_path)
+        except OSError:
+            logger.warning(
+                "retry unlink of deleted media asset failed",
+                extra={"asset_id": asset_id},
+            )
+            continue
+        db.execute(
+            update(MediaAsset)
+            .where(MediaAsset.id == asset_id, MediaAsset.status == "deleted")
+            .values(storage_rel_path="")
+        )
+        db.commit()
+        swept += 1
 
     return swept
 

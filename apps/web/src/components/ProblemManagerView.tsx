@@ -1065,7 +1065,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                       placeholder="Write problem description using Markdown and $LaTeX$..."
                       rows={8}
                       allowImageUpload
-                      actingOrgId={targetOrgId}
+                      actingOrgId={mode === "admin" ? null : targetOrgId}
                       testIdPrefix={`stmt-desc-${activeStatement.lang}`}
                     />
 
