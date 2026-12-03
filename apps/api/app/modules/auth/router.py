@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Request, Response
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.core.db import get_db
+from app.models.org_user import Organization, User
+from app.modules.auth.errors import ApiError
+from app.modules.auth.passwords import (
+    hash_password,
+    validate_password_policy,
+    verify_dummy_password,
+    verify_password,
+)
+from app.modules.auth.rbac import (
+    get_session_auth_context,
+    should_set_secure_cookie,
+)
+from app.modules.auth.schemas import (
+    ActingOrgResponse,
+    ChangePasswordRequest,
+    ChangePasswordResponse,
+    LoginRequest,
+    LoginResponse,
+    LogoutResponse,
+    MeResponse,
+    UserSummaryResponse,
+)
+from app.modules.auth.sessions import (
+    create_session,
+    delete_session,
+    revoke_all_user_sessions,
+)
+from app.modules.auth.types import (
+    ActorUser,
+    AuthContext,
+    OrgStatus,
+    Role,
+    UserStatus,
+    role_home_path,
+)
+
+router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+
+
+def _set_session_cookie(
+    response: Response,
+    request: Request,
+    settings: Settings,
+    session_id: str,
+) -> None:
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=session_id,
+        max_age=settings.session_ttl_seconds,
+        httponly=True,
+        samesite="lax",
+        secure=should_set_secure_cookie(request, settings),
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response, request: Request, settings: Settings) -> None:
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=should_set_secure_cookie(request, settings),
+    )
+
+
+def _user_to_actor(user: User, org_name: str | None) -> ActorUser:
+    return ActorUser(
+        id=user.id,
+        org_id=user.org_id,
+        org_name=org_name,
+        username=user.username,
+        display_name=user.display_name,
+        role=Role(user.role),
+        status=UserStatus(user.status),
+        must_change_password=bool(user.must_change_password),
+        avatar_url=user.avatar_url,
+        preferred_language=user.preferred_language,
+        bio=user.bio,
+    )
+
+
+@router.post("/login", response_model=LoginResponse)
+def login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> LoginResponse:
+    settings: Settings = request.app.state.settings
+    redis_cache = request.app.state.redis_clients.cache
+
+    username = payload.username.strip()
+    user = db.execute(select(User).where(User.username == username)).scalar_one_or_none()
+    if user is None:
+        verify_dummy_password(payload.password)
+        raise ApiError(401, "INVALID_CREDENTIALS", "Invalid username or password")
+
+    if not verify_password(payload.password, user.password_hash):
+        raise ApiError(401, "INVALID_CREDENTIALS", "Invalid username or password")
+
+    if user.status != UserStatus.ACTIVE:
+        raise ApiError(401, "INVALID_CREDENTIALS", "Invalid username or password")
+
+    org_name: str | None = None
+    if user.org_id is not None:
+        org = db.get(Organization, user.org_id)
+        if org is None or org.status != OrgStatus.ACTIVE:
+            raise ApiError(401, "INVALID_CREDENTIALS", "Invalid username or password")
+        org_name = org.name
+
+    session_rec = create_session(redis_cache, user.id, settings.session_ttl_seconds)
+    _set_session_cookie(response, request, settings, session_rec.session_id)
+
+    actor = _user_to_actor(user, org_name)
+    return LoginResponse(
+        user=UserSummaryResponse.from_actor(actor),
+        home_path=role_home_path(actor.role),
+    )
+
+
+@router.post("/logout", response_model=LogoutResponse)
+def logout(
+    request: Request,
+    response: Response,
+) -> LogoutResponse:
+    settings: Settings = request.app.state.settings
+    redis_cache = request.app.state.redis_clients.cache
+    session_id = request.cookies.get(settings.session_cookie_name)
+    if session_id:
+        delete_session(redis_cache, session_id)
+    _clear_session_cookie(response, request, settings)
+    return LogoutResponse(status="logged_out")
+
+
+@router.get("/me", response_model=MeResponse)
+def me(ctx: AuthContext = Depends(get_session_auth_context)) -> MeResponse:
+    return MeResponse(
+        user=UserSummaryResponse.from_actor(ctx.actor_user),
+        home_path=role_home_path(ctx.actor_user.role),
+        effective_org_id=ctx.effective_org_id,
+        is_acting_org=ctx.is_acting_org,
+        acting_org=(
+            ActingOrgResponse.from_domain(ctx.acting_org)
+            if ctx.acting_org is not None
+            else None
+        ),
+    )
+
+
+@router.post("/change-password", response_model=ChangePasswordResponse)
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    response: Response,
+    ctx: AuthContext = Depends(get_session_auth_context),
+    db: Session = Depends(get_db),
+) -> ChangePasswordResponse:
+    settings: Settings = request.app.state.settings
+    redis_cache = request.app.state.redis_clients.cache
+
+    user = db.get(User, ctx.actor_user.id)
+    if user is None or user.status != UserStatus.ACTIVE:
+        raise ApiError(401, "UNAUTHENTICATED", "Authentication required")
+
+    if not verify_password(payload.current_password, user.password_hash):
+        raise ApiError(400, "INVALID_CURRENT_PASSWORD", "Current password is incorrect")
+
+    if payload.new_password == payload.current_password:
+        raise ApiError(
+            400,
+            "PASSWORD_UNCHANGED",
+            "New password must differ from the current password",
+        )
+
+    try:
+        validate_password_policy(payload.new_password)
+    except ValueError as exc:
+        raise ApiError(400, "WEAK_PASSWORD", str(exc)) from None
+
+    user.password_hash = hash_password(payload.new_password)
+    user.must_change_password = False
+    db.commit()
+    db.refresh(user)
+
+    revoked = revoke_all_user_sessions(redis_cache, user.id)
+    rotated = create_session(redis_cache, user.id, settings.session_ttl_seconds)
+    _set_session_cookie(response, request, settings, rotated.session_id)
+
+    org_name = ctx.actor_user.org_name
+    updated_actor = _user_to_actor(user, org_name)
+    return ChangePasswordResponse(
+        status="password_changed",
+        user=UserSummaryResponse.from_actor(updated_actor),
+        home_path=role_home_path(updated_actor.role),
+        revoked_sessions=revoked,
+    )
