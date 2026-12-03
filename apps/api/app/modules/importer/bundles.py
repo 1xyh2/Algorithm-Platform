@@ -626,16 +626,18 @@ def materialize_test_bundle_atomic(
                 case_entry["subtask_id"] = pair.subtask_id
             manifest_cases.append(case_entry)
 
+        checker_manifest = spec.checker.to_manifest_dict()
         if spec.checker.mode == "custom_spj":
             assert spec.spj_bytes is not None
             spj_dir = tmp_dir / "spj"
             spj_dir.mkdir(parents=True, exist_ok=False)
             os.chmod(spj_dir, 0o755)
             _write_file_synced(spj_dir / "checker.cpp", spec.spj_bytes)
+            checker_manifest["spj_sha256"] = hashlib.sha256(spec.spj_bytes).hexdigest()
 
         manifest: dict[str, Any] = {
             "schema_version": "1.0",
-            "checker": spec.checker.to_manifest_dict(),
+            "checker": checker_manifest,
             "cases": manifest_cases,
         }
         if spec.subtasks:

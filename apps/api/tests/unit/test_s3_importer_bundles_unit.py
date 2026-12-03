@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from app.models import Base, Organization, Problem, TopicTag, User
+from app.models import Base, MediaAsset, Organization, Problem, TopicTag, User
 from app.modules.auth.errors import ApiError
 from app.modules.auth.passwords import hash_password
 from app.modules.auth.types import AuthContext
@@ -484,5 +484,349 @@ def test_execute_problem_import_partial_success_zip_assets_and_publish_gate(tmp_
             assert verify_active_test_bundle_for_publish(
                 session, created_prob, testcases_dir=testcases_dir
             ).id == v2_bundle.id
+    finally:
+        engine.dispose()
+
+
+def test_publish_gate_verifies_referenced_case_files_checksums_symlinks_and_spj(
+    tmp_path: Path,
+) -> None:
+    engine = create_engine("sqlite:///:memory:")
+    testcases_dir = tmp_path / "testcases"
+    outside_file = tmp_path / "outside.out"
+    outside_file.write_bytes(b"3\n")
+
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as session:
+            org = Organization(name="Gate Org", slug="gate-org")
+            session.add(org)
+            session.flush()
+            teacher = User(
+                org_id=org.id,
+                username="gate_teacher",
+                display_name="Gate Teacher",
+                password_hash=hash_password("GatePass#2026"),
+                role="teacher",
+                status="active",
+            )
+            session.add(teacher)
+            session.flush()
+            prob = Problem(
+                problem_code="P9001",
+                visibility="org_only",
+                status="draft",
+                origin_org_id=org.id,
+                created_by=teacher.id,
+                source_platform="local",
+                difficulty="medium",
+            )
+            session.add(prob)
+            session.commit()
+
+            spj_zip = _make_zip(
+                {
+                    "cases/1.in": b"1 2\n",
+                    "cases/1.out": b"3\n",
+                    "spj/checker.cpp": b"int main() { return 0; }\n",
+                }
+            )
+            spj_spec = build_validated_bundle_from_zip(spj_zip, checker_mode="custom_spj")
+            bundle, _ = create_test_bundle_for_problem(
+                session,
+                problem=prob,
+                uploaded_by=teacher.id,
+                provenance="manual",
+                spec=spj_spec,
+                testcases_dir=testcases_dir,
+                commit=True,
+            )
+            bundle_dir = testcases_dir / bundle.storage_path
+            manifest_data = json.loads((bundle_dir / "manifest.json").read_text("utf-8"))
+            assert manifest_data["checker"]["spj_sha256"] == hashlib.sha256(
+                b"int main() { return 0; }\n"
+            ).hexdigest()
+
+            assert (
+                verify_active_test_bundle_for_publish(
+                    session, prob, testcases_dir=testcases_dir
+                ).id
+                == bundle.id
+            )
+
+            out_path = bundle_dir / "cases" / "1.out"
+            out_path.write_bytes(b"corrupted\n")
+            with pytest.raises(ApiError) as exc_bad_hash:
+                verify_active_test_bundle_for_publish(session, prob, testcases_dir=testcases_dir)
+            assert exc_bad_hash.value.status_code == 422
+            assert exc_bad_hash.value.code == "TEST_BUNDLE_CORRUPT"
+
+            out_path.unlink()
+            with pytest.raises(ApiError) as exc_missing_out:
+                verify_active_test_bundle_for_publish(session, prob, testcases_dir=testcases_dir)
+            assert exc_missing_out.value.status_code == 422
+            assert exc_missing_out.value.code == "TEST_BUNDLE_CORRUPT"
+
+            out_path.symlink_to(outside_file)
+            with pytest.raises(ApiError) as exc_symlink:
+                verify_active_test_bundle_for_publish(session, prob, testcases_dir=testcases_dir)
+            assert exc_symlink.value.status_code == 422
+            assert exc_symlink.value.code == "TEST_BUNDLE_CORRUPT"
+
+            out_path.unlink()
+            out_path.write_bytes(b"3\n")
+            assert (
+                verify_active_test_bundle_for_publish(
+                    session, prob, testcases_dir=testcases_dir
+                ).id
+                == bundle.id
+            )
+
+            spj_path = bundle_dir / "spj" / "checker.cpp"
+            spj_path.write_bytes(b"int main() { return 1; }\n")
+            with pytest.raises(ApiError) as exc_bad_spj:
+                verify_active_test_bundle_for_publish(session, prob, testcases_dir=testcases_dir)
+            assert exc_bad_spj.value.status_code == 422
+            assert exc_bad_spj.value.code == "TEST_BUNDLE_CORRUPT"
+
+            spj_path.unlink()
+            with pytest.raises(ApiError) as exc_missing_spj:
+                verify_active_test_bundle_for_publish(session, prob, testcases_dir=testcases_dir)
+            assert exc_missing_spj.value.status_code == 422
+            assert exc_missing_spj.value.code == "TEST_BUNDLE_CORRUPT"
+    finally:
+        engine.dispose()
+
+
+def test_update_statement_preserves_limits_strict_limits_overrides_and_difficulty(
+    tmp_path: Path,
+) -> None:
+    engine = create_engine("sqlite:///:memory:")
+    storage = AssetStorage(tmp_path / "assets")
+    testcases_dir = tmp_path / "testcases"
+
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as session:
+            org = Organization(name="Upd Org", slug="upd-org")
+            session.add(org)
+            session.flush()
+            teacher = User(
+                org_id=org.id,
+                username="upd_teacher",
+                display_name="Upd Teacher",
+                password_hash=hash_password("UpdPass#2026"),
+                role="teacher",
+                status="active",
+            )
+            tag_a = TopicTag(slug="dp", name="动态规划", aliases_json=[])
+            tag_b = TopicTag(slug="greedy", name="贪心", aliases_json=[])
+            session.add_all([teacher, tag_a, tag_b])
+            session.commit()
+
+            ctx = AuthContext(
+                session_id="upd-sess",
+                actor_user=teacher,
+                effective_org_id=org.id,
+                is_acting_org=False,
+            )
+
+            initial_pkg = parse_import_json_bytes(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        **_sample_import_item(
+                            external_id="CF999A",
+                            title="Original Title",
+                            difficulty="easy",
+                            time_limit_ms=2500,
+                            memory_limit_kb=524288,
+                            strict_limits=True,
+                            language_limit_overrides={"python3": {"time_limit_ms": 5000}},
+                            topic_tags=["dp"],
+                            source_url="https://codeforces.com/problemset/problem/999/A",
+                        ),
+                    }
+                ).encode("utf-8")
+            )
+            r1 = execute_problem_import(
+                session,
+                ctx=ctx,
+                package=initial_pkg,
+                visibility="private",
+                origin_org_id=org.id,
+                on_conflict="skip",
+                asset_storage=storage,
+                testcases_dir=testcases_dir,
+                max_asset_bytes=5 * 1024 * 1024,
+                require_org_id=org.id,
+            )
+            assert r1.created == 1
+
+            reimport_item = _sample_import_item(
+                external_id="CF999A",
+                title="Revised Title",
+                time_limit_ms=1000,
+                memory_limit_kb=262144,
+                topic_tags=["greedy"],
+                source_url="https://codeforces.com/contest/999/problem/A",
+                statement={
+                    "description": "Revised description.",
+                    "input_format": "Revised input.",
+                    "output_format": "Revised output.",
+                    "constraints_and_hints": "Revised hints.",
+                },
+                samples=[{"input": "4 5\n", "output": "9\n"}],
+            )
+            reimport_item.pop("difficulty", None)
+            reimport_item.pop("strict_limits", None)
+            reimport_item.pop("language_limit_overrides", None)
+
+            r2 = execute_problem_import(
+                session,
+                ctx=ctx,
+                package=parse_import_json_bytes(
+                    json.dumps({"schema_version": "1.0", **reimport_item}).encode("utf-8")
+                ),
+                visibility="org_only",
+                origin_org_id=org.id,
+                on_conflict="update_statement",
+                asset_storage=storage,
+                testcases_dir=testcases_dir,
+                max_asset_bytes=5 * 1024 * 1024,
+                require_org_id=org.id,
+            )
+            assert r2.updated == 1
+
+            updated = session.execute(
+                select(Problem).where(Problem.external_id == "CF999A")
+            ).scalar_one()
+            assert updated.statements[0].title == "Revised Title"
+            assert updated.statements[0].description_md == "Revised description."
+            assert updated.source_url == "https://codeforces.com/contest/999/problem/A"
+            assert updated.difficulty == "easy"
+            assert updated.strict_limits is True
+            assert updated.time_limit_ms == 2500
+            assert updated.memory_limit_kb == 524288
+            assert updated.language_limit_overrides_json == {"python3": {"time_limit_ms": 5000}}
+            assert updated.visibility == "private"
+            assert [link.tag.slug for link in updated.tag_links] == ["dp"]
+    finally:
+        engine.dispose()
+
+
+def test_importer_rewrites_reference_style_markdown_images_and_rejects_svg(
+    tmp_path: Path,
+) -> None:
+    engine = create_engine("sqlite:///:memory:")
+    storage = AssetStorage(tmp_path / "assets")
+    testcases_dir = tmp_path / "testcases"
+    png_bytes = _make_minimal_png()
+
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as session:
+            org = Organization(name="RefImg Org", slug="refimg-org")
+            session.add(org)
+            session.flush()
+            teacher = User(
+                org_id=org.id,
+                username="ref_teacher",
+                display_name="Ref Teacher",
+                password_hash=hash_password("RefPass#2026"),
+                role="teacher",
+                status="active",
+            )
+            session.add(teacher)
+            session.commit()
+
+            ctx = AuthContext(
+                session_id="ref-sess",
+                actor_user=teacher,
+                effective_org_id=org.id,
+                is_acting_org=False,
+            )
+
+            desc_md = "\n".join(
+                [
+                    "Inspect ![diagram][fig] and ![second][fig2].",
+                    "",
+                    "```markdown",
+                    "[codefig]: assets/REF100/diagram.png",
+                    "```",
+                    "",
+                    "[fig]: assets/REF100/diagram.png",
+                    '[fig2]: <assets/REF100/diagram.png> "Titled Figure"',
+                ]
+            )
+            zip_bytes = _make_zip(
+                {
+                    "problems.json": json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "problems": [
+                                _sample_import_item(
+                                    external_id="REF100",
+                                    title="Reference Style Image",
+                                    statement={
+                                        "description": desc_md,
+                                        "input_format": "One integer.",
+                                        "output_format": "One integer.",
+                                        "constraints_and_hints": "See [hint][fig].\n\n[fig]: assets/REF100/diagram.png",
+                                    },
+                                ),
+                                _sample_import_item(
+                                    external_id="REFSVG",
+                                    title="Reference Style SVG Rejected",
+                                    statement={
+                                        "description": "![bad][svg]\n\n[svg]: assets/REFSVG/evil.svg",
+                                        "input_format": "x",
+                                        "output_format": "y",
+                                        "constraints_and_hints": "z",
+                                    },
+                                ),
+                            ],
+                        }
+                    ).encode("utf-8"),
+                    "assets/REF100/diagram.png": png_bytes,
+                    "assets/REFSVG/evil.svg": b"<svg><script>alert(1)</script></svg>",
+                }
+            )
+            report = execute_problem_import(
+                session,
+                ctx=ctx,
+                package=parse_import_zip_bytes(zip_bytes),
+                visibility="org_only",
+                origin_org_id=org.id,
+                on_conflict="skip",
+                asset_storage=storage,
+                testcases_dir=testcases_dir,
+                max_asset_bytes=5 * 1024 * 1024,
+                require_org_id=org.id,
+            )
+
+            assert report.created == 1
+            assert report.failed == 1
+            assert report.items[0].status == "created"
+            assert report.items[1].status == "failed"
+            assert report.items[1].error_code == "INVALID_IMAGE_FORMAT"
+
+            prob = session.execute(
+                select(Problem).where(Problem.external_id == "REF100")
+            ).scalar_one()
+            assets = (
+                session.execute(select(MediaAsset).where(MediaAsset.problem_id == prob.id))
+                .scalars()
+                .all()
+            )
+            assert len(assets) == 1
+            assert assets[0].status == "attached"
+            expected_url = f"/api/v1/assets/{assets[0].public_id}"
+
+            saved_desc = prob.statements[0].description_md
+            assert f"[fig]: {expected_url}" in saved_desc
+            assert f'[fig2]: {expected_url} "Titled Figure"' in saved_desc
+            assert "[codefig]: assets/REF100/diagram.png" in saved_desc
+            assert f"[fig]: {expected_url}" in prob.statements[0].constraints_and_hints_md
     finally:
         engine.dispose()

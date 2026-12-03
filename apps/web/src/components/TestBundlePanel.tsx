@@ -26,6 +26,7 @@ interface TestBundlePanelProps {
   hasTestBundle: boolean;
   actingOrgId?: number | null;
   scopeKey: string;
+  switchingOrg?: boolean;
   onClose: () => void;
   onProblemMutated: () => Promise<void>;
 }
@@ -48,12 +49,14 @@ export function TestBundlePanel({
   hasTestBundle,
   actingOrgId,
   scopeKey,
+  switchingOrg = false,
   onClose,
   onProblemMutated,
 }: TestBundlePanelProps) {
   const [bundleList, setBundleList] = useState<TestBundleListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [uploadMode, setUploadMode] = useState<"zip" | "files">("zip");
+  const [fileInputKey, setFileInputKey] = useState(0);
   const [zipFile, setZipFile] = useState<File | null>(null);
   const [caseFiles, setCaseFiles] = useState<File[]>([]);
   const [checkerType, setCheckerType] = useState<CheckerMode>("standard");
@@ -73,9 +76,10 @@ export function TestBundlePanel({
   const spjInputRef = useRef<HTMLInputElement | null>(null);
   const listControllerRef = useRef<AbortController | null>(null);
   const mutationControllerRef = useRef<AbortController | null>(null);
-  const epochRef = useRef(0);
+  const scopeEpochRef = useRef(0);
 
   const panelKey = `${scopeKey}:${problemCode}`;
+  const prevPanelKeyRef = useRef(panelKey);
 
   useEffect(() => {
     setCurrentStatus(problemStatus);
@@ -89,11 +93,29 @@ export function TestBundlePanel({
     mutationControllerRef.current = null;
   }, []);
 
+  const resetUploadDrafts = useCallback(() => {
+    setUploadMode("zip");
+    setZipFile(null);
+    setCaseFiles([]);
+    setCheckerType("standard");
+    setCheckerEps("1e-6");
+    setSpjFile(null);
+    setSpjSource("");
+    setSubtasksJson("");
+    setFileInputKey((prev) => prev + 1);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+    if (spjInputRef.current) {
+      spjInputRef.current.value = "";
+    }
+  }, []);
+
   const loadBundles = useCallback(async () => {
     listControllerRef.current?.abort();
     const controller = new AbortController();
     listControllerRef.current = controller;
-    const epoch = epochRef.current;
+    const epoch = scopeEpochRef.current;
 
     setLoading(true);
     try {
@@ -101,14 +123,14 @@ export function TestBundlePanel({
         mode === "admin"
           ? await fetchAdminProblemBundles(problemCode, controller.signal)
           : await fetchTeachProblemBundles(problemCode, actingOrgId, controller.signal);
-      if (controller.signal.aborted || epoch !== epochRef.current) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
       setBundleList(res);
       setCurrentHasBundle(res.active_test_bundle_id !== null);
       setLoading(false);
     } catch (err: unknown) {
-      if (controller.signal.aborted || epoch !== epochRef.current || isAbortError(err)) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
       setError(err instanceof Error ? err.message : "Failed to load test bundles");
@@ -117,20 +139,33 @@ export function TestBundlePanel({
   }, [actingOrgId, mode, problemCode]);
 
   useEffect(() => {
-    epochRef.current += 1;
+    const panelChanged = prevPanelKeyRef.current !== panelKey;
+    prevPanelKeyRef.current = panelKey;
+
+    scopeEpochRef.current += 1;
     abortAll();
     setBundleList(null);
     setError(null);
     setFeedback(null);
-    void loadBundles();
+    setUploading(false);
+    setPublishing(false);
+    if (panelChanged || switchingOrg) {
+      resetUploadDrafts();
+    }
+    if (!switchingOrg) {
+      void loadBundles();
+    }
     return () => {
-      epochRef.current += 1;
+      scopeEpochRef.current += 1;
       abortAll();
     };
-  }, [panelKey, abortAll, loadBundles]);
+  }, [panelKey, switchingOrg, abortAll, loadBundles, resetUploadDrafts]);
 
   const handleUpload = async (event: FormEvent) => {
     event.preventDefault();
+    if (switchingOrg) {
+      return;
+    }
     setError(null);
     setFeedback(null);
 
@@ -146,7 +181,7 @@ export function TestBundlePanel({
     mutationControllerRef.current?.abort();
     const controller = new AbortController();
     mutationControllerRef.current = controller;
-    const epoch = epochRef.current;
+    const epoch = scopeEpochRef.current;
     setUploading(true);
 
     try {
@@ -163,7 +198,7 @@ export function TestBundlePanel({
         mode === "admin"
           ? await uploadAdminProblemBundle(problemCode, params, controller.signal)
           : await uploadTeachProblemBundle(problemCode, params, actingOrgId, controller.signal);
-      if (controller.signal.aborted || epoch !== epochRef.current) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
       setFeedback(
@@ -173,6 +208,7 @@ export function TestBundlePanel({
       setZipFile(null);
       setCaseFiles([]);
       setSpjFile(null);
+      setFileInputKey((prev) => prev + 1);
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
@@ -182,7 +218,7 @@ export function TestBundlePanel({
       await loadBundles();
       await onProblemMutated();
     } catch (err: unknown) {
-      if (controller.signal.aborted || epoch !== epochRef.current || isAbortError(err)) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
       setError(
@@ -193,17 +229,20 @@ export function TestBundlePanel({
             : "Test bundle upload failed",
       );
     } finally {
-      if (epoch === epochRef.current) {
+      if (epoch === scopeEpochRef.current) {
         setUploading(false);
       }
     }
   };
 
   const handlePublish = async () => {
+    if (switchingOrg) {
+      return;
+    }
     mutationControllerRef.current?.abort();
     const controller = new AbortController();
     mutationControllerRef.current = controller;
-    const epoch = epochRef.current;
+    const epoch = scopeEpochRef.current;
 
     setError(null);
     setFeedback(null);
@@ -213,14 +252,14 @@ export function TestBundlePanel({
         mode === "admin"
           ? await publishAdminProblem(problemCode, controller.signal)
           : await publishTeachProblem(problemCode, actingOrgId, controller.signal);
-      if (controller.signal.aborted || epoch !== epochRef.current) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
       setCurrentStatus(updated.status);
       setFeedback(`Published ${updated.problem_code}. Students can now view and solve this problem.`);
       await onProblemMutated();
     } catch (err: unknown) {
-      if (controller.signal.aborted || epoch !== epochRef.current || isAbortError(err)) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
       setError(
@@ -231,7 +270,7 @@ export function TestBundlePanel({
             : "Publish failed",
       );
     } finally {
-      if (epoch === epochRef.current) {
+      if (epoch === scopeEpochRef.current) {
         setPublishing(false);
       }
     }
@@ -270,7 +309,7 @@ export function TestBundlePanel({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={publishing}
+              disabled={publishing || switchingOrg}
               data-testid="bundle-publish-btn"
               onClick={() => void handlePublish()}
             >
@@ -373,6 +412,7 @@ export function TestBundlePanel({
                 : "Select matching .in and .out files (<= 16 MiB/file, <= 64 MiB total)"}
             </label>
             <input
+              key={`bundle-file-${uploadMode}-${fileInputKey}`}
               ref={fileInputRef}
               id="bundle-upload-input"
               type="file"
@@ -426,6 +466,7 @@ export function TestBundlePanel({
                 spj/checker.cpp (optional if already inside ZIP)
               </label>
               <input
+                key={`bundle-spj-${fileInputKey}`}
                 ref={spjInputRef}
                 id="bundle-spj-file"
                 type="file"
@@ -472,7 +513,7 @@ export function TestBundlePanel({
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={uploading}
+            disabled={uploading || switchingOrg}
             data-testid="bundle-upload-submit"
           >
             {uploading ? "Uploading & Materializing..." : "Upload New Bundle Version"}

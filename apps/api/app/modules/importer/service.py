@@ -4,7 +4,7 @@ import json
 import re
 import shutil
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -67,6 +67,19 @@ IMPORT_ZIP_LIMITS = ZipLimits(
 
 _ALLOWED_DIFFICULTIES: frozenset[str] = frozenset({"easy", "medium", "hard"})
 _MD_IMAGE_RE = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<inner>[^)]+)\)")
+_MD_FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(?P<fence>`{3,}|~{3,})(?P<info>[^\r\n]*)$")
+_MD_LINK_DEF_LINE_RE = re.compile(
+    r"^(?P<indent>[ ]{0,3})\[(?P<label>(?:[^\[\]\\]|\\.)+)\]:(?P<sep>[ \t]*)(?P<rest>[^\r\n]+?)(?P<eol>\r?\n?)$"
+)
+_MD_LINK_DEF_HEADER_ONLY_RE = re.compile(
+    r"^(?P<indent>[ ]{0,3})\[(?P<label>(?:[^\[\]\\]|\\.)+)\]:[ \t]*(?P<eol>\r?\n)$"
+)
+_MD_NEXT_LINE_TARGET_RE = re.compile(
+    r"^(?P<lead>[ \t]*)(?P<rest>[^\r\n]+?)(?P<eol>\r?\n?)$"
+)
+_MD_TITLE_RE = re.compile(
+    r'^(?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|\((?:[^()\\]|\\.)*\))$'
+)
 
 
 class ImportEnvelopeError(ValueError):
@@ -736,6 +749,123 @@ def _resolve_bundled_asset_key(
     return None
 
 
+def _is_valid_markdown_title(title: str) -> bool:
+    return not title or bool(_MD_TITLE_RE.match(title))
+
+
+def _rewrite_markdown_bundled_assets(
+    md: str,
+    *,
+    external_id: str | None,
+    item_assets: Mapping[str, bytes],
+    resolve_url: Callable[[str], str],
+) -> str:
+    if not md or ("![" not in md and "]:" not in md):
+        return md
+
+    def _repl_inline(match: re.Match[str]) -> str:
+        alt = match.group("alt")
+        inner = match.group("inner")
+        target, title_part = _split_markdown_link_target(inner)
+        asset_key = _resolve_bundled_asset_key(
+            target,
+            external_id=external_id,
+            item_assets=item_assets,
+        )
+        if asset_key is None:
+            return match.group(0)
+        url = resolve_url(asset_key)
+        if title_part:
+            return f"![{alt}]({url} {title_part})"
+        return f"![{alt}]({url})"
+
+    lines = md.splitlines(keepends=True)
+    out: list[str] = []
+    active_fence: tuple[str, int] | None = None
+    idx = 0
+
+    while idx < len(lines):
+        line = lines[idx]
+        line_no_eol = line.rstrip("\r\n")
+
+        if active_fence is not None:
+            fence_char, fence_len = active_fence
+            stripped_leading = line_no_eol.lstrip(" ")
+            leading_spaces = len(line_no_eol) - len(stripped_leading)
+            if (
+                leading_spaces <= 3
+                and stripped_leading.startswith(fence_char * fence_len)
+                and stripped_leading.rstrip(" \t").strip(fence_char) == ""
+            ):
+                active_fence = None
+            out.append(line)
+            idx += 1
+            continue
+
+        fence_match = _MD_FENCE_OPEN_RE.match(line_no_eol)
+        if fence_match is not None:
+            fence = fence_match.group("fence")
+            info = fence_match.group("info")
+            if not (fence[0] == "`" and "`" in info):
+                active_fence = (fence[0], len(fence))
+                out.append(line)
+                idx += 1
+                continue
+
+        header_only = _MD_LINK_DEF_HEADER_ONLY_RE.match(line)
+        if header_only is not None and idx + 1 < len(lines):
+            next_line = lines[idx + 1]
+            next_no_eol = next_line.rstrip("\r\n")
+            if next_no_eol.strip() and _MD_FENCE_OPEN_RE.match(next_no_eol) is None:
+                next_match = _MD_NEXT_LINE_TARGET_RE.match(next_line)
+                if next_match is not None:
+                    target, title_part = _split_markdown_link_target(next_match.group("rest"))
+                    if _is_valid_markdown_title(title_part):
+                        asset_key = _resolve_bundled_asset_key(
+                            target,
+                            external_id=external_id,
+                            item_assets=item_assets,
+                        )
+                        if asset_key is not None:
+                            url = resolve_url(asset_key)
+                            lead = next_match.group("lead")
+                            eol = next_match.group("eol")
+                            out.append(line)
+                            if title_part:
+                                out.append(f"{lead}{url} {title_part}{eol}")
+                            else:
+                                out.append(f"{lead}{url}{eol}")
+                            idx += 2
+                            continue
+
+        def_match = _MD_LINK_DEF_LINE_RE.match(line)
+        if def_match is not None:
+            target, title_part = _split_markdown_link_target(def_match.group("rest"))
+            if _is_valid_markdown_title(title_part):
+                asset_key = _resolve_bundled_asset_key(
+                    target,
+                    external_id=external_id,
+                    item_assets=item_assets,
+                )
+                if asset_key is not None:
+                    url = resolve_url(asset_key)
+                    indent = def_match.group("indent")
+                    label = def_match.group("label")
+                    sep = def_match.group("sep") or " "
+                    eol = def_match.group("eol")
+                    if title_part:
+                        out.append(f"{indent}[{label}]:{sep}{url} {title_part}{eol}")
+                    else:
+                        out.append(f"{indent}[{label}]:{sep}{url}{eol}")
+                    idx += 1
+                    continue
+
+        out.append(_MD_IMAGE_RE.sub(_repl_inline, line) if "![" in line else line)
+        idx += 1
+
+    return "".join(out)
+
+
 def _ingest_and_rewrite_item_assets(
     db: Session,
     *,
@@ -793,26 +923,12 @@ def _ingest_and_rewrite_item_assets(
         return url
 
     def _rewrite_markdown(md: str) -> str:
-        if not md or "![" not in md:
-            return md
-
-        def _repl(match: re.Match[str]) -> str:
-            alt = match.group("alt")
-            inner = match.group("inner")
-            target, title_part = _split_markdown_link_target(inner)
-            asset_key = _resolve_bundled_asset_key(
-                target,
-                external_id=external_id,
-                item_assets=item_assets,
-            )
-            if asset_key is None:
-                return match.group(0)
-            url = _ensure_uploaded(asset_key)
-            if title_part:
-                return f"![{alt}]({url} {title_part})"
-            return f"![{alt}]({url})"
-
-        return _MD_IMAGE_RE.sub(_repl, md)
+        return _rewrite_markdown_bundled_assets(
+            md,
+            external_id=external_id,
+            item_assets=item_assets,
+            resolve_url=_ensure_uploaded,
+        )
 
     rewritten: list[ProblemStatementPayload] = []
     for stmt in statements:
@@ -961,10 +1077,6 @@ def execute_problem_import(
                 )
 
                 update_kwargs: dict[str, Any] = {
-                    "difficulty": parsed.difficulty,
-                    "time_limit_ms": parsed.time_limit_ms,
-                    "memory_limit_kb": parsed.memory_limit_kb,
-                    "strict_limits": parsed.strict_limits,
                     "statements": rewritten_statements,
                 }
                 if isinstance(raw_item, Mapping):
@@ -976,8 +1088,6 @@ def execute_problem_import(
                         update_kwargs["contest_series"] = parsed.contest_series
                     if "contest_year" in raw_item:
                         update_kwargs["contest_year"] = parsed.contest_year
-                    if "language_limit_overrides" in raw_item:
-                        update_kwargs["language_limit_overrides"] = parsed.language_limit_overrides
 
                 update_payload = ProblemUpdateRequest(**update_kwargs)
                 updated_problem = create_or_update_problem(

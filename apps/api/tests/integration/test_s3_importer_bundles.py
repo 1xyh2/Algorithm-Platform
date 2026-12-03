@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.cli import run_seed
 from app.core.config import Settings
 from app.core.db import create_db_engine
-from app.models import Organization, Problem, TestBundle, User
+from app.models import MediaAsset, Organization, Problem, TestBundle, User
 from app.modules.auth.passwords import hash_password
 
 pytestmark = pytest.mark.integration
@@ -692,3 +692,235 @@ def test_immutable_test_bundle_versioning_spec1_manifest_publish_gate_and_cross_
         assert sa.post(f"/api/v1/admin/problems/{pub_code}/publish").status_code == 200
         assert stu_a.get(f"/api/v1/problems/{pub_code}").status_code == 200
         assert stu_b.get(f"/api/v1/problems/{pub_code}").status_code == 200
+
+
+def test_publish_gate_rejects_missing_or_corrupt_bundle_files_on_post_and_patch(
+    importer_env: dict[str, object],
+) -> None:
+    settings: Settings = importer_env["settings"]  # type: ignore[assignment]
+    pw: str = importer_env["password"]  # type: ignore[assignment]
+    suffix: str = importer_env["suffix"]  # type: ignore[assignment]
+    tc_root = Path(settings.testcases_dir)
+
+    with _login(settings.session_cookie_name, importer_env["teacher_a"], pw) as ta:  # type: ignore[arg-type]
+        prob_resp = ta.post(
+            "/api/v1/teach/problems",
+            json={
+                "visibility": "org_only",
+                "difficulty": "medium",
+                "statements": [
+                    {
+                        "lang": "en",
+                        "title": f"Corrupt Bundle Gate {suffix}",
+                        "description_md": "Verify disk integrity before publish.",
+                        "samples": [{"input": "1 2\n", "output": "3\n"}],
+                    }
+                ],
+            },
+        )
+        assert prob_resp.status_code == 201, prob_resp.text
+        code = prob_resp.json()["problem_code"]
+
+        bnd_resp = ta.post(
+            f"/api/v1/teach/problems/{code}/test-bundles",
+            files={
+                "file": (
+                    "spj.zip",
+                    _make_zip(
+                        {
+                            "cases/1.in": b"1 2\n",
+                            "cases/1.out": b"3\n",
+                            "spj/checker.cpp": b"int main() { return 0; }\n",
+                        }
+                    ),
+                    "application/zip",
+                )
+            },
+            data={"checker_type": "custom_spj"},
+        )
+        assert bnd_resp.status_code == 201, bnd_resp.text
+        bundle_dir = tc_root / bnd_resp.json()["storage_path"]
+        assert (bundle_dir / "manifest.json").is_file()
+
+        out_file = bundle_dir / "cases" / "1.out"
+        out_file.unlink()
+        assert (bundle_dir / "manifest.json").is_file()
+
+        r_post = ta.post(f"/api/v1/teach/problems/{code}/publish")
+        assert r_post.status_code == 422, r_post.text
+        assert r_post.json()["code"] == "TEST_BUNDLE_CORRUPT"
+
+        r_patch = ta.patch(f"/api/v1/teach/problems/{code}", json={"status": "published"})
+        assert r_patch.status_code == 422, r_patch.text
+        assert r_patch.json()["code"] == "TEST_BUNDLE_CORRUPT"
+
+        out_file.write_bytes(b"tampered\n")
+        assert ta.post(f"/api/v1/teach/problems/{code}/publish").status_code == 422
+        assert (
+            ta.patch(f"/api/v1/teach/problems/{code}", json={"status": "published"}).status_code
+            == 422
+        )
+
+        out_file.write_bytes(b"3\n")
+        spj_file = bundle_dir / "spj" / "checker.cpp"
+        spj_file.unlink()
+        assert ta.post(f"/api/v1/teach/problems/{code}/publish").status_code == 422
+        assert (
+            ta.patch(f"/api/v1/teach/problems/{code}", json={"status": "published"}).status_code
+            == 422
+        )
+
+        detail_after = ta.get(f"/api/v1/teach/problems/{code}").json()
+        assert detail_after["status"] == "draft"
+
+
+def test_update_statement_preserves_judge_limits_strict_limits_and_difficulty_e2e(
+    importer_env: dict[str, object],
+) -> None:
+    settings: Settings = importer_env["settings"]  # type: ignore[assignment]
+    pw: str = importer_env["password"]  # type: ignore[assignment]
+    suffix: str = importer_env["suffix"]  # type: ignore[assignment]
+    ext_id = f"PRESERVE_{suffix}"
+
+    with _login(settings.session_cookie_name, importer_env["teacher_a"], pw) as ta:  # type: ignore[arg-type]
+        initial = {
+            "schema_version": "1.0",
+            **_sample_item(
+                ext_id,
+                f"Strict Easy Problem {suffix}",
+                difficulty="easy",
+                time_limit_ms=2500,
+                memory_limit_kb=524288,
+                strict_limits=True,
+                language_limit_overrides={"python3": {"time_limit_ms": 4800}},
+                topic_tags=["segment-tree"],
+                source_url="https://codeforces.com/problemset/problem/1000/A",
+            ),
+        }
+        r1 = ta.post(
+            "/api/v1/teach/problems/import",
+            files={"file": ("init.json", json.dumps(initial).encode("utf-8"), "application/json")},
+            data={"visibility": "private"},
+        )
+        assert r1.status_code == 200, r1.text
+        code = r1.json()["items"][0]["problem_code"]
+
+        reimport_item = _sample_item(
+            ext_id,
+            f"Updated Strict Easy Problem {suffix}",
+            time_limit_ms=1000,
+            memory_limit_kb=262144,
+            topic_tags=["knapsack-dp"],
+            source_url="https://codeforces.com/contest/1000/problem/A",
+            statement={
+                "description": "Updated problem statement only.",
+                "input_format": "Updated input.",
+                "output_format": "Updated output.",
+                "constraints_and_hints": "Updated constraints.",
+            },
+            samples=[{"input": "5 6\n", "output": "11\n"}],
+        )
+        reimport_item.pop("difficulty", None)
+        reimport_item.pop("strict_limits", None)
+        reimport_item.pop("language_limit_overrides", None)
+
+        r2 = ta.post(
+            "/api/v1/teach/problems/import",
+            files={
+                "file": (
+                    "reimport.json",
+                    json.dumps({"schema_version": "1.0", **reimport_item}).encode("utf-8"),
+                    "application/json",
+                )
+            },
+            data={"on_conflict": "update_statement", "visibility": "org_only"},
+        )
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["updated"] == 1
+
+        detail = ta.get(f"/api/v1/teach/problems/{code}").json()
+        assert detail["title"] == f"Updated Strict Easy Problem {suffix}"
+        assert detail["statements"][0]["description_md"] == "Updated problem statement only."
+        assert detail["source_url"] == "https://codeforces.com/contest/1000/problem/A"
+        assert detail["difficulty"] == "easy"
+        assert detail["strict_limits"] is True
+        assert detail["time_limit_ms"] == 2500
+        assert detail["memory_limit_kb"] == 524288
+        assert detail["language_limit_overrides"] == {
+            "python3": {"time_limit_ms": 4800, "memory_limit_kb": None}
+        }
+        assert detail["visibility"] == "private"
+        assert [t["slug"] for t in detail["tags"]] == ["segment-tree"]
+
+
+def test_zip_import_rewrites_reference_style_markdown_image_definitions(
+    importer_env: dict[str, object],
+) -> None:
+    settings: Settings = importer_env["settings"]  # type: ignore[assignment]
+    engine: Engine = importer_env["engine"]  # type: ignore[assignment]
+    pw: str = importer_env["password"]  # type: ignore[assignment]
+    suffix: str = importer_env["suffix"]  # type: ignore[assignment]
+    org_a_id: int = importer_env["org_a_id"]  # type: ignore[assignment]
+    ext_id = f"REFIMG_{suffix}"
+    png_bytes = _make_png()
+
+    with _login(settings.session_cookie_name, importer_env["teacher_a"], pw) as ta:  # type: ignore[arg-type]
+        with Session(engine) as session:
+            storage_before = session.get(Organization, org_a_id).storage_used_bytes  # type: ignore[union-attr]
+
+        zip_bytes = _make_zip(
+            {
+                "problems.json": json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        **_sample_item(
+                            ext_id,
+                            f"Ref Style Diagram {suffix}",
+                            statement={
+                                "description": (
+                                    f"See ![diagram][fig] below.\n\n"
+                                    f'[fig]: assets/{ext_id}/diagram.png "Grid Diagram"'
+                                ),
+                                "input_format": "Two integers.",
+                                "output_format": "Sum.",
+                                "constraints_and_hints": "$n \\le 10^5$.",
+                            },
+                        ),
+                    }
+                ).encode("utf-8"),
+                f"assets/{ext_id}/diagram.png": png_bytes,
+            }
+        )
+        resp = ta.post(
+            "/api/v1/teach/problems/import",
+            files={"file": ("refimg.zip", zip_bytes, "application/zip")},
+            data={"visibility": "org_only"},
+        )
+        assert resp.status_code == 200, resp.text
+        rep = resp.json()
+        assert rep["created"] == 1
+        code = rep["items"][0]["problem_code"]
+        prob_id = rep["items"][0]["problem_id"]
+
+        detail = ta.get(f"/api/v1/teach/problems/{code}").json()
+        desc = detail["statements"][0]["description_md"]
+        assert "![diagram][fig]" in desc
+        assert f"assets/{ext_id}/diagram.png" not in desc
+
+        with Session(engine) as session:
+            attached = (
+                session.execute(select(MediaAsset).where(MediaAsset.problem_id == prob_id))
+                .scalars()
+                .all()
+            )
+            assert len(attached) == 1
+            assert attached[0].status == "attached"
+            asset_url = f"/api/v1/assets/{attached[0].public_id}"
+            assert f'[fig]: {asset_url} "Grid Diagram"' in desc
+            storage_after = session.get(Organization, org_a_id).storage_used_bytes  # type: ignore[union-attr]
+            assert storage_after == storage_before + len(png_bytes)
+
+        img_resp = ta.get(asset_url)
+        assert img_resp.status_code == 200
+        assert img_resp.content == png_bytes
+        assert img_resp.headers["x-content-type-options"] == "nosniff"

@@ -2,6 +2,8 @@ import { deflateSync } from "node:zlib";
 
 import { expect, test, type Page } from "@playwright/test";
 
+const SUPER_ADMIN_USERNAME = process.env.E2E_SUPER_ADMIN_USERNAME || "admin";
+const SUPER_ADMIN_PASSWORD = process.env.E2E_SUPER_ADMIN_PASSWORD || "";
 const TEACHER_USERNAME = process.env.E2E_TEACHER_USERNAME || "e2e_teacher_a";
 const STUDENT_USERNAME = process.env.E2E_STUDENT_USERNAME || "e2e_student_a";
 const DEFAULT_PASSWORD = process.env.E2E_DEFAULT_PASSWORD || "E2eInitPass#2026";
@@ -244,4 +246,131 @@ test("Teacher imports ZIP problem with PNG, uploads immutable Test Bundle, publi
   await expect
     .poll(async () => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
     .toBe(true);
+});
+
+test("Super Admin acting-org switch clears selected import file and aborts in-flight import", async ({
+  page,
+}) => {
+  expect(SUPER_ADMIN_PASSWORD.length).toBeGreaterThan(0);
+
+  const suffix = Date.now().toString(36).slice(-6);
+  const sampleJson = Buffer.from(
+    JSON.stringify({
+      schema_version: "1.0",
+      source_platform: "codeforces",
+      external_id: `SWITCH_ORG_${suffix}`,
+      title: `Switch Guard Problem ${suffix}`,
+      time_limit_ms: 1000,
+      memory_limit_kb: 262144,
+      difficulty: "easy",
+      statement: {
+        description: "Org-scoped import payload.",
+        input_format: "One integer.",
+        output_format: "One integer.",
+        constraints_and_hints: "$n \\le 10$.",
+      },
+      samples: [{ input: "1\n", output: "1\n" }],
+    }),
+    "utf8",
+  );
+
+  await loginViaUi(page, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
+  await expect(page).toHaveURL(/\/admin$/);
+
+  await page.goto("/teach/problems/import");
+  await expect(page.getByTestId("acting-org-required-card")).toBeVisible();
+
+  const orgPicker = page.getByLabel("Target organization");
+  const alphaVal = await orgPicker
+    .locator("option", { hasText: "Xinghuo OI Academy" })
+    .getAttribute("value");
+  const betaVal = await orgPicker
+    .locator("option", { hasText: "Haidian Algo Club" })
+    .getAttribute("value");
+  expect(alphaVal).toBeTruthy();
+  expect(betaVal).toBeTruthy();
+
+  await orgPicker.selectOption(alphaVal!);
+  await page.getByRole("button", { name: "Enter Organization Context" }).click();
+  await expect(page.getByTestId("acting-org-banner")).toContainText("Xinghuo OI Academy");
+  await expect(page.getByTestId("problem-import-teach")).toBeVisible();
+
+  await page.getByTestId("import-file-input").setInputFiles({
+    name: "org-alpha-import.json",
+    mimeType: "application/json",
+    buffer: sampleJson,
+  });
+  await expect(page.getByTestId("import-file-input")).toHaveValue(/org-alpha-import\.json$/);
+
+  await page.locator("#acting-org-switcher").selectOption(betaVal!);
+  await expect(page.getByTestId("acting-org-banner")).toContainText("Haidian Algo Club");
+  await expect(page.getByTestId("import-file-input")).toHaveValue("");
+
+  await page.getByTestId("import-submit-btn").click();
+  await expect(page.getByTestId("import-error-alert")).toContainText("Select a .json or .zip");
+  await expect(page.getByTestId("import-report-card")).toHaveCount(0);
+
+  let releaseDelayedImport!: () => void;
+  const delayedImportGate = new Promise<void>((resolve) => {
+    releaseDelayedImport = resolve;
+  });
+  let importRequestSeen!: () => void;
+  const importSeenPromise = new Promise<void>((resolve) => {
+    importRequestSeen = resolve;
+  });
+
+  const abortedImportUrls: string[] = [];
+  const onRequestFailed = (req: {
+    url: () => string;
+    failure: () => { errorText: string } | null;
+  }) => {
+    if (
+      req.url().includes("/api/v1/teach/problems/import") &&
+      req.failure()?.errorText?.includes("ABORTED")
+    ) {
+      abortedImportUrls.push(req.url());
+    }
+  };
+  page.on("requestfailed", onRequestFailed);
+
+  await page.route("**/api/v1/teach/problems/import", async (route) => {
+    importRequestSeen();
+    await delayedImportGate;
+    await route.continue().catch(() => {});
+  });
+
+  await page.getByTestId("import-file-input").setInputFiles({
+    name: "org-beta-inflight.json",
+    mimeType: "application/json",
+    buffer: sampleJson,
+  });
+  await page.getByTestId("import-submit-btn").click();
+  await importSeenPromise;
+
+  await page.locator("#acting-org-switcher").selectOption(alphaVal!);
+  await expect(page.getByTestId("acting-org-banner")).toContainText("Xinghuo OI Academy");
+
+  releaseDelayedImport();
+  await page.unroute("**/api/v1/teach/problems/import");
+  page.off("requestfailed", onRequestFailed);
+  await page.waitForTimeout(300);
+
+  expect(abortedImportUrls.length).toBeGreaterThan(0);
+  await expect(page.getByTestId("import-file-input")).toHaveValue("");
+  await expect(page.getByTestId("import-report-card")).toHaveCount(0);
+
+  await page.goto("/admin/problems/import");
+  await expect(page.getByTestId("problem-import-admin")).toBeVisible();
+  await page.getByTestId("import-visibility-select").selectOption("org_only");
+  await page.getByTestId("import-file-input").setInputFiles({
+    name: "admin-org-draft.json",
+    mimeType: "application/json",
+    buffer: sampleJson,
+  });
+  await expect(page.getByTestId("import-file-input")).toHaveValue(/admin-org-draft\.json$/);
+
+  await page.getByRole("button", { name: "Exit Context" }).click();
+  await expect(page.getByTestId("acting-org-banner")).toHaveCount(0);
+  await expect(page.getByTestId("import-file-input")).toHaveValue("");
+  await expect(page.getByTestId("import-visibility-select")).toHaveValue("platform_public");
 });

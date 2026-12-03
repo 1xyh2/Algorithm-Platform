@@ -37,6 +37,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
   }`;
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [fileInputKey, setFileInputKey] = useState(0);
   const [onConflict, setOnConflict] = useState<ImportConflictPolicy>("skip");
   const [visibility, setVisibility] = useState<ProblemVisibility>(
     mode === "admin" ? "platform_public" : "org_only",
@@ -49,42 +50,57 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
-  const epochRef = useRef(0);
+  const scopeEpochRef = useRef(0);
+  const prevScopeKeyRef = useRef(scopeKey);
 
   const abortInFlight = useCallback(() => {
     controllerRef.current?.abort();
     controllerRef.current = null;
   }, []);
 
-  useEffect(() => {
-    epochRef.current += 1;
+  const resetScopeState = useCallback(() => {
+    scopeEpochRef.current += 1;
     abortInFlight();
+    setSelectedFile(null);
+    setFileInputKey((prev) => prev + 1);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+    setOnConflict("skip");
+    setAutoGenerateTests(false);
+    setVisibility(mode === "admin" ? "platform_public" : "org_only");
     setReport(null);
     setError(null);
     setSubmitting(false);
-    setVisibility(mode === "admin" ? "platform_public" : "org_only");
-  }, [scopeKey, mode, abortInFlight]);
+  }, [mode, abortInFlight]);
+
+  useEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) {
+      return;
+    }
+    prevScopeKeyRef.current = scopeKey;
+    resetScopeState();
+  }, [scopeKey, resetScopeState]);
 
   useEffect(() => {
     if (!switchingOrg) {
       return;
     }
-    epochRef.current += 1;
-    abortInFlight();
-    setReport(null);
-    setError(null);
-    setSubmitting(false);
-  }, [switchingOrg, abortInFlight]);
+    resetScopeState();
+  }, [switchingOrg, resetScopeState]);
 
   useEffect(() => {
     return () => {
-      epochRef.current += 1;
+      scopeEpochRef.current += 1;
       abortInFlight();
     };
   }, [abortInFlight]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (switchingOrg || waitingForInitialOrg || needsActingOrg) {
+      return;
+    }
     setError(null);
     setReport(null);
 
@@ -92,11 +108,15 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
       setError("Select a .json or .zip Problem Importer v1 package to upload.");
       return;
     }
+    if (mode === "admin" && visibility !== "platform_public" && actingOrgId === null) {
+      setError("Select an acting organization or switch visibility to Platform Public.");
+      return;
+    }
 
     abortInFlight();
     const controller = new AbortController();
     controllerRef.current = controller;
-    const epoch = epochRef.current;
+    const epoch = scopeEpochRef.current;
     setSubmitting(true);
 
     try {
@@ -110,12 +130,12 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
         mode === "admin"
           ? await importAdminProblems(params, actingOrgId, controller.signal)
           : await importTeachProblems(params, targetOrgId, controller.signal);
-      if (controller.signal.aborted || epoch !== epochRef.current) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
       setReport(result);
     } catch (err: unknown) {
-      if (controller.signal.aborted || epoch !== epochRef.current || isAbortError(err)) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
       setError(
@@ -126,7 +146,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
             : "Problem import failed",
       );
     } finally {
-      if (epoch === epochRef.current) {
+      if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
       }
     }
@@ -188,6 +208,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
             <div className="field">
               <label htmlFor="import-package-file">JSON or ZIP Package</label>
               <input
+                key={`import-file-${fileInputKey}`}
                 ref={fileInputRef}
                 id="import-package-file"
                 type="file"

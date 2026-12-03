@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
+import stat
 import uuid
 from collections import defaultdict
 from collections.abc import Sequence
@@ -734,27 +737,176 @@ def restore_problem(db: Session, problem: Problem) -> Problem:
     return _reload_problem_fresh(db, problem)
 
 
-def _resolve_manifest_path(testcases_dir: str | Path, storage_path: str) -> Path | None:
-    if not storage_path or storage_path.startswith("/") or "\\" in storage_path or "\x00" in storage_path:
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+_FILE_HASH_CHUNK_BYTES = 64 * 1024
+
+
+def _validate_rel_segments(rel_path: str) -> list[str] | None:
+    if (
+        not isinstance(rel_path, str)
+        or not rel_path
+        or rel_path.startswith("/")
+        or "\\" in rel_path
+        or "\x00" in rel_path
+    ):
         return None
-    parts = storage_path.split("/")
+    parts = rel_path.split("/")
     if any(part in ("", ".", "..") for part in parts):
         return None
+    return parts
+
+
+def _resolve_bundle_dir(testcases_dir: str | Path, storage_path: str) -> Path | None:
+    parts = _validate_rel_segments(storage_path)
+    if parts is None:
+        return None
     root = Path(testcases_dir).resolve()
-    bundle_dir = (root / storage_path).resolve()
+    if not root.is_dir():
+        return None
+    cur = root
+    for seg in parts:
+        cur = cur / seg
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return None
+    resolved_dir = cur.resolve()
     try:
-        bundle_dir.relative_to(root)
+        rel = resolved_dir.relative_to(root)
     except ValueError:
         return None
-    manifest_path = bundle_dir / "manifest.json"
-    if manifest_path.is_symlink() or not manifest_path.is_file():
+    if rel == Path("."):
         return None
-    resolved_manifest = manifest_path.resolve()
+    return resolved_dir
+
+
+def _resolve_bundle_file_path(bundle_dir: Path, rel_path: str) -> Path | None:
+    parts = _validate_rel_segments(rel_path)
+    if parts is None:
+        return None
+    cur = bundle_dir
+    for seg in parts[:-1]:
+        cur = cur / seg
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return None
+    candidate = cur / parts[-1]
     try:
-        resolved_manifest.relative_to(bundle_dir)
+        st = os.lstat(candidate)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None
+    resolved = candidate.resolve()
+    try:
+        rel = resolved.relative_to(bundle_dir)
     except ValueError:
         return None
-    return resolved_manifest
+    if rel == Path("."):
+        return None
+    return resolved
+
+
+def _read_regular_file_bytes(path: Path, *, max_bytes: int) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("Path is not a regular file")
+        if st.st_size > max_bytes:
+            raise OSError("File exceeds maximum allowed size")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = handle.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise OSError("File exceeds maximum allowed size")
+        return data
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _sha256_regular_file(path: Path) -> str:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("Path is not a regular file")
+        hasher = hashlib.sha256()
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            while True:
+                chunk = handle.read(_FILE_HASH_CHUNK_BYTES)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+        return hasher.hexdigest()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _normalize_sha256_hex(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    normalized = raw.strip().lower()
+    if not _SHA256_HEX_RE.match(normalized):
+        return None
+    return normalized
+
+
+def _verify_manifest_referenced_file(
+    bundle_dir: Path,
+    *,
+    rel_path: Any,
+    expected_sha256: Any,
+    require_sha256: bool,
+    label: str,
+) -> None:
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_CORRUPT",
+            f"Active test bundle manifest.json has invalid {label} path",
+        )
+    file_path = _resolve_bundle_file_path(bundle_dir, rel_path)
+    if file_path is None:
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_CORRUPT",
+            f"Active test bundle {label} '{rel_path}' is missing or invalid on disk",
+        )
+    try:
+        actual_sha = _sha256_regular_file(file_path)
+    except OSError as exc:
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_CORRUPT",
+            f"Active test bundle {label} '{rel_path}' is unreadable on disk",
+        ) from exc
+
+    if require_sha256 or expected_sha256 is not None:
+        normalized_expected = _normalize_sha256_hex(expected_sha256)
+        if normalized_expected is None:
+            raise ApiError(
+                422,
+                "TEST_BUNDLE_CORRUPT",
+                f"Active test bundle manifest.json has invalid SHA-256 for {label} '{rel_path}'",
+            )
+        if actual_sha != normalized_expected:
+            raise ApiError(
+                422,
+                "TEST_BUNDLE_CORRUPT",
+                f"Active test bundle {label} '{rel_path}' checksum mismatch",
+            )
 
 
 def verify_active_test_bundle_for_publish(
@@ -777,7 +929,15 @@ def verify_active_test_bundle_for_publish(
             "A problem cannot be published without a valid bound test bundle",
         )
 
-    manifest_path = _resolve_manifest_path(testcases_dir, bundle.storage_path)
+    bundle_dir = _resolve_bundle_dir(testcases_dir, bundle.storage_path)
+    if bundle_dir is None:
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_REQUIRED",
+            "Active test bundle directory is missing on disk",
+        )
+
+    manifest_path = _resolve_bundle_file_path(bundle_dir, "manifest.json")
     if manifest_path is None:
         raise ApiError(
             422,
@@ -786,12 +946,12 @@ def verify_active_test_bundle_for_publish(
         )
 
     try:
-        raw_manifest = manifest_path.read_bytes()
+        raw_manifest = _read_regular_file_bytes(manifest_path, max_bytes=_MAX_MANIFEST_BYTES)
         parsed = json.loads(raw_manifest.decode("utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise ApiError(
             422,
-            "TEST_BUNDLE_REQUIRED",
+            "TEST_BUNDLE_CORRUPT",
             "Active test bundle manifest.json is unreadable or invalid JSON",
         ) from exc
 
@@ -799,20 +959,64 @@ def verify_active_test_bundle_for_publish(
     if digest != bundle.manifest_sha256.lower():
         raise ApiError(
             422,
-            "TEST_BUNDLE_REQUIRED",
+            "TEST_BUNDLE_CORRUPT",
             "Active test bundle manifest.json checksum mismatch",
         )
 
+    cases = parsed.get("cases") if isinstance(parsed, dict) else None
     if (
         not isinstance(parsed, dict)
         or parsed.get("schema_version") != "1.0"
-        or not isinstance(parsed.get("cases"), list)
-        or len(parsed["cases"]) == 0
+        or not isinstance(cases, list)
+        or len(cases) == 0
+        or len(cases) != bundle.testcase_count
     ):
         raise ApiError(
             422,
-            "TEST_BUNDLE_REQUIRED",
+            "TEST_BUNDLE_CORRUPT",
             "Active test bundle manifest.json does not declare valid test cases",
+        )
+
+    for idx, case in enumerate(cases):
+        if not isinstance(case, dict):
+            raise ApiError(
+                422,
+                "TEST_BUNDLE_CORRUPT",
+                f"Active test bundle manifest.json case #{idx + 1} is malformed",
+            )
+        _verify_manifest_referenced_file(
+            bundle_dir,
+            rel_path=case.get("input_file"),
+            expected_sha256=case.get("input_sha256"),
+            require_sha256=True,
+            label=f"case #{idx + 1} input_file",
+        )
+        _verify_manifest_referenced_file(
+            bundle_dir,
+            rel_path=case.get("output_file"),
+            expected_sha256=case.get("output_sha256"),
+            require_sha256=True,
+            label=f"case #{idx + 1} output_file",
+        )
+
+    checker = parsed.get("checker")
+    if checker is not None and not isinstance(checker, dict):
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_CORRUPT",
+            "Active test bundle manifest.json has invalid checker configuration",
+        )
+    checker_mode = checker.get("mode") if isinstance(checker, dict) else None
+    spj_rel = checker.get("spj_source") if isinstance(checker, dict) else None
+    if bundle.checker_type == "custom_spj" or checker_mode == "custom_spj" or spj_rel is not None:
+        resolved_spj_rel = "spj/checker.cpp" if spj_rel is None else spj_rel
+        has_spj_hash = isinstance(checker, dict) and "spj_sha256" in checker
+        _verify_manifest_referenced_file(
+            bundle_dir,
+            rel_path=resolved_spj_rel,
+            expected_sha256=checker.get("spj_sha256") if has_spj_hash else None,
+            require_sha256=has_spj_hash,
+            label="checker spj_source",
         )
 
     return bundle

@@ -1271,6 +1271,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
 
           {activeBundleProblem ? (
             <TestBundlePanel
+              key={`${scopeKey}:${activeBundleProblem.problem_code}`}
               mode={mode}
               problemCode={activeBundleProblem.problem_code}
               problemTitle={activeBundleProblem.title}
@@ -1278,6 +1279,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
               hasTestBundle={activeBundleProblem.has_test_bundle}
               actingOrgId={targetOrgId}
               scopeKey={scopeKey}
+              switchingOrg={switchingOrg}
               onClose={() => setBundleTargetCode(null)}
               onProblemMutated={loadList}
             />
