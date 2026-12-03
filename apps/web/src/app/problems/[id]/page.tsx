@@ -12,7 +12,7 @@ export default async function ProblemDetailPage({ params }: ProblemDetailPagePro
   const { id } = await params;
   const session = await requirePageAuth({ currentPath: `/problems/${id}` });
   return (
-    <AppShell user={session.user}>
+    <AppShell user={session.user} fullBleed>
       <ProblemDetailView problemId={id} />
     </AppShell>
   );

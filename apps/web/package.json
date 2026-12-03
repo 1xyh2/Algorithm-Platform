@@ -3,14 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
+    "prepare:monaco": "node scripts/copy-monaco-assets.mjs",
+    "dev": "npm run prepare:monaco && next dev",
+    "build": "npm run prepare:monaco && next build",
     "start": "next start",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@monaco-editor/react": "^4.7.0",
     "katex": "^0.19.1",
+    "monaco-editor": "^0.52.2",
     "next": "15.5.29",
     "react": "19.1.10",
     "react-dom": "19.1.10",
