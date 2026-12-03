@@ -90,6 +90,16 @@ export function AppShell({ user, children }: AppShellProps) {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/v1/auth/me", {
+      credentials: "include",
+      cache: "no-store",
+      signal: controller.signal,
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [user.id, pathname]);
+
+  useEffect(() => {
     const requestId = ++orgListRequestIdRef.current;
 
     if (!isSuperAdmin) {
