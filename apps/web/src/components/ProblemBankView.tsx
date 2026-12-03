@@ -420,6 +420,7 @@ export function ProblemBankView() {
             <table className="data-table">
               <thead>
                 <tr>
+                  <th>Status</th>
                   <th>Code</th>
                   <th>Title</th>
                   <th>Difficulty</th>
@@ -432,12 +433,28 @@ export function ProblemBankView() {
               <tbody>
                 {(result?.items ?? []).map((item) => {
                   const diff = DIFFICULTY_BADGE[item.difficulty];
+                  const userStatus = item.user_status ?? "unattempted";
+                  const statusMeta =
+                    userStatus === "ac"
+                      ? { label: "AC", cls: "badge-success" }
+                      : userStatus === "attempted"
+                        ? { label: "Attempted", cls: "badge-warning" }
+                        : { label: "Unattempted", cls: "" };
                   const rate =
                     item.submission_count > 0
                       ? `${Math.round((item.accepted_count / item.submission_count) * 100)}% (${item.accepted_count}/${item.submission_count})`
                       : "—";
                   return (
                     <tr key={item.id} data-testid={`problem-row-${item.problem_code}`}>
+                      <td>
+                        <span
+                          className={`badge ${statusMeta.cls}`}
+                          data-testid={`problem-status-${item.problem_code}`}
+                          data-user-status={userStatus}
+                        >
+                          {statusMeta.label}
+                        </span>
+                      </td>
                       <td className="mono" style={{ fontWeight: 700 }}>
                         <Link href={`/problems/${item.problem_code}`} className="text-link">
                           {item.problem_code}

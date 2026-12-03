@@ -5,8 +5,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
+import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { WorkspaceEditorPane } from "@/components/WorkspaceEditorPane";
 import { ApiClientError, fetchProblemDetail, isAbortError } from "@/lib/api-client";
+import {
+  fetchProblemSubmissions,
+  fetchSubmissionDetail,
+  formatSubmissionMemoryKb,
+  verdictToneClass,
+  type SubmissionDetail,
+  type SubmissionSummary,
+} from "@/lib/submission-api";
 import { hasRoleAtLeast, type ProblemDetail } from "@/lib/types";
 import {
   ensureProblemWorkspaceFile,
@@ -46,6 +55,19 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const flushSaveRef = useRef<(() => Promise<WorkspaceFileDetail | null>) | null>(null);
 
+  const [leftTab, setLeftTab] = useState<"statement" | "submissions">("statement");
+  const [historyScope, setHistoryScope] = useState<"mine" | "org">("mine");
+  const [submissions, setSubmissions] = useState<SubmissionSummary[]>([]);
+  const [submissionsTotal, setSubmissionsTotal] = useState(0);
+  const [loadingSubmissions, setLoadingSubmissions] = useState(false);
+  const [submissionsError, setSubmissionsError] = useState<string | null>(null);
+  const [historyReloadToken, setHistoryReloadToken] = useState(0);
+  const [selectedSubmission, setSelectedSubmission] = useState<SubmissionDetail | null>(null);
+  const [loadingSubmissionDetail, setLoadingSubmissionDetail] = useState(false);
+  const [submissionDetailError, setSubmissionDetailError] = useState<string | null>(null);
+  const detailReqSeqRef = useRef(0);
+
+  const isTeacherOrAbove = hasRoleAtLeast(user.role, "teacher");
   const isSuperAdmin = user.role === "super_admin";
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
   const preferredLanguage = normalizeWorkspaceLanguage(user.preferred_language);
@@ -65,6 +87,12 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
     setBoundFiles([]);
     setActiveFile(null);
     setWorkspaceError(null);
+    setLeftTab("statement");
+    setSubmissions([]);
+    setSubmissionsTotal(0);
+    setSubmissionsError(null);
+    setSelectedSubmission(null);
+    setSubmissionDetailError(null);
 
     if (waitingForInitialOrg || switchingOrg) {
       return;
@@ -173,6 +201,118 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
     return () => controller.abort();
   }, [resolvedProblemId]);
 
+  useEffect(() => {
+    if (!resolvedProblemCode || leftTab !== "submissions") {
+      return;
+    }
+    const controller = new AbortController();
+    setLoadingSubmissions(true);
+    setSubmissionsError(null);
+
+    fetchProblemSubmissions(
+      resolvedProblemCode,
+      { scope: isTeacherOrAbove ? historyScope : "mine", page: 1, page_size: 30 },
+      isSuperAdmin ? actingOrgId : undefined,
+      controller.signal,
+    )
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setSubmissions(res.items);
+          setSubmissionsTotal(res.total);
+          setLoadingSubmissions(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || isAbortError(err)) {
+          return;
+        }
+        setSubmissionsError(
+          err instanceof ApiClientError || err instanceof Error
+            ? err.message
+            : "Failed to load submission history",
+        );
+        setLoadingSubmissions(false);
+      });
+
+    return () => controller.abort();
+  }, [
+    actingOrgId,
+    historyReloadToken,
+    historyScope,
+    isSuperAdmin,
+    isTeacherOrAbove,
+    leftTab,
+    resolvedProblemCode,
+  ]);
+
+  const handleOpenSubmissionById = useCallback(
+    async (submissionId: number) => {
+      const seq = ++detailReqSeqRef.current;
+      setLoadingSubmissionDetail(true);
+      setSubmissionDetailError(null);
+      setSelectedSubmission(null);
+      try {
+        const detail = await fetchSubmissionDetail(
+          submissionId,
+          isSuperAdmin ? actingOrgId : undefined,
+        );
+        if (seq === detailReqSeqRef.current) {
+          setSelectedSubmission(detail);
+        }
+      } catch (err: unknown) {
+        if (seq === detailReqSeqRef.current) {
+          setSubmissionDetailError(
+            err instanceof ApiClientError || err instanceof Error
+              ? err.message
+              : "Failed to load submission detail",
+          );
+        }
+      } finally {
+        if (seq === detailReqSeqRef.current) {
+          setLoadingSubmissionDetail(false);
+        }
+      }
+    },
+    [actingOrgId, isSuperAdmin],
+  );
+
+  const handleSubmissionCreated = useCallback((summary: SubmissionSummary) => {
+    setSubmissions((prev) => {
+      const withoutDup = prev.filter((item) => item.id !== summary.id);
+      return [summary, ...withoutDup];
+    });
+    setSubmissionsTotal((prev) => prev + 1);
+  }, []);
+
+  const handleSubmissionFinished = useCallback((detail: SubmissionDetail) => {
+    setSubmissions((prev) => {
+      const exists = prev.some((item) => item.id === detail.id);
+      if (exists) {
+        return prev.map((item) => (item.id === detail.id ? detail : item));
+      }
+      return [detail, ...prev];
+    });
+    setHistoryReloadToken((n) => n + 1);
+    setLoaded((prev) => {
+      if (!prev || prev.data.id !== detail.problem_id) {
+        return prev;
+      }
+      const prevStatus = prev.data.user_status ?? "unattempted";
+      const nextStatus =
+        prevStatus === "ac" || detail.verdict === "AC" ? "ac" : "attempted";
+      return {
+        ...prev,
+        data: {
+          ...prev.data,
+          user_status: nextStatus,
+          submission_count: prev.data.submission_count + 1,
+          accepted_count:
+            prev.data.accepted_count + (detail.verdict === "AC" ? 1 : 0),
+        },
+      };
+    });
+  }, []);
+
   const handleSelectBoundFile = useCallback(async (nodeId: number) => {
     if (flushSaveRef.current) {
       await flushSaveRef.current();
@@ -274,10 +414,34 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
           className="row-actions"
           style={{ justifyContent: "space-between", marginBottom: 12 }}
         >
-          <Link href="/problems" className="btn btn-sm">
-            Back to Problems
-          </Link>
-          {hasRoleAtLeast(user.role, "teacher") ? (
+          <div className="row-actions">
+            <Link href="/problems" className="btn btn-sm">
+              Back to Problems
+            </Link>
+            <div className="problem-left-tabs" role="tablist" aria-label="Problem panel view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={leftTab === "statement"}
+                data-testid="problem-tab-statement"
+                className={`btn btn-sm ${leftTab === "statement" ? "btn-primary" : ""}`}
+                onClick={() => setLeftTab("statement")}
+              >
+                Statement
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={leftTab === "submissions"}
+                data-testid="problem-tab-submissions"
+                className={`btn btn-sm ${leftTab === "submissions" ? "btn-primary" : ""}`}
+                onClick={() => setLeftTab("submissions")}
+              >
+                Submissions{submissionsTotal > 0 ? ` (${submissionsTotal})` : ""}
+              </button>
+            </div>
+          </div>
+          {isTeacherOrAbove ? (
             <Link
               href={
                 problem.visibility === "platform_public" ? "/admin/problems" : "/teach/problems"
@@ -288,7 +452,116 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
             </Link>
           ) : null}
         </div>
-        <ProblemStatementPanel problem={problem} />
+
+        {leftTab === "statement" ? (
+          <ProblemStatementPanel problem={problem} />
+        ) : (
+          <section className="card" data-testid="problem-submissions-panel">
+            <div className="card-header-row" style={{ marginBottom: 12 }}>
+              <h2 className="section-heading" style={{ margin: 0 }}>
+                Submission History
+              </h2>
+              <div className="row-actions">
+                {isTeacherOrAbove ? (
+                  <select
+                    aria-label="Submission history scope"
+                    className="select"
+                    value={historyScope}
+                    data-testid="submission-history-scope"
+                    onChange={(event) => setHistoryScope(event.target.value as "mine" | "org")}
+                  >
+                    <option value="mine">My Submissions</option>
+                    <option value="org">Org Submissions</option>
+                  </select>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid="submission-history-refresh"
+                  onClick={() => setHistoryReloadToken((n) => n + 1)}
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            {submissionsError ? (
+              <div className="alert alert-danger" role="alert">
+                {submissionsError}
+              </div>
+            ) : loadingSubmissions && submissions.length === 0 ? (
+              <p className="muted-note">Loading submissions...</p>
+            ) : submissions.length === 0 ? (
+              <p className="muted-note" data-testid="submission-history-empty">
+                No submissions yet for this problem.
+              </p>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table" data-testid="submission-history-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      {historyScope === "org" && isTeacherOrAbove ? <th>User</th> : null}
+                      <th>Verdict</th>
+                      <th>Score</th>
+                      <th>Language</th>
+                      <th>Time / Memory</th>
+                      <th>Submitted</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {submissions.map((item) => (
+                      <tr
+                        key={item.id}
+                        data-testid={`submission-history-row-${item.id}`}
+                        style={{ cursor: "pointer" }}
+                        onClick={() => void handleOpenSubmissionById(item.id)}
+                      >
+                        <td className="mono">
+                          <button
+                            type="button"
+                            className="text-link problem-sub-row-btn mono"
+                            data-testid={`submission-history-open-${item.id}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void handleOpenSubmissionById(item.id);
+                            }}
+                          >
+                            #{item.id}
+                          </button>
+                        </td>
+                        {historyScope === "org" && isTeacherOrAbove ? (
+                          <td>{item.display_name || item.username || `#${item.user_id}`}</td>
+                        ) : null}
+                        <td>
+                          <span
+                            className={`ws-verdict-pill ${verdictToneClass(item.verdict ?? item.status)}`}
+                            data-testid={`submission-history-verdict-${item.id}`}
+                          >
+                            {item.verdict ?? item.status}
+                          </span>
+                        </td>
+                        <td className="mono">
+                          {item.raw_score !== null && item.max_score !== null
+                            ? `${item.raw_score} / ${item.max_score}`
+                            : `${item.passed_cases}/${item.total_cases}`}
+                        </td>
+                        <td className="mono">{item.language}</td>
+                        <td className="mono">
+                          {item.time_ms !== null ? `${item.time_ms} ms` : "-"} /{" "}
+                          {formatSubmissionMemoryKb(item.memory_kb)}
+                        </td>
+                        <td className="muted-note">
+                          {new Date(item.created_at).toLocaleString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
       </section>
 
       <section className="problem-split-right" aria-label="Problem coding editor">
@@ -313,6 +586,13 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
             onFileMaterialized={handleFileMaterialized}
             onFileUpdated={handleFileUpdated}
             onNodePatched={handleNodePatched}
+            onSubmissionCreated={handleSubmissionCreated}
+            onSubmissionFinished={handleSubmissionFinished}
+            onInspectSubmissionDetail={(detail) => {
+              setSubmissionDetailError(null);
+              setLoadingSubmissionDetail(false);
+              setSelectedSubmission(detail);
+            }}
             headerLeftSlot={
               <div className="ws-editor-toolbar-group">
                 {boundFiles.length > 0 ? (
@@ -364,6 +644,17 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
           />
         )}
       </section>
+      <SubmissionDetailDrawer
+        submission={selectedSubmission}
+        loading={loadingSubmissionDetail}
+        error={submissionDetailError}
+        onClose={() => {
+          detailReqSeqRef.current += 1;
+          setSelectedSubmission(null);
+          setLoadingSubmissionDetail(false);
+          setSubmissionDetailError(null);
+        }}
+      />
     </div>
   );
 }

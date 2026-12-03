@@ -92,6 +92,15 @@ export function ProblemStatementPanel({ problem }: ProblemStatementPanelProps) {
               <span className="badge badge-accent mono" data-testid="problem-code-badge">
                 {problem.problem_code}
               </span>
+              {problem.user_status === "ac" ? (
+                <span className="badge badge-success" data-testid="problem-detail-user-status">
+                  AC
+                </span>
+              ) : problem.user_status === "attempted" ? (
+                <span className="badge badge-warning" data-testid="problem-detail-user-status">
+                  Attempted
+                </span>
+              ) : null}
               <span className={`badge ${diff.badgeClass}`}>{diff.label}</span>
               <span className="badge">{VISIBILITY_LABELS[problem.visibility] ?? problem.visibility}</span>
               {problem.status !== "published" ? (
