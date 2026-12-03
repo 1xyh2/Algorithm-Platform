@@ -24,7 +24,7 @@ const INLINE_PATTERNS = [
   [/(:\/\/[^:/@\s]+:)([^@\s]+)(@)/gi, `$1${REDACTED}$3`],
   [/(Bearer\s+)([^\s,;\"']+)/gi, `$1${REDACTED}`],
   [/((?:Set-)?Cookie\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`],
-  [/(\b(?:password|passwd|secret|token|api_key|apikey|session_id|source_code)\s*[:=]\s*)(['"]?)([^'"\s,;}{]+)\2/gi, `$1$2${REDACTED}$2`],
+  [/((?:['"])?\b(?:password|passwd|secret|token|api_key|apikey|session_id|source_code)\b(?:['"])?\s*[:=]\s*)(['"]?)([^'"\s,;}{]+)\2/gi, `$1$2${REDACTED}$2`],
 ];
 
 const ANSI_PATTERN = /\x1B\[[0-9;?]*[ -/]*[@-~]/g;
@@ -115,22 +115,23 @@ function emitLine(rawLine, stream) {
         const rawTs = typeof parsed.ts === "string" && !Number.isNaN(Date.parse(parsed.ts))
           ? parsed.ts
           : new Date().toISOString();
-        const rawMsg = typeof parsed.msg === "string"
-          ? parsed.msg
-          : typeof parsed.message === "string"
-            ? parsed.message
-            : cleaned;
+        const redacted = redactValue(parsed);
+        const rawMsg = typeof redacted.msg === "string"
+          ? redacted.msg
+          : typeof redacted.message === "string"
+            ? redacted.message
+            : JSON.stringify(redacted);
         const record = {
           ts: rawTs,
-          level: normalizeLevel(parsed.level, fallbackLevel),
+          level: normalizeLevel(redacted.level, fallbackLevel),
           service: SERVICE_NAME,
           msg: redactText(rawMsg),
         };
-        for (const [k, v] of Object.entries(parsed)) {
+        for (const [k, v] of Object.entries(redacted)) {
           if (k === "ts" || k === "level" || k === "service" || k === "msg" || k === "message") {
             continue;
           }
-          record[k] = redactValue(v, k);
+          record[k] = v;
         }
         emitRecord(record);
         return;
