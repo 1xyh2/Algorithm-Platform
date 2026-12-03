@@ -14,6 +14,7 @@ ProblemStatus = Literal["draft", "published", "archived"]
 ProblemDifficulty = Literal["easy", "medium", "hard"]
 SourcePlatform = Literal["luogu", "codeforces", "atcoder", "local"]
 TestBundleProvenance = Literal["manual", "imported", "ai_generated"]
+UserProblemStatusValue = Literal["ac", "attempted", "unattempted"]
 
 _LANG_RE = re.compile(r"^[a-z]{2}(?:-[a-z0-9]{1,8})?$")
 MAX_DESCRIPTION_MD_BYTES = 1_048_576
@@ -360,6 +361,7 @@ class ProblemListItemResponse(BaseModel):
     active_test_bundle_id: int | None
     submission_count: int
     accepted_count: int
+    user_status: UserProblemStatusValue = "unattempted"
     tags: list[TopicTagSummary]
     created_at: dt.datetime
     updated_at: dt.datetime

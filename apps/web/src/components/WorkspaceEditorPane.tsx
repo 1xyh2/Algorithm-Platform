@@ -12,6 +12,11 @@ import {
 
 import { CustomRunDrawer, type CustomRunPhase } from "@/components/CustomRunDrawer";
 import { MonacoCodeEditor } from "@/components/MonacoCodeEditor";
+import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
+import {
+  SubmissionStatusPanel,
+  type SubmissionPhase,
+} from "@/components/SubmissionStatusPanel";
 import { ApiClientError, isAbortError } from "@/lib/api-client";
 import {
   createCustomRun,
@@ -25,6 +30,15 @@ import {
   type CustomRunResult,
 } from "@/lib/custom-run-api";
 import { isFeatureEnabled } from "@/lib/feature-flags";
+import {
+  createProblemSubmission,
+  fetchSubmissionDetail,
+  submissionEventsUrl,
+  type SubmissionCaseResult,
+  type SubmissionDetail,
+  type SubmissionProgressPayload,
+  type SubmissionSummary,
+} from "@/lib/submission-api";
 import type { ProblemSample } from "@/lib/types";
 import {
   createWorkspaceFile,
@@ -88,11 +102,28 @@ export interface WorkspaceEditorPaneProps {
   onFileMaterialized?: (detail: WorkspaceFileDetail) => void;
   onFileUpdated?: (detail: WorkspaceFileDetail) => void;
   onNodePatched?: (node: WorkspaceNodeSummary) => void;
+  onSubmissionCreated?: (summary: SubmissionSummary) => void;
+  onSubmissionFinished?: (detail: SubmissionDetail) => void;
+  onInspectSubmissionDetail?: (detail: SubmissionDetail) => void;
   flushSaveRef?: MutableRefObject<(() => Promise<WorkspaceFileDetail | null>) | null>;
 }
 
 const POLL_FALLBACK_INTERVAL_MS = 500;
 const POLL_FALLBACK_MAX_MS = 90_000;
+const SUBMISSION_POLL_MAX_MS = 180_000;
+
+function upsertLiveCaseResult(
+  existing: SubmissionCaseResult[],
+  incoming: SubmissionCaseResult,
+): SubmissionCaseResult[] {
+  const idx = existing.findIndex((item) => item.case_id === incoming.case_id);
+  if (idx >= 0) {
+    const copy = existing.slice();
+    copy[idx] = incoming;
+    return copy;
+  }
+  return [...existing, incoming];
+}
 
 export function WorkspaceEditorPane({
   userId,
@@ -111,6 +142,9 @@ export function WorkspaceEditorPane({
   onFileMaterialized,
   onFileUpdated,
   onNodePatched,
+  onSubmissionCreated,
+  onSubmissionFinished,
+  onInspectSubmissionDetail,
   flushSaveRef,
 }: WorkspaceEditorPaneProps) {
   const initialLang = file?.node.language ?? preferredLanguage;
@@ -132,6 +166,9 @@ export function WorkspaceEditorPane({
   const [runPhase, setRunPhase] = useState<CustomRunPhase>({ kind: "idle" });
   const [customStdin, setCustomStdin] = useState<string>("");
   const [customExpectedOutput, setCustomExpectedOutput] = useState<string>("");
+  const [submissionPanelOpen, setSubmissionPanelOpen] = useState(false);
+  const [submissionPhase, setSubmissionPhase] = useState<SubmissionPhase>({ kind: "idle" });
+  const [inspectedSubmission, setInspectedSubmission] = useState<SubmissionDetail | null>(null);
 
   const activeTargetKey = file
     ? `file:${file.node.id}`
@@ -139,6 +176,7 @@ export function WorkspaceEditorPane({
       ? `lazy:${lazyProblem.id}`
       : "empty";
   const boundProblemId = file?.node.problem_id ?? lazyProblem?.id ?? null;
+  const boundProblemCode = file?.node.problem_code ?? lazyProblem?.problem_code ?? null;
 
   const customStdinRef = useRef<string>(customStdin);
   const customExpectedRef = useRef<string>(customExpectedOutput);
@@ -146,6 +184,10 @@ export function WorkspaceEditorPane({
   const eventSourceRef = useRef<EventSource | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runAbortRef = useRef<AbortController | null>(null);
+  const subEpochRef = useRef<number>(0);
+  const subEventSourceRef = useRef<EventSource | null>(null);
+  const subPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const subAbortRef = useRef<AbortController | null>(null);
   const prevRunScopeRef = useRef<{
     targetKey: string;
     fileId: number | null;
@@ -184,6 +226,8 @@ export function WorkspaceEditorPane({
   const onFileMaterializedRef = useRef(onFileMaterialized);
   const onFileUpdatedRef = useRef(onFileUpdated);
   const onNodePatchedRef = useRef(onNodePatched);
+  const onSubmissionCreatedRef = useRef(onSubmissionCreated);
+  const onSubmissionFinishedRef = useRef(onSubmissionFinished);
 
   fileRef.current = file;
   lazyProblemRef.current = lazyProblem;
@@ -199,7 +243,15 @@ export function WorkspaceEditorPane({
     onFileMaterializedRef.current = onFileMaterialized;
     onFileUpdatedRef.current = onFileUpdated;
     onNodePatchedRef.current = onNodePatched;
-  }, [onFileMaterialized, onFileUpdated, onNodePatched]);
+    onSubmissionCreatedRef.current = onSubmissionCreated;
+    onSubmissionFinishedRef.current = onSubmissionFinished;
+  }, [
+    onFileMaterialized,
+    onFileUpdated,
+    onNodePatched,
+    onSubmissionCreated,
+    onSubmissionFinished,
+  ]);
 
   const cancelDebounce = useCallback(() => {
     if (debounceTimerRef.current !== null) {
@@ -915,6 +967,22 @@ export function WorkspaceEditorPane({
     }
   }, []);
 
+  const cleanupActiveSubmission = useCallback(() => {
+    subEpochRef.current += 1;
+    if (subEventSourceRef.current !== null) {
+      subEventSourceRef.current.close();
+      subEventSourceRef.current = null;
+    }
+    if (subPollTimerRef.current !== null) {
+      clearTimeout(subPollTimerRef.current);
+      subPollTimerRef.current = null;
+    }
+    if (subAbortRef.current !== null) {
+      subAbortRef.current.abort();
+      subAbortRef.current = null;
+    }
+  }, []);
+
   const currentRunStorageKey = useCallback((): string | null => {
     const currentFile = fileRef.current;
     if (currentFile) {
@@ -959,7 +1027,11 @@ export function WorkspaceEditorPane({
     }
 
     cleanupActiveRun();
+    cleanupActiveSubmission();
     setRunPhase({ kind: "idle" });
+    setSubmissionPhase({ kind: "idle" });
+    setSubmissionPanelOpen(false);
+    setInspectedSubmission(null);
 
     const key =
       currentFileId !== null
@@ -975,13 +1047,22 @@ export function WorkspaceEditorPane({
       setCustomStdin("");
       setCustomExpectedOutput("");
     }
-  }, [actingOrgId, activeTargetKey, boundProblemId, cleanupActiveRun, file?.node.id, userId]);
+  }, [
+    actingOrgId,
+    activeTargetKey,
+    boundProblemId,
+    cleanupActiveRun,
+    cleanupActiveSubmission,
+    file?.node.id,
+    userId,
+  ]);
 
   useEffect(() => {
     return () => {
       cleanupActiveRun();
+      cleanupActiveSubmission();
     };
-  }, [cleanupActiveRun]);
+  }, [cleanupActiveRun, cleanupActiveSubmission]);
 
   const handleCustomStdinChange = useCallback(
     (nextStdin: string) => {
@@ -1285,7 +1366,307 @@ export function WorkspaceEditorPane({
     }
   }, [actingOrgId, cleanupActiveRun, startPollingFallback]);
 
+  const startSubmissionPollingFallback = useCallback(
+    (submissionId: number, epoch: number, totalCases: number) => {
+      if (subEpochRef.current !== epoch) {
+        return;
+      }
+      if (subEventSourceRef.current !== null) {
+        subEventSourceRef.current.close();
+        subEventSourceRef.current = null;
+      }
+      setSubmissionPhase((prev) =>
+        prev.kind === "finished"
+          ? prev
+          : {
+              kind: "waiting",
+              submissionId,
+              status: prev.kind === "waiting" ? prev.status : "pending",
+              passedCases: prev.kind === "waiting" ? prev.passedCases : 0,
+              judgedCases: prev.kind === "waiting" ? prev.judgedCases : 0,
+              totalCases: prev.kind === "waiting" ? prev.totalCases : totalCases,
+              liveCases: prev.kind === "waiting" ? prev.liveCases : [],
+              transport: "polling",
+            },
+      );
+
+      const startedAt = Date.now();
+      const pollOnce = async () => {
+        if (subEpochRef.current !== epoch) {
+          return;
+        }
+        const controller = new AbortController();
+        subAbortRef.current = controller;
+        try {
+          const snapshot = await fetchSubmissionDetail(
+            submissionId,
+            actingOrgId,
+            controller.signal,
+          );
+          if (subEpochRef.current !== epoch) {
+            return;
+          }
+          if (snapshot.is_terminal || snapshot.status === "finished") {
+            subAbortRef.current = null;
+            setSubmissionPhase({
+              kind: "finished",
+              result: snapshot,
+              transport: "polling",
+            });
+            onSubmissionFinishedRef.current?.(snapshot);
+            return;
+          }
+          setSubmissionPhase({
+            kind: "waiting",
+            submissionId,
+            status: snapshot.status,
+            passedCases: snapshot.passed_cases,
+            judgedCases: snapshot.case_results.length,
+            totalCases: snapshot.total_cases,
+            liveCases: snapshot.case_results,
+            transport: "polling",
+          });
+        } catch (err: unknown) {
+          if (subEpochRef.current !== epoch || isAbortError(err)) {
+            return;
+          }
+          if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
+            setSubmissionPhase({ kind: "error", message: err.message });
+            return;
+          }
+        }
+        if (subEpochRef.current !== epoch) {
+          return;
+        }
+        if (Date.now() - startedAt >= SUBMISSION_POLL_MAX_MS) {
+          setSubmissionPhase({
+            kind: "error",
+            message: "Timed out waiting for submission verdict. Check submission history.",
+          });
+          return;
+        }
+        subPollTimerRef.current = setTimeout(() => {
+          subPollTimerRef.current = null;
+          void pollOnce();
+        }, POLL_FALLBACK_INTERVAL_MS);
+      };
+
+      void pollOnce();
+    },
+    [actingOrgId],
+  );
+
+  const handleSubmitSolution = useCallback(async () => {
+    const initialProblemCode =
+      fileRef.current?.node.problem_code ?? lazyProblemRef.current?.problem_code ?? null;
+    if (!initialProblemCode) {
+      return;
+    }
+
+    setSubmissionPanelOpen(true);
+    cleanupActiveSubmission();
+    const epoch = subEpochRef.current;
+
+    const readSaveState = (): WorkspaceSaveState => saveStateRef.current;
+    const conflictMessage =
+      "Version conflict detected. Resolve the conflict (Load Latest, Force Overwrite, or Save as Copy) before submitting.";
+
+    const preSubmitSaveState = readSaveState();
+    if (preSubmitSaveState.kind === "conflict") {
+      setSubmissionPhase({ kind: "error", message: conflictMessage });
+      return;
+    }
+
+    setSubmissionPhase({ kind: "submitting" });
+
+    const needsPreSubmitSave =
+      dirtyRef.current ||
+      inFlightPromiseRef.current !== null ||
+      preSubmitSaveState.kind === "unsaved" ||
+      preSubmitSaveState.kind === "saving" ||
+      preSubmitSaveState.kind === "error" ||
+      (!fileRef.current && lazyProblemRef.current !== null);
+
+    let savedSnapshot: WorkspaceFileDetail | null = fileRef.current;
+
+    if (needsPreSubmitSave) {
+      if (!fileRef.current && lazyProblemRef.current) {
+        dirtyRef.current = true;
+      }
+      const saved = await flushSaveInternalRef.current();
+      if (subEpochRef.current !== epoch) {
+        return;
+      }
+      const postSaveState = readSaveState();
+      if (postSaveState.kind === "conflict") {
+        setSubmissionPhase({ kind: "error", message: conflictMessage });
+        return;
+      }
+      if (saved === null || postSaveState.kind === "error") {
+        const reason =
+          postSaveState.kind === "error"
+            ? postSaveState.message
+            : "Workspace changes could not be saved.";
+        setSubmissionPhase({
+          kind: "error",
+          message: `Cannot submit until changes are saved: ${reason}`,
+        });
+        return;
+      }
+      savedSnapshot = saved;
+    }
+
+    const targetProblemCode =
+      savedSnapshot?.node.problem_code ??
+      fileRef.current?.node.problem_code ??
+      lazyProblemRef.current?.problem_code ??
+      initialProblemCode;
+    const submitSourceCode = savedSnapshot ? savedSnapshot.content : contentRef.current;
+    const submitLanguage = savedSnapshot
+      ? normalizeWorkspaceLanguage(savedSnapshot.node.language)
+      : languageRef.current;
+
+    const controller = new AbortController();
+    subAbortRef.current = controller;
+
+    try {
+      const created = await createProblemSubmission(
+        targetProblemCode,
+        {
+          language: submitLanguage,
+          source_code: submitSourceCode,
+        },
+        actingOrgId,
+        controller.signal,
+      );
+      if (subEpochRef.current !== epoch) {
+        return;
+      }
+      subAbortRef.current = null;
+      onSubmissionCreatedRef.current?.(created);
+
+      setSubmissionPhase({
+        kind: "waiting",
+        submissionId: created.id,
+        status: created.status,
+        passedCases: created.passed_cases,
+        judgedCases: 0,
+        totalCases: created.total_cases,
+        liveCases: [],
+        transport: "sse",
+      });
+
+      if (typeof EventSource === "undefined") {
+        startSubmissionPollingFallback(created.id, epoch, created.total_cases);
+        return;
+      }
+
+      const source = new EventSource(submissionEventsUrl(created.id), {
+        withCredentials: true,
+      });
+      subEventSourceRef.current = source;
+      let terminalSeen = false;
+
+      const handleProgressEvent = (rawEvent: Event) => {
+        if (subEpochRef.current !== epoch || terminalSeen) {
+          return;
+        }
+        const data = (rawEvent as MessageEvent<string>).data;
+        if (typeof data !== "string" || !data) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse(data) as SubmissionProgressPayload;
+          setSubmissionPhase((prev) => {
+            if (prev.kind === "finished") {
+              return prev;
+            }
+            const prevCases = prev.kind === "waiting" ? prev.liveCases : [];
+            const nextCases = parsed.case
+              ? upsertLiveCaseResult(prevCases, parsed.case)
+              : prevCases;
+            return {
+              kind: "waiting",
+              submissionId: created.id,
+              status: parsed.status ?? "judging",
+              passedCases: parsed.passed_cases ?? 0,
+              judgedCases: parsed.judged_cases ?? nextCases.length,
+              totalCases: parsed.total_cases ?? created.total_cases,
+              liveCases: nextCases,
+              transport: "sse",
+            };
+          });
+        } catch {
+          return;
+        }
+      };
+
+      const handleResultEvent = (rawEvent: Event) => {
+        if (subEpochRef.current !== epoch || terminalSeen) {
+          return;
+        }
+        const data = (rawEvent as MessageEvent<string>).data;
+        if (typeof data !== "string" || !data) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse(data) as SubmissionDetail;
+          terminalSeen = true;
+          source.close();
+          if (subEventSourceRef.current === source) {
+            subEventSourceRef.current = null;
+          }
+          setSubmissionPhase({
+            kind: "finished",
+            result: parsed,
+            transport: "sse",
+          });
+          onSubmissionFinishedRef.current?.(parsed);
+        } catch {
+          return;
+        }
+      };
+
+      const switchToPolling = () => {
+        if (subEpochRef.current !== epoch || terminalSeen) {
+          return;
+        }
+        source.close();
+        if (subEventSourceRef.current === source) {
+          subEventSourceRef.current = null;
+        }
+        startSubmissionPollingFallback(created.id, epoch, created.total_cases);
+      };
+
+      source.addEventListener("progress", handleProgressEvent);
+      source.addEventListener("result", handleResultEvent);
+      source.addEventListener("timeout", switchToPolling);
+      source.onerror = switchToPolling;
+    } catch (err: unknown) {
+      if (subEpochRef.current !== epoch || isAbortError(err)) {
+        return;
+      }
+      subAbortRef.current = null;
+      if (err instanceof ApiClientError) {
+        const suffix =
+          err.status === 429 && err.retryAfter ? ` (retry after ${err.retryAfter}s)` : "";
+        setSubmissionPhase({
+          kind: "error",
+          message: `${err.message}${suffix}`,
+          retryAfterSeconds: err.retryAfter,
+        });
+      } else {
+        setSubmissionPhase({
+          kind: "error",
+          message: err instanceof Error ? err.message : "Failed to submit solution",
+        });
+      }
+    }
+  }, [actingOrgId, cleanupActiveSubmission, startSubmissionPollingFallback]);
+
   const isCustomRunning = runPhase.kind === "submitting" || runPhase.kind === "waiting";
+  const isSubmittingSolution =
+    submissionPhase.kind === "submitting" || submissionPhase.kind === "waiting";
   const contentBytes = useMemo(() => utf8ByteLength(content), [content]);
   const langSpec = WORKSPACE_LANGUAGES[language];
   const isCpp = familyForLanguage(language) === "cpp";
@@ -1410,6 +1791,17 @@ export function WorkspaceEditorPane({
           >
             {isCustomRunning ? "Running..." : "Run"}
           </button>
+          {boundProblemCode ? (
+            <button
+              type="button"
+              className="ws-btn ws-btn-submit"
+              data-testid="problem-submit-btn"
+              disabled={actionBusy || isSubmittingSolution || saveState.kind === "conflict"}
+              onClick={() => void handleSubmitSolution()}
+            >
+              {isSubmittingSolution ? "Judging..." : "Submit"}
+            </button>
+          ) : null}
           {headerRightSlot}
         </div>
       </div>
@@ -1500,6 +1892,24 @@ export function WorkspaceEditorPane({
         policyHooks={policyHooks}
       />
 
+      <SubmissionStatusPanel
+        phase={submissionPhase}
+        open={submissionPanelOpen}
+        onToggleOpen={() => setSubmissionPanelOpen((v) => !v)}
+        onDismiss={() => {
+          cleanupActiveSubmission();
+          setSubmissionPhase({ kind: "idle" });
+          setSubmissionPanelOpen(false);
+        }}
+        onInspectDetail={(detail) => {
+          if (onInspectSubmissionDetail) {
+            onInspectSubmissionDetail(detail);
+          } else {
+            setInspectedSubmission(detail);
+          }
+        }}
+      />
+
       <CustomRunDrawer
         open={consoleOpen}
         onToggleOpen={() => setConsoleOpen((v) => !v)}
@@ -1513,6 +1923,13 @@ export function WorkspaceEditorPane({
         onRun={() => void handleCustomRun()}
         runDisabled={actionBusy || (!file && !lazyProblem)}
       />
+
+      {inspectedSubmission ? (
+        <SubmissionDetailDrawer
+          submission={inspectedSubmission}
+          onClose={() => setInspectedSubmission(null)}
+        />
+      ) : null}
 
       <div className="ws-footer" data-testid="workspace-action-footer">
         <div className="ws-editor-toolbar-group">

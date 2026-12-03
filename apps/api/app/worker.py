@@ -34,6 +34,11 @@ from app.modules.problems.asset_gc import (
     run_orphan_asset_gc_once,
     sweep_orphan_pending_assets,
 )
+from app.modules.submissions.reconcile import (
+    reconcile_platform_counters,
+    run_nightly_counter_reconciliation_once,
+)
+from app.modules.submissions.result_handler import make_submission_result_handler
 from app.modules.workspace.trash_gc import (
     purge_expired_trash_nodes,
     run_workspace_trash_gc_once,
@@ -47,6 +52,7 @@ __all__ = [
     "build_default_worker_tasks",
     "main",
     "purge_expired_trash_nodes",
+    "reconcile_platform_counters",
     "sweep_orphan_pending_assets",
 ]
 
@@ -81,12 +87,18 @@ def build_default_worker_tasks(settings: Settings) -> list[WorkerTask]:
             interval_seconds=settings.workspace_trash_gc_interval_seconds,
             run_once=run_workspace_trash_gc_once,
         ),
+        WorkerTask(
+            name="nightly_counter_reconciliation",
+            interval_seconds=settings.counter_reconciliation_interval_seconds,
+            run_once=run_nightly_counter_reconciliation_once,
+        ),
     ]
 
 
 def build_default_result_dispatcher(
     redis_clients: RedisClients,
     settings: Settings,
+    session_factory: sessionmaker[Session] | None = None,
 ) -> ResultDispatcher:
     dispatcher = ResultDispatcher()
     dispatcher.register(
@@ -96,6 +108,11 @@ def build_default_result_dispatcher(
             result_ttl_seconds=settings.custom_run_result_ttl_seconds,
         ),
     )
+    if session_factory is not None:
+        dispatcher.register(
+            "submission",
+            make_submission_result_handler(session_factory, redis_clients.cache),
+        )
     return dispatcher
 
 
@@ -136,7 +153,11 @@ class WorkerRuntime:
         self._result_dispatcher = (
             result_dispatcher
             if result_dispatcher is not None
-            else build_default_result_dispatcher(self._redis_clients, settings)
+            else build_default_result_dispatcher(
+                self._redis_clients,
+                settings,
+                session_factory=self._session_factory,
+            )
         )
         self._consumer_mq_client = (
             create_redis_mq_consumer_client(

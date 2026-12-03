@@ -30,6 +30,7 @@ from app.modules.problems.asset_storage import AssetStorage
 from app.modules.problems.assets_router import router as media_assets_router
 from app.modules.problems.router import router as problems_router
 from app.modules.problems.tags_router import router as topic_tags_router
+from app.modules.submissions.router import router as submissions_router
 from app.modules.workspace.router import router as workspace_router
 
 logger = logging.getLogger(__name__)
@@ -102,4 +103,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(homepages_router)
     app.include_router(workspace_router)
     app.include_router(custom_runs_router)
+    app.include_router(submissions_router)
     return app

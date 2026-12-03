@@ -86,6 +86,13 @@ class Settings(BaseSettings):
     custom_run_sse_keepalive_seconds: float = Field(default=10.0, gt=0.1, le=60.0)
     custom_run_sse_timeout_seconds: float = Field(default=60.0, gt=1.0, le=300.0)
 
+    submission_rate_limit_max_submissions: int = Field(default=10, ge=1, le=1000)
+    submission_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    submission_cooldown_seconds: float = Field(default=2.0, ge=0.0, le=60.0)
+    submission_sse_keepalive_seconds: float = Field(default=10.0, gt=0.1, le=60.0)
+    submission_sse_timeout_seconds: float = Field(default=150.0, gt=1.0, le=300.0)
+    counter_reconciliation_interval_seconds: float = Field(default=86400.0, gt=1.0, le=604800.0)
+
     @field_validator(
         "mysql_password",
         "redis_cache_password",

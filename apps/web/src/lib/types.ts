@@ -184,6 +184,7 @@ export type ProblemStatus = "draft" | "published" | "archived";
 export type ProblemDifficulty = "easy" | "medium" | "hard";
 export type SourcePlatform = "luogu" | "codeforces" | "atcoder" | "local";
 export type TestBundleProvenance = "manual" | "imported" | "ai_generated";
+export type UserProblemStatus = "ac" | "attempted" | "unattempted";
 export type CheckerMode = "standard" | "float_tolerance" | "custom_spj";
 export type ImportConflictPolicy = "skip" | "update_statement";
 export type ImportItemStatus = "created" | "updated" | "skipped" | "failed";
@@ -329,6 +330,7 @@ export interface ProblemListItem {
   active_test_bundle_id: number | null;
   submission_count: number;
   accepted_count: number;
+  user_status?: UserProblemStatus;
   tags: TopicTagSummary[];
   created_at: string;
   updated_at: string;

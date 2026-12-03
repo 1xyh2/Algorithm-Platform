@@ -26,6 +26,7 @@ from app.models.problem import (
     TestBundle,
     TopicTag,
 )
+from app.models.submission import UserProblemStatus
 from app.modules.auth.errors import ApiError
 from app.modules.auth.types import AuthContext, Role
 from app.modules.problems.limits import compute_all_effective_limits
@@ -50,6 +51,7 @@ from app.modules.problems.schemas import (
     TopicTagCreateRequest,
     TopicTagSummary,
     TopicTagUpdateRequest,
+    UserProblemStatusValue,
 )
 
 
@@ -1061,7 +1063,44 @@ def _choose_primary_statement(statements: Sequence[ProblemStatement]) -> Problem
     return statements[0]
 
 
-def problem_to_list_item(problem: Problem) -> ProblemListItemResponse:
+def get_user_problem_statuses(
+    db: Session,
+    *,
+    user_id: int,
+    problem_ids: Sequence[int],
+) -> dict[int, UserProblemStatusValue]:
+    if not problem_ids:
+        return {}
+    rows = db.execute(
+        select(UserProblemStatus.problem_id, UserProblemStatus.status).where(
+            UserProblemStatus.user_id == user_id,
+            UserProblemStatus.problem_id.in_(list(problem_ids)),
+        )
+    ).all()
+    out: dict[int, UserProblemStatusValue] = {}
+    for pid, status in rows:
+        if status in ("ac", "attempted"):
+            out[int(pid)] = status  # type: ignore[assignment]
+    return out
+
+
+def get_user_problem_status(
+    db: Session,
+    *,
+    user_id: int,
+    problem_id: int,
+) -> UserProblemStatusValue:
+    return get_user_problem_statuses(db, user_id=user_id, problem_ids=[problem_id]).get(
+        problem_id,
+        "unattempted",
+    )
+
+
+def problem_to_list_item(
+    problem: Problem,
+    *,
+    user_status: UserProblemStatusValue = "unattempted",
+) -> ProblemListItemResponse:
     primary = _choose_primary_statement(problem.statements)
     tags = sorted(
         (link.tag for link in problem.tag_links if link.tag is not None),
@@ -1090,14 +1129,19 @@ def problem_to_list_item(problem: Problem) -> ProblemListItemResponse:
         active_test_bundle_id=problem.active_test_bundle_id,
         submission_count=problem.submission_count,
         accepted_count=problem.accepted_count,
+        user_status=user_status,
         tags=[topic_tag_to_summary(tag) for tag in tags],
         created_at=problem.created_at,
         updated_at=problem.updated_at,
     )
 
 
-def problem_to_detail(problem: Problem) -> ProblemDetailResponse:
-    base = problem_to_list_item(problem)
+def problem_to_detail(
+    problem: Problem,
+    *,
+    user_status: UserProblemStatusValue = "unattempted",
+) -> ProblemDetailResponse:
+    base = problem_to_list_item(problem, user_status=user_status)
     raw_overrides = problem.language_limit_overrides_json
     parsed_overrides: dict[str, LanguageLimitOverridePayload] | None = None
     if isinstance(raw_overrides, dict) and raw_overrides:
@@ -1360,8 +1404,20 @@ def list_problems(
         .all()
     )
 
+    statuses_by_problem = get_user_problem_statuses(
+        db,
+        user_id=ctx.actor_user.id,
+        problem_ids=[row.id for row in rows],
+    )
+
     return ProblemListResponse(
-        items=[problem_to_list_item(row) for row in rows],
+        items=[
+            problem_to_list_item(
+                row,
+                user_status=statuses_by_problem.get(row.id, "unattempted"),
+            )
+            for row in rows
+        ],
         total=int(total),
         page=page,
         page_size=page_size,

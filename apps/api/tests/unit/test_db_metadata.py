@@ -19,10 +19,13 @@ from app.models import (
     Problem,
     ProblemStatement,
     ProblemTopicTag,
+    Submission,
+    SubmissionDetail,
     TestBundle,
     TopicTag,
     User,
     UserDailyCheckin,
+    UserProblemStatus,
     WorkspaceFileContent,
     WorkspaceNode,
 )
@@ -300,3 +303,74 @@ def test_workspace_models_registered_with_expected_constraints() -> None:
     fk = next(iter(contents.foreign_key_constraints))
     assert fk.name == "fk_workspace_file_contents_node_id_workspace_nodes"
     assert fk.ondelete == "CASCADE"
+
+
+def test_submission_models_complete_locked_20_table_phase1a_schema() -> None:
+    expected_20_tables = {
+        "organizations",
+        "users",
+        "classes",
+        "class_teachers",
+        "class_students",
+        "problems",
+        "problem_statements",
+        "topic_tags",
+        "problem_topic_tags",
+        "test_bundles",
+        "media_assets",
+        "user_daily_checkins",
+        "attendance_sessions",
+        "attendance_records",
+        "attendance_audit_logs",
+        "workspace_nodes",
+        "workspace_file_contents",
+        "submissions",
+        "submission_details",
+        "user_problem_status",
+    }
+    assert set(Base.metadata.tables.keys()) == expected_20_tables
+    assert len(Base.metadata.tables) == 20
+
+    subs = Submission.__table__
+    details = SubmissionDetail.__table__
+    status_tbl = UserProblemStatus.__table__
+
+    assert subs.primary_key.name == "pk_submissions"
+    assert subs.columns["org_id"].nullable is True
+    assert subs.columns["context_type"].nullable is False
+    assert subs.columns["context_id"].nullable is True
+    assert subs.columns["judge_job_id"].nullable is False
+    assert {c.name for c in subs.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_submissions_judge_job_id"
+    }
+    assert {c.name for c in subs.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_submissions_context_type_valid",
+        "ck_submissions_language_valid",
+        "ck_submissions_status_valid",
+        "ck_submissions_verdict_valid",
+    }
+    assert {ix.name for ix in subs.indexes} == {
+        "ix_submissions_org_id_created_at",
+        "ix_submissions_context_problem_user_created",
+        "ix_submissions_user_id_problem_id_verdict_created_at",
+        "ix_submissions_org_id_user_id_created_at",
+    }
+    for fk in subs.foreign_key_constraints:
+        assert fk.ondelete == "RESTRICT"
+
+    assert details.primary_key.name == "pk_submission_details"
+    assert [col.name for col in details.primary_key.columns] == ["submission_id"]
+    detail_fk = next(iter(details.foreign_key_constraints))
+    assert detail_fk.name == "fk_submission_details_submission_id_submissions"
+    assert detail_fk.ondelete == "RESTRICT"
+
+    assert status_tbl.primary_key.name == "pk_user_problem_status"
+    assert [col.name for col in status_tbl.primary_key.columns] == ["user_id", "problem_id"]
+    assert {c.name for c in status_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_user_problem_status_status_valid"
+    }
+    assert {ix.name for ix in status_tbl.indexes} == {
+        "ix_user_problem_status_org_id_user_id_status"
+    }
+    for fk in status_tbl.foreign_key_constraints:
+        assert fk.ondelete == "RESTRICT"

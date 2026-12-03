@@ -37,6 +37,7 @@ def create_db_engine(settings: Settings) -> Engine:
         max_overflow=settings.db_max_overflow,
         pool_recycle=settings.db_pool_recycle,
         pool_pre_ping=True,
+        hide_parameters=True,
         connect_args=connect_args,
     )
 

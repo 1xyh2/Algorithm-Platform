@@ -4,13 +4,14 @@ import datetime as dt
 from collections import defaultdict
 from collections.abc import Sequence
 
-from sqlalchemy import and_, bindparam, func, inspect, or_, select, text
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.attendance import AttendanceRecord, AttendanceSession
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
 from app.models.org_user import Organization, User, utc_now
 from app.models.problem import Problem, ProblemStatement
+from app.models.submission import Submission
 from app.modules.attendance.domain import (
     AttendanceRecordStatus,
     AttendanceSessionStatus,
@@ -194,23 +195,16 @@ def _count_recent_submissions_7d(
 ) -> dict[int, int]:
     if not student_ids:
         return {}
-    if not inspect(db.get_bind()).has_table("submissions"):
-        return {sid: 0 for sid in student_ids}
-
-    stmt = text(
-        "SELECT user_id, COUNT(*) AS cnt FROM submissions "
-        "WHERE org_id = :org_id AND user_id IN :student_ids "
-        "AND created_at >= :start_utc AND created_at < :end_utc "
-        "GROUP BY user_id"
-    ).bindparams(bindparam("student_ids", expanding=True))
     rows = db.execute(
-        stmt,
-        {
-            "org_id": org_id,
-            "student_ids": list(student_ids),
-            "start_utc": start_utc,
-            "end_utc": end_utc,
-        },
+        select(Submission.user_id, func.count(Submission.id))
+        .where(
+            Submission.org_id == org_id,
+            Submission.user_id.in_(list(student_ids)),
+            Submission.created_at >= start_utc,
+            Submission.created_at < end_utc,
+            or_(Submission.verdict.is_(None), Submission.verdict != "SE"),
+        )
+        .group_by(Submission.user_id)
     ).all()
     counts = {sid: 0 for sid in student_ids}
     for uid, cnt in rows:

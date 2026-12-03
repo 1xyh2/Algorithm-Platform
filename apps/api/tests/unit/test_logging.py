@@ -6,6 +6,8 @@ import json
 import logging
 import logging.config
 
+from sqlalchemy.exc import OperationalError, StatementError
+
 from app.core.logging import (
     REDACTED,
     JsonLogFormatter,
@@ -94,3 +96,63 @@ def test_uvicorn_log_config_formats_json() -> None:
     assert uvicorn_logger.level == logging.WARNING
     assert len(uvicorn_logger.handlers) == 1
     assert isinstance(uvicorn_logger.handlers[0].formatter, JsonLogFormatter)
+
+
+def test_json_formatter_strips_sqlalchemy_bound_parameters_across_chains_and_messages() -> None:
+    sentinel = "SYNTHETIC_SECRET_CODE_12345"
+    cpp_payload = f"int a[10];\n// {sentinel}\nint main() {{ return a[0]; }}"
+    sql = "INSERT INTO submission_details (submission_id, source_code) VALUES (%(submission_id)s, %(source_code)s)"
+
+    op_err = OperationalError(
+        sql,
+        {"submission_id": 7, "source_code": cpp_payload},
+        Exception("MySQL packet too large"),
+    )
+    stmt_err = StatementError(
+        "statement failed",
+        sql,
+        {"source_code": sentinel},
+        Exception("bind error"),
+    )
+
+    stream = io.StringIO()
+    configure_logging(service_name="api", level="info", secrets=[], stream=stream)
+    logger = logging.getLogger("test.logging.sqlalchemy")
+
+    try:
+        raise op_err
+    except OperationalError:
+        logger.exception("direct operational error")
+
+    try:
+        try:
+            raise op_err
+        except OperationalError as cause:
+            raise RuntimeError("outer cause wrapper") from cause
+    except RuntimeError:
+        logger.exception("chained cause error")
+
+    try:
+        try:
+            raise stmt_err
+        except StatementError:
+            raise RuntimeError("implicit context wrapper")
+    except RuntimeError:
+        logger.exception("chained context error")
+
+    logger.error("formatted via arg: %s", op_err, extra={"cause": stmt_err})
+    logger.error(f"pre-stringified: {op_err}")
+    logger.error(f"pre-stringified statement: {stmt_err}")
+
+    raw_output = stream.getvalue()
+    assert sentinel not in raw_output
+    assert "[parameters: {" not in raw_output
+
+    lines = [json.loads(line) for line in raw_output.splitlines() if line.strip()]
+    assert len(lines) == 6
+    assert "INSERT INTO submission_details" in lines[0]["exception"]
+    assert "MySQL packet too large" in lines[0]["exception"]
+    assert "outer cause wrapper" in lines[1]["exception"]
+    assert "implicit context wrapper" in lines[2]["exception"]
+    assert REDACTED in lines[4]["msg"]
+    assert REDACTED in lines[5]["msg"]
