@@ -183,6 +183,10 @@ export type ProblemVisibility = "private" | "org_only" | "platform_public";
 export type ProblemStatus = "draft" | "published" | "archived";
 export type ProblemDifficulty = "easy" | "medium" | "hard";
 export type SourcePlatform = "luogu" | "codeforces" | "atcoder" | "local";
+export type TestBundleProvenance = "manual" | "imported" | "ai_generated";
+export type CheckerMode = "standard" | "float_tolerance" | "custom_spj";
+export type ImportConflictPolicy = "skip" | "update_statement";
+export type ImportItemStatus = "created" | "updated" | "skipped" | "failed";
 
 export interface TopicTagSummary {
   id: number;
@@ -235,11 +239,71 @@ export interface TestBundleSummary {
   id: number;
   bundle_id: string;
   version: number;
-  checker_type: string;
+  provenance: TestBundleProvenance;
+  checker_type: CheckerMode | string;
+  checker_config?: Record<string, unknown> | null;
   testcase_count: number;
   total_size_bytes: number;
   manifest_sha256: string;
   created_at: string;
+}
+
+export interface TestBundleCaseInfo {
+  case_id: string;
+  subtask_id?: string | null;
+  input_file: string;
+  output_file: string;
+  input_sha256: string;
+  output_sha256: string;
+}
+
+export interface TestBundleSubtaskInfo {
+  subtask_id: string;
+  max_score: number;
+}
+
+export interface TestBundleDetail extends TestBundleSummary {
+  problem_id: number;
+  problem_code: string;
+  storage_path: string;
+  active_test_bundle_id: number;
+  cases: TestBundleCaseInfo[];
+  subtasks: TestBundleSubtaskInfo[];
+}
+
+export interface TestBundleListResponse {
+  problem_id: number;
+  problem_code: string;
+  active_test_bundle_id: number | null;
+  items: TestBundleSummary[];
+}
+
+export interface ProblemImportItemReport {
+  index: number;
+  source_platform: string | null;
+  external_id: string | null;
+  title: string | null;
+  status: ImportItemStatus;
+  problem_id: number | null;
+  problem_code: string | null;
+  has_test_bundle: boolean;
+  bundle_version: number | null;
+  warnings: string[];
+  error_code: string | null;
+  error: string | null;
+}
+
+export interface ProblemImportReport {
+  schema_version: string;
+  on_conflict: ImportConflictPolicy;
+  total: number;
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  warnings: string[];
+  items: ProblemImportItemReport[];
+  imported_at: string;
 }
 
 export interface ProblemListItem {
@@ -278,6 +342,7 @@ export interface ProblemListResponse {
 }
 
 export interface ProblemDetail extends ProblemListItem {
+  active_bundle_id?: number | null;
   language_limit_overrides: Record<string, LanguageLimitOverride> | null;
   effective_limits: Record<string, EffectiveLimit>;
   statements: ProblemStatement[];
