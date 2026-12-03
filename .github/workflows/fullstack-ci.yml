@@ -11,6 +11,7 @@ on:
       - "deploy/**"
       - "apps/api/**"
       - "apps/web/**"
+      - "tests/e2e/**"
   push:
     branches: [main]
     paths:
@@ -21,6 +22,7 @@ on:
       - "deploy/**"
       - "apps/api/**"
       - "apps/web/**"
+      - "tests/e2e/**"
   workflow_dispatch:
 
 concurrency:
@@ -90,6 +92,12 @@ jobs:
           npm run typecheck
           npm run build
           test -f .next/standalone/server.js
+
+      - name: Typecheck Playwright E2E suite
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          npm run typecheck
 
   infra-checks:
     name: Nginx syntax, env init & Compose presets

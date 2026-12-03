@@ -5,6 +5,8 @@ from pathlib import Path
 
 import httpx
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from redis import Redis
 from redis.exceptions import AuthenticationError, ResponseError
 from sqlalchemy import text
@@ -69,8 +71,9 @@ def test_mysql_server_variables_and_alembic_baseline() -> None:
             if expected_pool_bytes:
                 assert int(rows["innodb_buffer_pool_size"]) == int(expected_pool_bytes)
 
+            expected_head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
             revision = conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).scalar()
-            assert revision == "20261203_0001"
+            assert revision == expected_head
     finally:
         engine.dispose()
 
@@ -169,7 +172,7 @@ def test_api_worker_and_web_health_and_readiness_endpoints() -> None:
             assert proxied_api.status_code == 200
             assert proxied_api.json()["status"] == "ready"
 
-            proxied_web = client.get(f"{nginx_url}/")
+            proxied_web = client.get(f"{nginx_url}/", follow_redirects=True)
             assert proxied_web.status_code == 200
             assert "Algorithm Platform" in proxied_web.text
 
