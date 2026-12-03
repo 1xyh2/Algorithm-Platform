@@ -7,14 +7,24 @@ import type {
   ClassDetail,
   CreateOrganizationResponse,
   LoginResponse,
+  MediaAssetUploadResponse,
   MemberActionResponse,
   MeResponse,
   OrganizationSummary,
   OrgContextResponse,
   OrgUserDetail,
   PasswordResetReceipt,
+  ProblemCreatePayload,
+  ProblemDetail,
+  ProblemDifficulty,
+  ProblemListResponse,
+  ProblemStatus,
+  ProblemUpdatePayload,
+  ProblemVisibility,
   ProvisionedUserResponse,
+  SourcePlatform,
   TeachContextResponse,
+  TopicTagSummary,
   UserSummary,
 } from "@/lib/types";
 
@@ -95,6 +105,10 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
       detail = `Request failed (${response.status})`;
     }
     throw new ApiClientError(response.status, code, detail);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
   }
 
   return (await response.json()) as T;
@@ -536,5 +550,246 @@ export function bulkImportTeachClassStudents(
       body: formData,
       actingOrgId,
     },
+  );
+}
+
+export interface ProblemQueryParams {
+  q?: string;
+  difficulty?: ProblemDifficulty | "";
+  tag_ids?: number[];
+  contest_series?: string;
+  contest_year?: number | null;
+  source_platform?: SourcePlatform | "";
+  status?: ProblemStatus | "";
+  visibility?: ProblemVisibility | "";
+  missing_test_data?: boolean;
+  page?: number;
+  page_size?: number;
+}
+
+function buildProblemQueryString(params: ProblemQueryParams = {}): string {
+  const qs = new URLSearchParams();
+  if (params.q && params.q.trim()) {
+    qs.set("q", params.q.trim());
+  }
+  if (params.difficulty) {
+    qs.set("difficulty", params.difficulty);
+  }
+  if (params.tag_ids && params.tag_ids.length > 0) {
+    for (const id of params.tag_ids) {
+      qs.append("tag_ids", String(id));
+    }
+  }
+  if (params.contest_series && params.contest_series.trim()) {
+    qs.set("contest_series", params.contest_series.trim());
+  }
+  if (params.contest_year) {
+    qs.set("contest_year", String(params.contest_year));
+  }
+  if (params.source_platform) {
+    qs.set("source_platform", params.source_platform);
+  }
+  if (params.status) {
+    qs.set("status", params.status);
+  }
+  if (params.visibility) {
+    qs.set("visibility", params.visibility);
+  }
+  if (typeof params.missing_test_data === "boolean") {
+    qs.set("missing_test_data", String(params.missing_test_data));
+  }
+  if (params.page) {
+    qs.set("page", String(params.page));
+  }
+  if (params.page_size) {
+    qs.set("page_size", String(params.page_size));
+  }
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+export function fetchTopicTags(signal?: AbortSignal): Promise<TopicTagSummary[]> {
+  return apiFetch<TopicTagSummary[]>("/api/v1/topic-tags", { signal });
+}
+
+export function createAdminTopicTag(payload: {
+  parent_id?: number | null;
+  slug: string;
+  name: string;
+  aliases?: string[];
+  sort_order?: number;
+}): Promise<TopicTagSummary> {
+  return apiFetch<TopicTagSummary>("/api/v1/admin/topic-tags", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function updateAdminTopicTag(
+  tagId: number,
+  payload: {
+    parent_id?: number | null;
+    slug?: string;
+    name?: string;
+    aliases?: string[];
+    sort_order?: number;
+  },
+): Promise<TopicTagSummary> {
+  return apiFetch<TopicTagSummary>(`/api/v1/admin/topic-tags/${tagId}`, {
+    method: "PATCH",
+    body: payload,
+  });
+}
+
+export function deleteAdminTopicTag(tagId: number): Promise<void> {
+  return apiFetch<void>(`/api/v1/admin/topic-tags/${tagId}`, {
+    method: "DELETE",
+  });
+}
+
+export function uploadMediaAsset(
+  file: File,
+  actingOrgId?: number | null,
+): Promise<MediaAssetUploadResponse> {
+  const formData = new FormData();
+  formData.append("file", file, file.name);
+  return apiFetch<MediaAssetUploadResponse>("/api/v1/assets", {
+    method: "POST",
+    body: formData,
+    actingOrgId,
+  });
+}
+
+export function fetchProblems(
+  params: ProblemQueryParams = {},
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ProblemListResponse> {
+  return apiFetch<ProblemListResponse>(`/api/v1/problems${buildProblemQueryString(params)}`, {
+    actingOrgId,
+    signal,
+  });
+}
+
+export function fetchProblemDetail(
+  idOrCode: string,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(`/api/v1/problems/${encodeURIComponent(idOrCode)}`, {
+    actingOrgId,
+    signal,
+  });
+}
+
+export function fetchTeachProblems(
+  params: ProblemQueryParams = {},
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ProblemListResponse> {
+  return apiFetch<ProblemListResponse>(
+    `/api/v1/teach/problems${buildProblemQueryString(params)}`,
+    { actingOrgId, signal },
+  );
+}
+
+export function createTeachProblem(
+  payload: ProblemCreatePayload,
+  actingOrgId?: number | null,
+): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>("/api/v1/teach/problems", {
+    method: "POST",
+    body: payload,
+    actingOrgId,
+  });
+}
+
+export function fetchTeachProblemDetail(
+  idOrCode: string,
+  actingOrgId?: number | null,
+): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(`/api/v1/teach/problems/${encodeURIComponent(idOrCode)}`, {
+    actingOrgId,
+  });
+}
+
+export function updateTeachProblem(
+  idOrCode: string,
+  payload: ProblemUpdatePayload,
+  actingOrgId?: number | null,
+): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(`/api/v1/teach/problems/${encodeURIComponent(idOrCode)}`, {
+    method: "PATCH",
+    body: payload,
+    actingOrgId,
+  });
+}
+
+export function archiveTeachProblem(
+  idOrCode: string,
+  actingOrgId?: number | null,
+): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/archive`,
+    { method: "POST", actingOrgId },
+  );
+}
+
+export function restoreTeachProblem(
+  idOrCode: string,
+  actingOrgId?: number | null,
+): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/restore`,
+    { method: "POST", actingOrgId },
+  );
+}
+
+export function fetchAdminProblems(
+  params: ProblemQueryParams = {},
+  signal?: AbortSignal,
+): Promise<ProblemListResponse> {
+  return apiFetch<ProblemListResponse>(
+    `/api/v1/admin/problems${buildProblemQueryString(params)}`,
+    { signal },
+  );
+}
+
+export function createAdminProblem(payload: ProblemCreatePayload): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>("/api/v1/admin/problems", {
+    method: "POST",
+    body: payload,
+    includeStoredActingOrg: false,
+  });
+}
+
+export function fetchAdminProblemDetail(idOrCode: string): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(`/api/v1/admin/problems/${encodeURIComponent(idOrCode)}`, {
+    includeStoredActingOrg: false,
+  });
+}
+
+export function updateAdminProblem(
+  idOrCode: string,
+  payload: ProblemUpdatePayload,
+): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(`/api/v1/admin/problems/${encodeURIComponent(idOrCode)}`, {
+    method: "PATCH",
+    body: payload,
+    includeStoredActingOrg: false,
+  });
+}
+
+export function archiveAdminProblem(idOrCode: string): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/archive`,
+    { method: "POST", includeStoredActingOrg: false },
+  );
+}
+
+export function restoreAdminProblem(idOrCode: string): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/restore`,
+    { method: "POST", includeStoredActingOrg: false },
   );
 }

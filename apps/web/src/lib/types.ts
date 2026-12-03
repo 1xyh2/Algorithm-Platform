@@ -179,6 +179,132 @@ export interface BulkStudentImportResponse {
   credentials_csv: string | null;
 }
 
+export type ProblemVisibility = "private" | "org_only" | "platform_public";
+export type ProblemStatus = "draft" | "published" | "archived";
+export type ProblemDifficulty = "easy" | "medium" | "hard";
+export type SourcePlatform = "luogu" | "codeforces" | "atcoder" | "local";
+
+export interface TopicTagSummary {
+  id: number;
+  parent_id: number | null;
+  slug: string;
+  name: string;
+  aliases: string[];
+  sort_order: number;
+}
+
+export interface MediaAssetUploadResponse {
+  public_id: string;
+  url: string;
+  mime_type: string;
+  size_bytes: number;
+  status: string;
+}
+
+export interface ProblemSample {
+  input: string;
+  output: string;
+  explanation?: string | null;
+}
+
+export interface ProblemStatementPayload {
+  lang: string;
+  title: string;
+  description_md: string;
+  input_format_md: string;
+  output_format_md: string;
+  constraints_and_hints_md: string;
+  samples: ProblemSample[];
+}
+
+export interface ProblemStatement extends ProblemStatementPayload {
+  id: number;
+}
+
+export interface LanguageLimitOverride {
+  time_limit_ms?: number | null;
+  memory_limit_kb?: number | null;
+}
+
+export interface EffectiveLimit {
+  time_limit_ms: number;
+  memory_limit_kb: number;
+}
+
+export interface TestBundleSummary {
+  id: number;
+  bundle_id: string;
+  version: number;
+  checker_type: string;
+  testcase_count: number;
+  total_size_bytes: number;
+  manifest_sha256: string;
+  created_at: string;
+}
+
+export interface ProblemListItem {
+  id: number;
+  problem_code: string;
+  title: string;
+  available_langs: string[];
+  visibility: ProblemVisibility;
+  status: ProblemStatus;
+  origin_org_id: number | null;
+  created_by: number;
+  source_platform: string | null;
+  external_id: string | null;
+  source_url: string | null;
+  source_difficulty: string | null;
+  difficulty: ProblemDifficulty;
+  contest_series: string | null;
+  contest_year: number | null;
+  time_limit_ms: number;
+  memory_limit_kb: number;
+  strict_limits: boolean;
+  has_test_bundle: boolean;
+  active_test_bundle_id: number | null;
+  submission_count: number;
+  accepted_count: number;
+  tags: TopicTagSummary[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProblemListResponse {
+  items: ProblemListItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface ProblemDetail extends ProblemListItem {
+  language_limit_overrides: Record<string, LanguageLimitOverride> | null;
+  effective_limits: Record<string, EffectiveLimit>;
+  statements: ProblemStatement[];
+  active_test_bundle: TestBundleSummary | null;
+}
+
+export interface ProblemCreatePayload {
+  visibility: ProblemVisibility;
+  difficulty: ProblemDifficulty;
+  source_platform?: SourcePlatform | null;
+  external_id?: string | null;
+  source_url?: string | null;
+  source_difficulty?: string | null;
+  contest_series?: string | null;
+  contest_year?: number | null;
+  time_limit_ms: number;
+  memory_limit_kb: number;
+  strict_limits: boolean;
+  language_limit_overrides?: Record<string, LanguageLimitOverride> | null;
+  tag_ids: number[];
+  statements: ProblemStatementPayload[];
+}
+
+export type ProblemUpdatePayload = Partial<ProblemCreatePayload> & {
+  status?: ProblemStatus;
+};
+
 const ROLE_RANK: Record<UserRole, number> = {
   student: 1,
   teacher: 2,

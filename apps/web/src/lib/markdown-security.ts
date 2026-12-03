@@ -1,0 +1,152 @@
+import rehypeHighlight from "rehype-highlight";
+import rehypeKatex from "rehype-katex";
+import rehypeStringify from "rehype-stringify";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import remarkParse from "remark-parse";
+import remarkRehype from "remark-rehype";
+import { unified } from "unified";
+
+export const KATEX_OPTIONS = {
+  trust: false,
+  strict: "ignore" as const,
+  maxExpand: 200,
+  throwOnError: false,
+};
+
+const ASCII_CONTROL_RE = /[\u0000-\u001F\u007F]/;
+
+export function isSafeMarkdownUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) {
+    return false;
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (ASCII_CONTROL_RE.test(trimmed) || trimmed.includes("\\")) {
+    return false;
+  }
+  if (trimmed.startsWith("//")) {
+    return false;
+  }
+  if (trimmed.startsWith("#") || trimmed.startsWith("/")) {
+    return true;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol === "http:" || protocol === "https:") {
+    return parsed.host.length > 0;
+  }
+  if (protocol === "mailto:") {
+    return parsed.pathname.trim().length > 0;
+  }
+  return false;
+}
+
+export function sanitizeMarkdownUrl(rawUrl: string | null | undefined): string {
+  if (!rawUrl || !isSafeMarkdownUrl(rawUrl)) {
+    return "";
+  }
+  return rawUrl.trim();
+}
+
+interface HastNode {
+  type?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+}
+
+const DISALLOWED_TAGS = new Set([
+  "script",
+  "iframe",
+  "object",
+  "embed",
+  "style",
+  "form",
+  "base",
+  "meta",
+  "link",
+]);
+
+function sanitizeHastNode(node: HastNode): HastNode | null {
+  if (node.type === "raw") {
+    return null;
+  }
+
+  if (node.type === "element") {
+    const tag = (node.tagName || "").toLowerCase();
+    if (DISALLOWED_TAGS.has(tag)) {
+      return null;
+    }
+
+    if (node.properties) {
+      for (const key of Object.keys(node.properties)) {
+        if (key.toLowerCase().startsWith("on")) {
+          delete node.properties[key];
+        }
+      }
+
+      if (tag === "a" && "href" in node.properties) {
+        const rawHref = typeof node.properties.href === "string" ? node.properties.href : "";
+        const safeHref = sanitizeMarkdownUrl(rawHref);
+        if (!safeHref) {
+          delete node.properties.href;
+        } else {
+          node.properties.href = safeHref;
+        }
+      }
+
+      if (tag === "img" && "src" in node.properties) {
+        const rawSrc = typeof node.properties.src === "string" ? node.properties.src : "";
+        const safeSrc = sanitizeMarkdownUrl(rawSrc);
+        if (!safeSrc) {
+          return null;
+        }
+        node.properties.src = safeSrc;
+      }
+    }
+  }
+
+  if (Array.isArray(node.children)) {
+    const cleanedChildren: HastNode[] = [];
+    for (const child of node.children) {
+      const cleaned = sanitizeHastNode(child);
+      if (cleaned !== null) {
+        cleanedChildren.push(cleaned);
+      }
+    }
+    node.children = cleanedChildren;
+  }
+
+  return node;
+}
+
+export function rehypeSanitizeUrls() {
+  return (tree: HastNode): void => {
+    sanitizeHastNode(tree);
+  };
+}
+
+export function renderSafeMarkdownToHtml(markdown: string): string {
+  const file = unified()
+    .use(remarkParse)
+    .use(remarkGfm)
+    .use(remarkMath)
+    .use(remarkRehype, { allowDangerousHtml: false })
+    .use(rehypeKatex, KATEX_OPTIONS)
+    .use(rehypeSanitizeUrls)
+    .use(rehypeHighlight, { detect: false, ignoreMissing: true })
+    .use(rehypeStringify, { allowDangerousHtml: false })
+    .processSync(markdown);
+
+  return String(file);
+}
