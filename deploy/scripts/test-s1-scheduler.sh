@@ -169,7 +169,7 @@ services:
 YAML
 
 docker compose -p "$PROJECT" --env-file "$TMP_ROOT/test.env" \
-  -f "$REPO_ROOT/docker-compose.yml" -f "$TMP_ROOT/compose.override.yml" up -d --no-build
+  -f "$REPO_ROOT/docker-compose.yml" -f "$TMP_ROOT/compose.override.yml" up -d --no-build redis-mq judge-sandbox judge-engine
 
 redis_cid="$(docker compose -p "$PROJECT" --env-file "$TMP_ROOT/test.env" -f "$REPO_ROOT/docker-compose.yml" -f "$TMP_ROOT/compose.override.yml" ps -q redis-mq)"
 sandbox_cid="$(docker compose -p "$PROJECT" --env-file "$TMP_ROOT/test.env" -f "$REPO_ROOT/docker-compose.yml" -f "$TMP_ROOT/compose.override.yml" ps -q judge-sandbox)"

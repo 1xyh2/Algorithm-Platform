@@ -149,7 +149,7 @@ PY
 chmod 600 "$TMP_ROOT/test.env"
 
 docker compose -p "$PROJECT" --env-file "$TMP_ROOT/test.env" \
-  -f "$REPO_ROOT/docker-compose.yml" up -d --no-build
+  -f "$REPO_ROOT/docker-compose.yml" up -d --no-build redis-mq judge-sandbox judge-engine
 
 redis_cid="$(docker compose -p "$PROJECT" --env-file "$TMP_ROOT/test.env" -f "$REPO_ROOT/docker-compose.yml" ps -q redis-mq)"
 sandbox_cid="$(docker compose -p "$PROJECT" --env-file "$TMP_ROOT/test.env" -f "$REPO_ROOT/docker-compose.yml" ps -q judge-sandbox)"

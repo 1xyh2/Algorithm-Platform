@@ -88,14 +88,19 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Shell syntax check
-        run: bash -n deploy/scripts/*.sh
+        run: |
+          for f in deploy/scripts/*.sh; do
+            bash -n "$f"
+          done
 
       - name: Validate standard & compact Compose presets
         run: |
           tmp_dir="$(mktemp -d)"
           trap 'rm -rf "$tmp_dir"' EXIT
           ENV_FILE="$tmp_dir/ci.env" ENV_EXAMPLE_FILE=".env.example" ./deploy/scripts/init-env.sh >/dev/null
-          unset REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN JUDGE_TESTCASES_DIR JUDGE_SLOTS JUDGE_SANDBOX_PARALLELISM
+          unset REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN JUDGE_TESTCASES_DIR JUDGE_SLOTS JUDGE_SANDBOX_PARALLELISM \
+            MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD MYSQL_ROOT_PASSWORD REDIS_CACHE_PASSWORD \
+            SESSION_SECRET_SALT FORTUNE_SECRET_SALT API_HOST_PORT WEB_HOST_PORT UVICORN_WORKERS WEB_NODE_OPTIONS
 
           std_json="$(docker compose --env-file "$tmp_dir/ci.env" -f docker-compose.yml config --format json)"
           cmp_json="$(docker compose --env-file "$tmp_dir/ci.env" -f docker-compose.yml -f compose.compact.yml config --format json)"
@@ -107,11 +112,30 @@ jobs:
           std = json.loads(sys.argv[1])
           cmp_cfg = json.loads(sys.argv[2])
 
+          internal_services = {
+              "mysql",
+              "redis-cache",
+              "redis-mq",
+              "api-worker",
+              "judge-engine",
+              "judge-sandbox",
+          }
+          expected_loopback_ports = {
+              "api": ("127.0.0.1", "8000", 8000),
+              "web": ("127.0.0.1", "3000", 3000),
+          }
+
           for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
               services = cfg["services"]
-              assert {"judge-sandbox", "redis-mq", "judge-engine"} <= set(services.keys()), f"{name}: missing services"
-              for svc_name, svc in services.items():
-                  assert not svc.get("ports"), f"{name}/{svc_name}: must not expose host ports"
+              assert internal_services | set(expected_loopback_ports) <= set(services.keys()), f"{name}: missing services"
+              for svc_name in internal_services:
+                  assert not services[svc_name].get("ports"), f"{name}/{svc_name}: must not expose host ports"
+              for svc_name, (host_ip, published, target) in expected_loopback_ports.items():
+                  ports = services[svc_name].get("ports") or []
+                  assert len(ports) == 1, f"{name}/{svc_name}: expected 1 loopback port binding, got {ports}"
+                  assert ports[0].get("host_ip") == host_ip, f"{name}/{svc_name}: expected host_ip={host_ip}, got {ports[0]}"
+                  assert str(ports[0].get("published")) == published, f"{name}/{svc_name}: expected published={published}, got {ports[0]}"
+                  assert int(ports[0].get("target")) == target, f"{name}/{svc_name}: expected target={target}, got {ports[0]}"
               for net_name in ("judge-mq", "judge-internal"):
                   assert cfg["networks"][net_name].get("internal") is True, f"{name}/{net_name}: must be internal: true"
               je = services["judge-engine"]
