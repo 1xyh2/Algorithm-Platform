@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 
 import { AppShell } from "@/components/AppShell";
 import { TeachView } from "@/components/RolePortalViews";
+import { TeachClassesView } from "@/components/TeachClassesView";
 import { requirePageAuth } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +29,7 @@ export default async function TeachSectionPage({ params }: TeachSectionPageProps
   }
   return (
     <AppShell user={session.user}>
-      <TeachView section={label} />
+      {section === "classes" ? <TeachClassesView /> : <TeachView section={label} />}
     </AppShell>
   );
 }

@@ -2,11 +2,18 @@ import { clearActingOrgId, readActingOrgId } from "@/lib/acting-org";
 import type {
   ActingOrg,
   AdminContextResponse,
+  BulkStudentImportResponse,
   ChangePasswordResponse,
+  ClassDetail,
+  CreateOrganizationResponse,
   LoginResponse,
+  MemberActionResponse,
   MeResponse,
   OrganizationSummary,
   OrgContextResponse,
+  OrgUserDetail,
+  PasswordResetReceipt,
+  ProvisionedUserResponse,
   TeachContextResponse,
   UserSummary,
 } from "@/lib/types";
@@ -42,7 +49,8 @@ interface ApiFetchOptions {
 
 export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
   const headers = new Headers();
-  if (options.body !== undefined) {
+  const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
+  if (options.body !== undefined && !isFormData) {
     headers.set("Content-Type", "application/json");
   }
 
@@ -61,7 +69,12 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
   const response = await fetch(path, {
     method: options.method ?? "GET",
     headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    body:
+      options.body === undefined
+        ? undefined
+        : isFormData
+          ? (options.body as FormData)
+          : JSON.stringify(options.body),
     credentials: "same-origin",
     cache: "no-store",
     signal: options.signal,
@@ -122,6 +135,84 @@ export function fetchAdminOrganizations(signal?: AbortSignal): Promise<Organizat
   return apiFetch<OrganizationSummary[]>("/api/v1/admin/organizations", { signal });
 }
 
+export function createAdminOrganization(payload: {
+  name: string;
+  slug: string;
+  timezone: string;
+  initial_admin: {
+    username: string;
+    display_name: string;
+    initial_password?: string | null;
+  };
+}): Promise<CreateOrganizationResponse> {
+  return apiFetch<CreateOrganizationResponse>("/api/v1/admin/organizations", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function updateAdminOrganization(
+  orgId: number,
+  payload: { name?: string; timezone?: string },
+): Promise<OrganizationSummary> {
+  return apiFetch<OrganizationSummary>(`/api/v1/admin/organizations/${orgId}`, {
+    method: "PATCH",
+    body: payload,
+  });
+}
+
+export function fetchAdminOrgAdmins(
+  orgId?: number | null,
+  signal?: AbortSignal,
+): Promise<UserSummary[]> {
+  const qs = orgId ? `?org_id=${orgId}` : "";
+  return apiFetch<UserSummary[]>(`/api/v1/admin/org-admins${qs}`, { signal });
+}
+
+export function createAdminOrgAdmin(payload: {
+  org_id: number;
+  username: string;
+  display_name: string;
+  initial_password?: string | null;
+}): Promise<ProvisionedUserResponse> {
+  return apiFetch<ProvisionedUserResponse>("/api/v1/admin/org-admins", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function updateAdminOrgAdmin(
+  userId: number,
+  payload: { display_name: string },
+): Promise<UserSummary> {
+  return apiFetch<UserSummary>(`/api/v1/admin/org-admins/${userId}`, {
+    method: "PATCH",
+    body: payload,
+  });
+}
+
+export function resetAdminOrgAdminPassword(
+  userId: number,
+  newPassword?: string | null,
+): Promise<PasswordResetReceipt> {
+  return apiFetch<PasswordResetReceipt>(`/api/v1/admin/org-admins/${userId}/reset-password`, {
+    method: "POST",
+    body: newPassword ? { new_password: newPassword } : {},
+  });
+}
+
+export function disableAdminOrgAdmin(userId: number): Promise<MemberActionResponse> {
+  return apiFetch<MemberActionResponse>(`/api/v1/admin/org-admins/${userId}/disable`, {
+    method: "POST",
+  });
+}
+
+export function enableAdminOrgAdmin(userId: number): Promise<MemberActionResponse> {
+  return apiFetch<MemberActionResponse>(`/api/v1/admin/org-admins/${userId}/enable`, {
+    method: "POST",
+  });
+}
+
 export function enterActingOrgRequest(
   orgId: number,
   signal?: AbortSignal,
@@ -173,9 +264,277 @@ export function fetchOrgMembers(
   return apiFetch<UserSummary[]>("/api/v1/org/members", { actingOrgId, signal });
 }
 
+export function fetchOrgTeachers(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<OrgUserDetail[]> {
+  return apiFetch<OrgUserDetail[]>("/api/v1/org/teachers", { actingOrgId, signal });
+}
+
+export function createOrgTeacher(
+  payload: { username: string; display_name: string; initial_password?: string | null },
+  actingOrgId?: number | null,
+): Promise<ProvisionedUserResponse> {
+  return apiFetch<ProvisionedUserResponse>("/api/v1/org/teachers", {
+    method: "POST",
+    body: payload,
+    actingOrgId,
+  });
+}
+
+export function fetchOrgStudents(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<OrgUserDetail[]> {
+  return apiFetch<OrgUserDetail[]>("/api/v1/org/students", { actingOrgId, signal });
+}
+
+export function createOrgStudent(
+  payload: {
+    username: string;
+    display_name: string;
+    initial_password?: string | null;
+    class_ids?: number[];
+  },
+  actingOrgId?: number | null,
+): Promise<ProvisionedUserResponse> {
+  return apiFetch<ProvisionedUserResponse>("/api/v1/org/students", {
+    method: "POST",
+    body: payload,
+    actingOrgId,
+  });
+}
+
+export function updateOrgUser(
+  userId: number,
+  payload: { display_name?: string; preferred_language?: string },
+  actingOrgId?: number | null,
+): Promise<OrgUserDetail> {
+  return apiFetch<OrgUserDetail>(`/api/v1/org/users/${userId}`, {
+    method: "PATCH",
+    body: payload,
+    actingOrgId,
+  });
+}
+
+export function resetOrgUserPassword(
+  userId: number,
+  newPassword?: string | null,
+  actingOrgId?: number | null,
+): Promise<PasswordResetReceipt> {
+  return apiFetch<PasswordResetReceipt>(`/api/v1/org/users/${userId}/reset-password`, {
+    method: "POST",
+    body: newPassword ? { new_password: newPassword } : {},
+    actingOrgId,
+  });
+}
+
+export function disableOrgUser(
+  userId: number,
+  actingOrgId?: number | null,
+): Promise<MemberActionResponse> {
+  return apiFetch<MemberActionResponse>(`/api/v1/org/users/${userId}/disable`, {
+    method: "POST",
+    actingOrgId,
+  });
+}
+
+export function enableOrgUser(
+  userId: number,
+  actingOrgId?: number | null,
+): Promise<MemberActionResponse> {
+  return apiFetch<MemberActionResponse>(`/api/v1/org/users/${userId}/enable`, {
+    method: "POST",
+    actingOrgId,
+  });
+}
+
+export function fetchOrgClasses(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ClassDetail[]> {
+  return apiFetch<ClassDetail[]>("/api/v1/org/classes", { actingOrgId, signal });
+}
+
+export function createOrgClass(
+  payload: {
+    name: string;
+    lead_teacher_id?: number | null;
+    teacher_ids?: number[];
+    student_ids?: number[];
+  },
+  actingOrgId?: number | null,
+): Promise<ClassDetail> {
+  return apiFetch<ClassDetail>("/api/v1/org/classes", {
+    method: "POST",
+    body: payload,
+    actingOrgId,
+  });
+}
+
+export function updateOrgClass(
+  classId: number,
+  payload: { name: string },
+  actingOrgId?: number | null,
+): Promise<ClassDetail> {
+  return apiFetch<ClassDetail>(`/api/v1/org/classes/${classId}`, {
+    method: "PATCH",
+    body: payload,
+    actingOrgId,
+  });
+}
+
+export function archiveOrgClass(
+  classId: number,
+  actingOrgId?: number | null,
+): Promise<ClassDetail> {
+  return apiFetch<ClassDetail>(`/api/v1/org/classes/${classId}/archive`, {
+    method: "POST",
+    actingOrgId,
+  });
+}
+
+export function restoreOrgClass(
+  classId: number,
+  actingOrgId?: number | null,
+): Promise<ClassDetail> {
+  return apiFetch<ClassDetail>(`/api/v1/org/classes/${classId}/restore`, {
+    method: "POST",
+    actingOrgId,
+  });
+}
+
+export function assignOrgClassTeacher(
+  classId: number,
+  payload: { teacher_id: number; is_lead: boolean },
+  actingOrgId?: number | null,
+): Promise<ClassDetail> {
+  return apiFetch<ClassDetail>(`/api/v1/org/classes/${classId}/teachers`, {
+    method: "POST",
+    body: payload,
+    actingOrgId,
+  });
+}
+
+export function removeOrgClassTeacher(
+  classId: number,
+  teacherId: number,
+  actingOrgId?: number | null,
+): Promise<ClassDetail> {
+  return apiFetch<ClassDetail>(`/api/v1/org/classes/${classId}/teachers/${teacherId}`, {
+    method: "DELETE",
+    actingOrgId,
+  });
+}
+
+export function enrollOrgClassStudent(
+  classId: number,
+  studentId: number,
+  actingOrgId?: number | null,
+): Promise<ClassDetail> {
+  return apiFetch<ClassDetail>(`/api/v1/org/classes/${classId}/students`, {
+    method: "POST",
+    body: { student_id: studentId },
+    actingOrgId,
+  });
+}
+
+export function removeOrgClassStudent(
+  classId: number,
+  studentId: number,
+  actingOrgId?: number | null,
+): Promise<ClassDetail> {
+  return apiFetch<ClassDetail>(`/api/v1/org/classes/${classId}/students/${studentId}`, {
+    method: "DELETE",
+    actingOrgId,
+  });
+}
+
 export function fetchTeachContext(
   actingOrgId?: number | null,
   signal?: AbortSignal,
 ): Promise<TeachContextResponse> {
   return apiFetch<TeachContextResponse>("/api/v1/teach/context", { actingOrgId, signal });
+}
+
+export function fetchTeachClasses(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ClassDetail[]> {
+  return apiFetch<ClassDetail[]>("/api/v1/teach/classes", { actingOrgId, signal });
+}
+
+export function fetchTeachOrgStudents(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<OrgUserDetail[]> {
+  return apiFetch<OrgUserDetail[]>("/api/v1/teach/students", { actingOrgId, signal });
+}
+
+export function createTeachClassStudent(
+  classId: number,
+  payload: { username: string; display_name: string; initial_password?: string | null },
+  actingOrgId?: number | null,
+): Promise<ProvisionedUserResponse> {
+  return apiFetch<ProvisionedUserResponse>(`/api/v1/teach/classes/${classId}/students`, {
+    method: "POST",
+    body: payload,
+    actingOrgId,
+  });
+}
+
+export function enrollTeachClassStudent(
+  classId: number,
+  studentId: number,
+  actingOrgId?: number | null,
+): Promise<ClassDetail> {
+  return apiFetch<ClassDetail>(`/api/v1/teach/classes/${classId}/students/enroll`, {
+    method: "POST",
+    body: { student_id: studentId },
+    actingOrgId,
+  });
+}
+
+export function removeTeachClassStudent(
+  classId: number,
+  studentId: number,
+  actingOrgId?: number | null,
+): Promise<ClassDetail> {
+  return apiFetch<ClassDetail>(`/api/v1/teach/classes/${classId}/students/${studentId}`, {
+    method: "DELETE",
+    actingOrgId,
+  });
+}
+
+export function resetTeachClassStudentPassword(
+  classId: number,
+  studentId: number,
+  newPassword?: string | null,
+  actingOrgId?: number | null,
+): Promise<PasswordResetReceipt> {
+  return apiFetch<PasswordResetReceipt>(
+    `/api/v1/teach/classes/${classId}/students/${studentId}/reset-password`,
+    {
+      method: "POST",
+      body: newPassword ? { new_password: newPassword } : {},
+      actingOrgId,
+    },
+  );
+}
+
+export function bulkImportTeachClassStudents(
+  classId: number,
+  file: File,
+  actingOrgId?: number | null,
+): Promise<BulkStudentImportResponse> {
+  const formData = new FormData();
+  formData.append("file", file, file.name);
+  return apiFetch<BulkStudentImportResponse>(
+    `/api/v1/teach/classes/${classId}/students/bulk-import`,
+    {
+      method: "POST",
+      body: formData,
+      actingOrgId,
+    },
+  );
 }

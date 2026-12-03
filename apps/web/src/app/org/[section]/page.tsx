@@ -1,16 +1,13 @@
 import { notFound } from "next/navigation";
 
 import { AppShell } from "@/components/AppShell";
-import { OrgView } from "@/components/RolePortalViews";
+import { OrgClassesView } from "@/components/OrgClassesView";
+import { OrgUsersView } from "@/components/OrgUsersView";
 import { requirePageAuth } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
 
-const ALLOWED_ORG_SECTIONS: Record<string, string> = {
-  teachers: "Teachers",
-  students: "Students",
-  classes: "Classes",
-};
+const ALLOWED_ORG_SECTIONS = new Set(["teachers", "students", "classes"]);
 
 interface OrgSectionPageProps {
   params: Promise<{ section: string }>;
@@ -22,13 +19,18 @@ export default async function OrgSectionPage({ params }: OrgSectionPageProps) {
     currentPath: `/org/${section}`,
     minRole: "org_admin",
   });
-  const label = ALLOWED_ORG_SECTIONS[section];
-  if (!label) {
+  if (!ALLOWED_ORG_SECTIONS.has(section)) {
     notFound();
   }
   return (
     <AppShell user={session.user}>
-      <OrgView section={label} />
+      {section === "teachers" ? (
+        <OrgUsersView role="teacher" />
+      ) : section === "students" ? (
+        <OrgUsersView role="student" />
+      ) : (
+        <OrgClassesView />
+      )}
     </AppShell>
   );
 }
