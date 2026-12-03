@@ -1,13 +1,17 @@
-export default function HomePage() {
-  return (
-    <main className="page-shell">
-      <section className="status-card">
-        <span className="status-badge">Phase 1A Runtime</span>
-        <h1>Algorithm Platform</h1>
-        <p>
-          Full-stack web runtime is online behind the single-origin edge proxy.
-        </p>
-      </section>
-    </main>
-  );
+import { redirect } from "next/navigation";
+
+import { getServerSession } from "@/lib/server-auth";
+import { roleHomePath } from "@/lib/types";
+
+export const dynamic = "force-dynamic";
+
+export default async function RootPage() {
+  const session = await getServerSession();
+  if (!session) {
+    redirect("/login?next=%2F");
+  }
+  if (session.user.must_change_password) {
+    redirect("/change-password");
+  }
+  redirect(roleHomePath(session.user.role));
 }
