@@ -114,7 +114,9 @@ def create_custom_run(
         problem_time_limit_ms=problem.time_limit_ms if problem is not None else None,
         problem_memory_limit_kb=problem.memory_limit_kb if problem is not None else None,
         strict_limits=bool(problem.strict_limits) if problem is not None else False,
-        language_limit_overrides=problem.language_limit_overrides if problem is not None else None,
+        language_limit_overrides=(
+            problem.language_limit_overrides_json if problem is not None else None
+        ),
     )
 
     job_id = generate_job_id("custom_run")

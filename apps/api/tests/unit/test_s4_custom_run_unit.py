@@ -261,6 +261,54 @@ def test_apply_custom_run_result_preserves_owner_releases_matching_lock_only_and
     assert again.stdout == "42\n"
 
 
+def test_create_custom_run_reads_problem_orm_limit_overrides_and_caps(
+    sample_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.modules.custom_runs.service as cr_service
+    from app.models.problem import Problem
+
+    cache = _InMemoryCacheRedis()
+    enqueued: list[dict[str, Any]] = []
+
+    class _RecordingMq:
+        def xadd(self, _stream: str, fields: dict[str, Any], **_kwargs: Any) -> str:
+            enqueued.append(json.loads(fields["payload"]))
+            return "1-0"
+
+    problem = Problem(
+        id=9,
+        problem_code="P1009",
+        visibility="platform_public",
+        status="published",
+        created_by=1,
+        time_limit_ms=1000,
+        memory_limit_kb=262_144,
+        strict_limits=False,
+        language_limit_overrides_json={"python3": {"time_limit_ms": 9000, "memory_limit_kb": 900_000}},
+    )
+    monkeypatch.setattr(cr_service, "get_visible_problem_or_404", lambda _db, _ctx, _ref: problem)
+
+    resp = create_custom_run(
+        None,  # type: ignore[arg-type]
+        _student_ctx(user_id=55, org_id=1),
+        CustomRunCreateRequest(
+            language="python3",
+            source_code="print(1)\n",
+            stdin="42\n",
+            problem_id=9,
+        ),
+        redis_cache=cache,  # type: ignore[arg-type]
+        redis_mq=_RecordingMq(),  # type: ignore[arg-type]
+        settings=sample_settings,
+    )
+    assert resp.time_limit_ms == MAX_BOUND_TIME_LIMIT_MS
+    assert resp.memory_limit_kb == MAX_BOUND_MEMORY_LIMIT_KB
+    assert len(enqueued) == 1
+    assert enqueued[0]["payload"]["time_limit_ms"] == MAX_BOUND_TIME_LIMIT_MS
+    assert enqueued[0]["payload"]["memory_limit_kb"] == MAX_BOUND_MEMORY_LIMIT_KB
+
+
 def test_create_custom_run_rolls_back_lock_when_mq_xadd_fails(sample_settings: Settings) -> None:
     cache = _InMemoryCacheRedis()
 

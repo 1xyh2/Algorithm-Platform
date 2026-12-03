@@ -65,6 +65,7 @@ function statusBadgeClass(status: string): string {
       return "limit";
     case "RE":
     case "SE":
+    case "error":
       return "err";
     default:
       return "pending";
