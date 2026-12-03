@@ -153,9 +153,15 @@ def test_api_worker_and_web_health_and_readiness_endpoints() -> None:
         assert worker_body["dependencies"]["worker_loop"]["status"] == "ok"
 
         if os.environ.get("SKIP_WEB_CHECK") != "1":
+            web_liveness = client.get(f"{_web_base_url()}/healthz")
+            assert web_liveness.status_code == 200
+            assert web_liveness.json() == {"status": "ok", "service": "web"}
+
             web_health = client.get(f"{_web_base_url()}/api/health")
             assert web_health.status_code == 200
-            assert web_health.json()["status"] == "ok"
+            web_body = web_health.json()
+            assert web_body["status"] == "ok"
+            assert web_body["dependencies"]["api"]["status"] == "ok"
 
         nginx_url = _nginx_base_url()
         if nginx_url:

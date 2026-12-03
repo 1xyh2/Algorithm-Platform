@@ -88,7 +88,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Shell syntax check
-        run: bash -n deploy/scripts/*.sh
+        run: |
+          for f in deploy/scripts/*.sh; do
+            bash -n "$f"
+          done
 
       - name: Validate standard & compact Compose presets
         run: |

@@ -275,14 +275,27 @@ import json, sys
 std = json.loads(sys.argv[1])
 cmp_cfg = json.loads(sys.argv[2])
 
+spec1_services = {"judge-sandbox", "redis-mq", "judge-engine"}
+internal_fullstack_services = {"mysql", "redis-cache", "api-worker"}
+loopback_services = {"api": ("127.0.0.1", 8000), "web": ("127.0.0.1", 3000)}
+
 for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
     services = cfg["services"]
-    assert {"judge-sandbox", "redis-mq", "judge-engine"} <= set(services.keys()), f"{name}: missing services"
+    assert spec1_services <= set(services.keys()), f"{name}: missing Spec 1 services in {set(services)}"
+    assert internal_fullstack_services <= set(services.keys()), f"{name}: missing internal full-stack services in {set(services)}"
+    assert set(loopback_services) <= set(services.keys()), f"{name}: missing loopback services in {set(services)}"
     networks = cfg["networks"]
     for net in ("judge-mq", "judge-internal"):
         assert networks[net].get("internal") is True, f"{name}: network {net} must be internal: true"
     for svc_name, svc in services.items():
-        assert not svc.get("ports"), f"{name}/{svc_name}: must expose zero host ports"
+        if svc_name in loopback_services:
+            host_ip, target = loopback_services[svc_name]
+            ports = svc.get("ports") or []
+            assert len(ports) == 1, f"{name}/{svc_name}: expected 1 loopback port binding, got {ports}"
+            assert ports[0].get("host_ip") == host_ip, f"{name}/{svc_name}: must bind {host_ip} only, got {ports[0]}"
+            assert int(ports[0].get("target")) == target, f"{name}/{svc_name}: expected target {target}, got {ports[0]}"
+        else:
+            assert not svc.get("ports"), f"{name}/{svc_name}: must expose zero host ports"
         logging = svc.get("logging", {})
         assert logging.get("driver") == "json-file", f"{name}/{svc_name}: expected json-file log driver"
         opts = logging.get("options", {})
@@ -369,7 +382,7 @@ PY
   # Ensure no previously exported preset variables override --env-file.
   unset REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN JUDGE_TESTCASES_DIR JUDGE_SLOTS JUDGE_SANDBOX_PARALLELISM
 
-  docker compose -p "$project" --env-file "$env_file" "${compose_files[@]}" up -d --no-build
+  docker compose -p "$project" --env-file "$env_file" "${compose_files[@]}" up -d --no-build redis-mq judge-sandbox judge-engine
 
   local redis_cid sandbox_cid engine_cid
   redis_cid="$(docker compose -p "$project" --env-file "$env_file" "${compose_files[@]}" ps -q redis-mq)"

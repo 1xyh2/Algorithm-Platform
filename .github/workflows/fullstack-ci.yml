@@ -85,6 +85,7 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: "1"
         run: |
+          node --check scripts/json-log-entrypoint.mjs
           npx next typegen
           npm run typecheck
           npm run build
@@ -98,7 +99,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Shell syntax check
-        run: bash -n deploy/scripts/*.sh
+        run: |
+          for f in deploy/scripts/*.sh; do
+            bash -n "$f"
+          done
 
       - name: Validate init-env.sh and Compose budgets
         run: |
@@ -123,6 +127,10 @@ jobs:
           assert set(std["networks"].keys()) == {"edge", "app", "judge-mq", "judge-internal"}
           assert std["networks"]["judge-mq"].get("internal") is True
           assert std["networks"]["judge-internal"].get("internal") is True
+
+          assert {"mysql_data", "redis_mq_data", "judge_testcases_data", "platform_assets_data", "judge_staging_data"} <= set(std.get("volumes", {}).keys())
+          worker_tc = [v for v in std["services"]["api-worker"]["volumes"] if v.get("target") == "/data/testcases"]
+          assert len(worker_tc) == 1 and worker_tc[0].get("read_only") is True, f"api-worker /data/testcases must be read-only: {worker_tc}"
 
           assert std["services"]["api"]["environment"]["UVICORN_WORKERS"] == "4"
           assert cmp_cfg["services"]["api"]["environment"]["UVICORN_WORKERS"] == "2"

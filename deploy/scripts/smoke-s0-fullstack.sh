@@ -28,7 +28,7 @@ cleanup_project() {
 cleanup() {
   local rc=$?
   set +e
-  docker rm -f "${STD_PROJECT}-pytest" "${CMP_PROJECT}-pytest" >/dev/null 2>&1 || true
+  docker rm -f "${STD_PROJECT}-pytest" "${CMP_PROJECT}-pytest" "${STD_PROJECT}-ip-holder" >/dev/null 2>&1 || true
   cleanup_project "$STD_PROJECT" "$TMP_ROOT/std.env" --profile proxy -f "$REPO_ROOT/docker-compose.yml"
   cleanup_project "$CMP_PROJECT" "$TMP_ROOT/cmp.env" -f "$REPO_ROOT/docker-compose.yml" -f "$REPO_ROOT/compose.compact.yml"
   docker image rm -f "$SMOKE_API_RUNTIME_IMAGE" "$SMOKE_API_TEST_IMAGE" "$SMOKE_WEB_IMAGE" >/dev/null 2>&1 || true
@@ -106,32 +106,24 @@ assert_zero_leftovers() {
 
 write_preset_env() {
   local env_file="$1"
-  local tc_dir="$2"
-  local assets_dir="$3"
-  local api_port="$4"
-  local web_port="$5"
-  local nginx_port="$6"
-
-  mkdir -p "$tc_dir" "$assets_dir"
-  chmod 0755 "$TMP_ROOT" "$tc_dir" "$assets_dir"
-  chown -R 65532:65532 "$tc_dir" "$assets_dir" 2>/dev/null || true
+  local api_port="$2"
+  local web_port="$3"
+  local nginx_port="$4"
 
   ENV_FILE="$env_file" ENV_EXAMPLE_FILE="$REPO_ROOT/.env.example" \
     "$REPO_ROOT/deploy/scripts/init-env.sh" >/dev/null
 
-  python3 - "$env_file" "$tc_dir" "$assets_dir" "$api_port" "$web_port" "$nginx_port" "$SMOKE_API_RUNTIME_IMAGE" "$SMOKE_WEB_IMAGE" <<'PY'
+  python3 - "$env_file" "$api_port" "$web_port" "$nginx_port" "$SMOKE_API_RUNTIME_IMAGE" "$SMOKE_WEB_IMAGE" <<'PY'
 import pathlib, sys
 
 env_path = pathlib.Path(sys.argv[1])
 overrides = {
-    "JUDGE_TESTCASES_DIR": sys.argv[2],
-    "PLATFORM_ASSETS_DIR": sys.argv[3],
-    "API_HOST_PORT": sys.argv[4],
-    "WEB_HOST_PORT": sys.argv[5],
+    "API_HOST_PORT": sys.argv[2],
+    "WEB_HOST_PORT": sys.argv[3],
     "NGINX_LISTEN_ADDR": "127.0.0.1",
-    "NGINX_HTTP_PORT": sys.argv[6],
-    "API_IMAGE": sys.argv[7],
-    "WEB_IMAGE": sys.argv[8],
+    "NGINX_HTTP_PORT": sys.argv[4],
+    "API_IMAGE": sys.argv[5],
+    "WEB_IMAGE": sys.argv[6],
 }
 seen = set()
 out = []
@@ -313,7 +305,9 @@ if grep -rnE 'apps/api|apps/web|go-sql-driver/mysql|gorm\.io|database/sql|\bmysq
 fi
 pass "services/judge-engine retains zero references to apps/api, apps/web, or MySQL"
 
-bash -n "$REPO_ROOT"/deploy/scripts/*.sh
+for f in "$REPO_ROOT"/deploy/scripts/*.sh; do
+  bash -n "$f"
+done
 pass "All deploy/scripts/*.sh passed bash -n"
 
 TEST_ENV="$TMP_ROOT/init-test.env"
@@ -333,7 +327,22 @@ if diff -q "$TMP_ROOT/init-test.env.snap" "$TEST_ENV" >/dev/null; then
   fail "init-env.sh --force did not rotate secrets"
 fi
 [[ "$(stat -c '%a' "$TEST_ENV")" == "600" ]] || fail "init-env.sh --force lost mode 600"
-pass "init-env.sh generates 0600 strong credentials for all 7 secrets, preserves idempotency, and rotates on --force"
+
+HOST_OVERRIDE_ENV="$TMP_ROOT/init-host-override.env"
+cat >"$HOST_OVERRIDE_ENV" <<EOF
+JUDGE_TESTCASES_DIR=$TMP_ROOT/init-host-tc
+PLATFORM_ASSETS_DIR=./init-rel-assets
+EOF
+ENV_FILE="$HOST_OVERRIDE_ENV" ENV_EXAMPLE_FILE="$REPO_ROOT/.env.example" \
+  "$REPO_ROOT/deploy/scripts/init-env.sh" >/dev/null
+for host_dir in "$TMP_ROOT/init-host-tc" "$TMP_ROOT/init-rel-assets"; do
+  [[ -d "$host_dir" ]] || fail "init-env.sh did not create host data dir $host_dir"
+  [[ "$(stat -c '%a' "$host_dir")" == "755" ]] || fail "init-env.sh did not set mode 755 on $host_dir"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    [[ "$(stat -c '%u:%g' "$host_dir")" == "65532:65532" ]] || fail "init-env.sh did not chown 65532:65532 on $host_dir"
+  fi
+done
+pass "init-env.sh generates 0600 strong credentials, preserves idempotency, rotates on --force, and provisions host bind dirs"
 
 docker run --rm \
   -v "$REPO_ROOT/deploy/nginx/algorithm-platform.conf:/etc/nginx/conf.d/default.conf:ro" \
@@ -362,7 +371,8 @@ echo "=== 2. Static Compose preset validation (standard, compact, --profile prox
 STATIC_ENV="$TMP_ROOT/static.env"
 ENV_FILE="$STATIC_ENV" ENV_EXAMPLE_FILE="$REPO_ROOT/.env.example" \
   "$REPO_ROOT/deploy/scripts/init-env.sh" >/dev/null
-unset REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN JUDGE_TESTCASES_DIR JUDGE_SLOTS JUDGE_SANDBOX_PARALLELISM \
+unset REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN JUDGE_TESTCASES_DIR PLATFORM_ASSETS_DIR JUDGE_STAGING_VOLUME \
+  JUDGE_SLOTS JUDGE_SANDBOX_PARALLELISM \
   MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD MYSQL_ROOT_PASSWORD REDIS_CACHE_PASSWORD \
   SESSION_SECRET_SALT FORTUNE_SECRET_SALT API_HOST_PORT WEB_HOST_PORT NGINX_LISTEN_ADDR NGINX_HTTP_PORT \
   UVICORN_WORKERS WEB_NODE_OPTIONS API_IMAGE WEB_IMAGE
@@ -415,6 +425,20 @@ for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
     assert set(services["redis-mq"]["networks"].keys()) == {"judge-mq"}
     assert set(services["judge-engine"]["networks"].keys()) == {"judge-mq", "judge-internal"}
 
+    assert {"mysql_data", "redis_mq_data", "judge_testcases_data", "platform_assets_data", "judge_staging_data"} <= set(cfg.get("volumes", {}).keys())
+    api_vols = {v["target"]: v for v in services["api"]["volumes"]}
+    for target, want_src in (
+        ("/data/testcases", "judge_testcases_data"),
+        ("/data/assets", "platform_assets_data"),
+        ("/data/staging", "judge_staging_data"),
+    ):
+        assert api_vols[target]["type"] == "volume" and api_vols[target]["source"] == want_src, api_vols[target]
+        assert not api_vols[target].get("read_only"), api_vols[target]
+    worker_vols = {v["target"]: v for v in services["api-worker"]["volumes"]}
+    assert worker_vols["/data/testcases"].get("read_only") is True, worker_vols["/data/testcases"]
+    assert not worker_vols["/data/assets"].get("read_only"), worker_vols["/data/assets"]
+    assert not worker_vols["/data/staging"].get("read_only"), worker_vols["/data/staging"]
+
 assert "--innodb-buffer-pool-size=2G" in std["services"]["mysql"]["command"]
 assert "--max-connections=150" in std["services"]["mysql"]["command"]
 assert "--ngram-token-size=2" in std["services"]["mysql"]["command"]
@@ -441,14 +465,56 @@ pass "Built apps/api runtime, apps/api test, and apps/web standalone images"
 docker run --rm "$SMOKE_API_TEST_IMAGE" pytest -v tests/unit
 pass "apps/api unit test suite passed"
 
+docker run --rm --entrypoint node "$SMOKE_WEB_IMAGE" --check /app/scripts/json-log-entrypoint.mjs
+docker run --rm --entrypoint node \
+  -e "WEB_SERVER_SCRIPT=/tmp/fake-web-server.mjs" \
+  -e "TEST_SECRET_TOKEN=super_secret_web_canary_987654" \
+  "$SMOKE_WEB_IMAGE" --input-type=module -e '
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+fs.writeFileSync("/tmp/fake-web-server.mjs", `
+console.log("▲ Next.js 15.5.29");
+console.log("leaked env super_secret_web_canary_987654 and Bearer tok_abc123");
+console.error("warn: password=my_plain_pass");
+`);
+const res = spawnSync(process.execPath, ["/app/scripts/json-log-entrypoint.mjs"], { encoding: "utf8" });
+if (res.status !== 0) { console.error(res.stderr); process.exit(1); }
+const lines = res.stdout.trim().split("\n").map((l) => JSON.parse(l));
+if (lines.length < 3) throw new Error("expected >= 3 JSON log lines");
+const joined = res.stdout;
+for (const forbidden of ["super_secret_web_canary_987654", "tok_abc123", "my_plain_pass"]) {
+  if (joined.includes(forbidden)) throw new Error("secret leaked: " + forbidden);
+}
+for (const rec of lines) {
+  if (rec.service !== "web" || !rec.ts || !rec.level || typeof rec.msg !== "string") {
+    throw new Error("invalid log record: " + JSON.stringify(rec));
+  }
+}
+'
+pass "apps/web JSON log entrypoint syntax and secret redaction verified"
+
 heads_out="$(docker run --rm "$SMOKE_API_RUNTIME_IMAGE" alembic heads)"
 [[ "$(printf '%s\n' "$heads_out" | grep -c '(head)' || true)" -eq 1 ]] || fail "expected single Alembic head, got: $heads_out"
 pass "Alembic reports single baseline head ($heads_out)"
 
 echo "=== 4. Standard preset real-container verification (including --profile proxy) ==="
 read -r STD_API_PORT STD_WEB_PORT STD_NGINX_PORT <<<"$(pick_free_ports 3)"
-write_preset_env "$TMP_ROOT/std.env" "$TMP_ROOT/std-tc" "$TMP_ROOT/std-assets" \
-  "$STD_API_PORT" "$STD_WEB_PORT" "$STD_NGINX_PORT"
+write_preset_env "$TMP_ROOT/std.env" "$STD_API_PORT" "$STD_WEB_PORT" "$STD_NGINX_PORT"
+
+echo "--- 4.0 Cold-boot UID 65532 volume writeability check (no host chown pre-step) ---"
+docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" -f "$REPO_ROOT/docker-compose.yml" \
+  run --rm --no-deps api python -c '
+import os, pathlib
+assert os.getuid() == 65532 and os.getgid() == 65532, f"unexpected uid:gid {os.getuid()}:{os.getgid()}"
+for d in ("/data/testcases", "/data/assets", "/data/staging"):
+    st = os.stat(d)
+    assert st.st_uid == 65532 and st.st_gid == 65532, f"{d}: owner={st.st_uid}:{st.st_gid}"
+    p = pathlib.Path(d) / ".cold-boot-probe"
+    p.write_text("cold-boot-ok\n", encoding="utf-8")
+    assert p.read_text(encoding="utf-8") == "cold-boot-ok\n"
+    p.unlink()
+print("[PASS] Cold-boot named volumes (/data/testcases, /data/assets, /data/staging) writable by UID 65532:65532")
+'
 
 docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" --profile proxy \
   -f "$REPO_ROOT/docker-compose.yml" up -d --no-build \
@@ -507,19 +573,31 @@ for internal_name in ("mysql", "redis-cache", "redis-mq", "api-worker"):
 assert inspected["api"]["HostConfig"]["PortBindings"]["8000/tcp"] == [{"HostIp": "127.0.0.1", "HostPort": api_port}]
 assert inspected["web"]["HostConfig"]["PortBindings"]["3000/tcp"] == [{"HostIp": "127.0.0.1", "HostPort": web_port}]
 
-api_mounts = {m["Destination"]: m["RW"] for m in inspected["api"]["Mounts"]}
-assert api_mounts.get("/data/testcases") is True
-assert api_mounts.get("/data/assets") is True
-assert api_mounts.get("/data/staging") is True
+api_mounts = {m["Destination"]: m for m in inspected["api"]["Mounts"]}
+for dest in ("/data/testcases", "/data/assets", "/data/staging"):
+    assert api_mounts[dest]["RW"] is True, api_mounts[dest]
+    assert api_mounts[dest]["Type"] == "volume", api_mounts[dest]
 
 worker_mounts = {m["Destination"]: m["RW"] for m in inspected["api-worker"]["Mounts"]}
-assert worker_mounts.get("/data/testcases") is True
+assert worker_mounts.get("/data/testcases") is False, f"api-worker /data/testcases must be read-only: {worker_mounts}"
 assert worker_mounts.get("/data/assets") is True
 assert worker_mounts.get("/data/staging") is True
 
 assert not inspected["web"]["Mounts"], f"web must not mount data volumes: {inspected['web']['Mounts']}"
-print("[PASS] Standard live HostConfig limits, loopback-only bindings, zero internal ports, logging, and mounts verified")
+print("[PASS] Standard live HostConfig limits, loopback-only bindings, zero internal ports, logging, and least-privilege mounts verified")
 PY
+
+docker exec "$std_worker" python -c '
+import errno, sys
+try:
+    with open("/data/testcases/.worker-ro-probe", "w", encoding="utf-8") as f:
+        f.write("blocked")
+    print("FAIL: api-worker unexpectedly wrote to /data/testcases", file=sys.stderr)
+    sys.exit(1)
+except OSError as exc:
+    assert exc.errno == errno.EROFS, f"expected EROFS, got errno={exc.errno}: {exc}"
+    print(f"[PASS] api-worker /data/testcases:ro rejected write with EROFS ({exc})")
+'
 
 echo "--- 4a. Verify api never auto-migrates, then run Alembic upgrade head + idempotent seed twice ---"
 if docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" -f "$REPO_ROOT/docker-compose.yml" \
@@ -552,8 +630,8 @@ docker create --name "${STD_PROJECT}-pytest" \
   -e EXPECTED_MYSQL_MAX_CONNECTIONS=150 \
   -e EXPECTED_MYSQL_BUFFER_POOL_BYTES=2147483648 \
   -e EXPECTED_REDIS_CACHE_MAXMEMORY=512000000 \
-  -v "$TMP_ROOT/std-tc:/data/testcases:rw" \
-  -v "$TMP_ROOT/std-assets:/data/assets:rw" \
+  -v "${STD_PROJECT}_judge_testcases_data:/data/testcases:rw" \
+  -v "${STD_PROJECT}_platform_assets_data:/data/assets:rw" \
   -v "${STD_PROJECT}_judge_staging_data:/data/staging:rw" \
   "$SMOKE_API_TEST_IMAGE" pytest -v -m integration tests/integration >/dev/null
 docker network connect "${STD_PROJECT}_edge" "${STD_PROJECT}-pytest"
@@ -565,7 +643,7 @@ fi
 docker rm -f "${STD_PROJECT}-pytest" >/dev/null 2>&1 || true
 pass "Standard preset real-container pytest integration suite passed"
 
-echo "--- 4c. Verify loopback ports and --profile proxy Nginx routing & SSE/WS rules ---"
+echo "--- 4c. Verify loopback ports, --profile proxy Nginx routing, query forwarding & dynamic DNS ---"
 python3 - "$STD_API_PORT" "$STD_WEB_PORT" "$STD_NGINX_PORT" <<'PY'
 import json, sys, urllib.error, urllib.request
 
@@ -574,71 +652,144 @@ api_port, web_port, nginx_port = sys.argv[1:4]
 with urllib.request.urlopen(f"http://127.0.0.1:{api_port}/healthz", timeout=5) as r:
     assert r.status == 200 and json.loads(r.read())["status"] == "ok"
 
+with urllib.request.urlopen(f"http://127.0.0.1:{web_port}/healthz", timeout=5) as r:
+    assert r.status == 200 and json.loads(r.read()) == {"status": "ok", "service": "web"}
+
 with urllib.request.urlopen(f"http://127.0.0.1:{web_port}/api/health", timeout=5) as r:
+    body = json.loads(r.read())
+    assert r.status == 200 and body["status"] == "ok" and body["dependencies"]["api"]["status"] == "ok"
+
+with urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/api/v1/healthz?probe=nginx_qs&k=1", timeout=5) as r:
     assert r.status == 200 and json.loads(r.read())["status"] == "ok"
 
 with urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/api/v1/readyz", timeout=5) as r:
     body = json.loads(r.read())
     assert r.status == 200 and body["status"] == "ready"
 
-with urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/", timeout=5) as r:
+with urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/?view=home", timeout=5) as r:
     html = r.read().decode("utf-8")
     assert r.status == 200 and "Algorithm Platform" in html
 
 try:
-    urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/api/v1/custom-runs/probe", timeout=5)
-    raise AssertionError("expected 404 from FastAPI on /api/v1/custom-runs/probe")
+    urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/api/v1/custom-runs/probe?sse=1", timeout=5)
+    raise AssertionError("expected 404 from FastAPI on /api/v1/custom-runs/probe?sse=1")
 except urllib.error.HTTPError as exc:
     assert exc.code == 404, f"unexpected status {exc.code}"
     assert exc.headers.get("X-Accel-Buffering") == "no", dict(exc.headers)
 
-print("[PASS] Loopback api/web endpoints and Nginx /api/*, /*, and SSE X-Accel-Buffering header verified")
+print("[PASS] Loopback api/web endpoints and Nginx /api/*, /*, query string, and SSE X-Accel-Buffering header verified")
 PY
+
+api_access_logs="$(docker logs "$std_api" 2>&1)"
+grep -q '/api/v1/healthz?probe=nginx_qs&k=1' <<<"$api_access_logs" || fail "Nginx did not forward /api/v1/healthz query string verbatim to api"
+grep -q '/api/v1/custom-runs/probe?sse=1' <<<"$api_access_logs" || fail "Nginx did not forward /api/v1/custom-runs/probe query string verbatim to api"
+pass "Verified Nginx variable proxy_pass forwarded exact paths and query strings to api"
 
 nginx_dump="$(docker exec "$std_nginx" nginx -T 2>/dev/null)"
 python3 - "$nginx_dump" <<'PY'
 import sys
 cfg = sys.argv[1]
-assert "server api:8000;" in cfg
-assert "server web:3000;" in cfg
+assert "resolver 127.0.0.11 valid=5s ipv6=off;" in cfg
+assert "set $api_upstream http://api:8000;" in cfg
+assert "set $web_upstream http://web:3000;" in cfg
+assert "proxy_pass $api_upstream;" in cfg
+assert "proxy_pass $web_upstream;" in cfg
+assert "upstream algorithm_platform_api" not in cfg
+assert "upstream algorithm_platform_web" not in cfg
+assert "127.0.0.1:8000" not in cfg
+assert "127.0.0.1:3000" not in cfg
 assert "client_max_body_size 128m;" in cfg
 assert "proxy_read_timeout 3600s;" in cfg
 assert "proxy_set_header Upgrade $http_upgrade;" in cfg
-print("[PASS] Live --profile proxy container rendered upstream rewrites and WS/SSE/128m directives")
+print("[PASS] Live --profile proxy container rendered dynamic resolver, variable proxy_pass, and WS/SSE/128m directives")
 PY
 
-echo "--- 4d. Live /readyz 503 degradation & recovery across MySQL, redis-cache, redis-mq ---"
+echo "--- 4c-2. Live container-replacement DNS re-resolution test (no nginx restart) ---"
+audit_json_logs "standard-api-initial" "$std_api" "api" "$TMP_ROOT/std.env"
+nginx_started_before="$(docker inspect --format '{{.State.StartedAt}}' "$std_nginx")"
+old_api_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${STD_PROJECT}_edge\").IPAddress}}" "$std_api")"
+[[ -n "$old_api_ip" ]] || fail "Failed to inspect old api IP on ${STD_PROJECT}_edge"
+
+docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" -f "$REPO_ROOT/docker-compose.yml" stop api >/dev/null
+docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" -f "$REPO_ROOT/docker-compose.yml" rm -f api >/dev/null
+docker run -d --name "${STD_PROJECT}-ip-holder" --network "${STD_PROJECT}_edge" --entrypoint sleep nginx:1.26-alpine 120 >/dev/null
+holder_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${STD_PROJECT}_edge\").IPAddress}}" "${STD_PROJECT}-ip-holder")"
+
+docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" -f "$REPO_ROOT/docker-compose.yml" up -d --no-deps --no-build api >/dev/null
+std_api="$(docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" -f "$REPO_ROOT/docker-compose.yml" ps -q api)"
+wait_healthy "$std_api" 90
+new_api_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${STD_PROJECT}_edge\").IPAddress}}" "$std_api")"
+[[ -n "$new_api_ip" && "$new_api_ip" != "$old_api_ip" ]] || fail "Expected replaced api IP to change (old=$old_api_ip holder=$holder_ip new=$new_api_ip)"
+
+python3 - "$STD_NGINX_PORT" <<'PY'
+import json, sys, time, urllib.request
+
+nginx_port = sys.argv[1]
+deadline = time.monotonic() + 20.0
+last_err = ""
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/api/v1/healthz", timeout=3) as r:
+            body = json.loads(r.read())
+            if r.status == 200 and body.get("status") == "ok":
+                sys.exit(0)
+            last_err = f"HTTP {r.status} body={body}"
+    except Exception as exc:
+        last_err = str(exc)
+    time.sleep(0.5)
+print(f"FAIL: nginx did not recover /api/v1/healthz after api replacement: {last_err}", file=sys.stderr)
+sys.exit(1)
+PY
+
+nginx_started_after="$(docker inspect --format '{{.State.StartedAt}}' "$std_nginx")"
+[[ "$nginx_started_before" == "$nginx_started_after" ]] || fail "nginx unexpectedly restarted during api replacement"
+docker rm -f "${STD_PROJECT}-ip-holder" >/dev/null 2>&1 || true
+pass "Nginx dynamically re-resolved replaced api (${old_api_ip} -> ${new_api_ip}, holder=${holder_ip}) and returned 200 without restart"
+
+echo "--- 4d. Live /readyz & web /api/health 503 degradation & recovery across MySQL, redis-cache, redis-mq ---"
 for pair in "mysql:$std_mysql:mysql" "redis-cache:$std_rcache:redis_cache" "redis-mq:$std_rmq:redis_mq"; do
   IFS=: read -r svc_name svc_cid dep_key <<<"$pair"
   docker stop "$svc_cid" >/dev/null
   api_deg="$(probe_http_readyz "http://127.0.0.1:${STD_API_PORT}/readyz" 503 not_ready "$dep_key" "" "$TMP_ROOT/std.env" 20)"
   worker_deg="$(probe_http_readyz "http://api-worker:8001/readyz" 503 not_ready "$dep_key" "${STD_PROJECT}_app" "$TMP_ROOT/std.env" 20)"
-  pass "Degraded $svc_name -> api ($api_deg) and api-worker ($worker_deg)"
+  web_deg="$(probe_http_readyz "http://127.0.0.1:${STD_WEB_PORT}/api/health" 503 not_ready api "" "$TMP_ROOT/std.env" 20)"
+  python3 - "$STD_WEB_PORT" <<'PY'
+import json, sys, urllib.request
+with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/healthz", timeout=3) as r:
+    assert r.status == 200 and json.loads(r.read())["status"] == "ok"
+PY
+  pass "Degraded $svc_name -> api ($api_deg), api-worker ($worker_deg), web ($web_deg, /healthz=200)"
 
   docker start "$svc_cid" >/dev/null
   wait_healthy "$svc_cid" 90
   api_rec="$(probe_http_readyz "http://127.0.0.1:${STD_API_PORT}/readyz" 200 ready "" "" "$TMP_ROOT/std.env" 25)"
   worker_rec="$(probe_http_readyz "http://api-worker:8001/readyz" 200 ready "" "${STD_PROJECT}_app" "$TMP_ROOT/std.env" 25)"
-  pass "Recovered $svc_name -> api ($api_rec) and api-worker ($worker_rec)"
+  web_rec="$(probe_http_readyz "http://127.0.0.1:${STD_WEB_PORT}/api/health" 200 ok "" "" "$TMP_ROOT/std.env" 25)"
+  pass "Recovered $svc_name -> api ($api_rec), api-worker ($worker_rec), web ($web_rec)"
 done
 
-echo "--- 4e. Verify api-worker clean SIGTERM shutdown and audit JSON logs ---"
+echo "--- 4e. Verify api-worker & web clean SIGTERM shutdown and audit JSON logs ---"
 docker stop -t 15 "$std_worker" >/dev/null
 worker_exit="$(docker inspect --format '{{.State.ExitCode}}' "$std_worker")"
 [[ "$worker_exit" == "0" ]] || { docker logs "$std_worker" >&2 || true; fail "api-worker exited with code $worker_exit after SIGTERM"; }
 docker logs "$std_worker" 2>&1 | grep -q "api-worker stopped cleanly" || fail "api-worker missing clean shutdown log"
 pass "api-worker handled SIGTERM cleanly with exit code 0"
 
+docker stop -t 15 "$std_web" >/dev/null
+web_exit="$(docker inspect --format '{{.State.ExitCode}}' "$std_web")"
+[[ "$web_exit" == "0" ]] || { docker logs "$std_web" >&2 || true; fail "web exited with code $web_exit after SIGTERM"; }
+pass "web handled SIGTERM cleanly with exit code 0"
+
 audit_json_logs "standard-api" "$std_api" "api" "$TMP_ROOT/std.env"
 audit_json_logs "standard-api-worker" "$std_worker" "api-worker" "$TMP_ROOT/std.env"
+audit_json_logs "standard-web" "$std_web" "web" "$TMP_ROOT/std.env"
 
 cleanup_project "$STD_PROJECT" "$TMP_ROOT/std.env" --profile proxy -f "$REPO_ROOT/docker-compose.yml"
 assert_zero_leftovers "$STD_PROJECT"
 
 echo "=== 5. Compact preset real-container verification ==="
 read -r CMP_API_PORT CMP_WEB_PORT CMP_NGINX_PORT <<<"$(pick_free_ports 3)"
-write_preset_env "$TMP_ROOT/cmp.env" "$TMP_ROOT/cmp-tc" "$TMP_ROOT/cmp-assets" \
-  "$CMP_API_PORT" "$CMP_WEB_PORT" "$CMP_NGINX_PORT"
+write_preset_env "$TMP_ROOT/cmp.env" "$CMP_API_PORT" "$CMP_WEB_PORT" "$CMP_NGINX_PORT"
 
 docker compose -p "$CMP_PROJECT" --env-file "$TMP_ROOT/cmp.env" \
   -f "$REPO_ROOT/docker-compose.yml" -f "$REPO_ROOT/compose.compact.yml" \
@@ -704,8 +855,8 @@ docker create --name "${CMP_PROJECT}-pytest" \
   -e EXPECTED_MYSQL_MAX_CONNECTIONS=80 \
   -e EXPECTED_MYSQL_BUFFER_POOL_BYTES=805306368 \
   -e EXPECTED_REDIS_CACHE_MAXMEMORY=256000000 \
-  -v "$TMP_ROOT/cmp-tc:/data/testcases:rw" \
-  -v "$TMP_ROOT/cmp-assets:/data/assets:rw" \
+  -v "${CMP_PROJECT}_judge_testcases_data:/data/testcases:rw" \
+  -v "${CMP_PROJECT}_platform_assets_data:/data/assets:rw" \
   -v "${CMP_PROJECT}_judge_staging_data:/data/staging:rw" \
   "$SMOKE_API_TEST_IMAGE" pytest -v -m integration tests/integration >/dev/null
 docker network connect "${CMP_PROJECT}_edge" "${CMP_PROJECT}-pytest"
@@ -716,6 +867,8 @@ if ! docker start -a "${CMP_PROJECT}-pytest"; then
 fi
 docker rm -f "${CMP_PROJECT}-pytest" >/dev/null 2>&1 || true
 pass "Compact preset real-container pytest integration suite passed"
+
+audit_json_logs "compact-web" "$cmp_web" "web" "$TMP_ROOT/cmp.env"
 
 cleanup_project "$CMP_PROJECT" "$TMP_ROOT/cmp.env" -f "$REPO_ROOT/docker-compose.yml" -f "$REPO_ROOT/compose.compact.yml"
 assert_zero_leftovers "$CMP_PROJECT"
