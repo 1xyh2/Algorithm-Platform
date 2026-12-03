@@ -5,6 +5,7 @@ import datetime as dt
 import hashlib
 import hmac
 import io
+import re
 import secrets
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -189,6 +190,16 @@ def compute_attendance_rate(
     return (present + late) / denominator
 
 
+CHECKIN_CODE_PATTERN = re.compile(r"^[0-9]{4,6}$", re.ASCII)
+
+
+def validate_checkin_code(raw: str) -> str:
+    cleaned = raw.strip()
+    if not CHECKIN_CODE_PATTERN.fullmatch(cleaned):
+        raise ValueError("Check-in code must be 4 to 6 ASCII digits")
+    return cleaned
+
+
 def generate_checkin_code(length: int = 6) -> str:
     if not (4 <= length <= 6):
         raise ValueError("checkin code length must be between 4 and 6 digits")
@@ -198,9 +209,14 @@ def generate_checkin_code(length: int = 6) -> str:
 def verify_checkin_code(provided: str, expected: str) -> bool:
     clean_provided = provided.strip()
     clean_expected = expected.strip()
-    if not clean_provided or not clean_expected:
+    if not CHECKIN_CODE_PATTERN.fullmatch(clean_provided) or not CHECKIN_CODE_PATTERN.fullmatch(
+        clean_expected
+    ):
         return False
-    return secrets.compare_digest(clean_provided, clean_expected)
+    return hmac.compare_digest(
+        clean_provided.encode("utf-8"),
+        clean_expected.encode("utf-8"),
+    )
 
 
 def format_attendance_rate_csv(rate: float | None) -> str:

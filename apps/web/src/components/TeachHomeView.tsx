@@ -37,7 +37,9 @@ export function TeachHomeView() {
   const [loaded, setLoaded] = useState<LoadedTeachHomeState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const scopeEpochRef = useRef(0);
   const requestIdRef = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
 
   const isSuperAdmin = user.role === "super_admin";
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
@@ -51,6 +53,24 @@ export function TeachHomeView() {
   const selectedClassId = classSelection.scopeKey === scopeKey ? classSelection.classId : null;
 
   useEffect(() => {
+    scopeEpochRef.current += 1;
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+    setClassSelection({ scopeKey, classId: null });
+    setLoaded(null);
+    setError(null);
+    setLoading(false);
+    return () => {
+      scopeEpochRef.current += 1;
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+    };
+  }, [scopeKey, switchingOrg]);
+
+  useEffect(() => {
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+    const epoch = scopeEpochRef.current;
     const requestId = ++requestIdRef.current;
 
     if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
@@ -61,29 +81,54 @@ export function TeachHomeView() {
     }
 
     const controller = new AbortController();
+    controllerRef.current = controller;
     setError(null);
     setLoaded((prev) => (prev && prev.scopeKey === scopeKey ? prev : null));
     setLoading(true);
 
     fetchTeachHome(selectedClassId, targetOrgId, controller.signal)
       .then((res) => {
-        if (controller.signal.aborted || requestId !== requestIdRef.current) {
+        if (
+          controller.signal.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current
+        ) {
           return;
         }
         setLoaded({ scopeKey, classFilter: selectedClassId, data: res });
         setError(null);
-        setLoading(false);
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted || requestId !== requestIdRef.current || isAbortError(err)) {
+        if (
+          controller.signal.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current ||
+          isAbortError(err)
+        ) {
           return;
         }
         setLoaded(null);
         setError(err instanceof ApiClientError ? err.message : "Failed to load teaching overview");
-        setLoading(false);
+      })
+      .finally(() => {
+        if (
+          !controller.signal.aborted &&
+          requestId === requestIdRef.current &&
+          epoch === scopeEpochRef.current
+        ) {
+          setLoading(false);
+        }
+        if (controllerRef.current === controller) {
+          controllerRef.current = null;
+        }
       });
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+    };
   }, [waitingForInitialOrg, switchingOrg, needsActingOrg, targetOrgId, scopeKey, selectedClassId]);
 
   const current =

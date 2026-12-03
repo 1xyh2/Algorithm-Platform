@@ -21,7 +21,6 @@ depends_on: str | Sequence[str] | None = None
 def upgrade() -> None:
     op.create_table(
         "user_daily_checkins",
-        sa.Column("id", mysql.BIGINT(unsigned=True), autoincrement=True, nullable=False),
         sa.Column("user_id", mysql.BIGINT(unsigned=True), nullable=False),
         sa.Column("checkin_date", sa.Date(), nullable=False),
         sa.Column(
@@ -30,12 +29,7 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.text("CURRENT_TIMESTAMP(3)"),
         ),
-        sa.PrimaryKeyConstraint("id", name=op.f("pk_user_daily_checkins")),
-        sa.UniqueConstraint(
-            "user_id",
-            "checkin_date",
-            name=op.f("uq_user_daily_checkins_user_id_checkin_date"),
-        ),
+        sa.PrimaryKeyConstraint("user_id", "checkin_date", name=op.f("pk_user_daily_checkins")),
         sa.ForeignKeyConstraint(
             ["user_id"],
             ["users.id"],

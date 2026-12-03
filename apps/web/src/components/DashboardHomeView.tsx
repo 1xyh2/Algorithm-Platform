@@ -40,6 +40,11 @@ export function DashboardHomeView() {
 
   const scopeEpochRef = useRef(0);
   const requestIdRef = useRef(0);
+  const dailyReqRef = useRef(0);
+  const checkinReqRef = useRef(0);
+  const dashboardControllerRef = useRef<AbortController | null>(null);
+  const dailyControllerRef = useRef<AbortController | null>(null);
+  const checkinControllerRef = useRef<AbortController | null>(null);
 
   const isSuperAdmin = user.role === "super_admin";
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
@@ -50,8 +55,19 @@ export function DashboardHomeView() {
       : "platform"
     : `native:${user.id}:${user.org_id ?? "none"}`;
 
+  const abortAllRequests = useCallback(() => {
+    dashboardControllerRef.current?.abort();
+    dashboardControllerRef.current = null;
+    dailyControllerRef.current?.abort();
+    dailyControllerRef.current = null;
+    checkinControllerRef.current?.abort();
+    checkinControllerRef.current = null;
+  }, []);
+
   const loadDashboard = useCallback(
-    async (signal?: AbortSignal, silent = false) => {
+    async (silent = false) => {
+      dashboardControllerRef.current?.abort();
+      dashboardControllerRef.current = null;
       const epoch = scopeEpochRef.current;
       const requestId = ++requestIdRef.current;
       if (waitingForInitialOrg || switchingOrg) {
@@ -60,14 +76,16 @@ export function DashboardHomeView() {
         setLoading(true);
         return;
       }
+      const controller = new AbortController();
+      dashboardControllerRef.current = controller;
       if (!silent) {
         setLoaded((prev) => (prev && prev.scopeKey === scopeKey ? prev : null));
         setLoading(true);
       }
       try {
-        const res = await fetchDashboardHome(targetOrgId, signal);
+        const res = await fetchDashboardHome(targetOrgId, controller.signal);
         if (
-          signal?.aborted ||
+          controller.signal.aborted ||
           requestId !== requestIdRef.current ||
           epoch !== scopeEpochRef.current
         ) {
@@ -77,7 +95,7 @@ export function DashboardHomeView() {
         setError(null);
       } catch (err: unknown) {
         if (
-          signal?.aborted ||
+          controller.signal.aborted ||
           requestId !== requestIdRef.current ||
           epoch !== scopeEpochRef.current ||
           isAbortError(err)
@@ -88,11 +106,14 @@ export function DashboardHomeView() {
         setError(err instanceof ApiClientError ? err.message : "Failed to load dashboard");
       } finally {
         if (
-          !signal?.aborted &&
+          !controller.signal.aborted &&
           requestId === requestIdRef.current &&
           epoch === scopeEpochRef.current
         ) {
           setLoading(false);
+        }
+        if (dashboardControllerRef.current === controller) {
+          dashboardControllerRef.current = null;
         }
       }
     },
@@ -101,25 +122,38 @@ export function DashboardHomeView() {
 
   useEffect(() => {
     scopeEpochRef.current += 1;
+    dailyReqRef.current += 1;
+    checkinReqRef.current += 1;
+    abortAllRequests();
+    setCheckingInDaily(false);
+    setSubmittingSessionId(null);
+    setCodeInputs({});
     setDailyError(null);
     setSessionFeedback({});
-    const controller = new AbortController();
-    void loadDashboard(controller.signal);
+    void loadDashboard(false);
     return () => {
       scopeEpochRef.current += 1;
-      controller.abort();
+      abortAllRequests();
     };
-  }, [loadDashboard]);
+  }, [loadDashboard, abortAllRequests]);
 
   const handleDailyCheckin = async () => {
+    dailyControllerRef.current?.abort();
+    const controller = new AbortController();
+    dailyControllerRef.current = controller;
     const epoch = scopeEpochRef.current;
+    const reqId = ++dailyReqRef.current;
     const expectedScopeKey = scopeKey;
     const scopedOrgId = targetOrgId;
     setCheckingInDaily(true);
     setDailyError(null);
     try {
-      const result = await submitDailyCheckin(scopedOrgId);
-      if (epoch !== scopeEpochRef.current) {
+      const result = await submitDailyCheckin(scopedOrgId, controller.signal);
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        reqId !== dailyReqRef.current
+      ) {
         return;
       }
       setLoaded((prev) =>
@@ -142,13 +176,21 @@ export function DashboardHomeView() {
           : prev,
       );
     } catch (err: unknown) {
-      if (epoch !== scopeEpochRef.current) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        reqId !== dailyReqRef.current ||
+        isAbortError(err)
+      ) {
         return;
       }
       setDailyError(err instanceof ApiClientError ? err.message : "Daily check-in failed");
     } finally {
-      if (epoch === scopeEpochRef.current) {
+      if (epoch === scopeEpochRef.current && reqId === dailyReqRef.current) {
         setCheckingInDaily(false);
+      }
+      if (dailyControllerRef.current === controller) {
+        dailyControllerRef.current = null;
       }
     }
   };
@@ -164,7 +206,11 @@ export function DashboardHomeView() {
       return;
     }
 
+    checkinControllerRef.current?.abort();
+    const controller = new AbortController();
+    checkinControllerRef.current = controller;
     const epoch = scopeEpochRef.current;
+    const reqId = ++checkinReqRef.current;
     const scopedOrgId = targetOrgId;
     setSubmittingSessionId(sessionId);
     setSessionFeedback((prev) => {
@@ -173,8 +219,17 @@ export function DashboardHomeView() {
       return next;
     });
     try {
-      const res = await submitStudentAttendanceCheckin(sessionId, code, scopedOrgId);
-      if (epoch !== scopeEpochRef.current) {
+      const res = await submitStudentAttendanceCheckin(
+        sessionId,
+        code,
+        scopedOrgId,
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        reqId !== checkinReqRef.current
+      ) {
         return;
       }
       setCodeInputs((prev) => ({ ...prev, [sessionId]: "" }));
@@ -187,9 +242,14 @@ export function DashboardHomeView() {
             : `Checked in successfully (${res.status}).`,
         },
       }));
-      await loadDashboard(undefined, true);
+      await loadDashboard(true);
     } catch (err: unknown) {
-      if (epoch !== scopeEpochRef.current) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        reqId !== checkinReqRef.current ||
+        isAbortError(err)
+      ) {
         return;
       }
       setSessionFeedback((prev) => ({
@@ -200,8 +260,11 @@ export function DashboardHomeView() {
         },
       }));
     } finally {
-      if (epoch === scopeEpochRef.current) {
+      if (epoch === scopeEpochRef.current && reqId === checkinReqRef.current) {
         setSubmittingSessionId(null);
+      }
+      if (checkinControllerRef.current === controller) {
+        checkinControllerRef.current = null;
       }
     }
   };

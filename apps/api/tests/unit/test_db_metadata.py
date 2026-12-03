@@ -221,11 +221,11 @@ def test_attendance_models_registered_with_expected_constraints() -> None:
     records = AttendanceRecord.__table__
     audit_logs = AttendanceAuditLog.__table__
 
-    assert set(daily.columns.keys()) == {"id", "user_id", "checkin_date", "created_at"}
+    assert set(daily.columns.keys()) == {"user_id", "checkin_date", "created_at"}
+    assert "id" not in daily.columns
     assert daily.primary_key.name == "pk_user_daily_checkins"
-    assert {c.name for c in daily.constraints if isinstance(c, UniqueConstraint)} == {
-        "uq_user_daily_checkins_user_id_checkin_date"
-    }
+    assert [col.name for col in daily.primary_key.columns] == ["user_id", "checkin_date"]
+    assert not [c for c in daily.constraints if isinstance(c, UniqueConstraint)]
     assert {fk.name for fk in daily.foreign_key_constraints} == {
         "fk_user_daily_checkins_user_id_users"
     }

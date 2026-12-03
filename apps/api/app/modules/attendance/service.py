@@ -285,12 +285,30 @@ def _build_session_detail(
     return AttendanceSessionDetailResponse(**summary.model_dump(), records=records)
 
 
+def _get_attendance_session(
+    db: Session,
+    session_id: int,
+    *,
+    for_update: bool = False,
+) -> AttendanceSession | None:
+    if not for_update:
+        return db.get(AttendanceSession, session_id)
+    return db.execute(
+        select(AttendanceSession)
+        .where(AttendanceSession.id == session_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+
+
 def get_authorized_teach_session(
     db: Session,
     scoped: OrgScopedAuthContext,
     session_id: int,
+    *,
+    for_update: bool = False,
 ) -> tuple[AttendanceSession, Classroom]:
-    session = db.get(AttendanceSession, session_id)
+    session = _get_attendance_session(db, session_id, for_update=for_update)
     if session is None:
         raise ApiError(404, "NOT_FOUND", "Resource not found")
     assert_same_org_or_404(session.org_id, scoped.org_id)
@@ -431,13 +449,15 @@ def close_attendance_session(
     session_id: int,
     now_utc: dt.datetime | None = None,
 ) -> AttendanceSessionDetailResponse:
-    session, cls = get_authorized_teach_session(db, scoped, session_id)
+    session, cls = get_authorized_teach_session(db, scoped, session_id, for_update=True)
     effective_now = _naive_utc(now_utc)
     if session.status != AttendanceSessionStatus.CLOSED.value:
         session.status = AttendanceSessionStatus.CLOSED.value
         session.closed_at = session.closed_at or effective_now
         db.commit()
         db.refresh(session)
+    else:
+        db.commit()
     return _build_session_detail(db, session, class_name=cls.name, now_utc=effective_now)
 
 
@@ -450,7 +470,7 @@ def extend_attendance_session(
     late_grace_minutes: int | None = None,
     now_utc: dt.datetime | None = None,
 ) -> AttendanceSessionDetailResponse:
-    session, cls = get_authorized_teach_session(db, scoped, session_id)
+    session, cls = get_authorized_teach_session(db, scoped, session_id, for_update=True)
     if session.status != AttendanceSessionStatus.OPEN.value:
         raise ApiError(409, "SESSION_CLOSED", "Cannot extend a closed attendance session")
 
@@ -476,7 +496,7 @@ def refresh_attendance_session_code(
     session_id: int,
     now_utc: dt.datetime | None = None,
 ) -> AttendanceSessionDetailResponse:
-    session, cls = get_authorized_teach_session(db, scoped, session_id)
+    session, cls = get_authorized_teach_session(db, scoped, session_id, for_update=True)
     if session.status != AttendanceSessionStatus.OPEN.value:
         raise ApiError(409, "SESSION_CLOSED", "Cannot refresh code on a closed attendance session")
 
@@ -499,7 +519,7 @@ def override_attendance_record(
     note: str | None,
     redis_cache: Redis | None = None,
 ) -> AttendanceOverrideResponse:
-    session, _ = get_authorized_teach_session(db, scoped, session_id)
+    session, _ = get_authorized_teach_session(db, scoped, session_id, for_update=True)
     record = db.execute(
         select(AttendanceRecord)
         .where(
@@ -508,6 +528,7 @@ def override_attendance_record(
             AttendanceRecord.org_id == scoped.org_id,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if record is None:
         raise ApiError(404, "NOT_FOUND", "Student attendance record not found in this session")
@@ -663,10 +684,16 @@ def student_check_in_session(
     if ctx.actor_user.role != Role.STUDENT or ctx.actor_user.org_id is None:
         raise ApiError(403, "FORBIDDEN", "Only students may check into attendance sessions")
 
-    session = db.get(AttendanceSession, session_id)
+    session = _get_attendance_session(db, session_id, for_update=True)
     if session is None:
         raise ApiError(404, "NOT_FOUND", "Resource not found")
     assert_same_org_or_404(session.org_id, ctx.actor_user.org_id)
+
+    effective_now = _naive_utc(now_utc)
+    if session.status != AttendanceSessionStatus.OPEN.value:
+        raise ApiError(409, "SESSION_CLOSED", "Attendance session is closed")
+    if effective_now > session.late_until:
+        raise ApiError(409, "SESSION_EXPIRED", "Attendance check-in window has expired")
 
     record = db.execute(
         select(AttendanceRecord)
@@ -676,6 +703,7 @@ def student_check_in_session(
             AttendanceRecord.org_id == ctx.actor_user.org_id,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if record is None:
         raise ApiError(
@@ -684,11 +712,6 @@ def student_check_in_session(
             "You are not included in this attendance session roster",
         )
 
-    effective_now = _naive_utc(now_utc)
-    if session.status != AttendanceSessionStatus.OPEN.value:
-        raise ApiError(409, "SESSION_CLOSED", "Attendance session is closed")
-    if effective_now > session.late_until:
-        raise ApiError(409, "SESSION_EXPIRED", "Attendance check-in window has expired")
     if not verify_checkin_code(code, session.checkin_code):
         raise ApiError(400, "INVALID_CHECKIN_CODE", "Invalid check-in code")
 
@@ -697,12 +720,14 @@ def student_check_in_session(
         AttendanceRecordStatus.LATE.value,
         AttendanceRecordStatus.EXCUSED.value,
     ):
-        return StudentCheckinResponse(
+        response = StudentCheckinResponse(
             session_id=session.id,
             status=AttendanceRecordStatus(record.status),
             checked_in_at=record.checked_in_at,
             already_checked_in=True,
         )
+        db.commit()
+        return response
 
     new_status = (
         AttendanceRecordStatus.PRESENT

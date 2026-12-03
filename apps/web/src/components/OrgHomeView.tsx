@@ -28,7 +28,9 @@ export function OrgHomeView() {
   const [loaded, setLoaded] = useState<LoadedOrgHomeState | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const scopeEpochRef = useRef(0);
   const requestIdRef = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
 
   const isSuperAdmin = user.role === "super_admin";
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
@@ -40,20 +42,24 @@ export function OrgHomeView() {
     : `native:${user.org_id ?? "none"}`;
 
   useEffect(() => {
+    scopeEpochRef.current += 1;
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+    const epoch = scopeEpochRef.current;
     const requestId = ++requestIdRef.current;
 
+    setLoaded(null);
+    setError(null);
+
     if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
-      setLoaded(null);
-      setError(null);
       setLoading(!needsActingOrg);
       return;
     }
 
     const controller = new AbortController();
+    controllerRef.current = controller;
     const targetOrgId = isSuperAdmin ? actingOrgId : undefined;
 
-    setLoaded(null);
-    setError(null);
     setLoading(true);
 
     Promise.all([
@@ -61,25 +67,50 @@ export function OrgHomeView() {
       fetchOrgMembers(targetOrgId, controller.signal),
     ])
       .then(([homeRes, memberList]) => {
-        if (controller.signal.aborted || requestId !== requestIdRef.current) {
+        if (
+          controller.signal.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current
+        ) {
           return;
         }
         setLoaded({ scopeKey, home: homeRes, members: memberList });
         setError(null);
-        setLoading(false);
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted || requestId !== requestIdRef.current || isAbortError(err)) {
+        if (
+          controller.signal.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current ||
+          isAbortError(err)
+        ) {
           return;
         }
         setLoaded(null);
         setError(
           err instanceof ApiClientError ? err.message : "Failed to load organization overview",
         );
-        setLoading(false);
+      })
+      .finally(() => {
+        if (
+          !controller.signal.aborted &&
+          requestId === requestIdRef.current &&
+          epoch === scopeEpochRef.current
+        ) {
+          setLoading(false);
+        }
+        if (controllerRef.current === controller) {
+          controllerRef.current = null;
+        }
       });
 
-    return () => controller.abort();
+    return () => {
+      scopeEpochRef.current += 1;
+      controller.abort();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+    };
   }, [isSuperAdmin, actingOrgId, waitingForInitialOrg, switchingOrg, needsActingOrg, scopeKey]);
 
   const currentData =

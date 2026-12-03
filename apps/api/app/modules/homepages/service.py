@@ -448,7 +448,10 @@ def build_teach_home(
                 .where(
                     AttendanceSession.org_id == scoped.org_id,
                     AttendanceSession.class_id == cid,
-                    AttendanceSession.status == AttendanceSessionStatus.CLOSED.value,
+                    or_(
+                        AttendanceSession.status == AttendanceSessionStatus.CLOSED.value,
+                        AttendanceSession.late_until <= effective_now,
+                    ),
                 )
                 .order_by(AttendanceSession.opens_at.desc(), AttendanceSession.id.desc())
                 .limit(1)

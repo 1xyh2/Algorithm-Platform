@@ -35,18 +35,14 @@ MYSQL_TABLE_OPTIONS: dict[str, str] = {
 
 class UserDailyCheckin(Base):
     __tablename__ = "user_daily_checkins"
-    __table_args__ = (
-        UniqueConstraint("user_id", "checkin_date"),
-        MYSQL_TABLE_OPTIONS,
-    )
+    __table_args__ = MYSQL_TABLE_OPTIONS
 
-    id: Mapped[int] = mapped_column(PK_BIGINT, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(
         UNSIGNED_BIGINT,
         ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
+        primary_key=True,
     )
-    checkin_date: Mapped[dt.date] = mapped_column(Date, nullable=False)
+    checkin_date: Mapped[dt.date] = mapped_column(Date, primary_key=True)
     created_at: Mapped[dt.datetime] = mapped_column(
         DATETIME_UTC_MS,
         nullable=False,

@@ -215,6 +215,9 @@ eng = create_db_engine(Settings())
 insp = inspect(eng)
 for tbl in (\"user_daily_checkins\", \"attendance_sessions\", \"attendance_records\", \"attendance_audit_logs\"):
     assert insp.has_table(tbl), f\"missing {tbl} after 0005\"
+daily_cols = {c[\"name\"] for c in insp.get_columns(\"user_daily_checkins\")}
+assert daily_cols == {\"user_id\", \"checkin_date\", \"created_at\"}, daily_cols
+assert insp.get_pk_constraint(\"user_daily_checkins\")[\"constrained_columns\"] == [\"user_id\", \"checkin_date\"]
 with eng.connect() as conn:
     assert conn.execute(text(\"SELECT version_num FROM alembic_version\")).scalar() == \"20261203_0005\"
 eng.dispose()

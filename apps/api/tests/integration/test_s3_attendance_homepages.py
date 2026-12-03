@@ -5,12 +5,13 @@ import datetime as dt
 import io
 import os
 import secrets
+import threading
 from collections.abc import Iterator
 from http.cookies import SimpleCookie
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -370,6 +371,15 @@ def test_daily_checkin_timezone_rollover_idempotency_streak_and_fortune(
     password = str(seeded_attendance_world["password"])
     salt = integration_settings.fortune_secret_salt.get_secret_value()
 
+    inspector = inspect(db_engine)
+    daily_cols = {col["name"] for col in inspector.get_columns("user_daily_checkins")}
+    assert daily_cols == {"user_id", "checkin_date", "created_at"}
+    assert "id" not in daily_cols
+    assert inspector.get_pk_constraint("user_daily_checkins")["constrained_columns"] == [
+        "user_id",
+        "checkin_date",
+    ]
+
     with _SessionClient(cookie_name) as client:
         client.login(str(seeded_attendance_world["student_a1"]), password)
         before = client.get("/api/v1/daily-checkin/today")
@@ -562,6 +572,15 @@ def test_attendance_session_snapshot_checkin_overrides_audit_rate_csv_and_isolat
         )
         assert wrong_ci.status_code == 400
         assert wrong_ci.json()["code"] == "INVALID_CHECKIN_CODE"
+
+        for bad_unicode_code in ("１２３４５６", "١٢٣٤٥٦", "12ab56"):
+            bad_ci = stu_a1.post(
+                f"/api/v1/attendance-sessions/{sess1_id}/check-in",
+                json={"code": bad_unicode_code},
+            )
+            assert bad_ci.status_code in (400, 422), (
+                f"expected 400/422 for {bad_unicode_code!r}, got {bad_ci.status_code}: {bad_ci.text}"
+            )
 
         refreshed = teacher_a1.post(f"/api/v1/teach/attendance-sessions/{sess1_id}/refresh-code")
         assert refreshed.status_code == 200
@@ -860,3 +879,180 @@ def test_attendance_session_snapshot_checkin_overrides_audit_rate_csv_and_isolat
         lang_ids = {lang["id"] for lang in judge["languages"]}
         assert {"cpp17", "cpp20", "python3", "java21", "go"} <= lang_ids
         assert org_admin_a.get("/api/v1/home/admin").status_code == 403
+
+
+def test_attendance_close_vs_checkin_innodb_lock_ordering(
+    db_engine: Engine,
+    integration_settings: Settings,
+    seeded_attendance_world: dict[str, object],
+) -> None:
+    cookie_name = integration_settings.session_cookie_name
+    password = str(seeded_attendance_world["password"])
+    cls_a1_id = int(seeded_attendance_world["cls_a1_id"])
+    stu_a1_id = int(seeded_attendance_world["student_a1_id"])
+
+    with (
+        _SessionClient(cookie_name) as teacher_a1,
+        _SessionClient(cookie_name) as stu_a1,
+    ):
+        teacher_a1.login(str(seeded_attendance_world["teacher_a1"]), password)
+        stu_a1.login(str(seeded_attendance_world["student_a1"]), password)
+
+        created = teacher_a1.post(
+            f"/api/v1/teach/classes/{cls_a1_id}/attendance-sessions",
+            json={"title": "Lock Race Test", "duration_minutes": 10, "late_grace_minutes": 5},
+        )
+        assert created.status_code == 201, created.text
+        sess_data = created.json()
+        sess_id = int(sess_data["id"])
+        checkin_code = str(sess_data["checkin_code"])
+
+        checkin_result: dict[str, object] = {}
+        checkin_done = threading.Event()
+
+        def run_student_checkin() -> None:
+            try:
+                checkin_result["response"] = stu_a1.post(
+                    f"/api/v1/attendance-sessions/{sess_id}/check-in",
+                    json={"code": checkin_code},
+                )
+            except Exception as exc:
+                checkin_result["error"] = exc
+            finally:
+                checkin_done.set()
+
+        with Session(db_engine) as close_txn:
+            locked_session = close_txn.execute(
+                select(AttendanceSession)
+                .where(AttendanceSession.id == sess_id)
+                .with_for_update()
+            ).scalar_one()
+            assert locked_session.status == "open"
+
+            worker = threading.Thread(target=run_student_checkin, daemon=True)
+            worker.start()
+
+            assert not checkin_done.wait(timeout=0.35), (
+                "student check-in bypassed the attendance_sessions FOR UPDATE row lock"
+            )
+
+            locked_session.status = "closed"
+            locked_session.closed_at = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+            close_txn.commit()
+
+        assert checkin_done.wait(timeout=10.0), "student check-in did not finish after close commit"
+        worker.join(timeout=2.0)
+        assert "error" not in checkin_result, checkin_result.get("error")
+        resp = checkin_result["response"]
+        assert isinstance(resp, httpx.Response)
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["code"] == "SESSION_CLOSED"
+
+        with Session(db_engine) as verify_db:
+            rec = verify_db.execute(
+                select(AttendanceRecord).where(
+                    AttendanceRecord.session_id == sess_id,
+                    AttendanceRecord.student_id == stu_a1_id,
+                )
+            ).scalar_one()
+            assert rec.status == "absent"
+            assert rec.checked_in_at is None
+
+        created2 = teacher_a1.post(
+            f"/api/v1/teach/classes/{cls_a1_id}/attendance-sessions",
+            json={"title": "Close Lock Order Test", "duration_minutes": 10, "late_grace_minutes": 0},
+        )
+        assert created2.status_code == 201, created2.text
+        sess2_id = int(created2.json()["id"])
+
+        close_result: dict[str, object] = {}
+        close_done = threading.Event()
+
+        def run_teacher_close() -> None:
+            try:
+                close_result["response"] = teacher_a1.post(
+                    f"/api/v1/teach/attendance-sessions/{sess2_id}/close"
+                )
+            except Exception as exc:
+                close_result["error"] = exc
+            finally:
+                close_done.set()
+
+        with Session(db_engine) as holder_txn:
+            holder_txn.execute(
+                select(AttendanceSession)
+                .where(AttendanceSession.id == sess2_id)
+                .with_for_update()
+            ).scalar_one()
+
+            close_worker = threading.Thread(target=run_teacher_close, daemon=True)
+            close_worker.start()
+
+            assert not close_done.wait(timeout=0.35), (
+                "close_attendance_session did not lock attendance_sessions FOR UPDATE"
+            )
+            holder_txn.rollback()
+
+        assert close_done.wait(timeout=10.0), "close_attendance_session did not finish after unlock"
+        close_worker.join(timeout=2.0)
+        assert "error" not in close_result, close_result.get("error")
+        close_resp = close_result["response"]
+        assert isinstance(close_resp, httpx.Response)
+        assert close_resp.status_code == 200, close_resp.text
+        assert close_resp.json()["status"] == "closed"
+
+
+def test_teach_home_attention_includes_naturally_expired_sessions(
+    db_engine: Engine,
+    integration_settings: Settings,
+    seeded_attendance_world: dict[str, object],
+) -> None:
+    cookie_name = integration_settings.session_cookie_name
+    password = str(seeded_attendance_world["password"])
+    cls_a1_id = int(seeded_attendance_world["cls_a1_id"])
+    student_a1 = str(seeded_attendance_world["student_a1"])
+    student_a2 = str(seeded_attendance_world["student_a2"])
+
+    with (
+        _SessionClient(cookie_name) as teacher_a1,
+        _SessionClient(cookie_name) as stu_a1,
+    ):
+        teacher_a1.login(str(seeded_attendance_world["teacher_a1"]), password)
+        stu_a1.login(student_a1, password)
+
+        created = teacher_a1.post(
+            f"/api/v1/teach/classes/{cls_a1_id}/attendance-sessions",
+            json={"title": "Natural Expiry Test", "duration_minutes": 10, "late_grace_minutes": 5},
+        )
+        assert created.status_code == 201, created.text
+        sess_data = created.json()
+        sess_id = int(sess_data["id"])
+        code = str(sess_data["checkin_code"])
+
+        ci = stu_a1.post(
+            f"/api/v1/attendance-sessions/{sess_id}/check-in",
+            json={"code": code},
+        )
+        assert ci.status_code == 200, ci.text
+
+        while_active = teacher_a1.get(f"/api/v1/home/teach?class_id={cls_a1_id}")
+        assert while_active.status_code == 200
+        active_by_user = {s["username"]: s for s in while_active.json()["students_needing_attention"]}
+        assert active_by_user[student_a2]["absent_latest_closed_session"] is False
+
+        with Session(db_engine) as db:
+            db_sess = db.get(AttendanceSession, sess_id)
+            assert db_sess is not None
+            assert db_sess.status == "open"
+            now_naive = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+            db_sess.closes_at = now_naive - dt.timedelta(minutes=10)
+            db_sess.late_until = now_naive - dt.timedelta(minutes=1)
+            db.commit()
+
+        after_expiry = teacher_a1.get(f"/api/v1/home/teach?class_id={cls_a1_id}")
+        assert after_expiry.status_code == 200
+        expired_by_user = {s["username"]: s for s in after_expiry.json()["students_needing_attention"]}
+        assert expired_by_user[student_a2]["absent_latest_closed_session"] is True
+        assert expired_by_user[student_a2]["latest_closed_session_id"] == sess_id
+        assert "absent_latest_closed_session" in expired_by_user[student_a2]["reasons"]
+        assert expired_by_user[student_a1]["absent_latest_closed_session"] is False

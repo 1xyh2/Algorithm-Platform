@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import datetime as dt
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.modules.attendance.domain import (
     AttendanceRecordStatus,
     AttendanceSessionStatus,
     FortuneLevel,
+    validate_checkin_code,
 )
 from app.modules.auth.types import UserStatus
 
@@ -53,6 +54,11 @@ class ActiveAttendanceSessionResponse(BaseModel):
 
 class StudentCheckinRequest(BaseModel):
     code: str = Field(min_length=1, max_length=16)
+
+    @field_validator("code")
+    @classmethod
+    def _validate_ascii_digits(cls, value: str) -> str:
+        return validate_checkin_code(value)
 
 
 class StudentCheckinResponse(BaseModel):

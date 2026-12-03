@@ -8,6 +8,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
+from pydantic import ValidationError
 
 from app.modules.attendance import (
     FortuneLevel,
@@ -24,8 +25,10 @@ from app.modules.attendance.domain import (
     generate_checkin_code,
     iter_attendance_matrix_csv,
     resolve_timezone,
+    validate_checkin_code,
     verify_checkin_code,
 )
+from app.modules.attendance.schemas import StudentCheckinRequest
 from app.modules.homepages.judge_probe import probe_judge_engine
 
 
@@ -120,10 +123,23 @@ def test_checkin_code_generation_and_verification() -> None:
     code = generate_checkin_code(6)
     assert len(code) == 6
     assert code.isdigit()
+    assert code.isascii()
+    assert validate_checkin_code(f" {code} ") == code
     assert verify_checkin_code(code, code) is True
     assert verify_checkin_code(f" {code} ", code) is True
     assert verify_checkin_code("000000" if code != "000000" else "999999", code) is False
     assert verify_checkin_code("", code) is False
+
+    for invalid_code in ("１２３４５６", "١٢٣٤٥٦", "123", "1234567", "12ab56", "   ", "🎉1234"):
+        assert verify_checkin_code(invalid_code, code) is False
+        assert verify_checkin_code(invalid_code, invalid_code) is False
+        with pytest.raises(ValueError):
+            validate_checkin_code(invalid_code)
+        with pytest.raises(ValidationError):
+            StudentCheckinRequest(code=invalid_code)
+
+    req = StudentCheckinRequest(code=f"  {code}  ")
+    assert req.code == code
 
     with pytest.raises(ValueError):
         generate_checkin_code(3)

@@ -57,14 +57,21 @@ export function TeachAttendanceView() {
 
   const [loadingClasses, setLoadingClasses] = useState(true);
   const [loadingClassData, setLoadingClassData] = useState(false);
+  const [loadingSessionDetail, setLoadingSessionDetail] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const scopeEpochRef = useRef(0);
+  const sessionSwitchEpochRef = useRef(0);
   const classesReqRef = useRef(0);
   const classDataReqRef = useRef(0);
-  const sessionReqRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+  const mutationReqRef = useRef(0);
+  const classesControllerRef = useRef<AbortController | null>(null);
+  const classDataControllerRef = useRef<AbortController | null>(null);
+  const detailControllerRef = useRef<AbortController | null>(null);
+  const mutationControllerRef = useRef<AbortController | null>(null);
 
   const isSuperAdmin = user.role === "super_admin";
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
@@ -76,6 +83,17 @@ export function TeachAttendanceView() {
       : "none"
     : `native:${user.org_id ?? "none"}`;
   const tz = summary?.timezone ?? actingOrg?.timezone ?? "Asia/Shanghai";
+
+  const abortAllRequests = useCallback(() => {
+    classesControllerRef.current?.abort();
+    classesControllerRef.current = null;
+    classDataControllerRef.current?.abort();
+    classDataControllerRef.current = null;
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    mutationControllerRef.current?.abort();
+    mutationControllerRef.current = null;
+  }, []);
 
   const syncDraftsFromDetail = useCallback((detail: AttendanceSessionDetail) => {
     const next: Record<number, OverrideDraft> = {};
@@ -90,6 +108,10 @@ export function TeachAttendanceView() {
 
   useEffect(() => {
     scopeEpochRef.current += 1;
+    sessionSwitchEpochRef.current += 1;
+    detailReqIdRef.current += 1;
+    mutationReqRef.current += 1;
+    abortAllRequests();
     const epoch = scopeEpochRef.current;
     const reqId = ++classesReqRef.current;
 
@@ -100,7 +122,11 @@ export function TeachAttendanceView() {
     setSummary(null);
     setSelectedSessionId(null);
     setSessionDetail(null);
+    setLoadingSessionDetail(false);
     setAuditLogs([]);
+    setOverrideDrafts({});
+    setLoadingClassData(false);
+    setBusyAction(null);
     setError(null);
     setFeedback(null);
 
@@ -110,6 +136,7 @@ export function TeachAttendanceView() {
     }
 
     const controller = new AbortController();
+    classesControllerRef.current = controller;
     setLoadingClasses(true);
 
     fetchTeachClasses(targetOrgId, controller.signal)
@@ -138,26 +165,35 @@ export function TeachAttendanceView() {
         }
         setError(err instanceof ApiClientError ? err.message : "Failed to load classes");
         setLoadingClasses(false);
+      })
+      .finally(() => {
+        if (classesControllerRef.current === controller) {
+          classesControllerRef.current = null;
+        }
       });
 
     return () => {
       scopeEpochRef.current += 1;
-      controller.abort();
+      sessionSwitchEpochRef.current += 1;
+      abortAllRequests();
     };
-  }, [waitingForInitialOrg, switchingOrg, needsActingOrg, targetOrgId, scopeKey]);
+  }, [waitingForInitialOrg, switchingOrg, needsActingOrg, targetOrgId, scopeKey, abortAllRequests]);
 
   const loadClassAttendance = useCallback(
-    async (classId: number, preferredSessionId?: number | null, signal?: AbortSignal) => {
+    async (classId: number, preferredSessionId?: number | null) => {
+      classDataControllerRef.current?.abort();
+      const controller = new AbortController();
+      classDataControllerRef.current = controller;
       const epoch = scopeEpochRef.current;
       const reqId = ++classDataReqRef.current;
       setLoadingClassData(true);
       try {
         const [sessionList, summaryData] = await Promise.all([
-          fetchTeachClassAttendanceSessions(classId, targetOrgId, signal),
-          fetchTeachClassAttendanceSummary(classId, targetOrgId, signal),
+          fetchTeachClassAttendanceSessions(classId, targetOrgId, controller.signal),
+          fetchTeachClassAttendanceSummary(classId, targetOrgId, controller.signal),
         ]);
         if (
-          signal?.aborted ||
+          controller.signal.aborted ||
           reqId !== classDataReqRef.current ||
           epoch !== scopeEpochRef.current
         ) {
@@ -174,7 +210,7 @@ export function TeachAttendanceView() {
         });
       } catch (err: unknown) {
         if (
-          signal?.aborted ||
+          controller.signal.aborted ||
           reqId !== classDataReqRef.current ||
           epoch !== scopeEpochRef.current ||
           isAbortError(err)
@@ -183,8 +219,15 @@ export function TeachAttendanceView() {
         }
         setError(err instanceof ApiClientError ? err.message : "Failed to load class attendance");
       } finally {
-        if (!signal?.aborted && reqId === classDataReqRef.current && epoch === scopeEpochRef.current) {
+        if (
+          !controller.signal.aborted &&
+          reqId === classDataReqRef.current &&
+          epoch === scopeEpochRef.current
+        ) {
           setLoadingClassData(false);
+        }
+        if (classDataControllerRef.current === controller) {
+          classDataControllerRef.current = null;
         }
       }
     },
@@ -192,32 +235,57 @@ export function TeachAttendanceView() {
   );
 
   useEffect(() => {
+    classDataControllerRef.current?.abort();
+    classDataControllerRef.current = null;
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    mutationControllerRef.current?.abort();
+    mutationControllerRef.current = null;
+    sessionSwitchEpochRef.current += 1;
+    detailReqIdRef.current += 1;
+    mutationReqRef.current += 1;
+
     setSessions([]);
     setSummary(null);
     setSelectedSessionId(null);
     setSessionDetail(null);
+    setLoadingSessionDetail(false);
     setAuditLogs([]);
+    setOverrideDrafts({});
+    setLoadingClassData(false);
+    setBusyAction(null);
     if (selectedClassId === null || classesLoadedScope !== scopeKey) {
       return;
     }
-    const controller = new AbortController();
-    void loadClassAttendance(selectedClassId, null, controller.signal);
-    return () => controller.abort();
+    void loadClassAttendance(selectedClassId, null);
+    return () => {
+      classDataControllerRef.current?.abort();
+      classDataControllerRef.current = null;
+      detailControllerRef.current?.abort();
+      detailControllerRef.current = null;
+    };
   }, [selectedClassId, classesLoadedScope, scopeKey, loadClassAttendance]);
 
   const loadSessionDetail = useCallback(
-    async (sessionId: number, signal?: AbortSignal) => {
+    async (sessionId: number) => {
+      detailControllerRef.current?.abort();
+      const controller = new AbortController();
+      detailControllerRef.current = controller;
       const epoch = scopeEpochRef.current;
-      const reqId = ++sessionReqRef.current;
+      const switchEpoch = sessionSwitchEpochRef.current;
+      const reqId = ++detailReqIdRef.current;
+      setLoadingSessionDetail(true);
       try {
         const [detail, logs] = await Promise.all([
-          fetchTeachAttendanceSessionDetail(sessionId, targetOrgId, signal),
-          fetchTeachAttendanceAuditLogs(sessionId, targetOrgId, signal),
+          fetchTeachAttendanceSessionDetail(sessionId, targetOrgId, controller.signal),
+          fetchTeachAttendanceAuditLogs(sessionId, targetOrgId, controller.signal),
         ]);
         if (
-          signal?.aborted ||
-          reqId !== sessionReqRef.current ||
-          epoch !== scopeEpochRef.current
+          controller.signal.aborted ||
+          reqId !== detailReqIdRef.current ||
+          epoch !== scopeEpochRef.current ||
+          switchEpoch !== sessionSwitchEpochRef.current ||
+          detail.id !== sessionId
         ) {
           return;
         }
@@ -226,29 +294,69 @@ export function TeachAttendanceView() {
         syncDraftsFromDetail(detail);
       } catch (err: unknown) {
         if (
-          signal?.aborted ||
-          reqId !== sessionReqRef.current ||
+          controller.signal.aborted ||
+          reqId !== detailReqIdRef.current ||
           epoch !== scopeEpochRef.current ||
+          switchEpoch !== sessionSwitchEpochRef.current ||
           isAbortError(err)
         ) {
           return;
         }
         setError(err instanceof ApiClientError ? err.message : "Failed to load session detail");
+      } finally {
+        if (
+          !controller.signal.aborted &&
+          reqId === detailReqIdRef.current &&
+          epoch === scopeEpochRef.current &&
+          switchEpoch === sessionSwitchEpochRef.current
+        ) {
+          setLoadingSessionDetail(false);
+        }
+        if (detailControllerRef.current === controller) {
+          detailControllerRef.current = null;
+        }
       }
     },
     [targetOrgId, syncDraftsFromDetail],
   );
 
   useEffect(() => {
+    sessionSwitchEpochRef.current += 1;
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    detailReqIdRef.current += 1;
+    setSessionDetail(null);
+    setAuditLogs([]);
+    setOverrideDrafts({});
+
     if (selectedSessionId === null) {
-      setSessionDetail(null);
-      setAuditLogs([]);
+      setLoadingSessionDetail(false);
       return;
     }
-    const controller = new AbortController();
-    void loadSessionDetail(selectedSessionId, controller.signal);
-    return () => controller.abort();
+    void loadSessionDetail(selectedSessionId);
+    return () => {
+      detailControllerRef.current?.abort();
+      detailControllerRef.current = null;
+    };
   }, [selectedSessionId, loadSessionDetail]);
+
+  const handleSelectSession = (nextSessionId: number) => {
+    if (nextSessionId === selectedSessionId) {
+      return;
+    }
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    detailReqIdRef.current += 1;
+    sessionSwitchEpochRef.current += 1;
+    setSessionDetail(null);
+    setAuditLogs([]);
+    setOverrideDrafts({});
+    setLoadingSessionDetail(true);
+    setSelectedSessionId(nextSessionId);
+  };
+
+  const activeSessionDetail =
+    sessionDetail !== null && sessionDetail.id === selectedSessionId ? sessionDetail : null;
 
   const handleCreateSession = async (event: FormEvent) => {
     event.preventDefault();
@@ -266,7 +374,11 @@ export function TeachAttendanceView() {
       return;
     }
 
+    mutationControllerRef.current?.abort();
+    const controller = new AbortController();
+    mutationControllerRef.current = controller;
     const epoch = scopeEpochRef.current;
+    const mutationId = ++mutationReqRef.current;
     const scopedClassId = selectedClassId;
     const scopedOrgId = targetOrgId;
     setBusyAction("create");
@@ -281,76 +393,128 @@ export function TeachAttendanceView() {
           late_grace_minutes: grace,
         },
         scopedOrgId,
+        controller.signal,
       );
-      if (epoch !== scopeEpochRef.current) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        mutationId !== mutationReqRef.current
+      ) {
         return;
       }
       setTitleInput("");
-      setSessionDetail(created);
-      syncDraftsFromDetail(created);
       setSelectedSessionId(created.id);
-      setAuditLogs([]);
       setFeedback(
         `Started Attendance Session #${created.id} with code ${created.checkin_code} (${created.counts.total_students} snapshotted students).`,
       );
       await loadClassAttendance(scopedClassId, created.id);
     } catch (err: unknown) {
-      if (epoch !== scopeEpochRef.current) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        mutationId !== mutationReqRef.current ||
+        isAbortError(err)
+      ) {
         return;
       }
       setError(err instanceof ApiClientError ? err.message : "Failed to start attendance session");
     } finally {
-      if (epoch === scopeEpochRef.current) {
+      if (epoch === scopeEpochRef.current && mutationId === mutationReqRef.current) {
         setBusyAction(null);
+      }
+      if (mutationControllerRef.current === controller) {
+        mutationControllerRef.current = null;
       }
     }
   };
 
   const handleSessionMutation = async (
+    targetSessionId: number,
     actionKey: string,
-    fn: () => Promise<AttendanceSessionDetail>,
+    fn: (signal: AbortSignal) => Promise<AttendanceSessionDetail>,
     successMsg: (updated: AttendanceSessionDetail) => string,
   ) => {
-    if (selectedClassId === null || selectedSessionId === null) {
+    if (
+      selectedClassId === null ||
+      activeSessionDetail === null ||
+      activeSessionDetail.id !== targetSessionId ||
+      selectedSessionId !== targetSessionId
+    ) {
       return;
     }
+    mutationControllerRef.current?.abort();
+    const controller = new AbortController();
+    mutationControllerRef.current = controller;
     const epoch = scopeEpochRef.current;
+    const switchEpoch = sessionSwitchEpochRef.current;
+    const mutationId = ++mutationReqRef.current;
     const scopedClassId = selectedClassId;
     setBusyAction(actionKey);
     setError(null);
     setFeedback(null);
     try {
-      const updated = await fn();
-      if (epoch !== scopeEpochRef.current) {
+      const updated = await fn(controller.signal);
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        mutationId !== mutationReqRef.current
+      ) {
         return;
       }
-      setSessionDetail(updated);
-      syncDraftsFromDetail(updated);
+      if (switchEpoch === sessionSwitchEpochRef.current && updated.id === targetSessionId) {
+        setSessionDetail(updated);
+        syncDraftsFromDetail(updated);
+      }
       setFeedback(successMsg(updated));
-      await loadClassAttendance(scopedClassId, updated.id);
+      await loadClassAttendance(
+        scopedClassId,
+        switchEpoch === sessionSwitchEpochRef.current ? updated.id : undefined,
+      );
     } catch (err: unknown) {
-      if (epoch !== scopeEpochRef.current) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        mutationId !== mutationReqRef.current ||
+        isAbortError(err)
+      ) {
         return;
       }
       setError(err instanceof ApiClientError ? err.message : "Attendance update failed");
     } finally {
-      if (epoch === scopeEpochRef.current) {
+      if (epoch === scopeEpochRef.current && mutationId === mutationReqRef.current) {
         setBusyAction(null);
+      }
+      if (mutationControllerRef.current === controller) {
+        mutationControllerRef.current = null;
       }
     }
   };
 
-  const handleOverrideSave = async (studentId: number, username: string) => {
-    if (selectedClassId === null || selectedSessionId === null) {
+  const handleOverrideSave = async (
+    targetSessionId: number,
+    studentId: number,
+    username: string,
+  ) => {
+    if (
+      selectedClassId === null ||
+      activeSessionDetail === null ||
+      activeSessionDetail.id !== targetSessionId ||
+      selectedSessionId !== targetSessionId
+    ) {
       return;
     }
     const draft = overrideDrafts[studentId];
     if (!draft) {
       return;
     }
+    mutationControllerRef.current?.abort();
+    const controller = new AbortController();
+    mutationControllerRef.current = controller;
     const epoch = scopeEpochRef.current;
+    const switchEpoch = sessionSwitchEpochRef.current;
+    const mutationId = ++mutationReqRef.current;
     const scopedClassId = selectedClassId;
-    const scopedSessionId = selectedSessionId;
+    const scopedSessionId = activeSessionDetail.id;
     const scopedOrgId = targetOrgId;
     setBusyAction(`override-${studentId}`);
     setError(null);
@@ -361,23 +525,40 @@ export function TeachAttendanceView() {
         studentId,
         { status: draft.status, note: draft.note.trim() || null },
         scopedOrgId,
+        controller.signal,
       );
-      if (epoch !== scopeEpochRef.current) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        mutationId !== mutationReqRef.current
+      ) {
         return;
       }
       setFeedback(`Updated attendance for ${username} to ${draft.status} (audit logged).`);
-      await Promise.all([
-        loadSessionDetail(scopedSessionId),
-        loadClassAttendance(scopedClassId, scopedSessionId),
-      ]);
+      if (switchEpoch === sessionSwitchEpochRef.current) {
+        await Promise.all([
+          loadSessionDetail(scopedSessionId),
+          loadClassAttendance(scopedClassId, scopedSessionId),
+        ]);
+      } else {
+        await loadClassAttendance(scopedClassId, undefined);
+      }
     } catch (err: unknown) {
-      if (epoch !== scopeEpochRef.current) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        mutationId !== mutationReqRef.current ||
+        isAbortError(err)
+      ) {
         return;
       }
       setError(err instanceof ApiClientError ? err.message : "Failed to override attendance");
     } finally {
-      if (epoch === scopeEpochRef.current) {
+      if (epoch === scopeEpochRef.current && mutationId === mutationReqRef.current) {
         setBusyAction(null);
+      }
+      if (mutationControllerRef.current === controller) {
+        mutationControllerRef.current = null;
       }
     }
   };
@@ -386,26 +567,46 @@ export function TeachAttendanceView() {
     if (selectedClassId === null) {
       return;
     }
+    mutationControllerRef.current?.abort();
+    const controller = new AbortController();
+    mutationControllerRef.current = controller;
     const epoch = scopeEpochRef.current;
+    const mutationId = ++mutationReqRef.current;
     const scopedClassId = selectedClassId;
     const scopedOrgId = targetOrgId;
     setBusyAction("export");
     setError(null);
     setFeedback(null);
     try {
-      const { filename } = await downloadTeachClassAttendanceCsv(scopedClassId, scopedOrgId);
-      if (epoch !== scopeEpochRef.current) {
+      const { filename } = await downloadTeachClassAttendanceCsv(
+        scopedClassId,
+        scopedOrgId,
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        mutationId !== mutationReqRef.current
+      ) {
         return;
       }
       setFeedback(`Exported attendance matrix CSV (${filename}).`);
     } catch (err: unknown) {
-      if (epoch !== scopeEpochRef.current) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        mutationId !== mutationReqRef.current ||
+        isAbortError(err)
+      ) {
         return;
       }
       setError(err instanceof ApiClientError ? err.message : "Failed to export attendance CSV");
     } finally {
-      if (epoch === scopeEpochRef.current) {
+      if (epoch === scopeEpochRef.current && mutationId === mutationReqRef.current) {
         setBusyAction(null);
+      }
+      if (mutationControllerRef.current === controller) {
+        mutationControllerRef.current = null;
       }
     }
   };
@@ -555,7 +756,7 @@ export function TeachAttendanceView() {
                           type="button"
                           className={`class-list-item${selectedSessionId === sess.id ? " active" : ""}`}
                           data-testid={`session-list-item-${sess.id}`}
-                          onClick={() => setSelectedSessionId(sess.id)}
+                          onClick={() => handleSelectSession(sess.id)}
                         >
                           <div className="card-header-row" style={{ marginBottom: 0 }}>
                             <strong>#{sess.id}{sess.title ? ` · ${sess.title}` : ""}</strong>
@@ -582,31 +783,31 @@ export function TeachAttendanceView() {
                 </section>
 
                 <div className="section-stack">
-                  {sessionDetail ? (
+                  {activeSessionDetail ? (
                     <>
                       <section className="card" data-testid="attendance-session-detail">
                         <div className="card-header-row">
                           <div>
                             <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                              Session #{sessionDetail.id}
-                              {sessionDetail.title ? ` · ${sessionDetail.title}` : ""}
+                              Session #{activeSessionDetail.id}
+                              {activeSessionDetail.title ? ` · ${activeSessionDetail.title}` : ""}
                             </h2>
                             <p className="muted-note">
-                              Opens {formatUtcTimestamp(sessionDetail.opens_at, tz)} · Closes{" "}
-                              {formatUtcTimestamp(sessionDetail.closes_at, tz)} · Late until{" "}
-                              {formatUtcTimestamp(sessionDetail.late_until, tz)}
+                              Opens {formatUtcTimestamp(activeSessionDetail.opens_at, tz)} · Closes{" "}
+                              {formatUtcTimestamp(activeSessionDetail.closes_at, tz)} · Late until{" "}
+                              {formatUtcTimestamp(activeSessionDetail.late_until, tz)}
                             </p>
                           </div>
                           <span
                             className={attendanceSessionBadgeClass(
-                              sessionDetail.status,
-                              sessionDetail.is_active_window,
+                              activeSessionDetail.status,
+                              activeSessionDetail.is_active_window,
                             )}
                             data-testid="attendance-session-status"
                           >
                             {attendanceSessionStatusLabel(
-                              sessionDetail.status,
-                              sessionDetail.is_active_window,
+                              activeSessionDetail.status,
+                              activeSessionDetail.is_active_window,
                             )}
                           </span>
                         </div>
@@ -621,7 +822,7 @@ export function TeachAttendanceView() {
                               className="checkin-code-display"
                               data-testid="attendance-checkin-code"
                             >
-                              {sessionDetail.checkin_code}
+                              {activeSessionDetail.checkin_code}
                             </div>
                           </div>
                           <div className="row-actions">
@@ -629,14 +830,19 @@ export function TeachAttendanceView() {
                               type="button"
                               className="btn btn-sm"
                               disabled={
-                                busyAction !== null || sessionDetail.status === "closed"
+                                busyAction !== null || activeSessionDetail.status === "closed"
                               }
                               data-testid="attendance-refresh-code-btn"
                               onClick={() =>
                                 void handleSessionMutation(
+                                  activeSessionDetail.id,
                                   "refresh-code",
-                                  () =>
-                                    refreshTeachAttendanceCode(sessionDetail.id, targetOrgId),
+                                  (signal) =>
+                                    refreshTeachAttendanceCode(
+                                      activeSessionDetail.id,
+                                      targetOrgId,
+                                      signal,
+                                    ),
                                   (u) => `Refreshed check-in code to ${u.checkin_code}.`,
                                 )
                               }
@@ -647,17 +853,19 @@ export function TeachAttendanceView() {
                               type="button"
                               className="btn btn-sm"
                               disabled={
-                                busyAction !== null || sessionDetail.status === "closed"
+                                busyAction !== null || activeSessionDetail.status === "closed"
                               }
                               data-testid="attendance-extend-btn"
                               onClick={() =>
                                 void handleSessionMutation(
+                                  activeSessionDetail.id,
                                   "extend",
-                                  () =>
+                                  (signal) =>
                                     extendTeachAttendanceSession(
-                                      sessionDetail.id,
+                                      activeSessionDetail.id,
                                       { extend_minutes: 5 },
                                       targetOrgId,
+                                      signal,
                                     ),
                                   () => "Extended check-in window by 5 minutes.",
                                 )
@@ -669,15 +877,20 @@ export function TeachAttendanceView() {
                               type="button"
                               className="btn btn-sm btn-danger"
                               disabled={
-                                busyAction !== null || sessionDetail.status === "closed"
+                                busyAction !== null || activeSessionDetail.status === "closed"
                               }
                               data-testid="attendance-close-btn"
                               onClick={() =>
                                 void handleSessionMutation(
+                                  activeSessionDetail.id,
                                   "close",
-                                  () =>
-                                    closeTeachAttendanceSession(sessionDetail.id, targetOrgId),
-                                  () => `Closed Attendance Session #${sessionDetail.id}.`,
+                                  (signal) =>
+                                    closeTeachAttendanceSession(
+                                      activeSessionDetail.id,
+                                      targetOrgId,
+                                      signal,
+                                    ),
+                                  () => `Closed Attendance Session #${activeSessionDetail.id}.`,
                                 )
                               }
                             >
@@ -689,32 +902,32 @@ export function TeachAttendanceView() {
                         <div className="card-grid" style={{ marginBottom: 16 }}>
                           <div className="limit-chip">
                             <span className="stat-label">Present</span>
-                            <strong>{sessionDetail.counts.present}</strong>
+                            <strong>{activeSessionDetail.counts.present}</strong>
                           </div>
                           <div className="limit-chip">
                             <span className="stat-label">Late</span>
-                            <strong>{sessionDetail.counts.late}</strong>
+                            <strong>{activeSessionDetail.counts.late}</strong>
                           </div>
                           <div className="limit-chip">
                             <span className="stat-label">Excused</span>
-                            <strong>{sessionDetail.counts.excused}</strong>
+                            <strong>{activeSessionDetail.counts.excused}</strong>
                           </div>
                           <div className="limit-chip">
                             <span className="stat-label">Absent</span>
-                            <strong>{sessionDetail.counts.absent}</strong>
+                            <strong>{activeSessionDetail.counts.absent}</strong>
                           </div>
                           <div className="limit-chip">
                             <span className="stat-label">Rate</span>
                             <strong>
-                              {formatAttendanceRate(sessionDetail.counts.attendance_rate)}
+                              {formatAttendanceRate(activeSessionDetail.counts.attendance_rate)}
                             </strong>
                           </div>
                         </div>
 
                         <h3 className="section-heading" style={{ fontSize: 14 }}>
-                          Snapshotted Roster ({sessionDetail.records.length})
+                          Snapshotted Roster ({activeSessionDetail.records.length})
                         </h3>
-                        {sessionDetail.records.length === 0 ? (
+                        {activeSessionDetail.records.length === 0 ? (
                           <p className="muted-note">
                             No active students were enrolled when this session started.
                           </p>
@@ -733,14 +946,14 @@ export function TeachAttendanceView() {
                                 </tr>
                               </thead>
                               <tbody>
-                                {sessionDetail.records.map((rec) => {
+                                {activeSessionDetail.records.map((rec) => {
                                   const draft = overrideDrafts[rec.student_id] ?? {
                                     status: rec.status,
                                     note: rec.note ?? "",
                                   };
                                   return (
                                     <tr
-                                      key={rec.student_id}
+                                      key={`${activeSessionDetail.id}-${rec.student_id}`}
                                       data-testid={`attendance-record-row-${rec.username}`}
                                     >
                                       <td>
@@ -805,6 +1018,7 @@ export function TeachAttendanceView() {
                                             data-testid={`override-save-${rec.username}`}
                                             onClick={() =>
                                               void handleOverrideSave(
+                                                activeSessionDetail.id,
                                                 rec.student_id,
                                                 rec.username,
                                               )
@@ -866,6 +1080,10 @@ export function TeachAttendanceView() {
                         )}
                       </section>
                     </>
+                  ) : selectedSessionId !== null || loadingSessionDetail ? (
+                    <section className="card" data-testid="attendance-session-detail-loading">
+                      <p className="muted-note">Loading attendance session detail...</p>
+                    </section>
                   ) : (
                     <section className="card">
                       <p className="muted-note">

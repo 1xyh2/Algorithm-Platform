@@ -217,3 +217,105 @@ test("Org Admin /org and Super Admin /admin homepages render live metrics and Ju
   await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
   await expect(page.getByTestId("teach-home-class-filter")).toHaveValue("");
 });
+
+test("TeachAttendanceView hides stale session overrides during switches and resets busy buttons on acting-org switch", async ({
+  page,
+}) => {
+  expect(SUPER_ADMIN_PASSWORD.length).toBeGreaterThan(0);
+
+  await loginViaUi(page, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
+  await expect(page).toHaveURL(/\/admin$/);
+
+  await page.getByTestId("admin-org-row-xinghuo-oi").getByRole("button", { name: "Enter Context" }).click();
+  const banner = page.getByTestId("acting-org-banner");
+  await expect(banner).toContainText("Xinghuo OI Academy");
+
+  await page.goto("/teach/attendance");
+  await expect(page.getByTestId("start-session-form")).toBeVisible();
+
+  await page.getByTestId("attendance-title-input").fill("Guard Session Alpha");
+  await page.getByTestId("start-attendance-session-btn").click();
+  await expect(page.getByTestId("attendance-session-detail")).toContainText("Guard Session Alpha");
+  const firstHeading = await page
+    .getByTestId("attendance-session-detail")
+    .locator("h2")
+    .innerText();
+  const firstSessionId = firstHeading.match(/#(\d+)/)?.[1];
+  expect(firstSessionId).toBeTruthy();
+
+  await page.getByTestId("attendance-title-input").fill("Guard Session Beta");
+  await page.getByTestId("start-attendance-session-btn").click();
+  await expect(page.getByTestId("attendance-session-detail")).toContainText("Guard Session Beta");
+
+  let releaseDetailGate!: () => void;
+  const detailGate = new Promise<void>((resolve) => {
+    releaseDetailGate = resolve;
+  });
+  let detailRequestSeen!: () => void;
+  const detailRequestObserved = new Promise<void>((resolve) => {
+    detailRequestSeen = resolve;
+  });
+  const detailUrlPattern = new RegExp(`/api/v1/teach/attendance-sessions/${firstSessionId}$`);
+  await page.route(detailUrlPattern, async (route) => {
+    detailRequestSeen();
+    await detailGate;
+    await route.continue().catch(() => {});
+  });
+
+  await page.getByTestId(`session-list-item-${firstSessionId}`).click();
+  await detailRequestObserved;
+  await expect(page.getByTestId("attendance-session-detail")).toHaveCount(0);
+  await expect(page.getByTestId("attendance-session-detail-loading")).toBeVisible();
+
+  releaseDetailGate();
+  await expect(page.getByTestId("attendance-session-detail")).toContainText(
+    `Session #${firstSessionId}`,
+  );
+  await page.unroute(detailUrlPattern);
+
+  let releaseExportGate!: () => void;
+  const exportGate = new Promise<void>((resolve) => {
+    releaseExportGate = resolve;
+  });
+  let exportRequestSeen!: () => void;
+  const exportRequestObserved = new Promise<void>((resolve) => {
+    exportRequestSeen = resolve;
+  });
+  const abortedExportUrls: string[] = [];
+  const onRequestFailed = (req: { url: () => string; failure: () => { errorText: string } | null }) => {
+    if (req.url().includes("/attendance/export") && req.failure()?.errorText?.includes("ABORTED")) {
+      abortedExportUrls.push(req.url());
+    }
+  };
+  page.on("requestfailed", onRequestFailed);
+
+  const exportUrlPattern = /\/api\/v1\/teach\/classes\/\d+\/attendance\/export$/;
+  await page.route(exportUrlPattern, async (route) => {
+    exportRequestSeen();
+    await exportGate;
+    await route.continue().catch(() => {});
+  });
+
+  await page.getByTestId("attendance-export-csv-btn").click();
+  await exportRequestObserved;
+  await expect(page.getByTestId("attendance-export-csv-btn")).toBeDisabled();
+  await expect(page.getByTestId("start-attendance-session-btn")).toBeDisabled();
+
+  await banner.getByLabel("Switch Organization").selectOption({
+    label: "Haidian Algo Club (haidian-algo)",
+  });
+  await expect(banner).toContainText("Haidian Algo Club");
+
+  await banner.getByLabel("Switch Organization").selectOption({
+    label: "Xinghuo OI Academy (xinghuo-oi)",
+  });
+  await expect(banner).toContainText("Xinghuo OI Academy");
+
+  releaseExportGate();
+  await page.unroute(exportUrlPattern);
+  page.off("requestfailed", onRequestFailed);
+
+  expect(abortedExportUrls.length).toBeGreaterThan(0);
+  await expect(page.getByTestId("start-attendance-session-btn")).toBeEnabled();
+  await expect(page.getByTestId("attendance-export-csv-btn")).toBeEnabled();
+});

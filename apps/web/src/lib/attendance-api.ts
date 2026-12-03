@@ -24,10 +24,14 @@ export function fetchDailyCheckinToday(
   return apiFetch<DailyCheckinStatus>("/api/v1/daily-checkin/today", { actingOrgId, signal });
 }
 
-export function submitDailyCheckin(actingOrgId?: number | null): Promise<DailyCheckinAction> {
+export function submitDailyCheckin(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<DailyCheckinAction> {
   return apiFetch<DailyCheckinAction>("/api/v1/daily-checkin", {
     method: "POST",
     actingOrgId,
+    signal,
   });
 }
 
@@ -41,11 +45,13 @@ export function submitStudentAttendanceCheckin(
   sessionId: number,
   code: string,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<StudentCheckinResponse> {
   return apiFetch<StudentCheckinResponse>(`/api/v1/attendance-sessions/${sessionId}/check-in`, {
     method: "POST",
     body: { code },
     actingOrgId,
+    signal,
   });
 }
 
@@ -68,6 +74,7 @@ export function createTeachAttendanceSession(
     late_grace_minutes: number;
   },
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<AttendanceSessionDetail> {
   return apiFetch<AttendanceSessionDetail>(
     `/api/v1/teach/classes/${classId}/attendance-sessions`,
@@ -75,6 +82,7 @@ export function createTeachAttendanceSession(
       method: "POST",
       body: payload,
       actingOrgId,
+      signal,
     },
   );
 }
@@ -93,12 +101,14 @@ export function fetchTeachAttendanceSessionDetail(
 export function closeTeachAttendanceSession(
   sessionId: number,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<AttendanceSessionDetail> {
   return apiFetch<AttendanceSessionDetail>(
     `/api/v1/teach/attendance-sessions/${sessionId}/close`,
     {
       method: "POST",
       actingOrgId,
+      signal,
     },
   );
 }
@@ -107,6 +117,7 @@ export function extendTeachAttendanceSession(
   sessionId: number,
   payload: { extend_minutes: number; late_grace_minutes?: number | null },
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<AttendanceSessionDetail> {
   return apiFetch<AttendanceSessionDetail>(
     `/api/v1/teach/attendance-sessions/${sessionId}/extend`,
@@ -114,6 +125,7 @@ export function extendTeachAttendanceSession(
       method: "POST",
       body: payload,
       actingOrgId,
+      signal,
     },
   );
 }
@@ -121,12 +133,14 @@ export function extendTeachAttendanceSession(
 export function refreshTeachAttendanceCode(
   sessionId: number,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<AttendanceSessionDetail> {
   return apiFetch<AttendanceSessionDetail>(
     `/api/v1/teach/attendance-sessions/${sessionId}/refresh-code`,
     {
       method: "POST",
       actingOrgId,
+      signal,
     },
   );
 }
@@ -136,6 +150,7 @@ export function overrideTeachAttendanceRecord(
   studentId: number,
   payload: { status: AttendanceRecordStatus; note?: string | null },
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<AttendanceOverrideResponse> {
   return apiFetch<AttendanceOverrideResponse>(
     `/api/v1/teach/attendance-sessions/${sessionId}/records/${studentId}`,
@@ -143,6 +158,7 @@ export function overrideTeachAttendanceRecord(
       method: "PATCH",
       body: payload,
       actingOrgId,
+      signal,
     },
   );
 }
@@ -172,6 +188,7 @@ export function fetchTeachClassAttendanceSummary(
 export async function downloadTeachClassAttendanceCsv(
   classId: number,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<{ filename: string; content: string }> {
   const headers = new Headers();
   const resolvedActingOrgId = actingOrgId !== undefined ? actingOrgId : readActingOrgId();
@@ -184,6 +201,7 @@ export async function downloadTeachClassAttendanceCsv(
     headers,
     credentials: "same-origin",
     cache: "no-store",
+    signal,
   });
   if (!response.ok) {
     let code = `HTTP_${response.status}`;
@@ -203,6 +221,9 @@ export async function downloadTeachClassAttendanceCsv(
   }
 
   const content = await response.text();
+  if (signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
   const filename = `class-${classId}-attendance.csv`;
   if (typeof window !== "undefined") {
     const blob = new Blob([content], { type: "text/csv;charset=utf-8" });
