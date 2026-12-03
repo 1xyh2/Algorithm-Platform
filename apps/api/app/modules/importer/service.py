@@ -757,6 +757,20 @@ def _is_valid_markdown_title(title: str) -> bool:
     return not title or bool(_MD_TITLE_RE.match(title))
 
 
+def _strip_blockquote_levels(line: str, max_levels: int) -> tuple[int, str]:
+    if max_levels <= 0:
+        return 0, line
+    pos = 0
+    depth = 0
+    while depth < max_levels:
+        m = re.match(r"^[ ]{0,3}>[ \t]?", line[pos:])
+        if m is None:
+            break
+        pos += m.end()
+        depth += 1
+    return depth, line[pos:]
+
+
 def _visual_width(prefix: str, start_col: int = 0) -> int:
     col = start_col
     for ch in prefix:
@@ -823,10 +837,13 @@ def _rewrite_markdown_bundled_assets(
 
         if active_fence is not None:
             fence_char, fence_len, fence_bq_depth, fence_min_indent = active_fence
-            if bq_depth < fence_bq_depth or (
+            matched_bq_depth, after_fence_bq = _strip_blockquote_levels(
+                line_no_eol, fence_bq_depth
+            )
+            if matched_bq_depth < fence_bq_depth or (
                 fence_min_indent > 0
-                and after_bq.strip() != ""
-                and _leading_visual_indent(after_bq) < fence_min_indent
+                and after_fence_bq.strip() != ""
+                and _leading_visual_indent(after_fence_bq) < fence_min_indent
             ):
                 active_fence = None
                 if bq_depth < active_list_bq_depth or (
@@ -835,7 +852,7 @@ def _rewrite_markdown_bundled_assets(
                 ):
                     active_list_indent = 0
             else:
-                remainder = after_bq.lstrip(" \t")
+                remainder = after_fence_bq.lstrip(" \t")
                 if (
                     remainder.startswith(fence_char * fence_len)
                     and remainder.rstrip(" \t").strip(fence_char) == ""

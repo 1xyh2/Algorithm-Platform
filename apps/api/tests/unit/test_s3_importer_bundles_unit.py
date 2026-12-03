@@ -945,3 +945,22 @@ def test_publish_gate_rejects_custom_spj_manifest_missing_spj_sha256(tmp_path: P
         verify_active_test_bundle_for_publish(_FakeDB(), problem, testcases_dir=tmp_path)  # type: ignore[arg-type]
     assert exc_info.value.status_code == 422
     assert exc_info.value.code == "TEST_BUNDLE_CORRUPT"
+
+
+def test_markdown_asset_rewriter_preserves_gt_lines_inside_list_fence() -> None:
+    from app.modules.importer.service import _rewrite_markdown_bundled_assets
+
+    md = (
+        "- ```text\n"
+        "  > ![inside_gt](assets/diagram.png)\n"
+        "  ```\n"
+        "![outside](assets/diagram.png)\n"
+    )
+    rewritten = _rewrite_markdown_bundled_assets(
+        md,
+        external_id="EXT1",
+        item_assets={"diagram.png": b"fake"},
+        resolve_url=lambda key: f"/api/v1/assets/uuid-{key}",
+    )
+    assert "  > ![inside_gt](assets/diagram.png)" in rewritten
+    assert "![outside](/api/v1/assets/uuid-diagram.png)" in rewritten
