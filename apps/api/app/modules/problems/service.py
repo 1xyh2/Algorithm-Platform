@@ -197,8 +197,27 @@ def delete_topic_tag(db: Session, tag_id: int) -> None:
         ) from exc
 
 
+REDACTED_PROBLEM_TITLE = "Private Problem"
+
+
+def resolve_submission_problem_title(
+    raw_title: str,
+    *,
+    can_view_statement: bool,
+) -> str:
+    if not can_view_statement:
+        return REDACTED_PROBLEM_TITLE
+    return raw_title
+
+
 def can_view_problem(ctx: AuthContext, problem: Problem) -> bool:
     if ctx.is_super_admin:
+        if (
+            ctx.is_acting_org
+            and problem.visibility != "platform_public"
+            and problem.origin_org_id != ctx.effective_org_id
+        ):
+            return False
         return True
 
     role = ctx.actor_user.role

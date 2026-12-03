@@ -232,6 +232,8 @@ def get_media_asset(
         if not ctx.is_super_admin:
             if not ctx.has_role_at_least(Role.TEACHER) or asset.org_id != ctx.effective_org_id:
                 raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
+        elif ctx.is_acting_org and asset.org_id != ctx.effective_org_id:
+            raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
     elif asset.status == "attached":
         if asset.problem_id is None:
             raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")

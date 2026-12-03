@@ -51,7 +51,10 @@ from app.modules.homepages.schemas import (
 )
 from app.modules.orgs.schemas import ClassStatus
 from app.modules.orgs.service import get_authorized_teach_class
-from app.modules.problems.service import can_view_problem
+from app.modules.problems.service import (
+    can_view_problem,
+    resolve_submission_problem_title,
+)
 
 
 def _acting_org_to_response(org: ActingOrg) -> ActingOrgResponse:
@@ -223,20 +226,14 @@ def build_dashboard_home(
         prob = sub.problem
         prob_code = prob.problem_code if prob is not None else f"#{sub.problem_id}"
         can_view_stmt = prob is not None and can_view_problem(ctx, prob)
-        if (
-            ctx.is_super_admin
-            and ctx.is_acting_org
-            and prob is not None
-            and prob.visibility != "platform_public"
-            and prob.origin_org_id != ctx.effective_org_id
-        ):
-            can_view_stmt = False
         prob_visibility = prob.visibility if prob is not None else "private"
         prob_status = prob.status if prob is not None else "archived"
-        prob_title = (
-            "Private Problem"
-            if prob_visibility == "private" and not can_view_stmt
-            else (_choose_problem_title(prob.statements, prob_code) if prob is not None else prob_code)
+        raw_title = (
+            _choose_problem_title(prob.statements, prob_code) if prob is not None else prob_code
+        )
+        prob_title = resolve_submission_problem_title(
+            raw_title,
+            can_view_statement=can_view_stmt,
         )
         recent_submissions.append(
             DashboardRecentSubmissionItem(

@@ -34,6 +34,7 @@ from app.modules.orgs.service import (
     user_to_summary,
 )
 from app.modules.orgs.validators import validate_org_name, validate_timezone
+from app.modules.profiles.cache import invalidate_profile_analytics_cache_many
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin-orgs"])
 
@@ -144,6 +145,7 @@ def get_admin_organization(
 def update_admin_organization(
     org_id: int,
     payload: UpdateOrganizationRequest,
+    request: Request,
     ctx: AuthContext = Depends(require_super_admin),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -165,6 +167,12 @@ def update_admin_organization(
 
     db.commit()
     db.refresh(org)
+    org_user_ids = (
+        db.execute(select(User.id).where(User.org_id == org.id))
+        .scalars()
+        .all()
+    )
+    invalidate_profile_analytics_cache_many(request.app.state.redis_clients.cache, org_user_ids)
     _record_admin_audit(
         audit_recorder,
         ctx,
@@ -239,6 +247,7 @@ def create_admin_org_admin(
 def update_admin_org_admin(
     user_id: int,
     payload: UpdateUserRequest,
+    request: Request,
     ctx: AuthContext = Depends(require_super_admin),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -249,6 +258,7 @@ def update_admin_org_admin(
         target,
         display_name=payload.display_name,
         preferred_language=payload.preferred_language,
+        redis_cache=request.app.state.redis_clients.cache,
     )
     _record_admin_audit(
         audit_recorder,

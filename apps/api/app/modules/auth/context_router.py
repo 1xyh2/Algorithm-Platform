@@ -39,6 +39,7 @@ from app.modules.auth.types import (
     Role,
     UserStatus,
 )
+from app.modules.profiles.cache import invalidate_profile_analytics_cache
 
 router = APIRouter(tags=["rbac-context"])
 
@@ -213,6 +214,7 @@ def disable_org_member(
     db.refresh(target)
 
     revoked = revoke_all_user_sessions(request.app.state.redis_clients.cache, target.id)
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, target.id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,

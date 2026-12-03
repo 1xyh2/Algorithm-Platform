@@ -271,3 +271,370 @@ def test_student_summary_report_csv_neutralizes_formula_injection() -> None:
     assert "—" in flat_values
     assert profile_analytics_cache_key(7) == "profile:analytics:7"
     assert safe_csv_filename_slug("../evil/user!") == "evil_user"
+
+
+class _FakeVersionedRedis:
+    """In-memory stand-in matching the Redis MGET + Lua CAS/invalidation semantics."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+        self.write_attempts: list[bool] = []
+        self.fail_reads = False
+
+    def mget(self, *keys: str) -> list[str | None]:
+        if self.fail_reads:
+            raise RuntimeError("simulated redis read failure")
+        return [self.store.get(k) for k in keys]
+
+    def get(self, key: str) -> str | None:
+        return self.store.get(key)
+
+    def eval(self, script: str, numkeys: int, *args: object) -> int:
+        keys = [str(a) for a in args[:numkeys]]
+        argv = [str(a) for a in args[numkeys:]]
+        if "expected_ver" in script:
+            ver_key, data_key = keys[0], keys[1]
+            expected_ver, payload = argv[0], argv[1]
+            current_ver = self.store.get(ver_key) or "0"
+            if current_ver != expected_ver:
+                self.write_attempts.append(False)
+                return 0
+            self.store[data_key] = payload
+            self.write_attempts.append(True)
+            return 1
+
+        total_deleted = 0
+        for idx in range(0, len(keys), 2):
+            ver_key, data_key = keys[idx], keys[idx + 1]
+            cur = int(self.store.get(ver_key) or "0")
+            self.store[ver_key] = str(cur + 1)
+            if data_key in self.store:
+                del self.store[data_key]
+                total_deleted += 1
+        return total_deleted
+
+
+def _make_auth_ctx(
+    user: object,
+    *,
+    org_name: str | None = None,
+    acting_org: object | None = None,
+) -> object:
+    from app.modules.auth.types import ActingOrg, ActorUser, AuthContext, OrgStatus, Role, UserStatus
+
+    actor = ActorUser(
+        id=int(getattr(user, "id")),
+        org_id=getattr(user, "org_id"),
+        org_name=org_name,
+        username=str(getattr(user, "username")),
+        display_name=str(getattr(user, "display_name")),
+        role=Role(str(getattr(user, "role"))),
+        status=UserStatus(str(getattr(user, "status"))),
+        must_change_password=False,
+        avatar_url=getattr(user, "avatar_url", None),
+        preferred_language=str(getattr(user, "preferred_language", "cpp20")),
+        bio=getattr(user, "bio", None),
+    )
+    resolved_acting = None
+    effective_org_id = actor.org_id
+    if acting_org is not None:
+        resolved_acting = ActingOrg(
+            id=int(getattr(acting_org, "id")),
+            name=str(getattr(acting_org, "name")),
+            slug=str(getattr(acting_org, "slug")),
+            timezone=str(getattr(acting_org, "timezone")),
+            status=OrgStatus(str(getattr(acting_org, "status"))),
+        )
+        effective_org_id = resolved_acting.id
+    return AuthContext(
+        actor_user=actor,
+        effective_org_id=effective_org_id,
+        is_acting_org=resolved_acting is not None,
+        session_id="unit-sess",
+        acting_org=resolved_acting,
+    )
+
+
+def test_cross_org_org_only_title_masked_in_profile_dashboard_and_csv() -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.models import Base
+    from app.models.classroom import Classroom, ClassStudent, ClassTeacher
+    from app.models.org_user import Organization, User
+    from app.models.problem import Problem, ProblemStatement
+    from app.models.submission import Submission, SubmissionDetail, UserProblemStatus
+    from app.modules.homepages.service import build_dashboard_home
+    from app.modules.problems.service import (
+        REDACTED_PROBLEM_TITLE,
+        can_view_problem,
+        resolve_submission_problem_title,
+    )
+    from app.modules.profiles.service import (
+        build_student_report_csv_stream,
+        get_profile_analytics,
+    )
+
+    assert resolve_submission_problem_title("Real Title", can_view_statement=True) == "Real Title"
+    assert (
+        resolve_submission_problem_title("Real Title", can_view_statement=False)
+        == REDACTED_PROBLEM_TITLE
+    )
+
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    fake_redis = _FakeVersionedRedis()
+    secret_title = "Confidential Org A Olympiad Final Title"
+
+    with Session(engine) as db:
+        org_a = Organization(name="Org A", slug="org-a", timezone="Asia/Shanghai", status="active")
+        org_b = Organization(name="Org B", slug="org-b", timezone="Asia/Shanghai", status="active")
+        db.add_all([org_a, org_b])
+        db.flush()
+
+        sa = User(org_id=None, username="sa", display_name="SA", password_hash="x", role="super_admin", status="active")
+        ta = User(org_id=org_a.id, username="ta", display_name="TA", password_hash="x", role="teacher", status="active")
+        oa_b = User(org_id=org_b.id, username="oab", display_name="OAB", password_hash="x", role="org_admin", status="active")
+        tb = User(org_id=org_b.id, username="tb", display_name="TB", password_hash="x", role="teacher", status="active")
+        sb = User(org_id=org_b.id, username="sb", display_name="SB", password_hash="x", role="student", status="active")
+        db.add_all([sa, ta, oa_b, tb, sb])
+        db.flush()
+
+        cls_b = Classroom(org_id=org_b.id, name="Class B", status="active")
+        db.add(cls_b)
+        db.flush()
+        db.add_all(
+            [
+                ClassTeacher(class_id=cls_b.id, teacher_id=tb.id, org_id=org_b.id, is_lead=True),
+                ClassStudent(class_id=cls_b.id, student_id=sb.id, org_id=org_b.id),
+            ]
+        )
+
+        prob = Problem(
+            problem_code="P2001",
+            visibility="platform_public",
+            status="published",
+            origin_org_id=None,
+            created_by=sa.id,
+            difficulty="medium",
+        )
+        db.add(prob)
+        db.flush()
+        db.add(
+            ProblemStatement(
+                problem_id=prob.id,
+                lang="en",
+                title=secret_title,
+                description_md="secret",
+                input_format_md="",
+                output_format_md="",
+                constraints_and_hints_md="",
+                samples_json=[],
+            )
+        )
+        now = dt.datetime(2026, 12, 3, 10, 0, 0)
+        sub = Submission(
+            org_id=org_b.id,
+            user_id=sb.id,
+            problem_id=prob.id,
+            judge_job_id="sub_" + "c" * 32,
+            context_type="practice",
+            language="cpp20",
+            bundle_id=f"prob-{prob.id}",
+            bundle_version=1,
+            status="finished",
+            verdict="AC",
+            passed_cases=1,
+            total_cases=1,
+            is_terminal=True,
+            created_at=now,
+            finished_at=now,
+        )
+        db.add(sub)
+        db.flush()
+        db.add(SubmissionDetail(submission_id=sub.id, source_code="int main(){}"))
+        db.add(
+            UserProblemStatus(
+                user_id=sb.id,
+                problem_id=prob.id,
+                org_id=org_b.id,
+                status="ac",
+                attempt_count=1,
+                first_ac_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+
+        ctx_sb = _make_auth_ctx(sb, org_name=org_b.name)
+        ctx_tb = _make_auth_ctx(tb, org_name=org_b.name)
+        ctx_oab = _make_auth_ctx(oa_b, org_name=org_b.name)
+        ctx_ta = _make_auth_ctx(ta, org_name=org_a.name)
+        ctx_sa_acting_b = _make_auth_ctx(sa, acting_org=org_b)
+
+        # Warm the Redis cache while the problem is still platform_public.
+        before_prof, hit_before = get_profile_analytics(
+            db,
+            ctx=ctx_sb,  # type: ignore[arg-type]
+            username=sb.username,
+            redis_cache=fake_redis,  # type: ignore[arg-type]
+            now_utc=now,
+        )
+        assert hit_before is False
+        assert before_prof.recent_submissions[0].can_view_problem_statement is True
+        assert before_prof.recent_submissions[0].problem_title == secret_title
+
+        # Change visibility from platform_public -> org_only owned by Org A.
+        prob.visibility = "org_only"
+        prob.origin_org_id = org_a.id
+        db.commit()
+
+        assert can_view_problem(ctx_ta, prob) is True  # type: ignore[arg-type]
+        assert can_view_problem(ctx_sb, prob) is False  # type: ignore[arg-type]
+        assert can_view_problem(ctx_tb, prob) is False  # type: ignore[arg-type]
+        assert can_view_problem(ctx_oab, prob) is False  # type: ignore[arg-type]
+        assert can_view_problem(ctx_sa_acting_b, prob) is False  # type: ignore[arg-type]
+
+        # Even on a warm profile cache HIT, Org B viewers and Super Admin acting as Org B
+        # must see can_view_problem_statement=False and the redacted title.
+        for viewer_ctx in (ctx_sb, ctx_tb, ctx_oab, ctx_sa_acting_b):
+            prof, cache_hit = get_profile_analytics(
+                db,
+                ctx=viewer_ctx,  # type: ignore[arg-type]
+                username=sb.username,
+                redis_cache=fake_redis,  # type: ignore[arg-type]
+                now_utc=now,
+            )
+            assert cache_hit is True
+            row = prof.recent_submissions[0]
+            assert row.can_view_problem_statement is False
+            assert row.problem_title == REDACTED_PROBLEM_TITLE
+            assert secret_title not in prof.model_dump_json()
+
+        # Single-student CSV export inherits redacted title for teacher & org admin in Org B.
+        for manager_ctx in (ctx_tb, ctx_oab):
+            _slug, stream = build_student_report_csv_stream(
+                db,
+                ctx=manager_ctx,  # type: ignore[arg-type]
+                username=sb.username,
+                redis_cache=fake_redis,  # type: ignore[arg-type]
+                now_utc=now,
+            )
+            csv_text = "".join(stream)
+            assert REDACTED_PROBLEM_TITLE in csv_text
+            assert secret_title not in csv_text
+
+        # Dashboard recent submissions must also redact the title.
+        dash = build_dashboard_home(
+            db,
+            ctx=ctx_sb,  # type: ignore[arg-type]
+            fortune_secret_salt="unit-salt",
+            now_utc=now,
+        )
+        assert dash.recent_submissions[0].can_view_problem_statement is False
+        assert dash.recent_submissions[0].problem_title == REDACTED_PROBLEM_TITLE
+        assert secret_title not in dash.model_dump_json()
+
+
+def test_profile_cache_versioned_cas_prevents_stale_repopulation_and_fails_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    import app.modules.profiles.service as prof_svc
+    from app.models import Base
+    from app.models.org_user import Organization, User
+    from app.modules.profiles.cache import (
+        invalidate_profile_analytics_cache,
+        profile_analytics_cache_version_key,
+    )
+
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    fake_redis = _FakeVersionedRedis()
+    now = dt.datetime(2026, 12, 3, 12, 0, 0)
+
+    with Session(engine) as db:
+        org = Organization(name="Race Org", slug="race-org", timezone="Asia/Shanghai", status="active")
+        db.add(org)
+        db.flush()
+        user = User(
+            org_id=org.id,
+            username="race_stu",
+            display_name="Before Mutation",
+            password_hash="x",
+            role="student",
+            status="active",
+        )
+        db.add(user)
+        db.commit()
+
+        ctx = _make_auth_ctx(user, org_name=org.name)
+        real_compute = prof_svc._compute_base_profile_snapshot
+        injected_once = False
+
+        def _slow_compute(session: Session, target: User, *, now_utc: dt.datetime) -> dict[str, object]:
+            nonlocal injected_once
+            stale_snapshot = real_compute(session, target, now_utc=now_utc)
+            if not injected_once:
+                injected_once = True
+                # Simulate a concurrent committed mutation + cache invalidation while the
+                # cache-miss reader is still computing its pre-mutation DB snapshot.
+                target.display_name = "After Mutation"
+                session.commit()
+                invalidate_profile_analytics_cache(fake_redis, target.id)  # type: ignore[arg-type]
+            return stale_snapshot
+
+        monkeypatch.setattr(prof_svc, "_compute_base_profile_snapshot", _slow_compute)
+
+        r1, hit1 = prof_svc.get_profile_analytics(
+            db,
+            ctx=ctx,  # type: ignore[arg-type]
+            username=user.username,
+            redis_cache=fake_redis,  # type: ignore[arg-type]
+            now_utc=now,
+        )
+        assert hit1 is False
+        assert r1.display_name == "Before Mutation"
+        # CAS write must have been rejected because the epoch advanced mid-read.
+        assert fake_redis.write_attempts == [False]
+        assert fake_redis.get(profile_analytics_cache_key(user.id)) is None
+        assert fake_redis.get(profile_analytics_cache_version_key(user.id)) == "1"
+
+        # The very next request must miss, read the fresh DB value, and populate v1.
+        r2, hit2 = prof_svc.get_profile_analytics(
+            db,
+            ctx=ctx,  # type: ignore[arg-type]
+            username=user.username,
+            redis_cache=fake_redis,  # type: ignore[arg-type]
+            now_utc=now,
+        )
+        assert hit2 is False
+        assert r2.display_name == "After Mutation"
+        assert fake_redis.write_attempts == [False, True]
+        assert fake_redis.get(profile_analytics_cache_key(user.id)) is not None
+
+        # Third request hits the fresh v1 cache.
+        r3, hit3 = prof_svc.get_profile_analytics(
+            db,
+            ctx=ctx,  # type: ignore[arg-type]
+            username=user.username,
+            redis_cache=fake_redis,  # type: ignore[arg-type]
+            now_utc=now,
+        )
+        assert hit3 is True
+        assert r3.display_name == "After Mutation"
+
+        # Fail-open when Redis read fails: still serves DB without populating cache.
+        fake_redis.fail_reads = True
+        r4, hit4 = prof_svc.get_profile_analytics(
+            db,
+            ctx=ctx,  # type: ignore[arg-type]
+            username=user.username,
+            redis_cache=fake_redis,  # type: ignore[arg-type]
+            now_utc=now,
+        )
+        assert hit4 is False
+        assert r4.display_name == "After Mutation"
+        assert len(fake_redis.write_attempts) == 2

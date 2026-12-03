@@ -16,8 +16,12 @@ from app.modules.attendance.domain import (
     resolve_local_date,
 )
 from app.modules.orgs.receipts import escape_csv_cell
+from app.modules.profiles.cache import (
+    PROFILE_ANALYTICS_CACHE_TTL_SECONDS,
+    profile_analytics_cache_key,
+    profile_analytics_cache_version_key,
+)
 
-PROFILE_ANALYTICS_CACHE_TTL_SECONDS = 60
 PROFILE_BIO_MAX_LENGTH = 200
 PROFILE_AVATAR_URL_MAX_LENGTH = 512
 HEATMAP_WINDOW_DAYS = 365
@@ -26,10 +30,6 @@ _BIO_FORBIDDEN_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _AVATAR_CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x20\x7f]")
 _SAFE_ASSET_PATH_RE = re.compile(r"^/api/v1/assets/[A-Za-z0-9._/@:%+-]+$")
 _FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
-
-
-def profile_analytics_cache_key(user_id: int) -> str:
-    return f"profile:analytics:{user_id}"
 
 
 def validate_avatar_url(raw: str | None) -> str | None:

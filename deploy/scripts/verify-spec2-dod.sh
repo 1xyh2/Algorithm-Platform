@@ -246,25 +246,50 @@ for url, expect_key, expect_val in (
 print(f"[PASS] {preset}: api, web, and nginx /healthz + /readyz + /api/health returned 200")
 PY
 
-  docker run --rm --network "${project}_app" "$API_RUNTIME_IMAGE" python - <<'PY'
-import json, urllib.request
+  local worker_out
+  worker_out="$(docker run --rm -i --network "${project}_app" "$API_RUNTIME_IMAGE" python - "$preset" <<'PY'
+import json, sys, urllib.request
+preset = sys.argv[1]
+results = {}
 for path, want in (("/healthz", "ok"), ("/readyz", "ready")):
     with urllib.request.urlopen(f"http://api-worker:8001{path}", timeout=5) as r:
-        assert r.status == 200
+        assert r.status == 200, f"{preset}: api-worker {path} returned {r.status}"
         body = json.loads(r.read().decode("utf-8"))
-        assert body["status"] == want, body
-print("[PASS] api-worker:8001 /healthz and /readyz returned 200")
+        assert body.get("status") == want, f"{preset}: api-worker {path} body={body}"
+        results[path] = body
+deps = results["/readyz"].get("dependencies") or {}
+dep_summary = {k: v.get("status") for k, v in sorted(deps.items()) if isinstance(v, dict)}
+assert dep_summary, f"{preset}: api-worker /readyz returned empty dependencies: {results['/readyz']}"
+for req_dep in ("mysql", "redis_cache", "redis_mq"):
+    assert dep_summary.get(req_dep) == "ok", f"{preset}: api-worker {req_dep} not ok: {deps}"
+assert all(st == "ok" for st in dep_summary.values()), f"{preset}: api-worker unhealthy deps: {deps}"
+print(f"[PASS] {preset}: api-worker:8001 /healthz=ok /readyz=ready dependencies={dep_summary}")
 PY
+)" || fail "$preset: api-worker health probe failed"
+  [[ "$worker_out" == *"[PASS]"* ]] || fail "$preset: api-worker health probe produced no PASS confirmation: $worker_out"
+  pass "${worker_out#\[PASS\] }"
 
-  docker run --rm --network "${project}_judge-mq" --entrypoint python3 "$SANDBOX_IMAGE" - <<'PY'
-import json, urllib.request
+  local engine_out
+  engine_out="$(docker run --rm -i --network "${project}_judge-mq" --entrypoint python3 "$SANDBOX_IMAGE" - "$preset" <<'PY'
+import json, sys, urllib.request
+preset = sys.argv[1]
+results = {}
 for path, want in (("/healthz", "ok"), ("/readyz", "ready")):
     with urllib.request.urlopen(f"http://judge-engine:8080{path}", timeout=5) as r:
-        assert r.status == 200
+        assert r.status == 200, f"{preset}: judge-engine {path} returned {r.status}"
         body = json.loads(r.read().decode("utf-8"))
-        assert body["status"] == want, body
-print("[PASS] judge-engine:8080 /healthz and /readyz returned 200")
+        assert body.get("status") == want, f"{preset}: judge-engine {path} body={body}"
+        results[path] = body
+deps = results["/readyz"].get("dependencies") or {}
+dep_summary = {k: v.get("status") for k, v in sorted(deps.items()) if isinstance(v, dict)}
+for req_dep in ("redis_mq", "judge_sandbox", "consumer"):
+    assert dep_summary.get(req_dep) == "ok", f"{preset}: judge-engine {req_dep} not ok: {deps}"
+assert all(st == "ok" for st in dep_summary.values()), f"{preset}: judge-engine unhealthy deps: {deps}"
+print(f"[PASS] {preset}: judge-engine:8080 /healthz=ok /readyz=ready dependencies={dep_summary}")
 PY
+)" || fail "$preset: judge-engine health probe failed"
+  [[ "$engine_out" == *"[PASS]"* ]] || fail "$preset: judge-engine health probe produced no PASS confirmation: $engine_out"
+  pass "${engine_out#\[PASS\] }"
 }
 
 audit_service_json_logs() {

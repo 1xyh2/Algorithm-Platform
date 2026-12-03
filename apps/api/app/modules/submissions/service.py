@@ -378,6 +378,13 @@ def create_submission(
             },
         )
         _mark_enqueue_failure_terminal(db, submission_id, problem_id)
+        try:
+            invalidate_profile_analytics_cache(redis_cache, ctx.actor_user.id)
+        except Exception:
+            logger.warning(
+                "failed to invalidate profile analytics cache after enqueue failure",
+                extra={"user_id": ctx.actor_user.id, "submission_id": submission_id},
+            )
         raise ApiError(
             503,
             "JUDGE_QUEUE_UNAVAILABLE",

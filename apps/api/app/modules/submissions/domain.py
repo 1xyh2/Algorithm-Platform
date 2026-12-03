@@ -8,6 +8,7 @@ from typing import Any
 
 from app.modules.judge_transport.contract import MAX_SOURCE_CODE_BYTES
 from app.modules.problems.limits import SUPPORTED_LANGUAGES
+from app.modules.profiles.cache import profile_analytics_cache_key
 
 SUBMISSION_STATUSES: frozenset[str] = frozenset({"pending", "compiling", "judging", "finished"})
 SUBMISSION_VERDICTS: frozenset[str] = frozenset(
@@ -114,10 +115,6 @@ def submission_events_channel(submission_id: int) -> str:
 
 def submission_rate_limit_key(user_id: int) -> str:
     return f"ratelimit:submission:{user_id}"
-
-
-def profile_analytics_cache_key(user_id: int) -> str:
-    return f"profile:analytics:{user_id}"
 
 
 def format_sse_event(event_name: str, payload: Mapping[str, Any]) -> str:

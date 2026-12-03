@@ -38,7 +38,12 @@ from app.modules.importer.bundles import (
     build_validated_bundle_from_files,
     create_test_bundle_for_problem,
 )
-from app.modules.profiles.domain import profile_analytics_cache_key
+from app.modules.profiles.cache import (
+    profile_analytics_cache_key,
+    profile_analytics_cache_version_key,
+    read_profile_analytics_cache,
+    write_profile_analytics_cache_if_version_matches,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -785,3 +790,276 @@ def test_self_profile_edit_and_teacher_csv_report(profile_env: dict[str, Any]) -
         assert c_t1.request("GET", f"/api/v1/profiles/{stu_a2}/report.csv").status_code == 403
         assert c_tb1.request("GET", f"/api/v1/profiles/{stu_a1}/report.csv").status_code == 404
         assert c_stu_1.request("GET", f"/api/v1/profiles/{stu_a1}/report.csv").status_code == 403
+
+
+def test_cross_org_public_to_org_only_redacts_title_across_profile_dashboard_csv_and_history(
+    profile_env: dict[str, Any],
+) -> None:
+    cookie_name = profile_env["settings"].session_cookie_name
+    settings = profile_env["settings"]
+    engine: Engine = profile_env["engine"]
+    redis_cache = profile_env["redis"].cache
+    pw = profile_env["password"]
+    tag = profile_env["tag"]
+    org_a_id = profile_env["org_a_id"]
+    sa_id, sa_uname = profile_env["sa"]
+    _, oa_a = profile_env["org_admin_a"]
+    _, oa_b = profile_env["org_admin_b"]
+    _, t_b1 = profile_env["teacher_b1"]
+    stu_b1_id, stu_b1 = profile_env["student_b1"]
+
+    secret_title = f"CrossOrg Secret Olympiad Problem {tag}"
+
+    with Session(engine) as db:
+        prob = Problem(
+            problem_code=f"__xorg_{secrets.token_hex(4)}",
+            visibility="platform_public",
+            status="draft",
+            origin_org_id=None,
+            created_by=sa_id,
+            source_platform="local",
+            external_id=f"xorg_{secrets.token_hex(5)}",
+            difficulty="easy",
+        )
+        db.add(prob)
+        db.flush()
+        prob.problem_code = f"P{1000 + prob.id}"
+        db.add(
+            ProblemStatement(
+                problem_id=prob.id,
+                lang="en",
+                title=secret_title,
+                description_md="Public then restricted to Org A.",
+                input_format_md="a b",
+                output_format_md="a+b",
+                constraints_and_hints_md="",
+                samples_json=[{"input": "2 3\n", "output": "5\n"}],
+            )
+        )
+        db.flush()
+        spec = build_validated_bundle_from_files(
+            [("1.in", b"2 3\n"), ("1.out", b"5\n")]
+        )
+        create_test_bundle_for_problem(
+            db,
+            problem=prob,
+            uploaded_by=sa_id,
+            provenance="manual",
+            spec=spec,
+            testcases_dir=settings.testcases_dir,
+            commit=False,
+        )
+        prob.status = "published"
+        db.commit()
+        prob_code = prob.problem_code
+
+    with (
+        _SessionClient(cookie_name) as c_sa,
+        _SessionClient(cookie_name) as c_oa_a,
+        _SessionClient(cookie_name) as c_oa_b,
+        _SessionClient(cookie_name) as c_tb1,
+        _SessionClient(cookie_name) as c_sb1,
+    ):
+        assert c_sa.login(sa_uname, pw).status_code == 200
+        assert c_oa_a.login(oa_a, pw).status_code == 200
+        assert c_oa_b.login(oa_b, pw).status_code == 200
+        assert c_tb1.login(t_b1, pw).status_code == 200
+        assert c_sb1.login(stu_b1, pw).status_code == 200
+
+        # Link a workspace file and submit an AC solution while the problem is platform_public.
+        ws_ensure = c_sb1.request(
+            "POST",
+            f"/api/v1/workspace/problems/{prob_code}/ensure-file",
+            json={"language": "cpp20"},
+        )
+        assert ws_ensure.status_code in (200, 201), ws_ensure.text
+
+        sub_resp = c_sb1.request(
+            "POST",
+            f"/api/v1/problems/{prob_code}/submissions",
+            json={"language": "cpp20", "source_code": CPP_APLUSB_AC},
+        )
+        assert sub_resp.status_code == 202, sub_resp.text
+        sub_id = sub_resp.json()["id"]
+        assert _poll_submission_terminal(c_sb1, sub_id)["verdict"] == "AC"
+
+        # Warm the profile analytics cache while the problem is still public.
+        warm_prof = c_sb1.request("GET", f"/api/v1/profiles/{stu_b1}/analytics")
+        assert warm_prof.status_code == 200
+        warm_row = next(
+            r for r in warm_prof.json()["recent_submissions"] if r["submission_id"] == sub_id
+        )
+        assert warm_row["can_view_problem_statement"] is True
+        assert warm_row["problem_title"] == secret_title
+        assert redis_cache.exists(profile_analytics_cache_key(stu_b1_id)) == 1
+
+        # Reassign visibility from platform_public -> org_only owned by Org A.
+        restrict_resp = c_sa.request(
+            "PATCH",
+            f"/api/v1/admin/problems/{prob_code}",
+            headers={"X-Acting-Org-Id": str(org_a_id)},
+            json={"visibility": "org_only"},
+        )
+        assert restrict_resp.status_code == 200, restrict_resp.text
+        assert restrict_resp.json()["visibility"] == "org_only"
+        assert restrict_resp.json()["origin_org_id"] == org_a_id
+
+        # Org B student, teacher, and org_admin must see can_view_problem_statement=False and
+        # masked title on Profile (even on a warm cache HIT!).
+        for viewer_client in (c_sb1, c_tb1, c_oa_b):
+            prof_resp = viewer_client.request("GET", f"/api/v1/profiles/{stu_b1}/analytics")
+            assert prof_resp.status_code == 200, prof_resp.text
+            assert secret_title not in prof_resp.text
+            row = next(
+                r for r in prof_resp.json()["recent_submissions"] if r["submission_id"] == sub_id
+            )
+            assert row["can_view_problem_statement"] is False
+            assert row["problem_title"] == "Private Problem"
+
+        # Dashboard recent submissions must also mask the title.
+        dash_resp = c_sb1.request("GET", "/api/v1/home/dashboard")
+        assert dash_resp.status_code == 200, dash_resp.text
+        assert secret_title not in dash_resp.text
+        dash_row = next(
+            r for r in dash_resp.json()["recent_submissions"] if r["submission_id"] == sub_id
+        )
+        assert dash_row["can_view_problem_statement"] is False
+        assert dash_row["problem_title"] == "Private Problem"
+
+        # Single-student CSV export for Org B teacher & org_admin must not leak the real title.
+        for manager_client in (c_tb1, c_oa_b):
+            csv_resp = manager_client.request("GET", f"/api/v1/profiles/{stu_b1}/report.csv")
+            assert csv_resp.status_code == 200, csv_resp.text
+            assert secret_title not in csv_resp.text
+            assert "Private Problem" in csv_resp.text
+
+        # Problem statement & problem submission list must return 404 to all Org B roles.
+        for viewer_client in (c_sb1, c_tb1, c_oa_b):
+            p_resp = viewer_client.request("GET", f"/api/v1/problems/{prob_code}")
+            assert p_resp.status_code == 404
+            assert secret_title not in p_resp.text
+            hist_resp = viewer_client.request("GET", f"/api/v1/problems/{prob_code}/submissions")
+            assert hist_resp.status_code == 404
+            assert secret_title not in hist_resp.text
+
+        # Org B student's own submission detail & workspace tree must not leak the real title.
+        detail_resp = c_sb1.request("GET", f"/api/v1/submissions/{sub_id}")
+        assert detail_resp.status_code == 200
+        assert secret_title not in detail_resp.text
+
+        tree_resp = c_sb1.request("GET", "/api/v1/workspace/tree")
+        assert tree_resp.status_code == 200
+        assert secret_title not in tree_resp.text
+
+        # Org A org_admin can still view the real title on Org A's org_only problem.
+        oa_a_prob = c_oa_a.request("GET", f"/api/v1/problems/{prob_code}")
+        assert oa_a_prob.status_code == 200
+        assert secret_title in oa_a_prob.text
+
+
+def test_profile_cache_race_and_superadmin_org_admin_invalidation(
+    profile_env: dict[str, Any],
+) -> None:
+    cookie_name = profile_env["settings"].session_cookie_name
+    redis_cache = profile_env["redis"].cache
+    pw = profile_env["password"]
+    tag = profile_env["tag"]
+    org_b_id = profile_env["org_b_id"]
+    _, sa_uname = profile_env["sa"]
+    oa_b_id, oa_b_uname = profile_env["org_admin_b"]
+    stu_b1_id, stu_b1_uname = profile_env["student_b1"]
+
+    with (
+        _SessionClient(cookie_name) as c_sa,
+        _SessionClient(cookie_name) as c_oa_b,
+        _SessionClient(cookie_name) as c_sb1,
+    ):
+        assert c_sa.login(sa_uname, pw).status_code == 200
+        assert c_oa_b.login(oa_b_uname, pw).status_code == 200
+        assert c_sb1.login(stu_b1_uname, pw).status_code == 200
+
+        # 1. Real Redis + live API race test: slow cache-miss reader captures epoch BEFORE a
+        #    concurrent mutation commits & invalidates, then tries to populate stale data.
+        stu_cache_key = profile_analytics_cache_key(stu_b1_id)
+        stu_ver_key = profile_analytics_cache_version_key(stu_b1_id)
+        redis_cache.delete(stu_cache_key)
+
+        ver_before, raw_before = read_profile_analytics_cache(redis_cache, stu_b1_id)
+        assert ver_before is not None
+        assert raw_before is None
+
+        # Concurrent mutation commits and invalidates via live API (real Lua INCR + DEL).
+        updated_stu_name = f"Fresh Student B1 {tag}"
+        mut_resp = c_oa_b.request(
+            "PATCH",
+            f"/api/v1/org/users/{stu_b1_id}",
+            json={"display_name": updated_stu_name},
+        )
+        assert mut_resp.status_code == 200, mut_resp.text
+        ver_after = redis_cache.get(stu_ver_key)
+        assert ver_after is not None and str(ver_after) != ver_before
+
+        # Slow reader finishes and tries to write its stale pre-mutation snapshot.
+        wrote_stale = write_profile_analytics_cache_if_version_matches(
+            redis_cache,
+            stu_b1_id,
+            expected_version=ver_before,
+            payload='{"schema_version":1,"user_id":' + str(stu_b1_id) + ',"display_name":"STALE"}',
+        )
+        assert wrote_stale is False
+        assert redis_cache.get(stu_cache_key) is None
+
+        # Immediately subsequent request misses and returns fresh DB data (not STALE!).
+        fresh_resp = c_sb1.request("GET", f"/api/v1/profiles/{stu_b1_uname}/analytics")
+        assert fresh_resp.status_code == 200
+        assert fresh_resp.headers.get("x-profile-cache") == "MISS"
+        assert fresh_resp.json()["display_name"] == updated_stu_name
+
+        hit_resp = c_sb1.request("GET", f"/api/v1/profiles/{stu_b1_uname}/analytics")
+        assert hit_resp.status_code == 200
+        assert hit_resp.headers.get("x-profile-cache") == "HIT"
+        assert hit_resp.json()["display_name"] == updated_stu_name
+
+        # 2. Superadmin updating an org admin's profile immediately invalidates profile cache.
+        redis_cache.delete(profile_analytics_cache_key(oa_b_id))
+        oa_miss = c_sa.request("GET", f"/api/v1/profiles/{oa_b_uname}/analytics")
+        assert oa_miss.status_code == 200
+        assert oa_miss.headers.get("x-profile-cache") == "MISS"
+
+        oa_hit = c_sa.request("GET", f"/api/v1/profiles/{oa_b_uname}/analytics")
+        assert oa_hit.status_code == 200
+        assert oa_hit.headers.get("x-profile-cache") == "HIT"
+
+        new_oa_name = f"Super Updated OrgAdmin B {tag}"
+        sa_patch = c_sa.request(
+            "PATCH",
+            f"/api/v1/admin/org-admins/{oa_b_id}",
+            json={"display_name": new_oa_name, "preferred_language": "python3"},
+        )
+        assert sa_patch.status_code == 200, sa_patch.text
+
+        oa_after = c_sa.request("GET", f"/api/v1/profiles/{oa_b_uname}/analytics")
+        assert oa_after.status_code == 200
+        assert oa_after.headers.get("x-profile-cache") == "MISS"
+        assert oa_after.json()["display_name"] == new_oa_name
+        assert oa_after.json()["preferred_language"] == "python3"
+
+        # 3. Superadmin updating organization name immediately invalidates member caches.
+        assert (
+            c_sa.request("GET", f"/api/v1/profiles/{oa_b_uname}/analytics").headers.get(
+                "x-profile-cache"
+            )
+            == "HIT"
+        )
+        new_org_name = f"Profile Org B Renamed {tag}"
+        org_patch = c_sa.request(
+            "PATCH",
+            f"/api/v1/admin/organizations/{org_b_id}",
+            json={"name": new_org_name},
+        )
+        assert org_patch.status_code == 200, org_patch.text
+
+        oa_after_org = c_sa.request("GET", f"/api/v1/profiles/{oa_b_uname}/analytics")
+        assert oa_after_org.status_code == 200
+        assert oa_after_org.headers.get("x-profile-cache") == "MISS"
+        assert oa_after_org.json()["org_name"] == new_org_name

@@ -408,10 +408,36 @@ def matrix_env() -> Iterator[dict[str, Any]]:
 
         org_only_prob = mk_org_problem("org_only", publish=True)
         private_prob = mk_org_problem("private", publish=False)
+        org_b_prob = Problem(
+            problem_code=f"__dodb_{secrets.token_hex(4)}",
+            visibility="org_only",
+            status="draft",
+            origin_org_id=org_b.id,
+            created_by=t_b.id,
+            source_platform="local",
+            external_id=f"dodb_{secrets.token_hex(5)}",
+            difficulty="easy",
+        )
+        db.add(org_b_prob)
+        db.flush()
+        org_b_prob.problem_code = f"P{1000 + org_b_prob.id}"
+        db.add(
+            ProblemStatement(
+                problem_id=org_b_prob.id,
+                lang="en",
+                title=f"Org B Target {tag}",
+                description_md="Org B problem.",
+                input_format_md="a b",
+                output_format_md="a+b",
+                constraints_and_hints_md="",
+                samples_json=[{"input": "1 2\n", "output": "3\n"}],
+            )
+        )
         db.commit()
 
         data = {
             "settings": settings,
+            "tag": tag,
             "password": password,
             "org_a_id": org_a.id,
             "org_b_id": org_b.id,
@@ -424,8 +450,11 @@ def matrix_env() -> Iterator[dict[str, Any]]:
             "oa_b": (oa_b.id, oa_b.username),
             "t_b": (t_b.id, t_b.username),
             "s_b": (s_b.id, s_b.username),
+            "org_only_id": org_only_prob.id,
             "org_only_code": org_only_prob.problem_code,
+            "private_id": private_prob.id,
             "private_code": private_prob.problem_code,
+            "org_b_code": org_b_prob.problem_code,
         }
 
     try:
@@ -437,17 +466,22 @@ def matrix_env() -> Iterator[dict[str, Any]]:
 
 def test_phase1a_complete_cross_organization_404_matrix(matrix_env: dict[str, Any]) -> None:
     cookie_name = matrix_env["settings"].session_cookie_name
+    tag = matrix_env["tag"]
     pw = matrix_env["password"]
     org_b_hdr = {"X-Acting-Org-Id": str(matrix_env["org_b_id"])}
     cls_a = matrix_env["cls_a_id"]
+    cls_b = matrix_env["cls_b_id"]
     s_a_id, s_a_uname = matrix_env["s_a"]
-    _, t_a_uname = matrix_env["t_a"]
+    t_a_id, t_a_uname = matrix_env["t_a"]
     _, oa_b_uname = matrix_env["oa_b"]
-    _, t_b_uname = matrix_env["t_b"]
-    _, s_b_uname = matrix_env["s_b"]
+    t_b_id, t_b_uname = matrix_env["t_b"]
+    s_b_id, s_b_uname = matrix_env["s_b"]
     sa_uname = matrix_env["sa"]
+    org_only_id = matrix_env["org_only_id"]
     org_only_code = matrix_env["org_only_code"]
+    private_id = matrix_env["private_id"]
     private_code = matrix_env["private_code"]
+    org_b_code = matrix_env["org_b_code"]
 
     with (
         _SessionClient(cookie_name) as c_ta,
@@ -471,6 +505,15 @@ def test_phase1a_complete_cross_organization_404_matrix(matrix_env: dict[str, An
         )
         assert asset_resp.status_code == 201, asset_resp.text
         asset_id = asset_resp.json()["public_id"]
+
+        pending_asset_resp = c_ta.request(
+            "POST",
+            "/api/v1/assets",
+            files={"file": ("pending.png", TINY_PNG, "image/png")},
+        )
+        assert pending_asset_resp.status_code == 201, pending_asset_resp.text
+        pending_asset_id = pending_asset_resp.json()["public_id"]
+
         assert (
             c_ta.request(
                 "PATCH",
@@ -500,6 +543,14 @@ def test_phase1a_complete_cross_organization_404_matrix(matrix_env: dict[str, An
         assert att_resp.status_code == 201, att_resp.text
         att_sess_id = att_resp.json()["id"]
         att_code = att_resp.json()["checkin_code"]
+
+        att_b_resp = c_tb.request(
+            "POST",
+            f"/api/v1/teach/classes/{cls_b}/attendance-sessions",
+            json={"title": "Org B Roll Call", "duration_minutes": 15, "late_grace_minutes": 5},
+        )
+        assert att_b_resp.status_code == 201, att_b_resp.text
+        att_sess_b_id = att_b_resp.json()["id"]
 
         ws_resp = c_sa_stu.request(
             "POST",
@@ -532,54 +583,175 @@ def test_phase1a_complete_cross_organization_404_matrix(matrix_env: dict[str, An
                 break
             time.sleep(0.15)
 
-        checks: list[tuple[str, _SessionClient, str, str, object | None, dict[str, str] | None]] = [
-            ("classes/org_get", c_oab, "GET", f"/api/v1/org/classes/{cls_a}", None, None),
-            ("classes/org_patch", c_oab, "PATCH", f"/api/v1/org/classes/{cls_a}", {"name": "X"}, None),
-            ("classes/org_archive", c_oab, "POST", f"/api/v1/org/classes/{cls_a}/archive", None, None),
-            ("classes/teach_get", c_tb, "GET", f"/api/v1/teach/classes/{cls_a}", None, None),
-            ("classes/teach_att_list", c_tb, "GET", f"/api/v1/teach/classes/{cls_a}/attendance-sessions", None, None),
-            ("classes/teach_att_summary", c_tb, "GET", f"/api/v1/teach/classes/{cls_a}/attendance/summary", None, None),
-            ("classes/teach_att_export", c_tb, "GET", f"/api/v1/teach/classes/{cls_a}/attendance/export", None, None),
-            ("users/org_get", c_oab, "GET", f"/api/v1/org/users/{s_a_id}", None, None),
-            ("users/org_patch", c_oab, "PATCH", f"/api/v1/org/users/{s_a_id}", {"display_name": "X"}, None),
-            ("users/org_reset_pw", c_oab, "POST", f"/api/v1/org/users/{s_a_id}/reset-password", None, None),
-            ("users/org_disable", c_oab, "POST", f"/api/v1/org/users/{s_a_id}/disable", None, None),
-            ("problems/org_only_get_student", c_sb, "GET", f"/api/v1/problems/{org_only_code}", None, None),
-            ("problems/org_only_get_teacher", c_tb, "GET", f"/api/v1/problems/{org_only_code}", None, None),
-            ("problems/org_only_get_org_admin", c_oab, "GET", f"/api/v1/problems/{org_only_code}", None, None),
-            ("problems/private_get_org_admin", c_oab, "GET", f"/api/v1/problems/{private_code}", None, None),
-            ("problems/bundles_get", c_oab, "GET", f"/api/v1/problems/{org_only_code}/bundles", None, None),
-            ("problems/submissions_list", c_oab, "GET", f"/api/v1/problems/{org_only_code}/submissions", None, None),
-            ("problems/submissions_post", c_sb, "POST", f"/api/v1/problems/{org_only_code}/submissions", {"language": "cpp20", "source_code": CPP_AC}, None),
-            ("media_assets/get_student", c_sb, "GET", f"/api/v1/assets/{asset_id}", None, None),
-            ("media_assets/get_org_admin", c_oab, "GET", f"/api/v1/assets/{asset_id}", None, None),
-            ("attendance_sessions/teach_get", c_tb, "GET", f"/api/v1/teach/attendance-sessions/{att_sess_id}", None, None),
-            ("attendance_sessions/teach_close", c_tb, "POST", f"/api/v1/teach/attendance-sessions/{att_sess_id}/close", None, None),
-            ("attendance_records/override", c_tb, "PATCH", f"/api/v1/teach/attendance-sessions/{att_sess_id}/records/{s_a_id}", {"status": "excused"}, None),
-            ("attendance_sessions/audit_logs", c_tb, "GET", f"/api/v1/teach/attendance-sessions/{att_sess_id}/audit-logs", None, None),
-            ("attendance_sessions/student_checkin", c_sb, "POST", f"/api/v1/attendance-sessions/{att_sess_id}/check-in", {"code": att_code}, None),
-            ("workspace_nodes/get_student", c_sb, "GET", f"/api/v1/workspace/files/{ws_node_id}", None, None),
-            ("workspace_nodes/get_org_admin", c_oab, "GET", f"/api/v1/workspace/files/{ws_node_id}", None, None),
-            ("workspace_nodes/delete", c_sb, "DELETE", f"/api/v1/workspace/nodes/{ws_node_id}", None, None),
-            ("custom_runs/get_student", c_sb, "GET", f"/api/v1/custom-runs/{run_id}", None, None),
-            ("custom_runs/get_org_admin", c_oab, "GET", f"/api/v1/custom-runs/{run_id}", None, None),
-            ("custom_runs/events", c_sb, "GET", f"/api/v1/custom-runs/{run_id}/events", None, None),
-            ("submissions/get_student", c_sb, "GET", f"/api/v1/submissions/{sub_id}", None, None),
-            ("submissions/get_teacher", c_tb, "GET", f"/api/v1/submissions/{sub_id}", None, None),
-            ("submissions/get_org_admin", c_oab, "GET", f"/api/v1/submissions/{sub_id}", None, None),
-            ("submissions/get_super_acting_b", c_super, "GET", f"/api/v1/submissions/{sub_id}", None, org_b_hdr),
-            ("submissions/events", c_oab, "GET", f"/api/v1/submissions/{sub_id}/events", None, None),
-            ("profiles/analytics_student", c_sb, "GET", f"/api/v1/profiles/{s_a_uname}/analytics", None, None),
-            ("profiles/analytics_teacher", c_tb, "GET", f"/api/v1/profiles/{s_a_uname}/analytics", None, None),
-            ("profiles/analytics_org_admin", c_oab, "GET", f"/api/v1/profiles/{s_a_uname}/analytics", None, None),
-            ("profiles/analytics_super_acting_b", c_super, "GET", f"/api/v1/profiles/{s_a_uname}/analytics", None, org_b_hdr),
-            ("profiles/report_csv_org_admin", c_oab, "GET", f"/api/v1/profiles/{s_a_uname}/report.csv", None, None),
-            ("profiles/class_filter_cross_org", c_sb, "GET", f"/api/v1/profiles/{s_b_uname}/analytics?class_id={cls_a}", None, None),
+        bundle_upload_files = [
+            ("files", ("1.in", b"1 2\n", "text/plain")),
+            ("files", ("1.out", b"3\n", "text/plain")),
+        ]
+        bulk_csv_files = {
+            "file": ("students.csv", f"username,display_name\nximp_{tag},Cross Org\n".encode(), "text/csv")
+        }
+
+        checks: list[
+            tuple[str, _SessionClient, str, str, object | None, Any, dict[str, str] | None]
+        ] = [
+            # Auth org members
+            ("members/org_get", c_oab, "GET", f"/api/v1/org/members/{s_a_id}", None, None, None),
+            ("members/org_disable", c_oab, "POST", f"/api/v1/org/members/{s_a_id}/disable", None, None, None),
+            ("members/org_reset_pw", c_oab, "POST", f"/api/v1/org/members/{s_a_id}/reset-password", {"new_password": "ValidPassword1!"}, None, None),
+            # Org users
+            ("users/org_get", c_oab, "GET", f"/api/v1/org/users/{s_a_id}", None, None, None),
+            ("users/org_patch", c_oab, "PATCH", f"/api/v1/org/users/{s_a_id}", {"display_name": "X"}, None, None),
+            ("users/org_reset_pw", c_oab, "POST", f"/api/v1/org/users/{s_a_id}/reset-password", None, None, None),
+            ("users/org_disable", c_oab, "POST", f"/api/v1/org/users/{s_a_id}/disable", None, None, None),
+            ("users/org_enable", c_oab, "POST", f"/api/v1/org/users/{s_a_id}/enable", None, None, None),
+            ("users/org_create_student_xorg_class", c_oab, "POST", "/api/v1/org/students", {"username": f"xstu_{tag}", "display_name": "X", "class_ids": [cls_a]}, None, None),
+            # Org classes & rosters
+            ("classes/org_create_xorg_teacher", c_oab, "POST", "/api/v1/org/classes", {"name": f"XClassT {tag}", "lead_teacher_id": t_a_id}, None, None),
+            ("classes/org_create_xorg_student", c_oab, "POST", "/api/v1/org/classes", {"name": f"XClassS {tag}", "student_ids": [s_a_id]}, None, None),
+            ("classes/org_get", c_oab, "GET", f"/api/v1/org/classes/{cls_a}", None, None, None),
+            ("classes/org_patch", c_oab, "PATCH", f"/api/v1/org/classes/{cls_a}", {"name": "X"}, None, None),
+            ("classes/org_archive", c_oab, "POST", f"/api/v1/org/classes/{cls_a}/archive", None, None, None),
+            ("classes/org_restore", c_oab, "POST", f"/api/v1/org/classes/{cls_a}/restore", None, None, None),
+            ("classes/org_assign_teacher_xorg_class", c_oab, "POST", f"/api/v1/org/classes/{cls_a}/teachers", {"teacher_id": t_b_id, "is_lead": False}, None, None),
+            ("classes/org_assign_teacher_xorg_user", c_oab, "POST", f"/api/v1/org/classes/{cls_b}/teachers", {"teacher_id": t_a_id, "is_lead": False}, None, None),
+            ("classes/org_remove_teacher_xorg_class", c_oab, "DELETE", f"/api/v1/org/classes/{cls_a}/teachers/{t_a_id}", None, None, None),
+            ("classes/org_remove_teacher_xorg_user", c_oab, "DELETE", f"/api/v1/org/classes/{cls_b}/teachers/{t_a_id}", None, None, None),
+            ("classes/org_enroll_student_xorg_class", c_oab, "POST", f"/api/v1/org/classes/{cls_a}/students", {"student_id": s_b_id}, None, None),
+            ("classes/org_enroll_student_xorg_user", c_oab, "POST", f"/api/v1/org/classes/{cls_b}/students", {"student_id": s_a_id}, None, None),
+            ("classes/org_remove_student_xorg_class", c_oab, "DELETE", f"/api/v1/org/classes/{cls_a}/students/{s_a_id}", None, None, None),
+            ("classes/org_remove_student_xorg_user", c_oab, "DELETE", f"/api/v1/org/classes/{cls_b}/students/{s_a_id}", None, None, None),
+            # Teach classes, students, and homepages
+            ("classes/teach_get", c_tb, "GET", f"/api/v1/teach/classes/{cls_a}", None, None, None),
+            ("classes/teach_get_org_admin", c_oab, "GET", f"/api/v1/teach/classes/{cls_a}", None, None, None),
+            ("classes/teach_enroll_xorg_class", c_tb, "POST", f"/api/v1/teach/classes/{cls_a}/students/enroll", {"student_id": s_b_id}, None, None),
+            ("classes/teach_enroll_xorg_student", c_tb, "POST", f"/api/v1/teach/classes/{cls_b}/students/enroll", {"student_id": s_a_id}, None, None),
+            ("classes/teach_bulk_import_xorg_class", c_tb, "POST", f"/api/v1/teach/classes/{cls_a}/students/bulk-import", None, bulk_csv_files, None),
+            ("classes/teach_create_student_xorg_class", c_tb, "POST", f"/api/v1/teach/classes/{cls_a}/students", {"username": f"xtcs_{tag}", "display_name": "XTCS"}, None, None),
+            ("classes/teach_remove_student_xorg_class", c_tb, "DELETE", f"/api/v1/teach/classes/{cls_a}/students/{s_a_id}", None, None, None),
+            ("classes/teach_remove_student_xorg_student", c_tb, "DELETE", f"/api/v1/teach/classes/{cls_b}/students/{s_a_id}", None, None, None),
+            ("classes/teach_reset_pw_xorg_class", c_tb, "POST", f"/api/v1/teach/classes/{cls_a}/students/{s_a_id}/reset-password", None, None, None),
+            ("classes/teach_reset_pw_xorg_student", c_tb, "POST", f"/api/v1/teach/classes/{cls_b}/students/{s_a_id}/reset-password", None, None, None),
+            ("home/teach_xorg_class_filter", c_tb, "GET", f"/api/v1/home/teach?class_id={cls_a}", None, None, None),
+            # Attendance sessions, overrides, audit logs, summaries, CSV export, student check-in
+            ("attendance/teach_create_xorg_class", c_tb, "POST", f"/api/v1/teach/classes/{cls_a}/attendance-sessions", {"title": "X", "duration_minutes": 15, "late_grace_minutes": 5}, None, None),
+            ("attendance/teach_list_xorg_class", c_tb, "GET", f"/api/v1/teach/classes/{cls_a}/attendance-sessions", None, None, None),
+            ("attendance/teach_summary_xorg_class", c_tb, "GET", f"/api/v1/teach/classes/{cls_a}/attendance/summary", None, None, None),
+            ("attendance/teach_export_xorg_class", c_tb, "GET", f"/api/v1/teach/classes/{cls_a}/attendance/export", None, None, None),
+            ("attendance_sessions/teach_get", c_tb, "GET", f"/api/v1/teach/attendance-sessions/{att_sess_id}", None, None, None),
+            ("attendance_sessions/teach_close", c_tb, "POST", f"/api/v1/teach/attendance-sessions/{att_sess_id}/close", None, None, None),
+            ("attendance_sessions/teach_extend", c_tb, "POST", f"/api/v1/teach/attendance-sessions/{att_sess_id}/extend", {"extend_minutes": 5}, None, None),
+            ("attendance_sessions/teach_refresh_code", c_tb, "POST", f"/api/v1/teach/attendance-sessions/{att_sess_id}/refresh-code", None, None, None),
+            ("attendance_records/override_xorg_session", c_tb, "PATCH", f"/api/v1/teach/attendance-sessions/{att_sess_id}/records/{s_a_id}", {"status": "excused"}, None, None),
+            ("attendance_records/override_xorg_student", c_tb, "PATCH", f"/api/v1/teach/attendance-sessions/{att_sess_b_id}/records/{s_a_id}", {"status": "excused"}, None, None),
+            ("attendance_sessions/audit_logs", c_tb, "GET", f"/api/v1/teach/attendance-sessions/{att_sess_id}/audit-logs", None, None, None),
+            ("attendance_sessions/student_checkin", c_sb, "POST", f"/api/v1/attendance-sessions/{att_sess_id}/check-in", {"code": att_code}, None, None),
+            # Problems (direct + teach management including archive/restore/publish)
+            ("problems/org_only_get_student", c_sb, "GET", f"/api/v1/problems/{org_only_code}", None, None, None),
+            ("problems/org_only_get_teacher", c_tb, "GET", f"/api/v1/problems/{org_only_code}", None, None, None),
+            ("problems/org_only_get_org_admin", c_oab, "GET", f"/api/v1/problems/{org_only_code}", None, None, None),
+            ("problems/org_only_get_super_acting_b", c_super, "GET", f"/api/v1/problems/{org_only_code}", None, None, org_b_hdr),
+            ("problems/org_only_patch_direct", c_oab, "PATCH", f"/api/v1/problems/{org_only_code}", {"difficulty": "hard"}, None, None),
+            ("problems/private_get_org_admin", c_oab, "GET", f"/api/v1/problems/{private_code}", None, None, None),
+            ("problems/private_patch_direct", c_oab, "PATCH", f"/api/v1/problems/{private_code}", {"difficulty": "hard"}, None, None),
+            ("problems/teach_get_org_only_teacher", c_tb, "GET", f"/api/v1/teach/problems/{org_only_code}", None, None, None),
+            ("problems/teach_get_org_only_org_admin", c_oab, "GET", f"/api/v1/teach/problems/{org_only_code}", None, None, None),
+            ("problems/teach_get_org_only_super_acting_b", c_super, "GET", f"/api/v1/teach/problems/{org_only_code}", None, None, org_b_hdr),
+            ("problems/teach_patch_org_only", c_oab, "PATCH", f"/api/v1/teach/problems/{org_only_code}", {"difficulty": "hard"}, None, None),
+            ("problems/teach_archive_org_only_teacher", c_tb, "POST", f"/api/v1/teach/problems/{org_only_code}/archive", None, None, None),
+            ("problems/teach_archive_org_only_org_admin", c_oab, "POST", f"/api/v1/teach/problems/{org_only_code}/archive", None, None, None),
+            ("problems/teach_archive_org_only_super_acting_b", c_super, "POST", f"/api/v1/teach/problems/{org_only_code}/archive", None, None, org_b_hdr),
+            ("problems/teach_restore_org_only_teacher", c_tb, "POST", f"/api/v1/teach/problems/{org_only_code}/restore", None, None, None),
+            ("problems/teach_restore_org_only_org_admin", c_oab, "POST", f"/api/v1/teach/problems/{org_only_code}/restore", None, None, None),
+            ("problems/teach_restore_org_only_super_acting_b", c_super, "POST", f"/api/v1/teach/problems/{org_only_code}/restore", None, None, org_b_hdr),
+            ("problems/teach_publish_private_org_admin", c_oab, "POST", f"/api/v1/teach/problems/{private_code}/publish", None, None, None),
+            ("problems/teach_archive_private_org_admin", c_oab, "POST", f"/api/v1/teach/problems/{private_code}/archive", None, None, None),
+            ("problems/teach_restore_private_org_admin", c_oab, "POST", f"/api/v1/teach/problems/{private_code}/restore", None, None, None),
+            # Test bundles (real /api/v1/teach/problems/{code}/test-bundles routes)
+            ("test_bundles/teach_get_org_only_teacher", c_tb, "GET", f"/api/v1/teach/problems/{org_only_code}/test-bundles", None, None, None),
+            ("test_bundles/teach_get_org_only_org_admin", c_oab, "GET", f"/api/v1/teach/problems/{org_only_code}/test-bundles", None, None, None),
+            ("test_bundles/teach_get_org_only_super_acting_b", c_super, "GET", f"/api/v1/teach/problems/{org_only_code}/test-bundles", None, None, org_b_hdr),
+            ("test_bundles/teach_get_private_org_admin", c_oab, "GET", f"/api/v1/teach/problems/{private_code}/test-bundles", None, None, None),
+            ("test_bundles/teach_upload_org_only", c_oab, "POST", f"/api/v1/teach/problems/{org_only_code}/test-bundles", None, bundle_upload_files, None),
+            # Media assets (attached + pending + cross-org attachment attempt)
+            ("media_assets/attached_get_student", c_sb, "GET", f"/api/v1/assets/{asset_id}", None, None, None),
+            ("media_assets/attached_get_teacher", c_tb, "GET", f"/api/v1/assets/{asset_id}", None, None, None),
+            ("media_assets/attached_get_org_admin", c_oab, "GET", f"/api/v1/assets/{asset_id}", None, None, None),
+            ("media_assets/attached_get_super_acting_b", c_super, "GET", f"/api/v1/assets/{asset_id}", None, None, org_b_hdr),
+            ("media_assets/pending_get_teacher", c_tb, "GET", f"/api/v1/assets/{pending_asset_id}", None, None, None),
+            ("media_assets/pending_get_org_admin", c_oab, "GET", f"/api/v1/assets/{pending_asset_id}", None, None, None),
+            ("media_assets/pending_get_super_acting_b", c_super, "GET", f"/api/v1/assets/{pending_asset_id}", None, None, org_b_hdr),
+            (
+                "media_assets/attach_xorg_pending_to_org_b_problem",
+                c_tb,
+                "PATCH",
+                f"/api/v1/teach/problems/{org_b_code}",
+                {
+                    "statements": [
+                        {
+                            "lang": "en",
+                            "title": "Org B Hijack Asset",
+                            "description_md": f"Steal: ![img](/api/v1/assets/{pending_asset_id})",
+                            "input_format_md": "a b",
+                            "output_format_md": "a+b",
+                            "constraints_and_hints_md": "",
+                            "samples": [{"input": "1 2\n", "output": "3\n"}],
+                        }
+                    ]
+                },
+                None,
+                None,
+            ),
+            # Workspace nodes & problem file linking
+            ("workspace/ensure_file_xorg_org_only", c_sb, "POST", f"/api/v1/workspace/problems/{org_only_code}/ensure-file", {"language": "cpp20"}, None, None),
+            ("workspace/ensure_file_xorg_private", c_oab, "POST", f"/api/v1/workspace/problems/{private_code}/ensure-file", {"language": "cpp20"}, None, None),
+            ("workspace/create_file_xorg_problem_id", c_sb, "POST", "/api/v1/workspace/files", {"name": "xorg_link.cpp", "language": "cpp20", "content": CPP_AC, "problem_id": org_only_id}, None, None),
+            ("workspace/create_file_xorg_private_problem_id", c_oab, "POST", "/api/v1/workspace/files", {"name": "xorg_priv_link.cpp", "language": "cpp20", "content": CPP_AC, "problem_id": private_id}, None, None),
+            ("workspace_nodes/get_student", c_sb, "GET", f"/api/v1/workspace/files/{ws_node_id}", None, None, None),
+            ("workspace_nodes/get_org_admin", c_oab, "GET", f"/api/v1/workspace/files/{ws_node_id}", None, None, None),
+            ("workspace_nodes/save_student", c_sb, "PUT", f"/api/v1/workspace/files/{ws_node_id}", {"content": "// hijack\n", "expected_version": 1}, None, None),
+            ("workspace_nodes/duplicate_file", c_sb, "POST", f"/api/v1/workspace/files/{ws_node_id}/duplicate", None, None, None),
+            ("workspace_nodes/duplicate_node", c_sb, "POST", f"/api/v1/workspace/nodes/{ws_node_id}/duplicate", None, None, None),
+            ("workspace_nodes/patch_node", c_sb, "PATCH", f"/api/v1/workspace/nodes/{ws_node_id}", {"name": "hijacked.cpp"}, None, None),
+            ("workspace_nodes/delete", c_sb, "DELETE", f"/api/v1/workspace/nodes/{ws_node_id}", None, None, None),
+            ("workspace_nodes/restore", c_sb, "POST", f"/api/v1/workspace/nodes/{ws_node_id}/restore", None, None, None),
+            ("workspace_nodes/purge", c_sb, "DELETE", f"/api/v1/workspace/nodes/{ws_node_id}/purge", None, None, None),
+            # Custom runs
+            ("custom_runs/create_xorg_problem_id", c_sb, "POST", "/api/v1/custom-runs", {"language": "cpp20", "source_code": CPP_AC, "stdin": "1 2\n", "problem_id": org_only_id}, None, None),
+            ("custom_runs/create_xorg_problem_code", c_sb, "POST", "/api/v1/custom-runs", {"language": "cpp20", "source_code": CPP_AC, "stdin": "1 2\n", "problem_code": private_code}, None, None),
+            ("custom_runs/get_student", c_sb, "GET", f"/api/v1/custom-runs/{run_id}", None, None, None),
+            ("custom_runs/get_org_admin", c_oab, "GET", f"/api/v1/custom-runs/{run_id}", None, None, None),
+            ("custom_runs/get_super_acting_b", c_super, "GET", f"/api/v1/custom-runs/{run_id}", None, None, org_b_hdr),
+            ("custom_runs/events_student", c_sb, "GET", f"/api/v1/custom-runs/{run_id}/events", None, None, None),
+            ("custom_runs/events_org_admin", c_oab, "GET", f"/api/v1/custom-runs/{run_id}/events", None, None, None),
+            # Submissions
+            ("problems/submissions_list_org_admin", c_oab, "GET", f"/api/v1/problems/{org_only_code}/submissions", None, None, None),
+            ("problems/submissions_list_student", c_sb, "GET", f"/api/v1/problems/{org_only_code}/submissions", None, None, None),
+            ("problems/submissions_list_super_acting_b", c_super, "GET", f"/api/v1/problems/{org_only_code}/submissions", None, None, org_b_hdr),
+            ("problems/submissions_post_student", c_sb, "POST", f"/api/v1/problems/{org_only_code}/submissions", {"language": "cpp20", "source_code": CPP_AC}, None, None),
+            ("problems/submissions_post_org_admin", c_oab, "POST", f"/api/v1/problems/{private_code}/submissions", {"language": "cpp20", "source_code": CPP_AC}, None, None),
+            ("submissions/get_student", c_sb, "GET", f"/api/v1/submissions/{sub_id}", None, None, None),
+            ("submissions/get_teacher", c_tb, "GET", f"/api/v1/submissions/{sub_id}", None, None, None),
+            ("submissions/get_org_admin", c_oab, "GET", f"/api/v1/submissions/{sub_id}", None, None, None),
+            ("submissions/get_super_acting_b", c_super, "GET", f"/api/v1/submissions/{sub_id}", None, None, org_b_hdr),
+            ("submissions/events_student", c_sb, "GET", f"/api/v1/submissions/{sub_id}/events", None, None, None),
+            ("submissions/events_org_admin", c_oab, "GET", f"/api/v1/submissions/{sub_id}/events", None, None, None),
+            ("submissions/events_super_acting_b", c_super, "GET", f"/api/v1/submissions/{sub_id}/events", None, None, org_b_hdr),
+            # Profiles & single-student CSV export
+            ("profiles/analytics_student", c_sb, "GET", f"/api/v1/profiles/{s_a_uname}/analytics", None, None, None),
+            ("profiles/analytics_teacher", c_tb, "GET", f"/api/v1/profiles/{s_a_uname}/analytics", None, None, None),
+            ("profiles/analytics_org_admin", c_oab, "GET", f"/api/v1/profiles/{s_a_uname}/analytics", None, None, None),
+            ("profiles/analytics_super_acting_b", c_super, "GET", f"/api/v1/profiles/{s_a_uname}/analytics", None, None, org_b_hdr),
+            ("profiles/report_csv_student", c_sb, "GET", f"/api/v1/profiles/{s_a_uname}/report.csv", None, None, None),
+            ("profiles/report_csv_teacher", c_tb, "GET", f"/api/v1/profiles/{s_a_uname}/report.csv", None, None, None),
+            ("profiles/report_csv_org_admin", c_oab, "GET", f"/api/v1/profiles/{s_a_uname}/report.csv", None, None, None),
+            ("profiles/report_csv_super_acting_b", c_super, "GET", f"/api/v1/profiles/{s_a_uname}/report.csv", None, None, org_b_hdr),
+            ("profiles/class_filter_cross_org_analytics", c_sb, "GET", f"/api/v1/profiles/{s_b_uname}/analytics?class_id={cls_a}", None, None, None),
+            ("profiles/class_filter_cross_org_csv", c_oab, "GET", f"/api/v1/profiles/{s_b_uname}/report.csv?class_id={cls_a}", None, None, None),
         ]
 
         failures: list[str] = []
-        for label, client, method, path, payload, hdrs in checks:
-            resp = client.request(method, path, json=payload, headers=hdrs)
+        for label, client, method, path, payload, files, hdrs in checks:
+            resp = client.request(method, path, json=payload, files=files, headers=hdrs)
             if resp.status_code != 404:
                 failures.append(f"{label} ({method} {path}): expected 404, got {resp.status_code} ({resp.text[:160]})")
 

@@ -54,6 +54,12 @@ from app.modules.auth.rbac import assert_same_org_or_404
 from app.modules.auth.types import AuthContext, OrgScopedAuthContext, Role, UserStatus
 from app.modules.orgs.schemas import ClassStatus
 from app.modules.orgs.service import get_authorized_teach_class
+from app.modules.profiles.cache import (
+    invalidate_profile_analytics_cache as _invalidate_profile_analytics_cache,
+)
+from app.modules.profiles.cache import (
+    invalidate_profile_analytics_cache_many as _invalidate_profile_analytics_cache_many,
+)
 
 
 def _fortune_to_response(fortune: DailyFortune) -> DailyFortuneResponse:
@@ -75,15 +81,6 @@ def _resolve_user_timezone(db: Session, ctx: AuthContext) -> str:
             return tz_name
     tz_name, _ = resolve_timezone(None)
     return tz_name
-
-
-def _invalidate_profile_analytics_cache(redis_cache: Redis | None, user_id: int) -> None:
-    if redis_cache is None:
-        return
-    try:
-        redis_cache.delete(f"profile:analytics:{user_id}")
-    except Exception:
-        return
 
 
 def get_daily_checkin_status(
@@ -124,21 +121,6 @@ def get_daily_checkin_status(
         checked_in_at=checked_in_at,
         fortune=fortune_resp,
     )
-
-
-def _invalidate_profile_analytics_cache_many(
-    redis_cache: Redis | None,
-    user_ids: Sequence[int],
-) -> None:
-    if redis_cache is None:
-        return
-    unique_ids = list(dict.fromkeys(int(uid) for uid in user_ids))
-    if not unique_ids:
-        return
-    try:
-        redis_cache.delete(*(f"profile:analytics:{uid}" for uid in unique_ids))
-    except Exception:
-        return
 
 
 def perform_daily_checkin(

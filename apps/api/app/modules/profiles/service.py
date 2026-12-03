@@ -33,10 +33,19 @@ from app.modules.auth.schemas import UserSummaryResponse
 from app.modules.auth.types import ActorUser, AuthContext, Role, UserStatus
 from app.modules.orgs.schemas import ClassStatus
 from app.modules.orgs.validators import validate_preferred_language
-from app.modules.problems.service import can_view_problem
+from app.modules.problems.service import (
+    can_view_problem,
+    resolve_submission_problem_title,
+)
+from app.modules.profiles.cache import (
+    PROFILE_ANALYTICS_CACHE_TTL_SECONDS,
+    invalidate_profile_analytics_cache,
+    invalidate_profile_analytics_cache_many,
+    read_profile_analytics_cache,
+    write_profile_analytics_cache_if_version_matches,
+)
 from app.modules.profiles.domain import (
     HEATMAP_WINDOW_DAYS,
-    PROFILE_ANALYTICS_CACHE_TTL_SECONDS,
     AttendanceEntryData,
     AttendanceSummaryStats,
     ClassAttendanceSummaryStats,
@@ -46,7 +55,6 @@ from app.modules.profiles.domain import (
     TopicTagNode,
     build_heatmap_365d,
     iter_student_summary_report_csv,
-    profile_analytics_cache_key,
     roll_up_topic_tag_mastery,
     safe_csv_filename_slug,
     summarize_attendance_entries,
@@ -74,37 +82,6 @@ _CACHE_SCHEMA_VERSION = 1
 _RECENT_SUBMISSIONS_LIMIT = 20
 
 
-def invalidate_profile_analytics_cache(redis_cache: Redis | None, user_id: int) -> None:
-    if redis_cache is None:
-        return
-    try:
-        redis_cache.delete(profile_analytics_cache_key(user_id))
-    except Exception:
-        logger.warning(
-            "failed to invalidate profile analytics cache",
-            extra={"user_id": user_id},
-        )
-
-
-def invalidate_profile_analytics_cache_many(
-    redis_cache: Redis | None,
-    user_ids: Sequence[int],
-) -> None:
-    if redis_cache is None:
-        return
-    unique_ids = list(dict.fromkeys(int(uid) for uid in user_ids))
-    if not unique_ids:
-        return
-    keys = [profile_analytics_cache_key(uid) for uid in unique_ids]
-    try:
-        redis_cache.delete(*keys)
-    except Exception:
-        logger.warning(
-            "failed to batch-invalidate profile analytics cache",
-            extra={"user_count": len(unique_ids)},
-        )
-
-
 def _choose_problem_title(statements: Sequence[ProblemStatement], fallback_code: str) -> str:
     if not statements:
         return fallback_code
@@ -124,13 +101,6 @@ def _naive_utc(value: dt.datetime | None = None) -> dt.datetime:
 
 def _can_viewer_view_problem_statement(ctx: AuthContext, problem: Problem | None) -> bool:
     if problem is None:
-        return False
-    if (
-        ctx.is_super_admin
-        and ctx.is_acting_org
-        and problem.visibility != "platform_public"
-        and problem.origin_org_id != ctx.effective_org_id
-    ):
         return False
     return can_view_problem(ctx, problem)
 
@@ -526,34 +496,47 @@ def _load_or_compute_base_snapshot(
     redis_cache: Redis | None,
     now_utc: dt.datetime,
 ) -> tuple[dict[str, Any], bool]:
-    cache_key = profile_analytics_cache_key(target.id)
-    if redis_cache is not None:
+    target_id = int(target.id)
+    expected_version, raw = read_profile_analytics_cache(redis_cache, target_id)
+    if isinstance(raw, str) and raw:
         try:
-            raw = redis_cache.get(cache_key)
-            if isinstance(raw, str) and raw:
-                parsed = json.loads(raw)
-                if (
-                    isinstance(parsed, dict)
-                    and parsed.get("schema_version") == _CACHE_SCHEMA_VERSION
-                    and parsed.get("user_id") == target.id
-                ):
-                    return parsed, True
+            parsed = json.loads(raw)
+            if (
+                isinstance(parsed, dict)
+                and parsed.get("schema_version") == _CACHE_SCHEMA_VERSION
+                and parsed.get("user_id") == target_id
+            ):
+                return parsed, True
         except Exception:
             logger.warning(
-                "failed to read profile analytics cache; recomputing from MySQL",
-                extra={"user_id": target.id},
+                "failed to decode profile analytics cache payload; recomputing from MySQL",
+                extra={"user_id": target_id},
             )
 
-    snapshot = _compute_base_profile_snapshot(db, target, now_utc=now_utc)
-    if redis_cache is not None:
-        try:
-            encoded = json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False)
-            redis_cache.set(cache_key, encoded, ex=PROFILE_ANALYTICS_CACHE_TTL_SECONDS)
-        except Exception:
-            logger.warning(
-                "failed to populate profile analytics cache",
-                extra={"user_id": target.id},
-            )
+    effective_target = target
+    bind = db.get_bind()
+    if (
+        bind is not None
+        and bind.dialect.name == "mysql"
+        and not db.new
+        and not db.dirty
+        and not db.deleted
+    ):
+        db.rollback()
+        reloaded = db.get(User, target_id)
+        if reloaded is not None:
+            effective_target = reloaded
+
+    snapshot = _compute_base_profile_snapshot(db, effective_target, now_utc=now_utc)
+    if redis_cache is not None and expected_version is not None:
+        encoded = json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False)
+        write_profile_analytics_cache_if_version_matches(
+            redis_cache,
+            target_id,
+            expected_version=expected_version,
+            payload=encoded,
+            ttl_seconds=PROFILE_ANALYTICS_CACHE_TTL_SECONDS,
+        )
     return snapshot, False
 
 
@@ -619,10 +602,9 @@ def _project_snapshot_for_viewer(
             submission_user_id=int(item["user_id"]),
             problem=live_prob,
         )
-        title = (
-            "Private Problem"
-            if live_visibility == "private" and not can_view_stmt
-            else str(item["problem_title"])
+        title = resolve_submission_problem_title(
+            str(item["problem_title"]),
+            can_view_statement=can_view_stmt,
         )
         recent_items.append(
             ProfileRecentSubmissionItem(
