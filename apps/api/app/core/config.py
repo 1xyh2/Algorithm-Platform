@@ -72,6 +72,20 @@ class Settings(BaseSettings):
     api_worker_heartbeat_interval_seconds: float = Field(default=5.0, gt=0.1, le=60.0)
     api_worker_heartbeat_max_age_seconds: float = Field(default=20.0, gt=0.5, le=300.0)
 
+    judge_result_stream: str = "judge:results:algorithm-platform"
+    judge_result_consumer_group: str = "api-worker"
+    judge_result_block_ms: int = Field(default=1000, ge=50, le=10000)
+    judge_result_autoclaim_idle_ms: int = Field(default=30000, ge=1000, le=300000)
+    judge_result_autoclaim_interval_seconds: float = Field(default=10.0, gt=0.1, le=300.0)
+
+    custom_run_result_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
+    custom_run_inflight_ttl_seconds: int = Field(default=45, ge=5, le=300)
+    custom_run_rate_limit_max_runs: int = Field(default=10, ge=1, le=1000)
+    custom_run_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    custom_run_cooldown_seconds: float = Field(default=2.0, ge=0.0, le=60.0)
+    custom_run_sse_keepalive_seconds: float = Field(default=10.0, gt=0.1, le=60.0)
+    custom_run_sse_timeout_seconds: float = Field(default=60.0, gt=1.0, le=300.0)
+
     @field_validator(
         "mysql_password",
         "redis_cache_password",
