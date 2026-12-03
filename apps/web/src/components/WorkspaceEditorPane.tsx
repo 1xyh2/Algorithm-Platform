@@ -131,6 +131,12 @@ export function WorkspaceEditorPane({
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightPromiseRef = useRef<Promise<WorkspaceFileDetail | null> | null>(null);
   const pendingFollowupRef = useRef<boolean>(false);
+  const pendingCopyCarryoverRef = useRef<{
+    nodeId: number;
+    content: string;
+    language: WorkspaceLanguage;
+  } | null>(null);
+  const scheduleAutoSaveRef = useRef<(() => void) | null>(null);
   const flushSaveInternalRef = useRef<() => Promise<WorkspaceFileDetail | null>>(
     async () => null,
   );
@@ -215,21 +221,37 @@ export function WorkspaceEditorPane({
     setActionError(null);
 
     if (currentFile) {
-      const nextLang = normalizeWorkspaceLanguage(currentFile.node.language);
-      setContent(currentFile.content);
-      contentRef.current = currentFile.content;
+      const carryover =
+        pendingCopyCarryoverRef.current &&
+        pendingCopyCarryoverRef.current.nodeId === currentFile.node.id
+          ? pendingCopyCarryoverRef.current
+          : null;
+      pendingCopyCarryoverRef.current = null;
+      const nextLang = carryover
+        ? carryover.language
+        : normalizeWorkspaceLanguage(currentFile.node.language);
+      const nextContent = carryover ? carryover.content : currentFile.content;
+      setContent(nextContent);
+      contentRef.current = nextContent;
       setLanguage(nextLang);
       languageRef.current = nextLang;
       expectedVersionRef.current = currentFile.version;
-      localEditSeqRef.current = 0;
-      dirtyRef.current = false;
-      updateSaveState({ kind: "saved", savedAt: currentFile.updated_at });
-
-      const draft = readEmergencyDraft(workspaceFileDraftKey(userId, currentFile.node.id));
-      if (draft && draft.content !== currentFile.content) {
-        setRecoverableDraft(draft);
-      } else {
+      if (carryover) {
+        localEditSeqRef.current = 1;
+        dirtyRef.current = true;
         setRecoverableDraft(null);
+        updateSaveState({ kind: "unsaved" });
+        scheduleAutoSaveRef.current?.();
+      } else {
+        localEditSeqRef.current = 0;
+        dirtyRef.current = false;
+        updateSaveState({ kind: "saved", savedAt: currentFile.updated_at });
+        const draft = readEmergencyDraft(workspaceFileDraftKey(userId, currentFile.node.id));
+        if (draft && draft.content !== currentFile.content) {
+          setRecoverableDraft(draft);
+        } else {
+          setRecoverableDraft(null);
+        }
       }
     } else if (currentLazy) {
       const starter = WORKSPACE_LANGUAGES[currentPreferred].starterCode;
@@ -617,12 +639,15 @@ export function WorkspaceEditorPane({
     }
   }, [saveState, scheduleAutoSave, updateSaveState, userId]);
 
+  scheduleAutoSaveRef.current = scheduleAutoSave;
+
   const handleConflictSaveAsCopy = useCallback(async () => {
     if (saveState.kind !== "conflict" || !fileRef.current) {
       return;
     }
     setActionBusy(true);
     setActionError(null);
+    const saveSeq = localEditSeqRef.current;
     try {
       const origId = fileRef.current.node.id;
       const copy = await duplicateWorkspaceFile(origId, {
@@ -630,8 +655,26 @@ export function WorkspaceEditorPane({
         language: languageRef.current,
       });
       clearEmergencyDraft(workspaceFileDraftKey(userId, origId));
-      dirtyRef.current = false;
-      updateSaveState({ kind: "saved", savedAt: copy.updated_at });
+      if (localEditSeqRef.current > saveSeq) {
+        const liveContent = contentRef.current;
+        const liveLang = languageRef.current;
+        writeEmergencyDraft(workspaceFileDraftKey(userId, copy.node.id), {
+          content: liveContent,
+          baseVersion: copy.version,
+          language: liveLang,
+          updatedAt: new Date().toISOString(),
+        });
+        pendingCopyCarryoverRef.current = {
+          nodeId: copy.node.id,
+          content: liveContent,
+          language: liveLang,
+        };
+        dirtyRef.current = true;
+        updateSaveState({ kind: "unsaved" });
+      } else {
+        dirtyRef.current = false;
+        updateSaveState({ kind: "saved", savedAt: copy.updated_at });
+      }
       onFileMaterializedRef.current?.(copy);
     } catch (err: unknown) {
       setActionError(
@@ -642,7 +685,7 @@ export function WorkspaceEditorPane({
     } finally {
       setActionBusy(false);
     }
-  }, [saveState, updateSaveState, userId]);
+  }, [saveState, scheduleAutoSave, updateSaveState, userId]);
 
   const applySameFamilyLanguage = useCallback(
     async (targetLang: WorkspaceLanguage) => {

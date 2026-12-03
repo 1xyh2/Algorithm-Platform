@@ -6,7 +6,7 @@ import logging
 from sqlalchemy import delete, exists, inspect, select
 from sqlalchemy.orm import Session, aliased
 
-from app.models.org_user import utc_now
+from app.models.org_user import User, utc_now
 from app.models.workspace import WorkspaceNode
 
 logger = logging.getLogger(__name__)
@@ -26,40 +26,66 @@ def purge_expired_trash_nodes(
     cutoff = reference_now - dt.timedelta(days=retention_days)
     child_alias = aliased(WorkspaceNode)
 
-    total_purged = 0
-    while total_purged < batch_size:
-        remaining = batch_size - total_purged
-        leaf_ids = list(
-            db.execute(
-                select(WorkspaceNode.id)
-                .where(
-                    WorkspaceNode.deleted_at.is_not(None),
-                    WorkspaceNode.deleted_at < cutoff,
-                    ~exists(
-                        select(child_alias.id).where(child_alias.parent_id == WorkspaceNode.id)
-                    ),
-                )
-                .order_by(WorkspaceNode.deleted_at.asc(), WorkspaceNode.id.asc())
-                .limit(remaining)
-            )
-            .scalars()
-            .all()
-        )
-        if not leaf_ids:
-            break
-
-        result = db.execute(
-            delete(WorkspaceNode).where(
-                WorkspaceNode.id.in_(leaf_ids),
+    user_ids = list(
+        db.execute(
+            select(WorkspaceNode.user_id)
+            .where(
                 WorkspaceNode.deleted_at.is_not(None),
                 WorkspaceNode.deleted_at < cutoff,
             )
+            .distinct()
+            .order_by(WorkspaceNode.user_id.asc())
+            .limit(batch_size)
         )
-        db.commit()
-        deleted_now = int(result.rowcount or 0)
-        if deleted_now <= 0:
+        .scalars()
+        .all()
+    )
+
+    total_purged = 0
+    for uid in user_ids:
+        if total_purged >= batch_size:
             break
-        total_purged += deleted_now
+        if db.in_transaction():
+            db.rollback()
+        db.expire_all()
+        db.execute(select(User.id).where(User.id == uid).with_for_update()).scalar_one_or_none()
+
+        while total_purged < batch_size:
+            remaining = batch_size - total_purged
+            leaf_ids = list(
+                db.execute(
+                    select(WorkspaceNode.id)
+                    .where(
+                        WorkspaceNode.user_id == uid,
+                        WorkspaceNode.deleted_at.is_not(None),
+                        WorkspaceNode.deleted_at < cutoff,
+                        ~exists(
+                            select(child_alias.id).where(child_alias.parent_id == WorkspaceNode.id)
+                        ),
+                    )
+                    .order_by(WorkspaceNode.deleted_at.asc(), WorkspaceNode.id.asc())
+                    .limit(remaining)
+                )
+                .scalars()
+                .all()
+            )
+            if not leaf_ids:
+                break
+
+            result = db.execute(
+                delete(WorkspaceNode).where(
+                    WorkspaceNode.user_id == uid,
+                    WorkspaceNode.id.in_(leaf_ids),
+                    WorkspaceNode.deleted_at.is_not(None),
+                    WorkspaceNode.deleted_at < cutoff,
+                )
+            )
+            deleted_now = int(result.rowcount or 0)
+            if deleted_now <= 0:
+                break
+            total_purged += deleted_now
+
+        db.commit()
 
     return total_purged
 
