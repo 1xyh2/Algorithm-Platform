@@ -257,7 +257,9 @@ def get_media_asset(
         media_type=asset.mime_type,
         headers={
             "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, max-age=3600",
+            "Cache-Control": "private, no-store",
+            "Pragma": "no-cache",
+            "Vary": "Cookie",
             "Content-Security-Policy": "default-src 'none'; sandbox",
         },
     )

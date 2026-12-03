@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import Session
 
 from app.models.org_user import utc_now
@@ -24,28 +24,34 @@ def sweep_orphan_pending_assets(
     reference_now = (now or utc_now()).replace(tzinfo=None)
     cutoff = reference_now - dt.timedelta(hours=max_age_hours)
 
-    orphans = (
-        db.execute(
-            select(MediaAsset)
-            .where(
-                MediaAsset.status == "pending",
-                MediaAsset.created_at < cutoff,
-            )
-            .order_by(MediaAsset.created_at.asc(), MediaAsset.id.asc())
-            .limit(batch_size)
+    candidates = db.execute(
+        select(MediaAsset.id, MediaAsset.storage_rel_path)
+        .where(
+            MediaAsset.status == "pending",
+            MediaAsset.problem_id.is_(None),
+            MediaAsset.created_at < cutoff,
         )
-        .scalars()
-        .all()
-    )
+        .order_by(MediaAsset.created_at.asc(), MediaAsset.id.asc())
+        .limit(batch_size)
+    ).all()
 
     swept = 0
-    for asset in orphans:
-        asset_storage.delete(asset.storage_rel_path)
-        asset.status = "deleted"
-        swept += 1
-
-    if swept > 0:
+    for asset_id, storage_rel_path in candidates:
+        claim = db.execute(
+            update(MediaAsset)
+            .where(
+                MediaAsset.id == asset_id,
+                MediaAsset.status == "pending",
+                MediaAsset.problem_id.is_(None),
+                MediaAsset.created_at < cutoff,
+            )
+            .values(status="deleted")
+        )
         db.commit()
+        if claim.rowcount == 1:
+            asset_storage.delete(storage_rel_path)
+            swept += 1
+
     return swept
 
 

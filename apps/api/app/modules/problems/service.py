@@ -249,7 +249,12 @@ def can_edit_problem(
     return problem.created_by == ctx.actor_user.id
 
 
-def find_problem_by_id_or_code(db: Session, id_or_code: str) -> Problem | None:
+def find_problem_by_id_or_code(
+    db: Session,
+    id_or_code: str,
+    *,
+    populate_existing: bool = False,
+) -> Problem | None:
     raw = id_or_code.strip()
     if not raw:
         return None
@@ -261,11 +266,21 @@ def find_problem_by_id_or_code(db: Session, id_or_code: str) -> Problem | None:
             selectinload(Problem.active_test_bundle),
         )
     )
+    if populate_existing:
+        stmt = stmt.execution_options(populate_existing=True)
     if raw.isdigit():
         stmt = stmt.where(Problem.id == int(raw))
     else:
         stmt = stmt.where(Problem.problem_code == raw.upper())
     return db.execute(stmt).scalar_one_or_none()
+
+
+def _reload_problem_fresh(db: Session, problem: Problem) -> Problem:
+    problem_id = problem.id
+    db.expire(problem)
+    reloaded = find_problem_by_id_or_code(db, str(problem_id), populate_existing=True)
+    assert reloaded is not None
+    return reloaded
 
 
 def get_visible_problem_or_404(
@@ -331,9 +346,13 @@ def attach_problem_assets(
     if not public_ids:
         return []
 
-    query = select(MediaAsset).where(
-        MediaAsset.public_id.in_(public_ids),
-        MediaAsset.status != "deleted",
+    query = (
+        select(MediaAsset)
+        .where(
+            MediaAsset.public_id.in_(public_ids),
+            MediaAsset.status != "deleted",
+        )
+        .order_by(MediaAsset.id.asc())
     )
     bind = db.get_bind()
     if bind is not None and bind.dialect.name == "mysql":
@@ -346,7 +365,7 @@ def attach_problem_assets(
         raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
 
     org_storage_deltas: dict[int, int] = defaultdict(int)
-    attached_now: list[MediaAsset] = []
+    pending_to_attach: list[MediaAsset] = []
     now = utc_now()
 
     for public_id in public_ids:
@@ -361,6 +380,8 @@ def attach_problem_assets(
                 "ASSET_ALREADY_ATTACHED",
                 "Media asset is already attached to another problem",
             )
+        if asset.status != "pending" or asset.problem_id is not None:
+            raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
 
         if problem.origin_org_id is not None:
             if asset.org_id != problem.origin_org_id:
@@ -377,12 +398,29 @@ def attach_problem_assets(
         if actor_role == Role.TEACHER and asset.uploaded_by != actor_user_id:
             raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
 
-        asset.status = "attached"
-        asset.problem_id = problem.id
-        asset.attached_at = now
-        if asset.org_id is not None:
-            org_storage_deltas[asset.org_id] += asset.size_bytes
-        attached_now.append(asset)
+        pending_to_attach.append(asset)
+
+    if pending_to_attach:
+        pending_ids = [asset.id for asset in pending_to_attach]
+        claim = db.execute(
+            update(MediaAsset)
+            .where(
+                MediaAsset.id.in_(pending_ids),
+                MediaAsset.status == "pending",
+                MediaAsset.problem_id.is_(None),
+            )
+            .values(
+                status="attached",
+                problem_id=problem.id,
+                attached_at=now,
+            )
+        )
+        if claim.rowcount != len(pending_ids):
+            raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
+
+        for asset in pending_to_attach:
+            if asset.org_id is not None:
+                org_storage_deltas[asset.org_id] += asset.size_bytes
 
     for org_id, delta_bytes in org_storage_deltas.items():
         if delta_bytes > 0:
@@ -392,7 +430,7 @@ def attach_problem_assets(
                 .values(storage_used_bytes=Organization.storage_used_bytes + delta_bytes)
             )
 
-    return attached_now
+    return pending_to_attach
 
 
 def _validate_and_resolve_tag_ids(db: Session, tag_ids: Sequence[int]) -> list[int]:
@@ -581,9 +619,7 @@ def create_or_update_problem(
                 db.rollback()
             raise
 
-        reloaded = find_problem_by_id_or_code(db, str(problem.id))
-        assert reloaded is not None
-        return reloaded
+        return _reload_problem_fresh(db, problem)
 
     if not isinstance(payload, ProblemUpdateRequest):
         raise TypeError("ProblemUpdateRequest required when updating a problem")
@@ -674,25 +710,19 @@ def create_or_update_problem(
             db.rollback()
         raise
 
-    reloaded = find_problem_by_id_or_code(db, str(problem.id))
-    assert reloaded is not None
-    return reloaded
+    return _reload_problem_fresh(db, problem)
 
 
 def archive_problem(db: Session, problem: Problem) -> Problem:
     problem.status = "archived"
     db.commit()
-    reloaded = find_problem_by_id_or_code(db, str(problem.id))
-    assert reloaded is not None
-    return reloaded
+    return _reload_problem_fresh(db, problem)
 
 
 def restore_problem(db: Session, problem: Problem) -> Problem:
     problem.status = "draft"
     db.commit()
-    reloaded = find_problem_by_id_or_code(db, str(problem.id))
-    assert reloaded is not None
-    return reloaded
+    return _reload_problem_fresh(db, problem)
 
 
 def publish_problem(db: Session, problem: Problem) -> Problem:
@@ -704,9 +734,7 @@ def publish_problem(db: Session, problem: Problem) -> Problem:
         )
     problem.status = "published"
     db.commit()
-    reloaded = find_problem_by_id_or_code(db, str(problem.id))
-    assert reloaded is not None
-    return reloaded
+    return _reload_problem_fresh(db, problem)
 
 
 def _choose_primary_statement(statements: Sequence[ProblemStatement]) -> ProblemStatement | None:

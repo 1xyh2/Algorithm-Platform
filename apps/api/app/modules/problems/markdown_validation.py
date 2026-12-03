@@ -59,23 +59,28 @@ def validate_source_url(raw_url: str | None) -> str | None:
 def is_safe_markdown_url(raw_url: str) -> bool:
     if not raw_url:
         return False
+    if _ASCII_CONTROL_RE.search(raw_url):
+        return False
     trimmed = raw_url.strip()
     if not trimmed:
         return False
-    if _ASCII_CONTROL_RE.search(trimmed) or "\\" in trimmed:
+    if "\\" in trimmed or trimmed.startswith("//"):
         return False
-    if trimmed.startswith("//"):
-        return False
-    if trimmed.startswith("#"):
+
+    first_delim = min(
+        (idx for idx in (trimmed.find("/"), trimmed.find("?"), trimmed.find("#")) if idx != -1),
+        default=-1,
+    )
+    head = trimmed if first_delim == -1 else trimmed[:first_delim]
+    if ":" not in head:
         return True
-    if trimmed.startswith("/"):
-        return True
+
     parsed = urlsplit(trimmed)
     scheme = parsed.scheme.lower()
     if scheme in ("http", "https"):
-        return bool(parsed.netloc)
+        return trimmed.lower().startswith(f"{scheme}://") and bool(parsed.netloc)
     if scheme == "mailto":
-        return bool(parsed.path.strip())
+        return trimmed.lower().startswith("mailto:") and bool(parsed.path.strip())
     return False
 
 

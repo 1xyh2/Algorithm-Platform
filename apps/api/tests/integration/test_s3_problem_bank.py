@@ -4,6 +4,8 @@ import datetime as dt
 import os
 import secrets
 import struct
+import threading
+import time
 import zlib
 from collections.abc import Iterator
 from http.cookies import SimpleCookie
@@ -20,7 +22,9 @@ from app.core.db import create_db_engine
 from app.core.redis_clients import RedisClients, create_redis_clients
 from app.models import MediaAsset, Organization, Problem, TestBundle, TopicTag, User
 from app.modules.auth.passwords import hash_password
+from app.modules.auth.types import Role
 from app.modules.problems.asset_storage import AssetStorage
+from app.modules.problems.service import attach_problem_assets
 from app.worker import sweep_orphan_pending_assets
 
 pytestmark = pytest.mark.integration
@@ -240,6 +244,8 @@ def test_mysql_schema_has_generated_column_and_ngram_fulltext(s3_env: dict[str, 
     assert "ft_problem_statements_title" in stmt_ddl
     assert "FULLTEXT" in stmt_ddl
     assert "WITH PARSER `ngram`" in stmt_ddl
+    for col in ("description_md", "input_format_md", "output_format_md", "constraints_and_hints_md"):
+        assert f"`{col}` mediumtext" in stmt_ddl.lower(), stmt_ddl
 
 
 def test_topic_tags_seeded_and_super_admin_crud(s3_env: dict[str, object]) -> None:
@@ -534,6 +540,10 @@ def test_media_assets_magic_bytes_size_rate_limit_auth_storage_and_gc(
         r_pend_t = ta1.get(asset_url)
         assert r_pend_t.status_code == 200
         assert r_pend_t.headers["x-content-type-options"] == "nosniff"
+        assert "private" in r_pend_t.headers["cache-control"].lower()
+        assert "no-store" in r_pend_t.headers["cache-control"].lower()
+        assert r_pend_t.headers["pragma"].lower() == "no-cache"
+        assert "cookie" in r_pend_t.headers["vary"].lower()
         assert r_pend_t.headers["content-type"].startswith("image/png")
         assert stu_a.get(asset_url).status_code == 404
         assert tb.get(asset_url).status_code == 404
@@ -602,6 +612,10 @@ def test_media_assets_magic_bytes_size_rate_limit_auth_storage_and_gc(
         assert r_stu_ok.status_code == 200
         assert r_stu_ok.content == png
         assert r_stu_ok.headers["x-content-type-options"] == "nosniff"
+        assert "private" in r_stu_ok.headers["cache-control"].lower()
+        assert "no-store" in r_stu_ok.headers["cache-control"].lower()
+        assert r_stu_ok.headers["pragma"].lower() == "no-cache"
+        assert "cookie" in r_stu_ok.headers["vary"].lower()
         assert stu_b.get(asset_url).status_code == 404
         assert tb.get(asset_url).status_code == 404
 
@@ -634,3 +648,288 @@ def test_media_assets_magic_bytes_size_rate_limit_auth_storage_and_gc(
         assert storage.exists(orphan_rel) is False
         assert ta1.get(f"/api/v1/assets/{orphan_id}").status_code == 404
         assert stu_a.get(asset_url).status_code == 200
+
+
+def test_patch_problem_returns_fresh_statements_and_tags_after_delete_and_replace(
+    s3_env: dict[str, object],
+) -> None:
+    settings: Settings = s3_env["settings"]  # type: ignore[assignment]
+    pw: str = s3_env["password"]  # type: ignore[assignment]
+    suffix: str = s3_env["suffix"]  # type: ignore[assignment]
+
+    with _login(settings.session_cookie_name, s3_env["teacher_a1"], pw) as ta1:  # type: ignore[arg-type]
+        tags = {t["slug"]: t["id"] for t in ta1.get("/api/v1/topic-tags").json()}
+        segtree_id = tags["segment-tree"]
+        shortest_id = tags["shortest-path"]
+        knapsack_id = tags["knapsack-dp"]
+
+        created_resp = ta1.post(
+            "/api/v1/teach/problems",
+            json={
+                "visibility": "org_only",
+                "difficulty": "medium",
+                "tag_ids": [segtree_id],
+                "statements": [
+                    {
+                        "lang": "zh",
+                        "title": f"原始中文标题 {suffix}",
+                        "description_md": "old zh desc",
+                    },
+                    {
+                        "lang": "en",
+                        "title": f"Original English Title {suffix}",
+                        "description_md": "old en desc",
+                    },
+                ],
+            },
+        )
+        assert created_resp.status_code == 201, created_resp.text
+        created = created_resp.json()
+        code = created["problem_code"]
+        assert sorted(created["available_langs"]) == ["en", "zh"]
+        assert [t["id"] for t in created["tags"]] == [segtree_id]
+
+        updated_title = f"仅保留中文标题 {suffix}"
+        patch_resp = ta1.patch(
+            f"/api/v1/teach/problems/{code}",
+            json={
+                "tag_ids": [shortest_id, knapsack_id],
+                "statements": [
+                    {
+                        "lang": "zh",
+                        "title": updated_title,
+                        "description_md": "updated zh desc",
+                    }
+                ],
+            },
+        )
+        assert patch_resp.status_code == 200, patch_resp.text
+        patched = patch_resp.json()
+
+        assert patched["available_langs"] == ["zh"]
+        assert [s["lang"] for s in patched["statements"]] == ["zh"]
+        assert patched["statements"][0]["title"] == updated_title
+        assert patched["statements"][0]["description_md"] == "updated zh desc"
+        assert {t["id"] for t in patched["tags"]} == {shortest_id, knapsack_id}
+        assert segtree_id not in {t["id"] for t in patched["tags"]}
+
+        fetched_resp = ta1.get(f"/api/v1/teach/problems/{code}")
+        assert fetched_resp.status_code == 200, fetched_resp.text
+        fetched = fetched_resp.json()
+        assert patched["available_langs"] == fetched["available_langs"]
+        assert patched["statements"] == fetched["statements"]
+        assert patched["tags"] == fetched["tags"]
+
+
+def test_multibyte_chinese_statement_sections_succeed_and_overcap_returns_422(
+    s3_env: dict[str, object],
+) -> None:
+    settings: Settings = s3_env["settings"]  # type: ignore[assignment]
+    pw: str = s3_env["password"]  # type: ignore[assignment]
+    suffix: str = s3_env["suffix"]  # type: ignore[assignment]
+
+    zh_24k = "测" * 24_000
+    assert len(zh_24k.encode("utf-8")) == 72_000
+    zh_24k_updated = "题" * 24_000
+    zh_over_cap = "超" * 90_000
+    assert len(zh_over_cap.encode("utf-8")) == 270_000
+
+    with _login(settings.session_cookie_name, s3_env["teacher_a1"], pw) as ta1:  # type: ignore[arg-type]
+        create_resp = ta1.post(
+            "/api/v1/teach/problems",
+            json={
+                "visibility": "org_only",
+                "difficulty": "easy",
+                "statements": [
+                    {
+                        "lang": "zh",
+                        "title": f"长中文题面测试 {suffix}",
+                        "description_md": "短题面",
+                        "input_format_md": zh_24k,
+                        "output_format_md": zh_24k,
+                        "constraints_and_hints_md": zh_24k,
+                    }
+                ],
+            },
+        )
+        assert create_resp.status_code == 201, create_resp.text
+        created = create_resp.json()
+        assert created["statements"][0]["input_format_md"] == zh_24k
+        assert created["statements"][0]["output_format_md"] == zh_24k
+        assert created["statements"][0]["constraints_and_hints_md"] == zh_24k
+
+        patch_resp = ta1.patch(
+            f"/api/v1/teach/problems/{created['problem_code']}",
+            json={
+                "statements": [
+                    {
+                        "lang": "zh",
+                        "title": f"长中文题面更新 {suffix}",
+                        "description_md": "短题面",
+                        "input_format_md": zh_24k_updated,
+                        "output_format_md": zh_24k,
+                        "constraints_and_hints_md": zh_24k,
+                    }
+                ]
+            },
+        )
+        assert patch_resp.status_code == 200, patch_resp.text
+        assert patch_resp.json()["statements"][0]["input_format_md"] == zh_24k_updated
+
+        overcap_resp = ta1.post(
+            "/api/v1/teach/problems",
+            json={
+                "visibility": "org_only",
+                "difficulty": "easy",
+                "statements": [
+                    {
+                        "lang": "zh",
+                        "title": f"超长字节限制测试 {suffix}",
+                        "description_md": "ok",
+                        "input_format_md": zh_over_cap,
+                    }
+                ],
+            },
+        )
+        assert overcap_resp.status_code == 422, overcap_resp.text
+
+
+def test_orphan_gc_skips_asset_attached_between_discovery_and_claim(
+    s3_env: dict[str, object],
+) -> None:
+    settings: Settings = s3_env["settings"]  # type: ignore[assignment]
+    engine: Engine = s3_env["engine"]  # type: ignore[assignment]
+    pw: str = s3_env["password"]  # type: ignore[assignment]
+    suffix: str = s3_env["suffix"]  # type: ignore[assignment]
+    teacher_a1_id: int = s3_env["teacher_a1_id"]  # type: ignore[assignment]
+
+    png = _make_png()
+    storage = AssetStorage(settings.assets_dir)
+
+    with _login(settings.session_cookie_name, s3_env["teacher_a1"], pw) as ta1:  # type: ignore[arg-type]
+        up = ta1.post("/api/v1/assets", files={"file": ("race.png", png, "image/png")})
+        assert up.status_code == 201, up.text
+        asset_id = up.json()["public_id"]
+        asset_url = up.json()["url"]
+
+        prob_resp = ta1.post(
+            "/api/v1/teach/problems",
+            json={
+                "visibility": "org_only",
+                "difficulty": "easy",
+                "statements": [
+                    {"lang": "zh", "title": f"并发竞态测试 {suffix}", "description_md": "init"}
+                ],
+            },
+        )
+        assert prob_resp.status_code == 201, prob_resp.text
+        prob = prob_resp.json()
+
+        with Session(engine) as prep_session:
+            row = prep_session.execute(
+                select(MediaAsset).where(MediaAsset.public_id == asset_id)
+            ).scalar_one()
+            rel_path = row.storage_rel_path
+            row.created_at = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(
+                hours=25
+            )
+            prep_session.commit()
+
+        assert storage.exists(rel_path) is True
+
+        gc_outcome: dict[str, object] = {}
+
+        def _run_gc() -> None:
+            try:
+                with Session(engine) as gc_session:
+                    gc_outcome["swept"] = sweep_orphan_pending_assets(
+                        gc_session, storage, max_age_hours=24
+                    )
+            except Exception as exc:  # pragma: no cover
+                gc_outcome["error"] = exc
+
+        with Session(engine) as attach_session:
+            prob_row = attach_session.get(Problem, prob["id"])
+            assert prob_row is not None
+            attached = attach_problem_assets(
+                attach_session,
+                problem=prob_row,
+                actor_user_id=teacher_a1_id,
+                actor_role=Role.TEACHER,
+                markdown_texts=[f"![race]({asset_url})"],
+            )
+            assert len(attached) == 1
+
+            gc_thread = threading.Thread(target=_run_gc, daemon=True)
+            gc_thread.start()
+
+            gc_blocked_on_claim = False
+            deadline = time.monotonic() + 5.0
+            with engine.connect() as observer_conn:
+                while time.monotonic() < deadline:
+                    info_rows = (
+                        observer_conn.execute(
+                            text(
+                                "SELECT INFO FROM information_schema.processlist "
+                                "WHERE INFO LIKE '%UPDATE media_assets%'"
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    if any("status" in str(info) and "deleted" in str(info) for info in info_rows):
+                        gc_blocked_on_claim = True
+                        break
+                    time.sleep(0.025)
+
+            attach_session.commit()
+            gc_thread.join(timeout=10.0)
+
+        assert gc_blocked_on_claim is True, "expected GC to discover candidate and wait on row claim"
+        assert "error" not in gc_outcome, gc_outcome.get("error")
+        assert gc_outcome.get("swept") == 0
+        assert storage.exists(rel_path) is True
+
+        with Session(engine) as verify_session:
+            final_asset = verify_session.execute(
+                select(MediaAsset).where(MediaAsset.public_id == asset_id)
+            ).scalar_one()
+            assert final_asset.status == "attached"
+            assert final_asset.problem_id == prob["id"]
+
+        fetch_after = ta1.get(asset_url)
+        assert fetch_after.status_code == 200
+        assert fetch_after.content == png
+
+        up2 = ta1.post("/api/v1/assets", files={"file": ("race-swept.png", png, "image/png")})
+        assert up2.status_code == 201, up2.text
+        asset2_id = up2.json()["public_id"]
+        asset2_url = up2.json()["url"]
+        with Session(engine) as session2:
+            row2 = session2.execute(
+                select(MediaAsset).where(MediaAsset.public_id == asset2_id)
+            ).scalar_one()
+            rel2 = row2.storage_rel_path
+            row2.created_at = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(
+                hours=25
+            )
+            session2.commit()
+            assert sweep_orphan_pending_assets(session2, storage, max_age_hours=24) == 1
+
+        assert storage.exists(rel2) is False
+        r_attach_deleted = ta1.post(
+            "/api/v1/teach/problems",
+            json={
+                "visibility": "org_only",
+                "difficulty": "easy",
+                "statements": [
+                    {
+                        "lang": "zh",
+                        "title": f"已回收图片测试 {suffix}",
+                        "description_md": f"![gone]({asset2_url})",
+                    }
+                ],
+            },
+        )
+        assert r_attach_deleted.status_code == 404
+        assert r_attach_deleted.json()["code"] == "ASSET_NOT_FOUND"

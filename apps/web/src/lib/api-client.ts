@@ -650,6 +650,7 @@ export function deleteAdminTopicTag(tagId: number): Promise<void> {
 export function uploadMediaAsset(
   file: File,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<MediaAssetUploadResponse> {
   const formData = new FormData();
   formData.append("file", file, file.name);
@@ -657,6 +658,7 @@ export function uploadMediaAsset(
     method: "POST",
     body: formData,
     actingOrgId,
+    signal,
   });
 }
 
@@ -696,20 +698,24 @@ export function fetchTeachProblems(
 export function createTeachProblem(
   payload: ProblemCreatePayload,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<ProblemDetail> {
   return apiFetch<ProblemDetail>("/api/v1/teach/problems", {
     method: "POST",
     body: payload,
     actingOrgId,
+    signal,
   });
 }
 
 export function fetchTeachProblemDetail(
   idOrCode: string,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<ProblemDetail> {
   return apiFetch<ProblemDetail>(`/api/v1/teach/problems/${encodeURIComponent(idOrCode)}`, {
     actingOrgId,
+    signal,
   });
 }
 
@@ -717,31 +723,35 @@ export function updateTeachProblem(
   idOrCode: string,
   payload: ProblemUpdatePayload,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<ProblemDetail> {
   return apiFetch<ProblemDetail>(`/api/v1/teach/problems/${encodeURIComponent(idOrCode)}`, {
     method: "PATCH",
     body: payload,
     actingOrgId,
+    signal,
   });
 }
 
 export function archiveTeachProblem(
   idOrCode: string,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<ProblemDetail> {
   return apiFetch<ProblemDetail>(
     `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/archive`,
-    { method: "POST", actingOrgId },
+    { method: "POST", actingOrgId, signal },
   );
 }
 
 export function restoreTeachProblem(
   idOrCode: string,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<ProblemDetail> {
   return apiFetch<ProblemDetail>(
     `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/restore`,
-    { method: "POST", actingOrgId },
+    { method: "POST", actingOrgId, signal },
   );
 }
 
@@ -755,41 +765,57 @@ export function fetchAdminProblems(
   );
 }
 
-export function createAdminProblem(payload: ProblemCreatePayload): Promise<ProblemDetail> {
+export function createAdminProblem(
+  payload: ProblemCreatePayload,
+  signal?: AbortSignal,
+): Promise<ProblemDetail> {
   return apiFetch<ProblemDetail>("/api/v1/admin/problems", {
     method: "POST",
     body: payload,
     includeStoredActingOrg: false,
+    signal,
   });
 }
 
-export function fetchAdminProblemDetail(idOrCode: string): Promise<ProblemDetail> {
+export function fetchAdminProblemDetail(
+  idOrCode: string,
+  signal?: AbortSignal,
+): Promise<ProblemDetail> {
   return apiFetch<ProblemDetail>(`/api/v1/admin/problems/${encodeURIComponent(idOrCode)}`, {
     includeStoredActingOrg: false,
+    signal,
   });
 }
 
 export function updateAdminProblem(
   idOrCode: string,
   payload: ProblemUpdatePayload,
+  signal?: AbortSignal,
 ): Promise<ProblemDetail> {
   return apiFetch<ProblemDetail>(`/api/v1/admin/problems/${encodeURIComponent(idOrCode)}`, {
     method: "PATCH",
     body: payload,
     includeStoredActingOrg: false,
+    signal,
   });
 }
 
-export function archiveAdminProblem(idOrCode: string): Promise<ProblemDetail> {
+export function archiveAdminProblem(
+  idOrCode: string,
+  signal?: AbortSignal,
+): Promise<ProblemDetail> {
   return apiFetch<ProblemDetail>(
     `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/archive`,
-    { method: "POST", includeStoredActingOrg: false },
+    { method: "POST", includeStoredActingOrg: false, signal },
   );
 }
 
-export function restoreAdminProblem(idOrCode: string): Promise<ProblemDetail> {
+export function restoreAdminProblem(
+  idOrCode: string,
+  signal?: AbortSignal,
+): Promise<ProblemDetail> {
   return apiFetch<ProblemDetail>(
     `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/restore`,
-    { method: "POST", includeStoredActingOrg: false },
+    { method: "POST", includeStoredActingOrg: false, signal },
   );
 }

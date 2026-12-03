@@ -102,6 +102,9 @@ test("Teacher authors bilingual problem with uploaded PNG, LaTeX, and XSS payloa
 
   await expect(zhDesc).toHaveValue(/\/api\/v1\/assets\/[0-9a-f-]{36}/, { timeout: 10000 });
 
+  await page.getByTestId("override-python3-time").fill("4500");
+  await page.getByTestId("override-python3-memory").fill("524288");
+
   await page.getByTestId("add-lang-en-btn").click();
   await page.getByTestId("stmt-title-en").fill(enTitle);
   await page
@@ -121,13 +124,44 @@ test("Teacher authors bilingual problem with uploaded PNG, LaTeX, and XSS payloa
   await expect(managedRow).toBeVisible();
   await expect(managedRow).toContainText("Missing Test Data");
 
+  await page.getByTestId(`edit-problem-${problemCode}`).click();
+  await expect(page.getByTestId("problem-authoring-form")).toBeVisible();
+  await expect(page.getByTestId("override-python3-time")).toHaveValue("4500");
+  await expect(page.getByTestId("override-python3-memory")).toHaveValue("524288");
+  await page.getByTestId("problem-strict-limits-checkbox").check();
+  await expect(page.getByTestId("language-limit-overrides-section")).toBeHidden();
+  await page.getByTestId("problem-strict-limits-checkbox").uncheck();
+  await expect(page.getByTestId("language-limit-overrides-section")).toBeVisible();
+  await page.getByRole("button", { name: "Close Editor" }).click();
+
   await page.getByTestId(`view-problem-${problemCode}`).click();
   await expect(page).toHaveURL(new RegExp(`/problems/${problemCode}$`));
   await expect(page.getByTestId("problem-statement-panel")).toBeVisible();
   await expect(page.getByTestId("problem-detail-title")).toHaveText(zhTitle);
 
+  const assetResponsePromise = page.waitForResponse(
+    (resp) => resp.url().includes("/api/v1/assets/") && resp.request().method() === "GET",
+  );
+  await page.reload();
+  await expect(page.getByTestId("problem-statement-panel")).toBeVisible();
+
+  const assetResponse = await assetResponsePromise;
+  expect(assetResponse.status()).toBe(200);
+  const assetCacheControl = (assetResponse.headers()["cache-control"] || "").toLowerCase();
+  expect(assetCacheControl).toContain("no-store");
+  expect(assetCacheControl).toContain("private");
+  expect((assetResponse.headers()["pragma"] || "").toLowerCase()).toBe("no-cache");
+  expect((assetResponse.headers()["vary"] || "").toLowerCase()).toContain("cookie");
+  expect((assetResponse.headers()["x-content-type-options"] || "").toLowerCase()).toBe("nosniff");
+
+  await page.getByRole("button", { name: "Language Limits" }).click();
+  await expect(page.getByTestId("problem-statement-panel")).toContainText("4500 ms");
+  await expect(page.getByTestId("problem-statement-panel")).toContainText("512 MiB");
+
   const img = page.locator('[data-testid="problem-description-section"] img.md-img').first();
   await expect(img).toBeVisible();
+  const assetSrc = await img.getAttribute("src");
+  expect(assetSrc).toMatch(/^\/api\/v1\/assets\/[0-9a-f-]{36}$/);
   await expect
     .poll(async () =>
       img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0),
@@ -173,6 +207,9 @@ test("Teacher authors bilingual problem with uploaded PNG, LaTeX, and XSS payloa
 
   await page.goto(`/problems/${problemCode}`);
   await expect(page.getByTestId("problem-not-found-card")).toBeVisible();
+
+  const crossAccountAsset = await page.goto(assetSrc!);
+  expect(crossAccountAsset?.status()).toBe(404);
 });
 
 test("Student browses published Problem Bank with Chinese/English ngram search and org isolation", async ({
@@ -217,4 +254,83 @@ test("Super Admin manages Public Problems and two-level Topic Tags on /admin/pro
   await expect(page.getByTestId("topic-tag-manager")).toBeVisible();
   await expect(page.getByTestId("topic-tag-manager")).toContainText("数据结构");
   await expect(page.getByTestId("topic-tag-manager")).toContainText("线段树");
+});
+
+test("Super Admin acting-org switch immediately clears Problem Bank and aborts stale editor loads", async ({
+  page,
+}) => {
+  expect(SUPER_ADMIN_PASSWORD.length).toBeGreaterThan(0);
+
+  await loginViaUi(page, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
+  await expect(page).toHaveURL(/\/admin$/);
+
+  await page.goto("/teach/problems");
+  await expect(page.getByTestId("acting-org-required-card")).toBeVisible();
+
+  const orgPicker = page.getByLabel("Target organization");
+  const betaOptionValue = await orgPicker
+    .locator("option", { hasText: "Haidian Algo Club" })
+    .getAttribute("value");
+  const alphaOptionValue = await orgPicker
+    .locator("option", { hasText: "Xinghuo OI Academy" })
+    .getAttribute("value");
+  expect(betaOptionValue).toBeTruthy();
+  expect(alphaOptionValue).toBeTruthy();
+
+  await orgPicker.selectOption(betaOptionValue!);
+  await page.getByRole("button", { name: "Enter Organization Context" }).click();
+  await expect(page.getByTestId("acting-org-banner")).toContainText("Haidian Algo Club");
+  await expect(page.locator("tbody")).toContainText("Beta Secret Graph");
+
+  let releaseDelayedDetail!: () => void;
+  const delayedGate = new Promise<void>((resolve) => {
+    releaseDelayedDetail = resolve;
+  });
+  let detailRequestSeen!: () => void;
+  const detailSeenPromise = new Promise<void>((resolve) => {
+    detailRequestSeen = resolve;
+  });
+
+  const abortedUrls: string[] = [];
+  const onRequestFailed = (req: { url: () => string; failure: () => { errorText: string } | null }) => {
+    if (req.url().includes("/api/v1/teach/problems/") && req.failure()?.errorText?.includes("ABORTED")) {
+      abortedUrls.push(req.url());
+    }
+  };
+  page.on("requestfailed", onRequestFailed);
+
+  await page.route("**/api/v1/teach/problems/*", async (route) => {
+    if (route.request().method() === "GET") {
+      detailRequestSeen();
+      await delayedGate;
+    }
+    await route.continue().catch(() => {});
+  });
+
+  await page.locator("tbody tr", { hasText: "Beta Secret Graph" }).getByRole("button", { name: "Edit" }).click();
+  await detailSeenPromise;
+
+  await page.locator("#acting-org-switcher").selectOption(alphaOptionValue!);
+  await expect(page.getByTestId("acting-org-banner")).toContainText("Xinghuo OI Academy");
+
+  releaseDelayedDetail();
+  await page.unroute("**/api/v1/teach/problems/*");
+  page.off("requestfailed", onRequestFailed);
+  await page.waitForTimeout(300);
+
+  expect(abortedUrls.length).toBeGreaterThan(0);
+  await expect(page.getByTestId("problem-authoring-form")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("Beta Secret Graph");
+
+  await page.goto("/problems");
+  await expect(page.locator("body")).toContainText("线段树区间求和模板");
+  await expect(page.locator("body")).not.toContainText("Beta Secret Graph");
+
+  await page.locator("#acting-org-switcher").selectOption(betaOptionValue!);
+  await expect(page.getByTestId("acting-org-banner")).toContainText("Haidian Algo Club");
+  await expect(page.locator("tbody")).toContainText("Beta Secret Graph");
+
+  await page.locator("#acting-org-switcher").selectOption(alphaOptionValue!);
+  await expect(page.getByTestId("acting-org-banner")).toContainText("Xinghuo OI Academy");
+  await expect(page.locator("body")).not.toContainText("Beta Secret Graph");
 });

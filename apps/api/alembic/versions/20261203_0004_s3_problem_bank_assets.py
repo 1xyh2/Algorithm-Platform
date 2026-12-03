@@ -165,9 +165,9 @@ def upgrade() -> None:
         sa.Column("lang", sa.String(length=16), nullable=False),
         sa.Column("title", sa.String(length=255), nullable=False),
         sa.Column("description_md", mysql.MEDIUMTEXT(), nullable=False),
-        sa.Column("input_format_md", sa.Text(), nullable=False),
-        sa.Column("output_format_md", sa.Text(), nullable=False),
-        sa.Column("constraints_and_hints_md", sa.Text(), nullable=False),
+        sa.Column("input_format_md", mysql.MEDIUMTEXT(), nullable=False),
+        sa.Column("output_format_md", mysql.MEDIUMTEXT(), nullable=False),
+        sa.Column("constraints_and_hints_md", mysql.MEDIUMTEXT(), nullable=False),
         sa.Column("samples_json", sa.JSON(), nullable=False),
         sa.Column(
             "created_at",

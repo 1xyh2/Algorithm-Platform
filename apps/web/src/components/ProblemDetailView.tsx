@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
@@ -12,29 +12,53 @@ interface ProblemDetailViewProps {
   problemId: string;
 }
 
+interface LoadedProblemDetail {
+  scopeKey: string;
+  problemId: string;
+  data: ProblemDetail;
+}
+
 export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
-  const { user, actingOrgId } = useActingOrg();
-  const [problem, setProblem] = useState<ProblemDetail | null>(null);
+  const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
+  const [loaded, setLoaded] = useState<LoadedProblemDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const scopeEpochRef = useRef(0);
+
+  const isSuperAdmin = user.role === "super_admin";
+  const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
+  const scopeKey = isSuperAdmin
+    ? actingOrgId !== null
+      ? `acting:${actingOrgId}`
+      : "platform"
+    : `native:${user.org_id ?? "none"}`;
 
   useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
+    scopeEpochRef.current += 1;
+    const epoch = scopeEpochRef.current;
+
+    setLoaded(null);
     setError(null);
+    setLoading(true);
+
+    if (waitingForInitialOrg || switchingOrg) {
+      return;
+    }
+
+    const controller = new AbortController();
     fetchProblemDetail(
       problemId,
-      user.role === "super_admin" ? actingOrgId : undefined,
+      isSuperAdmin ? actingOrgId : undefined,
       controller.signal,
     )
       .then((detail) => {
-        if (!controller.signal.aborted) {
-          setProblem(detail);
+        if (!controller.signal.aborted && epoch === scopeEpochRef.current) {
+          setLoaded({ scopeKey, problemId, data: detail });
           setLoading(false);
         }
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
+        if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
           return;
         }
         const message =
@@ -43,11 +67,23 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
             : err instanceof Error
               ? err.message
               : "Failed to load problem";
+        setLoaded(null);
         setError(message);
         setLoading(false);
       });
-    return () => controller.abort();
-  }, [actingOrgId, problemId, user.role]);
+    return () => {
+      scopeEpochRef.current += 1;
+      controller.abort();
+    };
+  }, [actingOrgId, isSuperAdmin, problemId, scopeKey, switchingOrg, waitingForInitialOrg]);
+
+  const problem =
+    !waitingForInitialOrg &&
+    !switchingOrg &&
+    loaded?.scopeKey === scopeKey &&
+    loaded?.problemId === problemId
+      ? loaded.data
+      : null;
 
   return (
     <div className="section-stack" data-testid="problem-detail-view">

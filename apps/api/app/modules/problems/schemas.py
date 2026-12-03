@@ -15,6 +15,8 @@ ProblemDifficulty = Literal["easy", "medium", "hard"]
 SourcePlatform = Literal["luogu", "codeforces", "atcoder", "local"]
 
 _LANG_RE = re.compile(r"^[a-z]{2}(?:-[a-z0-9]{1,8})?$")
+MAX_DESCRIPTION_MD_BYTES = 1_048_576
+MAX_STATEMENT_SECTION_MD_BYTES = 262_144
 
 
 class TopicTagSummary(BaseModel):
@@ -125,10 +127,10 @@ class ProblemSamplePayload(BaseModel):
 class ProblemStatementPayload(BaseModel):
     lang: str = Field(min_length=2, max_length=16)
     title: str = Field(min_length=1, max_length=255)
-    description_md: str = Field(default="", max_length=200000)
-    input_format_md: str = Field(default="", max_length=65536)
-    output_format_md: str = Field(default="", max_length=65536)
-    constraints_and_hints_md: str = Field(default="", max_length=65536)
+    description_md: str = Field(default="", max_length=MAX_DESCRIPTION_MD_BYTES)
+    input_format_md: str = Field(default="", max_length=MAX_STATEMENT_SECTION_MD_BYTES)
+    output_format_md: str = Field(default="", max_length=MAX_STATEMENT_SECTION_MD_BYTES)
+    constraints_and_hints_md: str = Field(default="", max_length=MAX_STATEMENT_SECTION_MD_BYTES)
     samples: list[ProblemSamplePayload] = Field(default_factory=list, max_length=20)
 
     @field_validator("lang")
@@ -146,6 +148,24 @@ class ProblemStatementPayload(BaseModel):
         if not trimmed:
             raise ValueError("Statement title must not be blank")
         return trimmed
+
+    @field_validator("description_md")
+    @classmethod
+    def _validate_description_md_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > MAX_DESCRIPTION_MD_BYTES:
+            raise ValueError(
+                f"description_md must be at most {MAX_DESCRIPTION_MD_BYTES} UTF-8 bytes"
+            )
+        return value
+
+    @field_validator("input_format_md", "output_format_md", "constraints_and_hints_md")
+    @classmethod
+    def _validate_section_md_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > MAX_STATEMENT_SECTION_MD_BYTES:
+            raise ValueError(
+                f"Statement section must be at most {MAX_STATEMENT_SECTION_MD_BYTES} UTF-8 bytes"
+            )
+        return value
 
 
 class LanguageLimitOverridePayload(BaseModel):

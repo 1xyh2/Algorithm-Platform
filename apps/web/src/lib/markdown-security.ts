@@ -20,17 +20,20 @@ export function isSafeMarkdownUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) {
     return false;
   }
+  if (ASCII_CONTROL_RE.test(rawUrl)) {
+    return false;
+  }
   const trimmed = rawUrl.trim();
   if (!trimmed) {
     return false;
   }
-  if (ASCII_CONTROL_RE.test(trimmed) || trimmed.includes("\\")) {
+  if (trimmed.includes("\\") || trimmed.startsWith("//")) {
     return false;
   }
-  if (trimmed.startsWith("//")) {
-    return false;
-  }
-  if (trimmed.startsWith("#") || trimmed.startsWith("/")) {
+
+  const firstDelim = trimmed.search(/[/?#]/);
+  const head = firstDelim === -1 ? trimmed : trimmed.slice(0, firstDelim);
+  if (!head.includes(":")) {
     return true;
   }
 
@@ -43,10 +46,10 @@ export function isSafeMarkdownUrl(rawUrl: string | null | undefined): boolean {
 
   const protocol = parsed.protocol.toLowerCase();
   if (protocol === "http:" || protocol === "https:") {
-    return parsed.host.length > 0;
+    return /^https?:\/\//i.test(trimmed) && parsed.host.length > 0;
   }
   if (protocol === "mailto:") {
-    return parsed.pathname.trim().length > 0;
+    return /^mailto:/i.test(trimmed) && parsed.pathname.trim().length > 0;
   }
   return false;
 }

@@ -30,10 +30,15 @@ const VISIBILITY_LABEL: Record<string, string> = {
   private: "Private",
 };
 
+interface LoadedProblemBankState {
+  scopeKey: string;
+  data: ProblemListResponse;
+}
+
 export function ProblemBankView() {
-  const { user, actingOrgId, switchingOrg } = useActingOrg();
+  const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
   const [tags, setTags] = useState<TopicTagSummary[]>([]);
-  const [result, setResult] = useState<ProblemListResponse | null>(null);
+  const [loaded, setLoaded] = useState<LoadedProblemBankState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,8 +52,48 @@ export function ProblemBankView() {
   const [page, setPage] = useState(1);
 
   const reqIdRef = useRef(0);
+  const scopeEpochRef = useRef(0);
+  const listControllerRef = useRef<AbortController | null>(null);
+
   const isTeacherOrAbove = hasRoleAtLeast(user.role, "teacher");
   const isSuperAdmin = user.role === "super_admin";
+  const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
+  const targetOrgId = isSuperAdmin ? actingOrgId : undefined;
+  const scopeKey = isSuperAdmin
+    ? actingOrgId !== null
+      ? `acting:${actingOrgId}`
+      : "platform"
+    : `native:${user.org_id ?? "none"}`;
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    listControllerRef.current?.abort();
+    listControllerRef.current = null;
+    setLoaded(null);
+    setError(null);
+    setLoading(true);
+    setPage(1);
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (!switchingOrg) {
+      return;
+    }
+    scopeEpochRef.current += 1;
+    listControllerRef.current?.abort();
+    listControllerRef.current = null;
+    setLoaded(null);
+    setError(null);
+    setLoading(true);
+  }, [switchingOrg]);
+
+  useEffect(() => {
+    return () => {
+      scopeEpochRef.current += 1;
+      listControllerRef.current?.abort();
+      listControllerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -78,70 +123,95 @@ export function ProblemBankView() {
     }));
   }, [tags]);
 
-  const loadProblems = useCallback(
-    async (signal?: AbortSignal) => {
-      if (switchingOrg) {
+  const loadProblems = useCallback(async () => {
+    listControllerRef.current?.abort();
+    listControllerRef.current = null;
+
+    const reqId = ++reqIdRef.current;
+    const epoch = scopeEpochRef.current;
+
+    if (waitingForInitialOrg || switchingOrg) {
+      setLoaded(null);
+      setError(null);
+      setLoading(true);
+      return;
+    }
+
+    const controller = new AbortController();
+    listControllerRef.current = controller;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const parsedTagId = selectedTagId ? Number.parseInt(selectedTagId, 10) : NaN;
+      const parsedYear = contestYear.trim() ? Number.parseInt(contestYear.trim(), 10) : NaN;
+      const data = await fetchProblems(
+        {
+          q: appliedSearch,
+          difficulty,
+          tag_ids: Number.isInteger(parsedTagId) && parsedTagId > 0 ? [parsedTagId] : undefined,
+          contest_series: contestSeries.trim() || undefined,
+          contest_year:
+            Number.isInteger(parsedYear) && parsedYear >= 1970 && parsedYear <= 2100
+              ? parsedYear
+              : undefined,
+          source_platform: sourcePlatform,
+          page,
+          page_size: 20,
+        },
+        targetOrgId,
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        reqId !== reqIdRef.current ||
+        epoch !== scopeEpochRef.current
+      ) {
         return;
       }
-      const reqId = ++reqIdRef.current;
-      setLoading(true);
-      setError(null);
-      try {
-        const parsedTagId = selectedTagId ? Number.parseInt(selectedTagId, 10) : NaN;
-        const parsedYear = contestYear.trim() ? Number.parseInt(contestYear.trim(), 10) : NaN;
-        const data = await fetchProblems(
-          {
-            q: appliedSearch,
-            difficulty,
-            tag_ids: Number.isInteger(parsedTagId) && parsedTagId > 0 ? [parsedTagId] : undefined,
-            contest_series: contestSeries.trim() || undefined,
-            contest_year:
-              Number.isInteger(parsedYear) && parsedYear >= 1970 && parsedYear <= 2100
-                ? parsedYear
-                : undefined,
-            source_platform: sourcePlatform,
-            page,
-            page_size: 20,
-          },
-          isSuperAdmin ? actingOrgId : undefined,
-          signal,
-        );
-        if (signal?.aborted || reqId !== reqIdRef.current) {
-          return;
-        }
-        setResult(data);
-        setLoading(false);
-      } catch (err: unknown) {
-        if (signal?.aborted || reqId !== reqIdRef.current || isAbortError(err)) {
-          return;
-        }
-        setError(
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Failed to load problems",
-        );
-        setLoading(false);
+      setLoaded({ scopeKey, data });
+      setLoading(false);
+    } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        reqId !== reqIdRef.current ||
+        epoch !== scopeEpochRef.current ||
+        isAbortError(err)
+      ) {
+        return;
       }
-    },
-    [
-      actingOrgId,
-      appliedSearch,
-      contestSeries,
-      contestYear,
-      difficulty,
-      isSuperAdmin,
-      page,
-      selectedTagId,
-      sourcePlatform,
-      switchingOrg,
-    ],
-  );
+      setLoaded(null);
+      setError(
+        err instanceof ApiClientError || err instanceof Error
+          ? err.message
+          : "Failed to load problems",
+      );
+      setLoading(false);
+    }
+  }, [
+    appliedSearch,
+    contestSeries,
+    contestYear,
+    difficulty,
+    page,
+    scopeKey,
+    selectedTagId,
+    sourcePlatform,
+    switchingOrg,
+    targetOrgId,
+    waitingForInitialOrg,
+  ]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadProblems(controller.signal);
-    return () => controller.abort();
+    void loadProblems();
+    return () => {
+      listControllerRef.current?.abort();
+      listControllerRef.current = null;
+    };
   }, [loadProblems]);
+
+  const result =
+    !waitingForInitialOrg && !switchingOrg && loaded?.scopeKey === scopeKey ? loaded.data : null;
 
   const handleSearchSubmit = (event: FormEvent) => {
     event.preventDefault();

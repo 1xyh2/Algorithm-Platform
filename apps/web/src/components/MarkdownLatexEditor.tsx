@@ -1,9 +1,9 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { MarkdownLatexRenderer } from "@/components/MarkdownLatexRenderer";
-import { ApiClientError, uploadMediaAsset } from "@/lib/api-client";
+import { ApiClientError, isAbortError, uploadMediaAsset } from "@/lib/api-client";
 
 interface MarkdownLatexEditorProps {
   id: string;
@@ -35,6 +35,21 @@ export function MarkdownLatexEditor({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadControllerRef = useRef<AbortController | null>(null);
+  const scopeEpochRef = useRef(0);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    uploadControllerRef.current?.abort();
+    uploadControllerRef.current = null;
+    setUploading(false);
+    setUploadError(null);
+    return () => {
+      scopeEpochRef.current += 1;
+      uploadControllerRef.current?.abort();
+      uploadControllerRef.current = null;
+    };
+  }, [actingOrgId]);
 
   const insertAtCursor = (snippet: string) => {
     const el = textareaRef.current;
@@ -59,20 +74,33 @@ export function MarkdownLatexEditor({
     if (!file) {
       return;
     }
+    uploadControllerRef.current?.abort();
+    const controller = new AbortController();
+    uploadControllerRef.current = controller;
+    const epoch = scopeEpochRef.current;
+
     setUploading(true);
     setUploadError(null);
     try {
-      const uploaded = await uploadMediaAsset(file, actingOrgId);
+      const uploaded = await uploadMediaAsset(file, actingOrgId, controller.signal);
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+        return;
+      }
       const cleanAlt = file.name.replace(/\.[^.]+$/, "").replace(/[[\]()]/g, "").trim() || "image";
       insertAtCursor(`\n\n![${cleanAlt}](${uploaded.url})\n\n`);
     } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
       const msg =
         err instanceof ApiClientError || err instanceof Error
           ? err.message
           : "Image upload failed";
       setUploadError(msg);
     } finally {
-      setUploading(false);
+      if (epoch === scopeEpochRef.current) {
+        setUploading(false);
+      }
     }
   };
 

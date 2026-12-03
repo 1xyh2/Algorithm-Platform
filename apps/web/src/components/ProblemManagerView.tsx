@@ -25,6 +25,7 @@ import {
   updateTeachProblem,
 } from "@/lib/api-client";
 import type {
+  LanguageLimitOverride,
   ProblemCreatePayload,
   ProblemDetail,
   ProblemDifficulty,
@@ -39,6 +40,105 @@ import type {
 
 interface ProblemManagerViewProps {
   mode: "teach" | "admin";
+}
+
+interface LoadedProblemManagerState {
+  scopeKey: string;
+  data: ProblemListResponse;
+}
+
+const OVERRIDE_LANGUAGES = [
+  { key: "cpp17", label: "C++17", timeMult: 1.0, memMult: 1.0 },
+  { key: "cpp20", label: "C++20", timeMult: 1.0, memMult: 1.0 },
+  { key: "go", label: "Go", timeMult: 1.5, memMult: 1.0 },
+  { key: "java21", label: "Java 21", timeMult: 2.0, memMult: 1.5 },
+  { key: "python3", label: "Python 3", timeMult: 3.0, memMult: 1.5 },
+] as const;
+
+type SupportedLanguageKey = (typeof OVERRIDE_LANGUAGES)[number]["key"];
+type LanguageOverrideFormState = Record<
+  SupportedLanguageKey,
+  { time_limit_ms: string; memory_limit_kb: string }
+>;
+
+function emptyLanguageOverrides(): LanguageOverrideFormState {
+  return {
+    cpp17: { time_limit_ms: "", memory_limit_kb: "" },
+    cpp20: { time_limit_ms: "", memory_limit_kb: "" },
+    go: { time_limit_ms: "", memory_limit_kb: "" },
+    java21: { time_limit_ms: "", memory_limit_kb: "" },
+    python3: { time_limit_ms: "", memory_limit_kb: "" },
+  };
+}
+
+function hydrateLanguageOverrides(
+  raw: Record<string, LanguageLimitOverride> | null | undefined,
+): LanguageOverrideFormState {
+  const next = emptyLanguageOverrides();
+  if (!raw) {
+    return next;
+  }
+  for (const { key } of OVERRIDE_LANGUAGES) {
+    const entry = raw[key];
+    if (!entry) {
+      continue;
+    }
+    if (entry.time_limit_ms != null) {
+      next[key].time_limit_ms = String(entry.time_limit_ms);
+    }
+    if (entry.memory_limit_kb != null) {
+      next[key].memory_limit_kb = String(entry.memory_limit_kb);
+    }
+  }
+  return next;
+}
+
+function parseLanguageOverrides(state: LanguageOverrideFormState): {
+  value: Record<string, LanguageLimitOverride> | null;
+  error: string | null;
+} {
+  const out: Record<string, LanguageLimitOverride> = {};
+  for (const { key, label } of OVERRIDE_LANGUAGES) {
+    const rawTime = state[key].time_limit_ms.trim();
+    const rawMem = state[key].memory_limit_kb.trim();
+    const entry: LanguageLimitOverride = {};
+
+    if (rawTime !== "") {
+      if (!/^\d+$/.test(rawTime)) {
+        return { value: null, error: `${label} time override must be an integer (100-60000 ms).` };
+      }
+      const parsedTime = Number.parseInt(rawTime, 10);
+      if (parsedTime < 100 || parsedTime > 60000) {
+        return {
+          value: null,
+          error: `${label} time override must be between 100 and 60000 ms.`,
+        };
+      }
+      entry.time_limit_ms = parsedTime;
+    }
+
+    if (rawMem !== "") {
+      if (!/^\d+$/.test(rawMem)) {
+        return {
+          value: null,
+          error: `${label} memory override must be an integer (16384-4194304 KiB).`,
+        };
+      }
+      const parsedMem = Number.parseInt(rawMem, 10);
+      if (parsedMem < 16384 || parsedMem > 4194304) {
+        return {
+          value: null,
+          error: `${label} memory override must be between 16384 and 4194304 KiB.`,
+        };
+      }
+      entry.memory_limit_kb = parsedMem;
+    }
+
+    if (entry.time_limit_ms !== undefined || entry.memory_limit_kb !== undefined) {
+      out[key] = entry;
+    }
+  }
+  return { value: Object.keys(out).length > 0 ? out : null, error: null };
 }
 
 function emptyStatement(lang: string): ProblemStatementPayload {
@@ -60,10 +160,17 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
   const waitingForInitialOrg = requiresActingOrg && loadingOrgs;
   const needsActingOrg = requiresActingOrg && !loadingOrgs && actingOrgId === null;
   const targetOrgId = mode === "teach" && isSuperAdmin ? actingOrgId : undefined;
+  const scopeKey = `${mode}:${
+    isSuperAdmin
+      ? actingOrgId !== null
+        ? `acting:${actingOrgId}`
+        : "none"
+      : `native:${user.org_id ?? "none"}`
+  }`;
 
   const [adminTab, setAdminTab] = useState<"problems" | "tags">("problems");
   const [tags, setTags] = useState<TopicTagSummary[]>([]);
-  const [listData, setListData] = useState<ProblemListResponse | null>(null);
+  const [loadedList, setLoadedList] = useState<LoadedProblemManagerState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<ProblemStatus | "">("");
@@ -85,6 +192,9 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
   const [timeLimitMs, setTimeLimitMs] = useState("1000");
   const [memoryLimitKb, setMemoryLimitKb] = useState("262144");
   const [strictLimits, setStrictLimits] = useState(false);
+  const [languageOverrides, setLanguageOverrides] = useState<LanguageOverrideFormState>(() =>
+    emptyLanguageOverrides(),
+  );
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
   const [statements, setStatements] = useState<ProblemStatementPayload[]>([emptyStatement("zh")]);
   const [activeLang, setActiveLang] = useState("zh");
@@ -94,16 +204,72 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const reqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
   const scopeEpochRef = useRef(0);
+  const listControllerRef = useRef<AbortController | null>(null);
+  const detailControllerRef = useRef<AbortController | null>(null);
+  const mutationControllerRef = useRef<AbortController | null>(null);
+
+  const abortAllRequests = useCallback(() => {
+    listControllerRef.current?.abort();
+    listControllerRef.current = null;
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    mutationControllerRef.current?.abort();
+    mutationControllerRef.current = null;
+  }, []);
+
+  const resetEditorFields = useCallback(() => {
+    setEditingCode(null);
+    setVisibility(mode === "admin" ? "platform_public" : "org_only");
+    setDifficulty("medium");
+    setSourcePlatform("local");
+    setExternalId("");
+    setSourceUrl("");
+    setSourceDifficulty("");
+    setContestSeries("");
+    setContestYear("");
+    setTimeLimitMs("1000");
+    setMemoryLimitKb("262144");
+    setStrictLimits(false);
+    setLanguageOverrides(emptyLanguageOverrides());
+    setSelectedTagIds([]);
+    setStatements([emptyStatement("zh")]);
+    setActiveLang("zh");
+    setFormError(null);
+  }, [mode]);
 
   useEffect(() => {
     scopeEpochRef.current += 1;
-    setListData(null);
+    abortAllRequests();
+    setLoadedList(null);
     setEditorOpen(false);
-    setEditingCode(null);
+    resetEditorFields();
+    setSubmitting(false);
+    setError(null);
     setFeedback(null);
-    setFormError(null);
-  }, [actingOrgId, mode]);
+  }, [scopeKey, abortAllRequests, resetEditorFields]);
+
+  useEffect(() => {
+    if (!switchingOrg) {
+      return;
+    }
+    scopeEpochRef.current += 1;
+    abortAllRequests();
+    setLoadedList(null);
+    setEditorOpen(false);
+    resetEditorFields();
+    setSubmitting(false);
+    setError(null);
+    setFeedback(null);
+  }, [switchingOrg, abortAllRequests, resetEditorFields]);
+
+  useEffect(() => {
+    return () => {
+      scopeEpochRef.current += 1;
+      abortAllRequests();
+    };
+  }, [abortAllRequests]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -117,69 +283,89 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     return () => controller.abort();
   }, [adminTab]);
 
-  const loadList = useCallback(
-    async (signal?: AbortSignal) => {
-      const reqId = ++reqIdRef.current;
-      const epoch = scopeEpochRef.current;
+  const loadList = useCallback(async () => {
+    listControllerRef.current?.abort();
+    listControllerRef.current = null;
 
-      if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
-        setListData(null);
-        setLoading(!needsActingOrg);
+    const reqId = ++reqIdRef.current;
+    const epoch = scopeEpochRef.current;
+
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      setLoadedList(null);
+      setError(null);
+      setLoading(!needsActingOrg);
+      return;
+    }
+
+    const controller = new AbortController();
+    listControllerRef.current = controller;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const params = {
+        q: searchQuery.trim() || undefined,
+        status: statusFilter || undefined,
+        missing_test_data: missingDataOnly ? true : undefined,
+        page_size: 50,
+      };
+      const res =
+        mode === "admin"
+          ? await fetchAdminProblems(params, controller.signal)
+          : await fetchTeachProblems(params, targetOrgId, controller.signal);
+      if (
+        controller.signal.aborted ||
+        reqId !== reqIdRef.current ||
+        epoch !== scopeEpochRef.current
+      ) {
         return;
       }
-
-      setLoading(true);
-      setError(null);
-      try {
-        const params = {
-          q: searchQuery.trim() || undefined,
-          status: statusFilter || undefined,
-          missing_test_data: missingDataOnly ? true : undefined,
-          page_size: 50,
-        };
-        const res =
-          mode === "admin"
-            ? await fetchAdminProblems(params, signal)
-            : await fetchTeachProblems(params, targetOrgId, signal);
-        if (signal?.aborted || reqId !== reqIdRef.current || epoch !== scopeEpochRef.current) {
-          return;
-        }
-        setListData(res);
-        setLoading(false);
-      } catch (err: unknown) {
-        if (
-          signal?.aborted ||
-          reqId !== reqIdRef.current ||
-          epoch !== scopeEpochRef.current ||
-          isAbortError(err)
-        ) {
-          return;
-        }
-        setError(
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Failed to load problems",
-        );
-        setLoading(false);
+      setLoadedList({ scopeKey, data: res });
+      setLoading(false);
+    } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        reqId !== reqIdRef.current ||
+        epoch !== scopeEpochRef.current ||
+        isAbortError(err)
+      ) {
+        return;
       }
-    },
-    [
-      missingDataOnly,
-      mode,
-      needsActingOrg,
-      searchQuery,
-      statusFilter,
-      switchingOrg,
-      targetOrgId,
-      waitingForInitialOrg,
-    ],
-  );
+      setLoadedList(null);
+      setError(
+        err instanceof ApiClientError || err instanceof Error
+          ? err.message
+          : "Failed to load problems",
+      );
+      setLoading(false);
+    }
+  }, [
+    missingDataOnly,
+    mode,
+    needsActingOrg,
+    scopeKey,
+    searchQuery,
+    statusFilter,
+    switchingOrg,
+    targetOrgId,
+    waitingForInitialOrg,
+  ]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadList(controller.signal);
-    return () => controller.abort();
+    void loadList();
+    return () => {
+      listControllerRef.current?.abort();
+      listControllerRef.current = null;
+    };
   }, [loadList]);
+
+  const listData =
+    !waitingForInitialOrg &&
+    !switchingOrg &&
+    !needsActingOrg &&
+    loadedList?.scopeKey === scopeKey
+      ? loadedList.data
+      : null;
 
   const tagGroups = useMemo(() => {
     const categories = tags.filter((t) => t.parent_id === null);
@@ -197,35 +383,43 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     }));
   }, [tags]);
 
-  const openCreateForm = () => {
+  const closeEditor = () => {
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    setEditorOpen(false);
     setEditingCode(null);
-    setVisibility(mode === "admin" ? "platform_public" : "org_only");
-    setDifficulty("medium");
-    setSourcePlatform("local");
-    setExternalId("");
-    setSourceUrl("");
-    setSourceDifficulty("");
-    setContestSeries("");
-    setContestYear("");
-    setTimeLimitMs("1000");
-    setMemoryLimitKb("262144");
-    setStrictLimits(false);
-    setSelectedTagIds([]);
-    setStatements([emptyStatement("zh")]);
-    setActiveLang("zh");
     setFormError(null);
+  };
+
+  const openCreateForm = () => {
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    resetEditorFields();
     setFeedback(null);
     setEditorOpen(true);
   };
 
   const openEditForm = async (problemCode: string) => {
+    detailControllerRef.current?.abort();
+    const controller = new AbortController();
+    detailControllerRef.current = controller;
+    const detailReqId = ++detailReqIdRef.current;
+    const epoch = scopeEpochRef.current;
+
     setFormError(null);
     setFeedback(null);
     try {
       const detail: ProblemDetail =
         mode === "admin"
-          ? await fetchAdminProblemDetail(problemCode)
-          : await fetchTeachProblemDetail(problemCode, targetOrgId);
+          ? await fetchAdminProblemDetail(problemCode, controller.signal)
+          : await fetchTeachProblemDetail(problemCode, targetOrgId, controller.signal);
+      if (
+        controller.signal.aborted ||
+        detailReqId !== detailReqIdRef.current ||
+        epoch !== scopeEpochRef.current
+      ) {
+        return;
+      }
       setEditingCode(detail.problem_code);
       setVisibility(detail.visibility);
       setDifficulty(detail.difficulty);
@@ -238,6 +432,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       setTimeLimitMs(String(detail.time_limit_ms));
       setMemoryLimitKb(String(detail.memory_limit_kb));
       setStrictLimits(detail.strict_limits);
+      setLanguageOverrides(hydrateLanguageOverrides(detail.language_limit_overrides));
       setSelectedTagIds(detail.tags.map((t) => t.id));
       const mapped = detail.statements.map((stmt) => ({
         lang: stmt.lang,
@@ -259,8 +454,30 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       setActiveLang(mapped[0]?.lang ?? "zh");
       setEditorOpen(true);
     } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        detailReqId !== detailReqIdRef.current ||
+        epoch !== scopeEpochRef.current ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       setError(err instanceof Error ? err.message : "Failed to load problem details");
     }
+  };
+
+  const updateLanguageOverride = (
+    lang: SupportedLanguageKey,
+    field: "time_limit_ms" | "memory_limit_kb",
+    value: string,
+  ) => {
+    setLanguageOverrides((prev) => ({
+      ...prev,
+      [lang]: {
+        ...prev[lang],
+        [field]: value,
+      },
+    }));
   };
 
   const activeStatement =
@@ -319,9 +536,25 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
 
   const handleSaveProblem = async (event: FormEvent) => {
     event.preventDefault();
-    setSubmitting(true);
     setFormError(null);
     setFeedback(null);
+
+    let serializedOverrides: Record<string, LanguageLimitOverride> | null = null;
+    if (!strictLimits) {
+      const parsed = parseLanguageOverrides(languageOverrides);
+      if (parsed.error) {
+        setFormError(parsed.error);
+        return;
+      }
+      serializedOverrides = parsed.value;
+    }
+
+    mutationControllerRef.current?.abort();
+    const controller = new AbortController();
+    mutationControllerRef.current = controller;
+    const epoch = scopeEpochRef.current;
+
+    setSubmitting(true);
 
     const cleanedStatements = statements.map((stmt) => ({
       ...stmt,
@@ -348,6 +581,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       time_limit_ms: Number.parseInt(timeLimitMs, 10) || 1000,
       memory_limit_kb: Number.parseInt(memoryLimitKb, 10) || 262144,
       strict_limits: strictLimits,
+      language_limit_overrides: serializedOverrides,
       tag_ids: selectedTagIds,
       statements: cleanedStatements,
     };
@@ -357,42 +591,61 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       if (editingCode) {
         saved =
           mode === "admin"
-            ? await updateAdminProblem(editingCode, payload)
-            : await updateTeachProblem(editingCode, payload, targetOrgId);
+            ? await updateAdminProblem(editingCode, payload, controller.signal)
+            : await updateTeachProblem(editingCode, payload, targetOrgId, controller.signal);
+        if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+          return;
+        }
         setFeedback(`Updated ${saved.problem_code} (${saved.title}).`);
       } else {
         saved =
           mode === "admin"
-            ? await createAdminProblem(payload)
-            : await createTeachProblem(payload, targetOrgId);
+            ? await createAdminProblem(payload, controller.signal)
+            : await createTeachProblem(payload, targetOrgId, controller.signal);
+        if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+          return;
+        }
         setFeedback(`Created ${saved.problem_code} (${saved.title}) as Draft.`);
       }
       setEditorOpen(false);
       setEditingCode(null);
       await loadList();
     } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
       setFormError(
         err instanceof ApiClientError || err instanceof Error
           ? err.message
           : "Failed to save problem",
       );
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleArchiveToggle = async (problemCode: string, currentStatus: ProblemStatus) => {
+    mutationControllerRef.current?.abort();
+    const controller = new AbortController();
+    mutationControllerRef.current = controller;
+    const epoch = scopeEpochRef.current;
+
     setError(null);
     setFeedback(null);
     try {
       const updated =
         currentStatus === "archived"
           ? mode === "admin"
-            ? await restoreAdminProblem(problemCode)
-            : await restoreTeachProblem(problemCode, targetOrgId)
+            ? await restoreAdminProblem(problemCode, controller.signal)
+            : await restoreTeachProblem(problemCode, targetOrgId, controller.signal)
           : mode === "admin"
-            ? await archiveAdminProblem(problemCode)
-            : await archiveTeachProblem(problemCode, targetOrgId);
+            ? await archiveAdminProblem(problemCode, controller.signal)
+            : await archiveTeachProblem(problemCode, targetOrgId, controller.signal);
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+        return;
+      }
       setFeedback(
         updated.status === "archived"
           ? `Archived ${updated.problem_code}.`
@@ -400,6 +653,9 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       );
       await loadList();
     } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
       setError(err instanceof Error ? err.message : "Action failed");
     }
   };
@@ -481,14 +737,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                 <h2 className="section-heading" style={{ margin: 0 }}>
                   {editingCode ? `Edit Problem ${editingCode}` : "Create New Problem"}
                 </h2>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setEditorOpen(false);
-                    setEditingCode(null);
-                  }}
-                >
+                <button type="button" className="btn btn-sm" onClick={closeEditor}>
                   Close Editor
                 </button>
               </div>
@@ -637,10 +886,80 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                   <input
                     type="checkbox"
                     checked={strictLimits}
+                    data-testid="problem-strict-limits-checkbox"
                     onChange={(e) => setStrictLimits(e.target.checked)}
                   />
                   <span>Strict 1x limits across all languages (disable default multipliers)</span>
                 </label>
+
+                {!strictLimits ? (
+                  <div
+                    className="override-section"
+                    data-testid="language-limit-overrides-section"
+                  >
+                    <div className="field">
+                      <label>Per-Language Limit Overrides (optional)</label>
+                      <p className="muted-note">
+                        Leave blank to apply default language multipliers to the C++ baseline limits.
+                      </p>
+                    </div>
+                    <div className="override-grid">
+                      {OVERRIDE_LANGUAGES.map((lang) => {
+                        const baseTime = Number.parseInt(timeLimitMs, 10) || 1000;
+                        const baseMem = Number.parseInt(memoryLimitKb, 10) || 262144;
+                        const defaultTime = Math.round(baseTime * lang.timeMult);
+                        const defaultMem = Math.round(baseMem * lang.memMult);
+                        return (
+                          <div key={lang.key} className="override-card">
+                            <strong className="mono" style={{ fontSize: 12.5 }}>
+                              {lang.label}
+                            </strong>
+                            <div className="override-inputs">
+                              <div className="field">
+                                <label htmlFor={`prob-override-${lang.key}-time`}>Time (ms)</label>
+                                <input
+                                  id={`prob-override-${lang.key}-time`}
+                                  type="number"
+                                  className="input mono"
+                                  min={100}
+                                  max={60000}
+                                  placeholder={String(defaultTime)}
+                                  data-testid={`override-${lang.key}-time`}
+                                  value={languageOverrides[lang.key].time_limit_ms}
+                                  onChange={(e) =>
+                                    updateLanguageOverride(lang.key, "time_limit_ms", e.target.value)
+                                  }
+                                />
+                              </div>
+                              <div className="field">
+                                <label htmlFor={`prob-override-${lang.key}-memory`}>
+                                  Memory (KiB)
+                                </label>
+                                <input
+                                  id={`prob-override-${lang.key}-memory`}
+                                  type="number"
+                                  className="input mono"
+                                  min={16384}
+                                  max={4194304}
+                                  placeholder={String(defaultMem)}
+                                  data-testid={`override-${lang.key}-memory`}
+                                  value={languageOverrides[lang.key].memory_limit_kb}
+                                  onChange={(e) =>
+                                    updateLanguageOverride(
+                                      lang.key,
+                                      "memory_limit_kb",
+                                      e.target.value,
+                                    )
+                                  }
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
 
                 <div className="field">
                   <label>Topic Tags ({selectedTagIds.length} selected)</label>
@@ -866,14 +1185,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                         ? "Save Changes"
                         : "Create Problem Draft"}
                   </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      setEditorOpen(false);
-                      setEditingCode(null);
-                    }}
-                  >
+                  <button type="button" className="btn" onClick={closeEditor}>
                     Cancel
                   </button>
                 </div>
@@ -986,6 +1298,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                             <button
                               type="button"
                               className="btn btn-sm"
+                              data-testid={`edit-problem-${item.problem_code}`}
                               onClick={() => void openEditForm(item.problem_code)}
                             >
                               Edit

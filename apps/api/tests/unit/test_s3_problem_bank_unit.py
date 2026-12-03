@@ -25,6 +25,10 @@ from app.modules.problems.markdown_validation import (
     validate_source_url,
 )
 from app.modules.problems.media_validation import MAX_ASSET_BYTES, detect_allowed_image_magic
+from app.modules.problems.schemas import (
+    MAX_STATEMENT_SECTION_MD_BYTES,
+    ProblemStatementPayload,
+)
 
 
 def _make_minimal_png() -> bytes:
@@ -96,6 +100,11 @@ def test_source_url_and_markdown_url_validation() -> None:
         "http://example.com/a",
         "mailto:coach@example.com",
         "/api/v1/assets/11111111-2222-4333-8444-555555555555",
+        "/guide.md",
+        "./guide.md",
+        "./figure.png",
+        "../img.png",
+        "assets/pic.png",
         "#section-1",
     ):
         assert is_safe_markdown_url(good_md) is True
@@ -105,13 +114,40 @@ def test_source_url_and_markdown_url_validation() -> None:
         "",
         "javascript:alert(1)",
         "java\tscript:alert(1)",
+        "\tjavascript:alert(1)",
         "data:image/svg+xml;base64,PHN2Zz4=",
         "vbscript:alert(1)",
+        "file:///etc/passwd",
+        "http:evil.com",
+        "custom:payload",
         "//evil.com/x.png",
         "/\\evil.com",
     ):
         assert is_safe_markdown_url(bad_md) is False
         assert sanitize_markdown_url(bad_md) == ""
+
+
+def test_statement_payload_enforces_utf8_byte_cap() -> None:
+    zh_24k = "测" * 24_000
+    assert len(zh_24k.encode("utf-8")) == 72_000
+    valid = ProblemStatementPayload(
+        lang="zh",
+        title="多字节长度测试",
+        input_format_md=zh_24k,
+        output_format_md=zh_24k,
+        constraints_and_hints_md=zh_24k,
+    )
+    assert valid.input_format_md == zh_24k
+
+    zh_over_cap = "测" * ((MAX_STATEMENT_SECTION_MD_BYTES // 3) + 10)
+    assert len(zh_over_cap) < MAX_STATEMENT_SECTION_MD_BYTES
+    assert len(zh_over_cap.encode("utf-8")) > MAX_STATEMENT_SECTION_MD_BYTES
+    with pytest.raises(ValueError, match="UTF-8 bytes"):
+        ProblemStatementPayload(
+            lang="zh",
+            title="超限测试",
+            input_format_md=zh_over_cap,
+        )
 
 
 def test_extract_asset_ids_ngram_query_and_external_search_parsing() -> None:

@@ -230,9 +230,9 @@ class ProblemStatement(Base):
     lang: Mapped[str] = mapped_column(String(16), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description_md: Mapped[str] = mapped_column(MEDIUM_TEXT, nullable=False)
-    input_format_md: Mapped[str] = mapped_column(Text, nullable=False)
-    output_format_md: Mapped[str] = mapped_column(Text, nullable=False)
-    constraints_and_hints_md: Mapped[str] = mapped_column(Text, nullable=False)
+    input_format_md: Mapped[str] = mapped_column(MEDIUM_TEXT, nullable=False)
+    output_format_md: Mapped[str] = mapped_column(MEDIUM_TEXT, nullable=False)
+    constraints_and_hints_md: Mapped[str] = mapped_column(MEDIUM_TEXT, nullable=False)
     samples_json: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON,
         nullable=False,

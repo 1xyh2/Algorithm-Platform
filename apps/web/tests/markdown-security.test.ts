@@ -14,7 +14,13 @@ test("isSafeMarkdownUrl allows http, https, mailto, and safe relative paths only
     "mailto:coach@example.org",
     "/api/v1/assets/11111111-2222-4333-8444-555555555555",
     "/problems/P1001",
+    "/guide.md",
+    "./guide.md",
+    "./figure.png",
+    "../img.png",
+    "assets/pic.png",
     "#constraints",
+    "?lang=en",
   ];
   for (const url of allowed) {
     assert.equal(isSafeMarkdownUrl(url), true, `expected safe URL: ${url}`);
@@ -30,13 +36,19 @@ test("isSafeMarkdownUrl blocks javascript, data, vbscript, protocol-relative, an
     "JAVASCRIPT:alert(1)",
     "java\tscript:alert(1)",
     "java\nscript:alert(1)",
+    "\tjavascript:alert(1)",
+    "javascript :alert(1)",
     "data:text/html,<script>alert(1)</script>",
     "data:image/svg+xml;base64,PHN2Zz4=",
     "vbscript:msgbox(1)",
     "file:///etc/passwd",
+    "ftp://example.com/archive.zip",
+    "http:evil.com",
+    "custom-scheme:payload",
     "//evil.com/payload.js",
+    "//evil.com/x",
     "/\\evil.com",
-    "relative/without/leading/slash",
+    "./sub\\img.png",
   ];
   for (const url of blocked) {
     assert.equal(isSafeMarkdownUrl(url), false, `expected blocked URL: ${JSON.stringify(url)}`);
@@ -72,6 +84,10 @@ test("renderSafeMarkdownToHtml renders valid KaTeX math, safe asset images, and 
     "",
     "![diagram](/api/v1/assets/11111111-2222-4333-8444-555555555555)",
     "",
+    "![relative figure](./figure.png)",
+    "",
+    "[Local Guide](./guide.md) and [Root Guide](/guide.md)",
+    "",
     "```cpp",
     "int main() { return 0; }",
     "```",
@@ -84,5 +100,8 @@ test("renderSafeMarkdownToHtml renders valid KaTeX math, safe asset images, and 
     true,
     `expected safe asset img in: ${html}`,
   );
+  assert.equal(html.includes('src="./figure.png"'), true, `expected relative img in: ${html}`);
+  assert.equal(html.includes('href="./guide.md"'), true, `expected relative link in: ${html}`);
+  assert.equal(html.includes('href="/guide.md"'), true, `expected root-relative link in: ${html}`);
   assert.equal(html.includes("hljs"), true, `expected highlighted code block in: ${html}`);
 });
