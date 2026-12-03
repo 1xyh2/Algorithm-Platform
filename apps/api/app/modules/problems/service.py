@@ -1,0 +1,1038 @@
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from collections.abc import Sequence
+from typing import Any
+
+from sqlalchemy import and_, delete, exists, func, or_, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, selectinload
+
+from app.models.org_user import Organization, utc_now
+from app.models.problem import (
+    MediaAsset,
+    Problem,
+    ProblemStatement,
+    ProblemTopicTag,
+    TestBundle,
+    TopicTag,
+)
+from app.modules.auth.errors import ApiError
+from app.modules.auth.types import AuthContext, Role
+from app.modules.problems.limits import compute_all_effective_limits
+from app.modules.problems.markdown_validation import (
+    build_ngram_boolean_query,
+    escape_like_pattern,
+    extract_asset_public_ids,
+    parse_external_search_query,
+)
+from app.modules.problems.schemas import (
+    EffectiveLimitResponse,
+    LanguageLimitOverridePayload,
+    ProblemCreateRequest,
+    ProblemDetailResponse,
+    ProblemListItemResponse,
+    ProblemListResponse,
+    ProblemSamplePayload,
+    ProblemStatementPayload,
+    ProblemStatementResponse,
+    ProblemUpdateRequest,
+    TestBundleSummary,
+    TopicTagCreateRequest,
+    TopicTagSummary,
+    TopicTagUpdateRequest,
+)
+
+
+def topic_tag_to_summary(tag: TopicTag) -> TopicTagSummary:
+    return TopicTagSummary(
+        id=tag.id,
+        parent_id=tag.parent_id,
+        slug=tag.slug,
+        name=tag.name,
+        aliases=list(tag.aliases_json or []),
+        sort_order=tag.sort_order,
+    )
+
+
+def list_topic_tags(db: Session) -> list[TopicTagSummary]:
+    rows = (
+        db.execute(
+            select(TopicTag).order_by(
+                TopicTag.parent_id.is_not(None),
+                TopicTag.sort_order.asc(),
+                TopicTag.id.asc(),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [topic_tag_to_summary(row) for row in rows]
+
+
+def create_topic_tag(db: Session, payload: TopicTagCreateRequest) -> TopicTagSummary:
+    if payload.parent_id is not None:
+        parent = db.get(TopicTag, payload.parent_id)
+        if parent is None:
+            raise ApiError(404, "TOPIC_TAG_NOT_FOUND", "Parent topic tag not found")
+        if parent.parent_id is not None:
+            raise ApiError(
+                422,
+                "TOPIC_TAG_MAX_DEPTH",
+                "Topic tags support at most two levels (category -> algorithm tag)",
+            )
+
+    tag = TopicTag(
+        parent_id=payload.parent_id,
+        slug=payload.slug,
+        name=payload.name,
+        aliases_json=list(payload.aliases),
+        sort_order=payload.sort_order,
+    )
+    db.add(tag)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ApiError(
+            409,
+            "TOPIC_TAG_SLUG_CONFLICT",
+            f"Topic tag slug '{payload.slug}' already exists",
+        ) from exc
+    db.refresh(tag)
+    return topic_tag_to_summary(tag)
+
+
+def update_topic_tag(
+    db: Session,
+    tag_id: int,
+    payload: TopicTagUpdateRequest,
+) -> TopicTagSummary:
+    tag = db.get(TopicTag, tag_id)
+    if tag is None:
+        raise ApiError(404, "TOPIC_TAG_NOT_FOUND", "Topic tag not found")
+
+    if "parent_id" in payload.model_fields_set:
+        new_parent_id = payload.parent_id
+        if new_parent_id == tag.id:
+            raise ApiError(422, "TOPIC_TAG_INVALID_PARENT", "Topic tag cannot be its own parent")
+        if new_parent_id is not None:
+            has_children = db.execute(
+                select(func.count(TopicTag.id)).where(TopicTag.parent_id == tag.id)
+            ).scalar_one()
+            if has_children > 0:
+                raise ApiError(
+                    422,
+                    "TOPIC_TAG_MAX_DEPTH",
+                    "Category with child tags cannot be nested under another category",
+                )
+            parent = db.get(TopicTag, new_parent_id)
+            if parent is None:
+                raise ApiError(404, "TOPIC_TAG_NOT_FOUND", "Parent topic tag not found")
+            if parent.parent_id is not None:
+                raise ApiError(
+                    422,
+                    "TOPIC_TAG_MAX_DEPTH",
+                    "Topic tags support at most two levels (category -> algorithm tag)",
+                )
+        tag.parent_id = new_parent_id
+
+    if payload.slug is not None:
+        tag.slug = payload.slug
+    if payload.name is not None:
+        tag.name = payload.name
+    if payload.aliases is not None:
+        tag.aliases_json = list(payload.aliases)
+    if payload.sort_order is not None:
+        tag.sort_order = payload.sort_order
+
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ApiError(
+            409,
+            "TOPIC_TAG_SLUG_CONFLICT",
+            f"Topic tag slug '{tag.slug}' already exists",
+        ) from exc
+    db.refresh(tag)
+    return topic_tag_to_summary(tag)
+
+
+def delete_topic_tag(db: Session, tag_id: int) -> None:
+    tag = db.get(TopicTag, tag_id)
+    if tag is None:
+        raise ApiError(404, "TOPIC_TAG_NOT_FOUND", "Topic tag not found")
+
+    child_count = db.execute(
+        select(func.count(TopicTag.id)).where(TopicTag.parent_id == tag.id)
+    ).scalar_one()
+    if child_count > 0:
+        raise ApiError(
+            409,
+            "TOPIC_TAG_HAS_CHILDREN",
+            "Cannot delete category tag while child tags still reference it",
+        )
+
+    db.delete(tag)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ApiError(
+            409,
+            "TOPIC_TAG_IN_USE",
+            "Topic tag cannot be deleted while referenced",
+        ) from exc
+
+
+def can_view_problem(ctx: AuthContext, problem: Problem) -> bool:
+    if ctx.is_super_admin:
+        return True
+
+    role = ctx.actor_user.role
+    if role == Role.STUDENT:
+        if problem.status != "published":
+            return False
+        if problem.visibility == "platform_public":
+            return True
+        return (
+            problem.visibility == "org_only"
+            and problem.origin_org_id is not None
+            and problem.origin_org_id == ctx.effective_org_id
+        )
+
+    if problem.visibility == "platform_public":
+        return problem.status == "published"
+
+    if problem.origin_org_id is None or problem.origin_org_id != ctx.effective_org_id:
+        return False
+
+    if problem.visibility == "org_only":
+        return True
+
+    if role == Role.ORG_ADMIN:
+        return True
+    return problem.created_by == ctx.actor_user.id
+
+
+def can_edit_problem(
+    ctx: AuthContext,
+    problem: Problem,
+    *,
+    require_org_id: int | None = None,
+) -> bool:
+    if require_org_id is not None:
+        if problem.origin_org_id != require_org_id:
+            return False
+        if problem.visibility == "platform_public":
+            return False
+
+    if ctx.is_super_admin:
+        return True
+
+    role = ctx.actor_user.role
+    if role == Role.STUDENT:
+        return False
+
+    if problem.visibility == "platform_public":
+        return False
+
+    if problem.origin_org_id is None or problem.origin_org_id != ctx.effective_org_id:
+        return False
+
+    if role == Role.ORG_ADMIN:
+        return True
+    if problem.visibility == "org_only":
+        return True
+    return problem.created_by == ctx.actor_user.id
+
+
+def find_problem_by_id_or_code(db: Session, id_or_code: str) -> Problem | None:
+    raw = id_or_code.strip()
+    if not raw:
+        return None
+    stmt = (
+        select(Problem)
+        .options(
+            selectinload(Problem.statements),
+            selectinload(Problem.tag_links).selectinload(ProblemTopicTag.tag),
+            selectinload(Problem.active_test_bundle),
+        )
+    )
+    if raw.isdigit():
+        stmt = stmt.where(Problem.id == int(raw))
+    else:
+        stmt = stmt.where(Problem.problem_code == raw.upper())
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def get_visible_problem_or_404(
+    db: Session,
+    ctx: AuthContext,
+    id_or_code: str,
+) -> Problem:
+    problem = find_problem_by_id_or_code(db, id_or_code)
+    if problem is None or not can_view_problem(ctx, problem):
+        raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+    return problem
+
+
+def get_editable_problem_or_404(
+    db: Session,
+    ctx: AuthContext,
+    id_or_code: str,
+    *,
+    require_org_id: int | None = None,
+) -> Problem:
+    problem = find_problem_by_id_or_code(db, id_or_code)
+    if problem is None:
+        raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+
+    if (
+        problem.visibility == "platform_public"
+        and not ctx.is_super_admin
+        and (require_org_id is None or problem.origin_org_id == require_org_id)
+    ):
+        raise ApiError(
+            403,
+            "FORBIDDEN",
+            "Only Super Admin may modify platform_public problems",
+        )
+
+    if not can_edit_problem(ctx, problem, require_org_id=require_org_id):
+        raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+    return problem
+
+
+def _collect_markdown_texts(statements: Sequence[ProblemStatementPayload]) -> list[str]:
+    texts: list[str] = []
+    for stmt in statements:
+        texts.append(stmt.description_md)
+        texts.append(stmt.input_format_md)
+        texts.append(stmt.output_format_md)
+        texts.append(stmt.constraints_and_hints_md)
+        for sample in stmt.samples:
+            if sample.explanation:
+                texts.append(sample.explanation)
+    return texts
+
+
+def attach_problem_assets(
+    db: Session,
+    *,
+    problem: Problem,
+    actor_user_id: int,
+    actor_role: Role,
+    markdown_texts: Sequence[str],
+) -> list[MediaAsset]:
+    public_ids = extract_asset_public_ids(markdown_texts)
+    if not public_ids:
+        return []
+
+    query = select(MediaAsset).where(
+        MediaAsset.public_id.in_(public_ids),
+        MediaAsset.status != "deleted",
+    )
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "mysql":
+        query = query.with_for_update()
+
+    assets = db.execute(query).scalars().all()
+    by_public_id = {asset.public_id.lower(): asset for asset in assets}
+
+    if len(by_public_id) != len(public_ids):
+        raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
+
+    org_storage_deltas: dict[int, int] = defaultdict(int)
+    attached_now: list[MediaAsset] = []
+    now = utc_now()
+
+    for public_id in public_ids:
+        asset = by_public_id[public_id]
+        if asset.status == "attached":
+            if asset.problem_id == problem.id:
+                continue
+            if actor_role != Role.SUPER_ADMIN and asset.org_id != problem.origin_org_id:
+                raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
+            raise ApiError(
+                409,
+                "ASSET_ALREADY_ATTACHED",
+                "Media asset is already attached to another problem",
+            )
+
+        if problem.origin_org_id is not None:
+            if asset.org_id != problem.origin_org_id:
+                if not (
+                    actor_role == Role.SUPER_ADMIN
+                    and problem.visibility == "platform_public"
+                    and asset.org_id is None
+                ):
+                    raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
+        else:
+            if asset.org_id is not None:
+                raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
+
+        if actor_role == Role.TEACHER and asset.uploaded_by != actor_user_id:
+            raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
+
+        asset.status = "attached"
+        asset.problem_id = problem.id
+        asset.attached_at = now
+        if asset.org_id is not None:
+            org_storage_deltas[asset.org_id] += asset.size_bytes
+        attached_now.append(asset)
+
+    for org_id, delta_bytes in org_storage_deltas.items():
+        if delta_bytes > 0:
+            db.execute(
+                update(Organization)
+                .where(Organization.id == org_id)
+                .values(storage_used_bytes=Organization.storage_used_bytes + delta_bytes)
+            )
+
+    return attached_now
+
+
+def _validate_and_resolve_tag_ids(db: Session, tag_ids: Sequence[int]) -> list[int]:
+    deduped = list(dict.fromkeys(tag_ids))
+    if not deduped:
+        return []
+    existing_ids = set(
+        db.execute(select(TopicTag.id).where(TopicTag.id.in_(deduped))).scalars().all()
+    )
+    missing = [tid for tid in deduped if tid not in existing_ids]
+    if missing:
+        raise ApiError(
+            422,
+            "INVALID_TOPIC_TAG",
+            f"Unknown topic tag IDs: {', '.join(str(x) for x in missing)}",
+        )
+    return deduped
+
+
+def _serialize_overrides(
+    overrides: dict[str, LanguageLimitOverridePayload] | None,
+) -> dict[str, dict[str, int]] | None:
+    if not overrides:
+        return None
+    out: dict[str, dict[str, int]] = {}
+    for lang, cfg in overrides.items():
+        entry: dict[str, int] = {}
+        if cfg.time_limit_ms is not None:
+            entry["time_limit_ms"] = cfg.time_limit_ms
+        if cfg.memory_limit_kb is not None:
+            entry["memory_limit_kb"] = cfg.memory_limit_kb
+        if entry:
+            out[lang] = entry
+    return out or None
+
+
+def _replace_problem_statements(
+    db: Session,
+    problem: Problem,
+    statements: Sequence[ProblemStatementPayload],
+) -> None:
+    existing_by_lang = {
+        stmt.lang: stmt
+        for stmt in db.execute(
+            select(ProblemStatement).where(ProblemStatement.problem_id == problem.id)
+        )
+        .scalars()
+        .all()
+    }
+    incoming_langs = {stmt.lang for stmt in statements}
+
+    for lang, existing in existing_by_lang.items():
+        if lang not in incoming_langs:
+            db.delete(existing)
+    db.flush()
+
+    for payload in statements:
+        samples_data = [
+            {
+                "input": sample.input,
+                "output": sample.output,
+                **({"explanation": sample.explanation} if sample.explanation else {}),
+            }
+            for sample in payload.samples
+        ]
+        existing = existing_by_lang.get(payload.lang)
+        if existing is not None:
+            existing.title = payload.title
+            existing.description_md = payload.description_md
+            existing.input_format_md = payload.input_format_md
+            existing.output_format_md = payload.output_format_md
+            existing.constraints_and_hints_md = payload.constraints_and_hints_md
+            existing.samples_json = samples_data
+        else:
+            db.add(
+                ProblemStatement(
+                    problem_id=problem.id,
+                    lang=payload.lang,
+                    title=payload.title,
+                    description_md=payload.description_md,
+                    input_format_md=payload.input_format_md,
+                    output_format_md=payload.output_format_md,
+                    constraints_and_hints_md=payload.constraints_and_hints_md,
+                    samples_json=samples_data,
+                )
+            )
+
+
+def _replace_problem_tags(db: Session, problem_id: int, tag_ids: Sequence[int]) -> None:
+    db.execute(delete(ProblemTopicTag).where(ProblemTopicTag.problem_id == problem_id))
+    for tag_id in tag_ids:
+        db.add(ProblemTopicTag(problem_id=problem_id, tag_id=tag_id))
+
+
+def create_or_update_problem(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    payload: ProblemCreateRequest | ProblemUpdateRequest,
+    problem: Problem | None = None,
+    origin_org_id: int | None = None,
+    commit: bool = True,
+) -> Problem:
+    if problem is None:
+        if not isinstance(payload, ProblemCreateRequest):
+            raise TypeError("ProblemCreateRequest required when creating a problem")
+
+        if payload.visibility == "platform_public" and not ctx.is_super_admin:
+            raise ApiError(
+                403,
+                "FORBIDDEN",
+                "Only Super Admin may create platform_public problems",
+            )
+
+        resolved_org_id: int | None
+        if payload.visibility == "platform_public":
+            resolved_org_id = origin_org_id
+        else:
+            resolved_org_id = (
+                origin_org_id if origin_org_id is not None else ctx.effective_org_id
+            )
+            if resolved_org_id is None:
+                raise ApiError(
+                    400,
+                    "ACTING_ORG_REQUIRED",
+                    "Organization scope is required for non-public problems",
+                )
+
+        initial_status = payload.status or "draft"
+        if initial_status == "published":
+            raise ApiError(
+                422,
+                "TEST_BUNDLE_REQUIRED",
+                "A problem cannot be published without a bound test bundle",
+            )
+
+        resolved_tags = _validate_and_resolve_tag_ids(db, payload.tag_ids)
+
+        problem = Problem(
+            problem_code=f"__tmp_{uuid.uuid4().hex[:24]}",
+            visibility=payload.visibility,
+            status=initial_status,
+            origin_org_id=resolved_org_id,
+            created_by=ctx.actor_user.id,
+            source_platform=payload.source_platform,
+            external_id=payload.external_id,
+            source_url=payload.source_url,
+            source_difficulty=payload.source_difficulty,
+            difficulty=payload.difficulty,
+            contest_series=payload.contest_series,
+            contest_year=payload.contest_year,
+            time_limit_ms=payload.time_limit_ms,
+            memory_limit_kb=payload.memory_limit_kb,
+            strict_limits=payload.strict_limits,
+            language_limit_overrides_json=_serialize_overrides(payload.language_limit_overrides),
+        )
+        try:
+            db.add(problem)
+            db.flush()
+            problem.problem_code = f"P{1000 + problem.id}"
+            db.flush()
+
+            _replace_problem_statements(db, problem, payload.statements)
+            _replace_problem_tags(db, problem.id, resolved_tags)
+            attach_problem_assets(
+                db,
+                problem=problem,
+                actor_user_id=ctx.actor_user.id,
+                actor_role=ctx.actor_user.role,
+                markdown_texts=_collect_markdown_texts(payload.statements),
+            )
+            if commit:
+                db.commit()
+            else:
+                db.flush()
+        except IntegrityError as exc:
+            if commit:
+                db.rollback()
+            raise ApiError(
+                409,
+                "PROBLEM_DUPLICATE_EXTERNAL_ID",
+                "A problem with the same source_platform and external_id already exists in this scope",
+            ) from exc
+        except ApiError:
+            if commit:
+                db.rollback()
+            raise
+
+        reloaded = find_problem_by_id_or_code(db, str(problem.id))
+        assert reloaded is not None
+        return reloaded
+
+    if not isinstance(payload, ProblemUpdateRequest):
+        raise TypeError("ProblemUpdateRequest required when updating a problem")
+
+    if payload.visibility is not None:
+        if payload.visibility == "platform_public" and not ctx.is_super_admin:
+            raise ApiError(
+                403,
+                "FORBIDDEN",
+                "Only Super Admin may set visibility to platform_public",
+            )
+        if payload.visibility != "platform_public" and problem.origin_org_id is None:
+            target_org = origin_org_id if origin_org_id is not None else ctx.effective_org_id
+            if target_org is None:
+                raise ApiError(
+                    400,
+                    "ACTING_ORG_REQUIRED",
+                    "Organization scope is required for non-public problems",
+                )
+            problem.origin_org_id = target_org
+        problem.visibility = payload.visibility
+
+    if payload.status is not None:
+        if payload.status == "published" and problem.active_test_bundle_id is None:
+            raise ApiError(
+                422,
+                "TEST_BUNDLE_REQUIRED",
+                "A problem cannot be published without a bound test bundle",
+            )
+        problem.status = payload.status
+
+    if payload.difficulty is not None:
+        problem.difficulty = payload.difficulty
+    if "source_platform" in payload.model_fields_set:
+        problem.source_platform = payload.source_platform
+    if "external_id" in payload.model_fields_set:
+        problem.external_id = payload.external_id
+    if "source_url" in payload.model_fields_set:
+        problem.source_url = payload.source_url
+    if "source_difficulty" in payload.model_fields_set:
+        problem.source_difficulty = payload.source_difficulty
+    if "contest_series" in payload.model_fields_set:
+        problem.contest_series = payload.contest_series
+    if "contest_year" in payload.model_fields_set:
+        problem.contest_year = payload.contest_year
+    if payload.time_limit_ms is not None:
+        problem.time_limit_ms = payload.time_limit_ms
+    if payload.memory_limit_kb is not None:
+        problem.memory_limit_kb = payload.memory_limit_kb
+    if payload.strict_limits is not None:
+        problem.strict_limits = payload.strict_limits
+    if "language_limit_overrides" in payload.model_fields_set:
+        problem.language_limit_overrides_json = _serialize_overrides(
+            payload.language_limit_overrides
+        )
+
+    resolved_tags: list[int] | None = None
+    if payload.tag_ids is not None:
+        resolved_tags = _validate_and_resolve_tag_ids(db, payload.tag_ids)
+
+    try:
+        db.flush()
+        if resolved_tags is not None:
+            _replace_problem_tags(db, problem.id, resolved_tags)
+        if payload.statements is not None:
+            _replace_problem_statements(db, problem, payload.statements)
+            attach_problem_assets(
+                db,
+                problem=problem,
+                actor_user_id=ctx.actor_user.id,
+                actor_role=ctx.actor_user.role,
+                markdown_texts=_collect_markdown_texts(payload.statements),
+            )
+        if commit:
+            db.commit()
+        else:
+            db.flush()
+    except IntegrityError as exc:
+        if commit:
+            db.rollback()
+        raise ApiError(
+            409,
+            "PROBLEM_DUPLICATE_EXTERNAL_ID",
+            "A problem with the same source_platform and external_id already exists in this scope",
+        ) from exc
+    except ApiError:
+        if commit:
+            db.rollback()
+        raise
+
+    reloaded = find_problem_by_id_or_code(db, str(problem.id))
+    assert reloaded is not None
+    return reloaded
+
+
+def archive_problem(db: Session, problem: Problem) -> Problem:
+    problem.status = "archived"
+    db.commit()
+    reloaded = find_problem_by_id_or_code(db, str(problem.id))
+    assert reloaded is not None
+    return reloaded
+
+
+def restore_problem(db: Session, problem: Problem) -> Problem:
+    problem.status = "draft"
+    db.commit()
+    reloaded = find_problem_by_id_or_code(db, str(problem.id))
+    assert reloaded is not None
+    return reloaded
+
+
+def publish_problem(db: Session, problem: Problem) -> Problem:
+    if problem.active_test_bundle_id is None:
+        raise ApiError(
+            422,
+            "TEST_BUNDLE_REQUIRED",
+            "A problem cannot be published without a bound test bundle",
+        )
+    problem.status = "published"
+    db.commit()
+    reloaded = find_problem_by_id_or_code(db, str(problem.id))
+    assert reloaded is not None
+    return reloaded
+
+
+def _choose_primary_statement(statements: Sequence[ProblemStatement]) -> ProblemStatement | None:
+    if not statements:
+        return None
+    for preferred in ("zh", "zh-cn", "en"):
+        for stmt in statements:
+            if stmt.lang == preferred:
+                return stmt
+    return statements[0]
+
+
+def problem_to_list_item(problem: Problem) -> ProblemListItemResponse:
+    primary = _choose_primary_statement(problem.statements)
+    tags = sorted(
+        (link.tag for link in problem.tag_links if link.tag is not None),
+        key=lambda t: (t.parent_id is not None, t.sort_order, t.id),
+    )
+    return ProblemListItemResponse(
+        id=problem.id,
+        problem_code=problem.problem_code,
+        title=primary.title if primary is not None else problem.problem_code,
+        available_langs=[stmt.lang for stmt in problem.statements],
+        visibility=problem.visibility,
+        status=problem.status,
+        origin_org_id=problem.origin_org_id,
+        created_by=problem.created_by,
+        source_platform=problem.source_platform,
+        external_id=problem.external_id,
+        source_url=problem.source_url,
+        source_difficulty=problem.source_difficulty,
+        difficulty=problem.difficulty,
+        contest_series=problem.contest_series,
+        contest_year=problem.contest_year,
+        time_limit_ms=problem.time_limit_ms,
+        memory_limit_kb=problem.memory_limit_kb,
+        strict_limits=bool(problem.strict_limits),
+        has_test_bundle=problem.active_test_bundle_id is not None,
+        active_test_bundle_id=problem.active_test_bundle_id,
+        submission_count=problem.submission_count,
+        accepted_count=problem.accepted_count,
+        tags=[topic_tag_to_summary(tag) for tag in tags],
+        created_at=problem.created_at,
+        updated_at=problem.updated_at,
+    )
+
+
+def problem_to_detail(problem: Problem) -> ProblemDetailResponse:
+    base = problem_to_list_item(problem)
+    raw_overrides = problem.language_limit_overrides_json
+    parsed_overrides: dict[str, LanguageLimitOverridePayload] | None = None
+    if isinstance(raw_overrides, dict) and raw_overrides:
+        parsed_overrides = {
+            lang: LanguageLimitOverridePayload(
+                time_limit_ms=cfg.get("time_limit_ms"),
+                memory_limit_kb=cfg.get("memory_limit_kb"),
+            )
+            for lang, cfg in raw_overrides.items()
+            if isinstance(cfg, dict)
+        }
+    eff_raw = compute_all_effective_limits(
+        time_limit_ms=problem.time_limit_ms,
+        memory_limit_kb=problem.memory_limit_kb,
+        strict_limits=bool(problem.strict_limits),
+        language_limit_overrides=raw_overrides,
+    )
+    eff_limits = {
+        lang: EffectiveLimitResponse(
+            time_limit_ms=vals["time_limit_ms"],
+            memory_limit_kb=vals["memory_limit_kb"],
+        )
+        for lang, vals in eff_raw.items()
+    }
+
+    statements_out = [
+        ProblemStatementResponse(
+            id=stmt.id,
+            lang=stmt.lang,
+            title=stmt.title,
+            description_md=stmt.description_md,
+            input_format_md=stmt.input_format_md,
+            output_format_md=stmt.output_format_md,
+            constraints_and_hints_md=stmt.constraints_and_hints_md,
+            samples=[
+                ProblemSamplePayload(
+                    input=str(sample.get("input", "")),
+                    output=str(sample.get("output", "")),
+                    explanation=(
+                        str(sample["explanation"])
+                        if sample.get("explanation") is not None
+                        else None
+                    ),
+                )
+                for sample in (stmt.samples_json or [])
+                if isinstance(sample, dict)
+            ],
+        )
+        for stmt in problem.statements
+    ]
+
+    bundle = problem.active_test_bundle
+    bundle_summary = (
+        TestBundleSummary(
+            id=bundle.id,
+            bundle_id=bundle.bundle_id,
+            version=bundle.version,
+            checker_type=bundle.checker_type,
+            testcase_count=bundle.testcase_count,
+            total_size_bytes=bundle.total_size_bytes,
+            manifest_sha256=bundle.manifest_sha256,
+            created_at=bundle.created_at,
+        )
+        if isinstance(bundle, TestBundle)
+        else None
+    )
+
+    return ProblemDetailResponse(
+        **base.model_dump(),
+        language_limit_overrides=parsed_overrides,
+        effective_limits=eff_limits,
+        statements=statements_out,
+        active_test_bundle=bundle_summary,
+    )
+
+
+def _expand_tag_groups(db: Session, tag_ids: Sequence[int]) -> list[set[int]]:
+    deduped = list(dict.fromkeys(tag_ids))
+    if not deduped:
+        return []
+    children_rows = db.execute(
+        select(TopicTag.parent_id, TopicTag.id).where(TopicTag.parent_id.in_(deduped))
+    ).all()
+    children_by_parent: dict[int, set[int]] = defaultdict(set)
+    for parent_id, child_id in children_rows:
+        if parent_id is not None:
+            children_by_parent[parent_id].add(child_id)
+
+    groups: list[set[int]] = []
+    for tid in deduped:
+        group = {tid}
+        group.update(children_by_parent.get(tid, ()))
+        groups.append(group)
+    return groups
+
+
+def _build_search_clause(db: Session, raw_q: str) -> Any:
+    trimmed = raw_q.strip()
+    q_lower = trimmed.lower()
+    clauses: list[Any] = [
+        func.lower(Problem.problem_code) == q_lower,
+        func.lower(Problem.external_id) == q_lower,
+    ]
+
+    parsed_ext = parse_external_search_query(trimmed)
+    if parsed_ext is not None:
+        platform, ext_val = parsed_ext
+        if platform is not None:
+            clauses.append(
+                and_(
+                    Problem.source_platform == platform,
+                    func.lower(Problem.external_id) == ext_val.lower(),
+                )
+            )
+
+    bind = db.get_bind()
+    dialect_name = bind.dialect.name if bind is not None else "mysql"
+    ft_query = build_ngram_boolean_query(trimmed)
+    if dialect_name == "mysql" and ft_query is not None:
+        title_match = exists(
+            select(1).where(
+                ProblemStatement.problem_id == Problem.id,
+                text(
+                    "MATCH(problem_statements.title) AGAINST (:ft_query IN BOOLEAN MODE)"
+                ).bindparams(ft_query=ft_query),
+            )
+        )
+    else:
+        pattern = f"%{escape_like_pattern(trimmed)}%"
+        title_match = exists(
+            select(1).where(
+                ProblemStatement.problem_id == Problem.id,
+                ProblemStatement.title.ilike(pattern, escape="\\"),
+            )
+        )
+    clauses.append(title_match)
+    return or_(*clauses)
+
+
+def list_problems(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    mode: str = "browse",
+    scoped_org_id: int | None = None,
+    q: str | None = None,
+    difficulty: str | None = None,
+    tag_ids: Sequence[int] | None = None,
+    contest_series: str | None = None,
+    contest_year: int | None = None,
+    source_platform: str | None = None,
+    status: str | None = None,
+    visibility: str | None = None,
+    missing_test_data: bool | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> ProblemListResponse:
+    filters: list[Any] = []
+
+    if mode == "browse":
+        filters.append(Problem.status == "published")
+        if ctx.is_super_admin:
+            if ctx.effective_org_id is not None:
+                filters.append(
+                    or_(
+                        Problem.visibility == "platform_public",
+                        and_(
+                            Problem.visibility == "org_only",
+                            Problem.origin_org_id == ctx.effective_org_id,
+                        ),
+                    )
+                )
+            else:
+                filters.append(Problem.visibility == "platform_public")
+        else:
+            filters.append(
+                or_(
+                    Problem.visibility == "platform_public",
+                    and_(
+                        Problem.visibility == "org_only",
+                        Problem.origin_org_id == ctx.effective_org_id,
+                    ),
+                )
+            )
+    elif mode == "teach":
+        assert scoped_org_id is not None
+        filters.append(Problem.origin_org_id == scoped_org_id)
+        filters.append(Problem.visibility != "platform_public")
+        if ctx.actor_user.role == Role.TEACHER:
+            filters.append(
+                or_(
+                    Problem.visibility == "org_only",
+                    and_(
+                        Problem.visibility == "private",
+                        Problem.created_by == ctx.actor_user.id,
+                    ),
+                )
+            )
+    elif mode == "admin":
+        if not ctx.is_super_admin:
+            raise ApiError(403, "FORBIDDEN", "Super Admin role required")
+    elif mode == "manage":
+        if ctx.actor_user.role == Role.STUDENT:
+            raise ApiError(403, "FORBIDDEN", "Insufficient permissions for management view")
+        if ctx.is_super_admin:
+            if ctx.effective_org_id is not None:
+                filters.append(Problem.origin_org_id == ctx.effective_org_id)
+                filters.append(Problem.visibility != "platform_public")
+        else:
+            filters.append(Problem.origin_org_id == ctx.effective_org_id)
+            filters.append(Problem.visibility != "platform_public")
+            if ctx.actor_user.role == Role.TEACHER:
+                filters.append(
+                    or_(
+                        Problem.visibility == "org_only",
+                        and_(
+                            Problem.visibility == "private",
+                            Problem.created_by == ctx.actor_user.id,
+                        ),
+                    )
+                )
+    else:
+        raise ValueError(f"Unsupported list mode: {mode!r}")
+
+    if mode != "browse":
+        if status:
+            filters.append(Problem.status == status)
+        if visibility:
+            filters.append(Problem.visibility == visibility)
+        if missing_test_data is True:
+            filters.append(Problem.active_test_bundle_id.is_(None))
+        elif missing_test_data is False:
+            filters.append(Problem.active_test_bundle_id.is_not(None))
+
+    if difficulty:
+        filters.append(Problem.difficulty == difficulty)
+    if contest_series:
+        filters.append(Problem.contest_series == contest_series.strip())
+    if contest_year is not None:
+        filters.append(Problem.contest_year == contest_year)
+    if source_platform:
+        filters.append(Problem.source_platform == source_platform)
+    if q and q.strip():
+        filters.append(_build_search_clause(db, q))
+
+    if tag_ids:
+        for group in _expand_tag_groups(db, tag_ids):
+            filters.append(
+                exists(
+                    select(1).where(
+                        ProblemTopicTag.problem_id == Problem.id,
+                        ProblemTopicTag.tag_id.in_(group),
+                    )
+                )
+            )
+
+    total = db.execute(select(func.count(Problem.id)).where(*filters)).scalar_one()
+    offset = (page - 1) * page_size
+    rows = (
+        db.execute(
+            select(Problem)
+            .where(*filters)
+            .options(
+                selectinload(Problem.statements),
+                selectinload(Problem.tag_links).selectinload(ProblemTopicTag.tag),
+            )
+            .order_by(Problem.id.asc())
+            .offset(offset)
+            .limit(page_size)
+        )
+        .scalars()
+        .all()
+    )
+
+    return ProblemListResponse(
+        items=[problem_to_list_item(row) for row in rows],
+        total=int(total),
+        page=page,
+        page_size=page_size,
+    )

@@ -22,6 +22,10 @@ from app.modules.health.router import router as health_router
 from app.modules.orgs.admin_router import router as admin_orgs_router
 from app.modules.orgs.org_router import router as org_provisioning_router
 from app.modules.orgs.teach_router import router as teach_classes_router
+from app.modules.problems.asset_storage import AssetStorage
+from app.modules.problems.assets_router import router as media_assets_router
+from app.modules.problems.router import router as problems_router
+from app.modules.problems.tags_router import router as topic_tags_router
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.session_factory = session_factory
         app.state.redis_clients = redis_clients
         app.state.audit_recorder = StructuredLogAuditRecorder()
+        app.state.asset_storage = AssetStorage(resolved_settings.assets_dir)
 
         logger.info(
             "api startup complete",
@@ -71,6 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = resolved_settings
     app.state.audit_recorder = StructuredLogAuditRecorder()
+    app.state.asset_storage = AssetStorage(resolved_settings.assets_dir)
     register_api_error_handlers(app)
     app.add_middleware(SessionCookieRefreshMiddleware)
     app.add_middleware(MustChangePasswordMiddleware)
@@ -80,4 +86,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin_orgs_router)
     app.include_router(org_provisioning_router)
     app.include_router(teach_classes_router)
+    app.include_router(media_assets_router)
+    app.include_router(topic_tags_router)
+    app.include_router(problems_router)
     return app

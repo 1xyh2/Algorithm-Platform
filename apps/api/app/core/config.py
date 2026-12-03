@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     assets_dir: str = "/data/assets"
     staging_dir: str = "/data/staging"
 
+    asset_max_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
+    asset_upload_rate_limit: int = Field(default=30, ge=1, le=10000)
+    asset_upload_rate_window_seconds: int = Field(default=3600, ge=60, le=86400)
+    orphan_asset_max_age_hours: int = Field(default=24, ge=1, le=720)
+    orphan_asset_gc_interval_seconds: float = Field(default=3600.0, gt=1.0, le=86400.0)
+
     api_worker_http_addr: str = "0.0.0.0:8001"
     api_worker_heartbeat_interval_seconds: float = Field(default=5.0, gt=0.1, le=60.0)
     api_worker_heartbeat_max_age_seconds: float = Field(default=20.0, gt=0.5, le=300.0)

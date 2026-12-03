@@ -19,6 +19,19 @@ from app.core.db import check_mysql, create_db_engine, create_session_factory
 from app.core.logging import Redactor, configure_logging
 from app.core.redis_clients import RedisClients, check_redis, create_redis_clients
 from app.modules.health.service import DependencyStatus, evaluate_readiness
+from app.modules.problems.asset_gc import (
+    run_orphan_asset_gc_once,
+    sweep_orphan_pending_assets,
+)
+
+__all__ = [
+    "WorkerContext",
+    "WorkerRuntime",
+    "WorkerTask",
+    "build_default_worker_tasks",
+    "main",
+    "sweep_orphan_pending_assets",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +50,16 @@ class WorkerTask:
     name: str
     interval_seconds: float
     run_once: Callable[[WorkerContext], None]
+
+
+def build_default_worker_tasks(settings: Settings) -> list[WorkerTask]:
+    return [
+        WorkerTask(
+            name="orphan_media_asset_gc",
+            interval_seconds=settings.orphan_asset_gc_interval_seconds,
+            run_once=run_orphan_asset_gc_once,
+        ),
+    ]
 
 
 class WorkerRuntime:
@@ -62,7 +85,9 @@ class WorkerRuntime:
             redis_clients=self._redis_clients,
             redactor=self._redactor,
         )
-        self._tasks: list[WorkerTask] = list(tasks or [])
+        self._tasks: list[WorkerTask] = (
+            list(tasks) if tasks is not None else build_default_worker_tasks(settings)
+        )
         self._task_next_run: dict[str, float] = {}
         self._stop_event = threading.Event()
         self._heartbeat_lock = threading.Lock()
