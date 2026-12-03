@@ -25,6 +25,7 @@ RUN groupadd --gid 65532 nextjs && \
 
 COPY --from=builder --chown=65532:65532 /app/.next/standalone ./
 COPY --from=builder --chown=65532:65532 /app/.next/static ./.next/static
+COPY --from=builder --chown=65532:65532 /app/public ./public
 COPY --from=builder --chown=65532:65532 /app/scripts/json-log-entrypoint.mjs ./scripts/json-log-entrypoint.mjs
 
 USER 65532:65532

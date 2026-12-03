@@ -66,9 +66,10 @@ export function useActingOrg(): ActingOrgContextValue {
 interface AppShellProps {
   user: UserSummary;
   children: ReactNode;
+  fullBleed?: boolean;
 }
 
-export function AppShell({ user, children }: AppShellProps) {
+export function AppShell({ user, children, fullBleed = false }: AppShellProps) {
   const pathname = usePathname();
   const isSuperAdmin = user.role === "super_admin";
 
@@ -306,7 +307,7 @@ export function AppShell({ user, children }: AppShellProps) {
 
   return (
     <ActingOrgContext.Provider value={contextValue}>
-      <div className="app-root">
+      <div className={fullBleed ? "app-root app-root-fullbleed" : "app-root"}>
         <div className="sticky-chrome">
           {isSuperAdmin && actingOrg ? (
             <div
@@ -424,7 +425,7 @@ export function AppShell({ user, children }: AppShellProps) {
           ) : null}
         </div>
 
-        <main className="app-main">{children}</main>
+        <main className={fullBleed ? "app-main-fullbleed" : "app-main"}>{children}</main>
       </div>
     </ActingOrgContext.Provider>
   );

@@ -23,6 +23,8 @@ from app.models import (
     TopicTag,
     User,
     UserDailyCheckin,
+    WorkspaceFileContent,
+    WorkspaceNode,
 )
 
 
@@ -263,3 +265,38 @@ def test_attendance_models_registered_with_expected_constraints() -> None:
     assert {ix.name for ix in audit_logs.indexes} == {
         "ix_attendance_audit_logs_session_id_created_at"
     }
+
+
+def test_workspace_models_registered_with_expected_constraints() -> None:
+    assert "workspace_nodes" in Base.metadata.tables
+    assert "workspace_file_contents" in Base.metadata.tables
+
+    nodes = WorkspaceNode.__table__
+    contents = WorkspaceFileContent.__table__
+
+    assert nodes.primary_key.name == "pk_workspace_nodes"
+    assert nodes.columns["org_id"].nullable is True
+    assert nodes.columns["parent_id"].nullable is True
+    assert nodes.columns["problem_id"].nullable is True
+    assert nodes.columns["parent_key"].computed is not None
+    assert nodes.columns["active_flag"].computed is not None
+    assert nodes.columns["active_flag"].nullable is True
+    assert {c.name for c in nodes.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_workspace_nodes_active_name"
+    }
+    assert {c.name for c in nodes.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_workspace_nodes_node_type_valid",
+        "ck_workspace_nodes_language_valid",
+        "ck_workspace_nodes_node_type_language_match",
+    }
+    assert {ix.name for ix in nodes.indexes} == {
+        "ix_workspace_nodes_user_id_deleted_at_parent_key_node_type_name",
+        "ix_workspace_nodes_user_id_problem_id_deleted_at",
+        "ix_workspace_nodes_deleted_at",
+    }
+
+    assert contents.primary_key.name == "pk_workspace_file_contents"
+    assert [col.name for col in contents.primary_key.columns] == ["node_id"]
+    fk = next(iter(contents.foreign_key_constraints))
+    assert fk.name == "fk_workspace_file_contents_node_id_workspace_nodes"
+    assert fk.ondelete == "CASCADE"

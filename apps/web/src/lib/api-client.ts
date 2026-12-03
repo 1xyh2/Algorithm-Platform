@@ -36,12 +36,19 @@ import type {
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly payload?: Record<string, unknown>;
 
-  constructor(status: number, code: string, detail: string) {
+  constructor(
+    status: number,
+    code: string,
+    detail: string,
+    payload?: Record<string, unknown>,
+  ) {
     super(detail);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
+    this.payload = payload;
   }
 }
 
@@ -98,18 +105,20 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
   if (!response.ok) {
     let code = `HTTP_${response.status}`;
     let detail = `Request failed (${response.status})`;
+    let payload: Record<string, unknown> | undefined;
     try {
-      const payload = (await response.json()) as { code?: unknown; detail?: unknown };
-      if (typeof payload.code === "string" && payload.code) {
-        code = payload.code;
+      const parsed = (await response.json()) as Record<string, unknown>;
+      payload = parsed;
+      if (typeof parsed.code === "string" && parsed.code) {
+        code = parsed.code;
       }
-      if (typeof payload.detail === "string" && payload.detail) {
-        detail = payload.detail;
+      if (typeof parsed.detail === "string" && parsed.detail) {
+        detail = parsed.detail;
       }
     } catch {
       detail = `Request failed (${response.status})`;
     }
-    throw new ApiClientError(response.status, code, detail);
+    throw new ApiClientError(response.status, code, detail, payload);
   }
 
   if (response.status === 204) {

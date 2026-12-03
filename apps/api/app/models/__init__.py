@@ -15,6 +15,7 @@ from app.models.problem import (
     TestBundle,
     TopicTag,
 )
+from app.models.workspace import WorkspaceFileContent, WorkspaceNode
 
 __all__ = [
     "AttendanceAuditLog",
@@ -34,4 +35,6 @@ __all__ = [
     "TopicTag",
     "User",
     "UserDailyCheckin",
+    "WorkspaceFileContent",
+    "WorkspaceNode",
 ]
