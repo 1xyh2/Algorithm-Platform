@@ -21,6 +21,7 @@ from app.modules.auth.rbac import (
 from app.modules.auth.router import router as auth_router
 from app.modules.health.router import router as health_router
 from app.modules.importer.router import router as importer_router
+from app.modules.homepages.router import router as homepages_router
 from app.modules.orgs.admin_router import router as admin_orgs_router
 from app.modules.orgs.org_router import router as org_provisioning_router
 from app.modules.orgs.teach_router import router as teach_classes_router
@@ -93,4 +94,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(importer_router)
     app.include_router(problems_router)
     app.include_router(attendance_router)
+    app.include_router(homepages_router)
     return app
