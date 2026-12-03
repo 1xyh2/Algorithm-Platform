@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import csv
 import io
+import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,9 @@ from app.modules.orgs.validators import (
 MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024
 MAX_XLSX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024
 MAX_IMPORT_ROWS = 2000
+MAX_IMPORT_COLUMNS = 16
+MAX_XLSX_SCAN_ROWS = MAX_IMPORT_ROWS + 2
+MAX_ROW_NON_EMPTY_CELLS = 8
 
 REQUIRED_IMPORT_COLUMNS = ("username", "display_name")
 ALLOWED_IMPORT_COLUMNS = frozenset({"username", "display_name", "initial_password"})
@@ -114,16 +118,30 @@ def _normalize_header_row(raw_cells: Sequence[str]) -> tuple[dict[str, int], int
     return col_map, trimmed_len
 
 
-def _extract_rows(numbered_rows: Sequence[tuple[int, list[str]]]) -> list[RawImportRow]:
+def _extract_rows(numbered_rows: Iterable[tuple[int, Sequence[str]]]) -> list[RawImportRow]:
     header_col_map: dict[str, int] | None = None
     header_width = 0
     extracted: list[RawImportRow] = []
 
     for row_number, cells in numbered_rows:
-        if all(not cell.strip() for cell in cells):
+        trimmed_len = len(cells)
+        while trimmed_len > 0 and not cells[trimmed_len - 1].strip():
+            trimmed_len -= 1
+        if trimmed_len == 0:
             continue
+        if trimmed_len > MAX_IMPORT_COLUMNS:
+            raise BulkImportFormatError(
+                "TOO_MANY_COLUMNS",
+                f"Row {row_number} exceeds maximum allowed width of {MAX_IMPORT_COLUMNS} columns",
+            )
+        if sum(1 for cell in cells[:trimmed_len] if cell.strip()) > MAX_ROW_NON_EMPTY_CELLS:
+            raise BulkImportFormatError(
+                "TOO_MANY_COLUMNS",
+                f"Row {row_number} contains too many populated columns",
+            )
+
         if header_col_map is None:
-            header_col_map, header_width = _normalize_header_row(cells)
+            header_col_map, header_width = _normalize_header_row(cells[:trimmed_len])
             continue
 
         if len(extracted) >= MAX_IMPORT_ROWS:
@@ -134,11 +152,11 @@ def _extract_rows(numbered_rows: Sequence[tuple[int, list[str]]]) -> list[RawImp
 
         def cell_at(column: str) -> str:
             idx = header_col_map.get(column)
-            if idx is None or idx >= len(cells):
+            if idx is None or idx >= trimmed_len:
                 return ""
             return cells[idx]
 
-        extra = tuple(cell.strip() for cell in cells[header_width:] if cell.strip())
+        extra = tuple(cell.strip() for cell in cells[header_width:trimmed_len] if cell.strip())
         extracted.append(
             RawImportRow(
                 row_number=row_number,
@@ -154,6 +172,12 @@ def _extract_rows(numbered_rows: Sequence[tuple[int, list[str]]]) -> list[RawImp
     return extracted
 
 
+def _iter_csv_rows(decoded: str) -> Iterator[tuple[int, list[str]]]:
+    reader = csv.reader(io.StringIO(decoded, newline=""), strict=True)
+    for row in reader:
+        yield reader.line_num, row
+
+
 def _parse_csv_bytes(content: bytes) -> list[RawImportRow]:
     try:
         decoded = content.decode("utf-8-sig")
@@ -163,17 +187,13 @@ def _parse_csv_bytes(content: bytes) -> list[RawImportRow]:
             "CSV file must be valid UTF-8",
         ) from exc
 
-    reader = csv.reader(io.StringIO(decoded))
-    numbered_rows: list[tuple[int, list[str]]] = []
     try:
-        for row in reader:
-            numbered_rows.append((reader.line_num, row))
+        return _extract_rows(_iter_csv_rows(decoded))
     except csv.Error as exc:
         raise BulkImportFormatError(
             "INVALID_CSV_FILE",
             f"Malformed CSV file: {exc}",
         ) from exc
-    return _extract_rows(numbered_rows)
 
 
 def _parse_xlsx_bytes(content: bytes) -> list[RawImportRow]:
@@ -198,13 +218,58 @@ def _parse_xlsx_bytes(content: bytes) -> list[RawImportRow]:
         sheet = workbook.active
         if sheet is None:
             raise BulkImportFormatError("EMPTY_IMPORT_FILE", "Workbook has no active worksheet")
-        numbered_rows: list[tuple[int, list[str]]] = []
-        for idx, row in enumerate(sheet.iter_rows(values_only=True), start=1):
-            numbered_rows.append((idx, [_normalize_cell_value(cell) for cell in row]))
-        return _extract_rows(numbered_rows)
+
+        if sheet.max_column is not None and sheet.max_column > MAX_IMPORT_COLUMNS:
+            raise BulkImportFormatError(
+                "TOO_MANY_COLUMNS",
+                f"Worksheet exceeds maximum allowed width of {MAX_IMPORT_COLUMNS} columns",
+            )
+        if sheet.max_row is not None and sheet.max_row > MAX_XLSX_SCAN_ROWS:
+            raise BulkImportFormatError(
+                "TOO_MANY_ROWS",
+                f"Import file exceeds maximum of {MAX_IMPORT_ROWS} student rows",
+            )
+
+        rows_seen = 0
+        last_row_blank = False
+
+        def _bounded_rows() -> Iterator[tuple[int, list[str]]]:
+            nonlocal rows_seen, last_row_blank
+            for idx, row in enumerate(
+                sheet.iter_rows(
+                    min_row=1,
+                    max_row=MAX_XLSX_SCAN_ROWS,
+                    max_col=MAX_IMPORT_COLUMNS,
+                    values_only=True,
+                ),
+                start=1,
+            ):
+                cells = [_normalize_cell_value(cell) for cell in row]
+                rows_seen = idx
+                last_row_blank = all(not cell.strip() for cell in cells)
+                yield idx, cells
+
+        extracted = _extract_rows(_bounded_rows())
+        if (
+            rows_seen >= MAX_XLSX_SCAN_ROWS
+            and last_row_blank
+            and (sheet.max_row is None or rows_seen > sheet.max_row)
+        ):
+            raise BulkImportFormatError(
+                "TOO_MANY_ROWS",
+                f"Import file exceeds maximum of {MAX_IMPORT_ROWS} student rows",
+            )
+        return extracted
     except BulkImportFormatError:
         raise
-    except (InvalidFileException, zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
+    except (
+        InvalidFileException,
+        zipfile.BadZipFile,
+        ET.ParseError,
+        KeyError,
+        ValueError,
+        OSError,
+    ) as exc:
         raise BulkImportFormatError(
             "INVALID_XLSX_FILE",
             "Uploaded file is not a valid .xlsx workbook",

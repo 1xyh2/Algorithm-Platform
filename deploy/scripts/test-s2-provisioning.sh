@@ -107,6 +107,9 @@ docker_build_with_proxy -t "$WEB_IMAGE" "$REPO_ROOT/apps/web"
 pass "Built API runtime, API test, and Web standalone images"
 
 docker run --rm "$API_TEST_IMAGE" pytest -v tests/unit
+if [[ ! -d "$REPO_ROOT/apps/web/node_modules" ]]; then
+  (cd "$REPO_ROOT/apps/web" && npm ci)
+fi
 (cd "$REPO_ROOT/apps/web" && npm run typecheck && npm test)
 heads_out="$(docker run --rm "$API_RUNTIME_IMAGE" alembic heads)"
 [[ "$(printf '%s\n' "$heads_out" | grep -c '(head)' || true)" -eq 1 ]] || fail "expected single Alembic head, got: $heads_out"

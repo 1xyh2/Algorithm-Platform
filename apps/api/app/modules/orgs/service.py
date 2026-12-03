@@ -383,6 +383,7 @@ def build_org_users_with_classes(
     org_id: int,
     org_name: str,
     role: Role,
+    visible_class_ids: Sequence[int] | None = None,
 ) -> list[OrgUserDetailResponse]:
     users = (
         db.execute(
@@ -399,31 +400,40 @@ def build_org_users_with_classes(
     user_ids = [u.id for u in users]
     classes_by_user: dict[int, list[ClassRefResponse]] = defaultdict(list)
 
-    if role == Role.STUDENT:
-        rows = db.execute(
-            select(ClassStudent.student_id, Classroom.id, Classroom.name, Classroom.status)
-            .join(Classroom, Classroom.id == ClassStudent.class_id)
-            .where(
-                ClassStudent.org_id == org_id,
-                ClassStudent.student_id.in_(user_ids),
+    if visible_class_ids is None or len(visible_class_ids) > 0:
+        if role == Role.STUDENT:
+            stmt = (
+                select(ClassStudent.student_id, Classroom.id, Classroom.name, Classroom.status)
+                .join(Classroom, Classroom.id == ClassStudent.class_id)
+                .where(
+                    ClassStudent.org_id == org_id,
+                    Classroom.org_id == org_id,
+                    ClassStudent.student_id.in_(user_ids),
+                )
+                .order_by(Classroom.id.asc())
             )
-            .order_by(Classroom.id.asc())
-        ).all()
-    else:
-        rows = db.execute(
-            select(ClassTeacher.teacher_id, Classroom.id, Classroom.name, Classroom.status)
-            .join(Classroom, Classroom.id == ClassTeacher.class_id)
-            .where(
-                ClassTeacher.org_id == org_id,
-                ClassTeacher.teacher_id.in_(user_ids),
+            if visible_class_ids is not None:
+                stmt = stmt.where(ClassStudent.class_id.in_(visible_class_ids))
+            rows = db.execute(stmt).all()
+        else:
+            stmt = (
+                select(ClassTeacher.teacher_id, Classroom.id, Classroom.name, Classroom.status)
+                .join(Classroom, Classroom.id == ClassTeacher.class_id)
+                .where(
+                    ClassTeacher.org_id == org_id,
+                    Classroom.org_id == org_id,
+                    ClassTeacher.teacher_id.in_(user_ids),
+                )
+                .order_by(Classroom.id.asc())
             )
-            .order_by(Classroom.id.asc())
-        ).all()
+            if visible_class_ids is not None:
+                stmt = stmt.where(ClassTeacher.class_id.in_(visible_class_ids))
+            rows = db.execute(stmt).all()
 
-    for uid, cid, cname, cstatus in rows:
-        classes_by_user[uid].append(
-            ClassRefResponse(id=cid, name=cname, status=ClassStatus(cstatus))
-        )
+        for uid, cid, cname, cstatus in rows:
+            classes_by_user[uid].append(
+                ClassRefResponse(id=cid, name=cname, status=ClassStatus(cstatus))
+            )
 
     return [
         OrgUserDetailResponse(
@@ -741,10 +751,18 @@ def remove_student_from_class(
     *,
     cls: Classroom,
     student_id: int,
+    require_enrolled: bool = False,
 ) -> Classroom:
     get_org_user_or_404(db, student_id, cls.org_id)
     existing = db.get(ClassStudent, (cls.id, student_id))
-    if existing is not None:
+    if existing is None:
+        if require_enrolled:
+            raise ApiError(
+                404,
+                "ENROLLMENT_NOT_FOUND",
+                "Student is not enrolled in this class",
+            )
+    else:
         db.delete(existing)
         db.commit()
     db.refresh(cls)
@@ -765,7 +783,7 @@ def bulk_import_students_into_class(
     try:
         raw_rows = parse_student_import_file(filename, content)
     except BulkImportFormatError as exc:
-        raise ApiError(400, exc.code, exc.detail) from None
+        raise ApiError(422, exc.code, exc.detail) from None
 
     validation = validate_student_import_rows(raw_rows)
     errors = [

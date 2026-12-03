@@ -91,11 +91,24 @@ def list_teach_org_students(
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
 ) -> list[OrgUserDetailResponse]:
+    visible_class_ids: list[int] | None = None
+    if scoped.actor_user.role == Role.TEACHER:
+        visible_class_ids = list(
+            db.execute(
+                select(ClassTeacher.class_id).where(
+                    ClassTeacher.org_id == scoped.org_id,
+                    ClassTeacher.teacher_id == scoped.actor_user.id,
+                )
+            )
+            .scalars()
+            .all()
+        )
     return build_org_users_with_classes(
         db,
         org_id=scoped.org_id,
         org_name=scoped.org.name,
         role=Role.STUDENT,
+        visible_class_ids=visible_class_ids,
     )
 
 
@@ -139,7 +152,7 @@ def bulk_import_teach_class_students(
         file.file.close()
     if len(raw) > MAX_IMPORT_FILE_BYTES:
         raise ApiError(
-            400,
+            422,
             "FILE_TOO_LARGE",
             f"Uploaded file exceeds maximum size of {MAX_IMPORT_FILE_BYTES // (1024 * 1024)} MiB",
         )
@@ -224,7 +237,12 @@ def remove_teach_class_student(
     db: Session = Depends(get_db),
 ) -> ClassDetailResponse:
     cls = get_authorized_teach_class(db, scoped, class_id)
-    updated = remove_student_from_class(db, cls=cls, student_id=student_id)
+    updated = remove_student_from_class(
+        db,
+        cls=cls,
+        student_id=student_id,
+        require_enrolled=True,
+    )
     record_super_admin_org_write(
         audit_recorder,
         scoped,

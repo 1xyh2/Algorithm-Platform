@@ -53,6 +53,7 @@ export function OrgClassesView() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const requestIdRef = useRef(0);
+  const scopeEpochRef = useRef(0);
 
   const isSuperAdmin = user.role === "super_admin";
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
@@ -67,6 +68,7 @@ export function OrgClassesView() {
   const loadData = useCallback(
     async (signal?: AbortSignal) => {
       const requestId = ++requestIdRef.current;
+      const epoch = scopeEpochRef.current;
 
       if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
         setLoaded(null);
@@ -85,7 +87,11 @@ export function OrgClassesView() {
           fetchOrgClasses(targetOrgId, signal),
           fetchOrgMembers(targetOrgId, signal),
         ]);
-        if (signal?.aborted || requestId !== requestIdRef.current) {
+        if (
+          signal?.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current
+        ) {
           return;
         }
         setLoaded({
@@ -97,7 +103,12 @@ export function OrgClassesView() {
         setError(null);
         setLoading(false);
       } catch (err: unknown) {
-        if (signal?.aborted || requestId !== requestIdRef.current || isAbortError(err)) {
+        if (
+          signal?.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current ||
+          isAbortError(err)
+        ) {
           return;
         }
         setLoaded(null);
@@ -109,12 +120,23 @@ export function OrgClassesView() {
   );
 
   useEffect(() => {
+    scopeEpochRef.current += 1;
+    setNewClassName("");
+    setNewLeadTeacherId("");
     setSelectedClassId(null);
+    setRenameValue("");
+    setAssignTeacherId("");
+    setAssignAsLead(false);
+    setEnrollStudentId("");
+    setSubmitting(false);
     setActionError(null);
     setStatusMessage(null);
     const controller = new AbortController();
     void loadData(controller.signal);
-    return () => controller.abort();
+    return () => {
+      scopeEpochRef.current += 1;
+      controller.abort();
+    };
   }, [loadData]);
 
   const currentData =
@@ -146,9 +168,9 @@ export function OrgClassesView() {
   const enrolledIds = new Set((selectedClass?.students ?? []).map((s) => s.user_id));
   const availableStudents = orgStudents.filter((s) => !enrolledIds.has(s.id));
 
-  const updateClassInState = (updated: ClassDetail) => {
+  const updateClassInState = (updated: ClassDetail, expectedScopeKey: string) => {
     setLoaded((prev) => {
-      if (!prev || prev.scopeKey !== scopeKey) {
+      if (!prev || prev.scopeKey !== expectedScopeKey) {
         return prev;
       }
       const exists = prev.classes.some((c) => c.id === updated.id);
@@ -161,6 +183,12 @@ export function OrgClassesView() {
 
   const handleCreateClass = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      return;
+    }
+    const epoch = scopeEpochRef.current;
+    const scopedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
@@ -171,167 +199,273 @@ export function OrgClassesView() {
           name: newClassName,
           lead_teacher_id: leadId && Number.isInteger(leadId) ? leadId : null,
         },
-        targetOrgId,
+        scopedOrgId,
       );
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setNewClassName("");
       setNewLeadTeacherId("");
-      updateClassInState(created);
+      updateClassInState(created, scopedScopeKey);
       setSelectedClassId(created.id);
       setStatusMessage(`Created class ${created.name}.`);
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to create class");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleRenameClass = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selectedClass) {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg || !selectedClass) {
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
     try {
-      const updated = await updateOrgClass(selectedClass.id, { name: renameValue }, targetOrgId);
-      updateClassInState(updated);
+      const updated = await updateOrgClass(scopedClassId, { name: renameValue }, scopedOrgId);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      updateClassInState(updated, scopedScopeKey);
       setStatusMessage(`Renamed class to ${updated.name}.`);
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to rename class");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleToggleArchive = async (cls: ClassDetail) => {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      return;
+    }
+    const epoch = scopeEpochRef.current;
+    const scopedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
     try {
       const updated =
         cls.status === "active"
-          ? await archiveOrgClass(cls.id, targetOrgId)
-          : await restoreOrgClass(cls.id, targetOrgId);
-      updateClassInState(updated);
+          ? await archiveOrgClass(cls.id, scopedOrgId)
+          : await restoreOrgClass(cls.id, scopedOrgId);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      updateClassInState(updated, scopedScopeKey);
       setStatusMessage(
         updated.status === "archived"
           ? `Archived class ${updated.name}. Historical records remain intact.`
           : `Restored class ${updated.name} to active status.`,
       );
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(
         err instanceof ApiClientError ? err.message : "Failed to change class status",
       );
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleAssignTeacher = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selectedClass || !assignTeacherId) {
+    if (
+      waitingForInitialOrg ||
+      switchingOrg ||
+      needsActingOrg ||
+      !selectedClass ||
+      !assignTeacherId
+    ) {
       return;
     }
     const tid = Number.parseInt(assignTeacherId, 10);
     if (!Number.isInteger(tid) || tid <= 0) {
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
     try {
       const updated = await assignOrgClassTeacher(
-        selectedClass.id,
+        scopedClassId,
         { teacher_id: tid, is_lead: assignAsLead },
-        targetOrgId,
+        scopedOrgId,
       );
-      updateClassInState(updated);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      updateClassInState(updated, scopedScopeKey);
       setAssignTeacherId("");
       setAssignAsLead(false);
       setStatusMessage("Assigned teacher to class.");
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to assign teacher");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleSetLead = async (teacherId: number) => {
-    if (!selectedClass) {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg || !selectedClass) {
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
     setSubmitting(true);
     setActionError(null);
     try {
       const updated = await assignOrgClassTeacher(
-        selectedClass.id,
+        scopedClassId,
         { teacher_id: teacherId, is_lead: true },
-        targetOrgId,
+        scopedOrgId,
       );
-      updateClassInState(updated);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      updateClassInState(updated, scopedScopeKey);
       setStatusMessage("Updated lead teacher.");
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to set lead teacher");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleRemoveTeacher = async (teacherId: number) => {
-    if (!selectedClass) {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg || !selectedClass) {
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
     setSubmitting(true);
     setActionError(null);
     try {
-      const updated = await removeOrgClassTeacher(selectedClass.id, teacherId, targetOrgId);
-      updateClassInState(updated);
+      const updated = await removeOrgClassTeacher(scopedClassId, teacherId, scopedOrgId);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      updateClassInState(updated, scopedScopeKey);
       setStatusMessage("Removed teacher assignment.");
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to remove teacher");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleEnrollStudent = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selectedClass || !enrollStudentId) {
+    if (
+      waitingForInitialOrg ||
+      switchingOrg ||
+      needsActingOrg ||
+      !selectedClass ||
+      !enrollStudentId
+    ) {
       return;
     }
     const sid = Number.parseInt(enrollStudentId, 10);
     if (!Number.isInteger(sid) || sid <= 0) {
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
     setSubmitting(true);
     setActionError(null);
     try {
-      const updated = await enrollOrgClassStudent(selectedClass.id, sid, targetOrgId);
-      updateClassInState(updated);
+      const updated = await enrollOrgClassStudent(scopedClassId, sid, scopedOrgId);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      updateClassInState(updated, scopedScopeKey);
       setEnrollStudentId("");
       setStatusMessage("Enrolled student into class.");
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to enroll student");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleRemoveStudent = async (studentId: number) => {
-    if (!selectedClass) {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg || !selectedClass) {
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
     setSubmitting(true);
     setActionError(null);
     try {
-      const updated = await removeOrgClassStudent(selectedClass.id, studentId, targetOrgId);
-      updateClassInState(updated);
+      const updated = await removeOrgClassStudent(scopedClassId, studentId, scopedOrgId);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      updateClassInState(updated, scopedScopeKey);
       setStatusMessage("Removed student from class roster.");
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to remove student");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 

@@ -57,6 +57,7 @@ export function TeachClassesView() {
   const [receipt, setReceipt] = useState<ReceiptPayload | null>(null);
 
   const requestIdRef = useRef(0);
+  const scopeEpochRef = useRef(0);
 
   const isSuperAdmin = user.role === "super_admin";
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
@@ -71,6 +72,7 @@ export function TeachClassesView() {
   const loadData = useCallback(
     async (signal?: AbortSignal, options?: { preserveVisible?: boolean }) => {
       const requestId = ++requestIdRef.current;
+      const epoch = scopeEpochRef.current;
 
       if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
         setLoaded(null);
@@ -91,7 +93,11 @@ export function TeachClassesView() {
           fetchTeachClasses(targetOrgId, signal),
           fetchTeachOrgStudents(targetOrgId, signal),
         ]);
-        if (signal?.aborted || requestId !== requestIdRef.current) {
+        if (
+          signal?.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current
+        ) {
           return;
         }
         setLoaded({
@@ -103,7 +109,12 @@ export function TeachClassesView() {
         setError(null);
         setLoading(false);
       } catch (err: unknown) {
-        if (signal?.aborted || requestId !== requestIdRef.current || isAbortError(err)) {
+        if (
+          signal?.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current ||
+          isAbortError(err)
+        ) {
           return;
         }
         setLoaded(null);
@@ -115,14 +126,27 @@ export function TeachClassesView() {
   );
 
   useEffect(() => {
+    scopeEpochRef.current += 1;
     setSelectedClassId(null);
-    setReceipt(null);
+    setEnrollStudentId("");
+    setNewUsername("");
+    setNewDisplayName("");
+    setNewInitialPassword("");
+    setImportFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
     setImportSummary(null);
+    setSubmitting(false);
+    setReceipt(null);
     setActionError(null);
     setStatusMessage(null);
     const controller = new AbortController();
     void loadData(controller.signal);
-    return () => controller.abort();
+    return () => {
+      scopeEpochRef.current += 1;
+      controller.abort();
+    };
   }, [loadData]);
 
   const currentData =
@@ -146,9 +170,9 @@ export function TeachClassesView() {
   const enrolledIds = new Set((selectedClass?.students ?? []).map((s) => s.user_id));
   const availableStudents = (currentData?.orgStudents ?? []).filter((s) => !enrolledIds.has(s.id));
 
-  const updateClassInState = (updated: ClassDetail) => {
+  const updateClassInState = (updated: ClassDetail, expectedScopeKey: string) => {
     setLoaded((prev) => {
-      if (!prev || prev.scopeKey !== scopeKey) {
+      if (!prev || prev.scopeKey !== expectedScopeKey) {
         return prev;
       }
       return {
@@ -160,97 +184,139 @@ export function TeachClassesView() {
 
   const handleEnrollExisting = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selectedClass || !enrollStudentId) {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg || !selectedClass || !enrollStudentId) {
       return;
     }
     const sid = Number.parseInt(enrollStudentId, 10);
     if (!Number.isInteger(sid) || sid <= 0) {
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
     try {
-      const updated = await enrollTeachClassStudent(selectedClass.id, sid, targetOrgId);
-      updateClassInState(updated);
+      const updated = await enrollTeachClassStudent(scopedClassId, sid, scopedOrgId);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      updateClassInState(updated, scopedScopeKey);
       setEnrollStudentId("");
       setStatusMessage("Enrolled student into class.");
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to enroll student");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleRemoveStudent = async (studentId: number) => {
-    if (!selectedClass) {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg || !selectedClass) {
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
     try {
-      const updated = await removeTeachClassStudent(selectedClass.id, studentId, targetOrgId);
-      updateClassInState(updated);
+      const updated = await removeTeachClassStudent(scopedClassId, studentId, scopedOrgId);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      updateClassInState(updated, scopedScopeKey);
       setStatusMessage("Removed student from class roster.");
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to remove student");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleCreateSingleStudent = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selectedClass) {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg || !selectedClass) {
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
+    const scopedClassName = selectedClass.name;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
     try {
       const created = await createTeachClassStudent(
-        selectedClass.id,
+        scopedClassId,
         {
           username: newUsername,
           display_name: newDisplayName,
           initial_password: newInitialPassword || null,
         },
-        targetOrgId,
+        scopedOrgId,
       );
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setNewUsername("");
       setNewDisplayName("");
       setNewInitialPassword("");
       setReceipt({
         title: `New student credentials for ${created.user.username}`,
-        subtitle: `Created and enrolled into ${selectedClass.name}.`,
+        subtitle: `Created and enrolled into ${scopedClassName}.`,
         items: [created.credential_receipt],
         csv: created.credential_receipt.credentials_csv,
         filename: `${created.user.username}-credentials.csv`,
       });
-      setStatusMessage(`Created and enrolled ${created.user.username} into ${selectedClass.name}.`);
+      setStatusMessage(`Created and enrolled ${created.user.username} into ${scopedClassName}.`);
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to create student");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleResetStudentPassword = async (studentId: number) => {
-    if (!selectedClass) {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg || !selectedClass) {
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
     try {
       const reset = await resetTeachClassStudentPassword(
-        selectedClass.id,
+        scopedClassId,
         studentId,
         null,
-        targetOrgId,
+        scopedOrgId,
       );
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setReceipt({
         title: `Reset password receipt for ${reset.username}`,
         subtitle: `All ${reset.revoked_sessions} active session(s) revoked immediately.`,
@@ -269,24 +335,39 @@ export function TeachClassesView() {
       });
       setStatusMessage(`Reset password for ${reset.username}.`);
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to reset password");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleBulkImport = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      return;
+    }
     if (!selectedClass || !importFile) {
       setActionError("Select a .csv or .xlsx file before importing.");
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const scopedOrgId = targetOrgId;
+    const scopedClassId = selectedClass.id;
+    const fileToUpload = importFile;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
     setImportSummary(null);
     try {
-      const result = await bulkImportTeachClassStudents(selectedClass.id, importFile, targetOrgId);
+      const result = await bulkImportTeachClassStudents(scopedClassId, fileToUpload, scopedOrgId);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setImportSummary(result);
       setImportFile(null);
       if (fileInputRef.current) {
@@ -307,9 +388,14 @@ export function TeachClassesView() {
       );
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to import students");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -518,6 +604,7 @@ export function TeachClassesView() {
                       </p>
                       <form className="row-actions" onSubmit={(e) => void handleBulkImport(e)}>
                         <input
+                          key={scopeKey}
                           ref={fileInputRef}
                           type="file"
                           accept=".csv,.xlsx"

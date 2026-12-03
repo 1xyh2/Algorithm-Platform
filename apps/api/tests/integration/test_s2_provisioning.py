@@ -627,15 +627,79 @@ def test_full_provisioning_chain_rbac_isolation_and_bulk_import(
                 resp = oa_a_client.request(method, path, json=body)
                 assert resp.status_code == 404, f"{method} {path} expected 404, got {resp.status_code}: {resp.text}"
 
+            t_zero_resp = oa_a_client.post(
+                "/api/v1/org/teachers",
+                json={"username": f"{prefix}_t0", "display_name": "Teacher Unassigned"},
+            )
+            assert t_zero_resp.status_code == 201
+            t_zero_temp_pw = t_zero_resp.json()["credential_receipt"]["temporary_password"]
+
+            assert (
+                oa_a_client.post(
+                    f"/api/v1/org/classes/{cls_a2_id}/students",
+                    json={"student_id": s1_id},
+                ).status_code
+                == 200
+            )
+            assert (
+                oa_a_client.post(
+                    f"/api/v1/org/classes/{cls_a2_id}/students",
+                    json={"student_id": s2_id},
+                ).status_code
+                == 200
+            )
+
             t1_client = _login_and_change_password(
                 cookie_name, f"{prefix}_t1", t1_temp_pw, "TeacherOne#2026"
+            )
+            t_zero_client = _login_and_change_password(
+                cookie_name, f"{prefix}_t0", t_zero_temp_pw, "TeacherZero#2026"
             )
             try:
                 t1_classes = t1_client.get("/api/v1/teach/classes")
                 assert t1_classes.status_code == 200
                 assert [c["id"] for c in t1_classes.json()] == [cls_a1_id]
 
+                t1_students = t1_client.get("/api/v1/teach/students")
+                assert t1_students.status_code == 200
+                t1_students_by_id = {u["id"]: u for u in t1_students.json()}
+                assert [c["id"] for c in t1_students_by_id[s1_id]["classes"]] == [cls_a1_id]
+                assert t1_students_by_id[s2_id]["classes"] == []
+                assert all(
+                    cls_a2_id not in {c["id"] for c in u["classes"]}
+                    for u in t1_students.json()
+                )
+                assert "Alpha Class 2" not in t1_students.text
+
+                t_zero_students = t_zero_client.get("/api/v1/teach/students")
+                assert t_zero_students.status_code == 200
+                assert all(u["classes"] == [] for u in t_zero_students.json())
+
+                oa_students = oa_a_client.get("/api/v1/teach/students")
+                assert oa_students.status_code == 200
+                oa_students_by_id = {u["id"]: u for u in oa_students.json()}
+                assert {c["id"] for c in oa_students_by_id[s1_id]["classes"]} == {
+                    cls_a1_id,
+                    cls_a2_id,
+                }
+                assert {c["id"] for c in oa_students_by_id[s2_id]["classes"]} == {cls_a2_id}
+
+                sa_students = sa_client.get("/api/v1/teach/students", headers=sa_acting_headers)
+                assert sa_students.status_code == 200
+                sa_students_by_id = {u["id"]: u for u in sa_students.json()}
+                assert {c["id"] for c in sa_students_by_id[s1_id]["classes"]} == {
+                    cls_a1_id,
+                    cls_a2_id,
+                }
+                assert {c["id"] for c in sa_students_by_id[s2_id]["classes"]} == {cls_a2_id}
+
                 assert t1_client.get(f"/api/v1/teach/classes/{cls_a2_id}").status_code == 403
+                assert (
+                    t1_client.delete(
+                        f"/api/v1/teach/classes/{cls_a2_id}/students/{s2_id}"
+                    ).status_code
+                    == 403
+                )
                 assert (
                     t1_client.post(
                         f"/api/v1/teach/classes/{cls_a2_id}/students/enroll",
@@ -677,6 +741,12 @@ def test_full_provisioning_chain_rbac_isolation_and_bulk_import(
                     == 403
                 )
 
+                not_enrolled_remove = t1_client.delete(
+                    f"/api/v1/teach/classes/{cls_a1_id}/students/{s2_id}"
+                )
+                assert not_enrolled_remove.status_code == 404
+                assert not_enrolled_remove.json()["code"] == "ENROLLMENT_NOT_FOUND"
+
                 for method, path, body, files in (
                     ("GET", f"/api/v1/teach/classes/{cls_b_id}", None, None),
                     (
@@ -697,6 +767,7 @@ def test_full_provisioning_chain_rbac_isolation_and_bulk_import(
                         {"student_id": s_b_id},
                         None,
                     ),
+                    ("DELETE", f"/api/v1/teach/classes/{cls_b_id}/students/{s_b_id}", None, None),
                     ("DELETE", f"/api/v1/teach/classes/{cls_a1_id}/students/{s_b_id}", None, None),
                     (
                         "POST",
@@ -751,8 +822,52 @@ def test_full_provisioning_chain_rbac_isolation_and_bulk_import(
                     ).status_code
                     == 200
                 )
+                second_remove = t1_client.delete(
+                    f"/api/v1/teach/classes/{cls_a1_id}/students/{s2_id}"
+                )
+                assert second_remove.status_code == 404
+                assert second_remove.json()["code"] == "ENROLLMENT_NOT_FOUND"
                 with Session(db_engine) as session:
                     assert session.get(User, s2_id) is not None
+
+                bad_quote_csv = (
+                    "username,display_name\n"
+                    f'{prefix}_bad_quote_ok,Should Not Create\n'
+                    f'{prefix}_bad_quote_err,"Unclosed Quote\n'
+                ).encode("utf-8")
+                bad_quote_resp = t1_client.post(
+                    f"/api/v1/teach/classes/{cls_a1_id}/students/bulk-import",
+                    files={"file": ("broken.csv", bad_quote_csv, "text/csv")},
+                )
+                assert bad_quote_resp.status_code == 422, bad_quote_resp.text
+                assert bad_quote_resp.json()["code"] == "INVALID_CSV_FILE"
+                with Session(db_engine) as session:
+                    assert (
+                        session.execute(
+                            select(User).where(User.username == f"{prefix}_bad_quote_ok")
+                        ).scalar_one_or_none()
+                        is None
+                    )
+
+                sparse_wb = Workbook()
+                sparse_ws = sparse_wb.active
+                assert sparse_ws is not None
+                sparse_ws.append(["username", "display_name"])
+                sparse_ws["A1000000"] = "sparse_boom"
+                sparse_buf = io.BytesIO()
+                sparse_wb.save(sparse_buf)
+                sparse_resp = t1_client.post(
+                    f"/api/v1/teach/classes/{cls_a1_id}/students/bulk-import",
+                    files={
+                        "file": (
+                            "sparse.xlsx",
+                            sparse_buf.getvalue(),
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        )
+                    },
+                )
+                assert sparse_resp.status_code == 422, sparse_resp.text
+                assert sparse_resp.json()["code"] == "TOO_MANY_ROWS"
 
                 single_resp = t1_client.post(
                     f"/api/v1/teach/classes/{cls_a1_id}/students",
@@ -841,6 +956,7 @@ def test_full_provisioning_chain_rbac_isolation_and_bulk_import(
                 } <= enrolled_usernames
             finally:
                 t1_client._client.close()
+                t_zero_client._client.close()
         finally:
             oa_a_client._client.close()
             oa_b_client._client.close()

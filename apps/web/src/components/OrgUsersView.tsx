@@ -55,6 +55,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
   const [receipt, setReceipt] = useState<ReceiptPayload | null>(null);
 
   const requestIdRef = useRef(0);
+  const scopeEpochRef = useRef(0);
 
   const isSuperAdmin = user.role === "super_admin";
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
@@ -72,6 +73,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
   const loadData = useCallback(
     async (signal?: AbortSignal, options?: { preserveVisible?: boolean }) => {
       const requestId = ++requestIdRef.current;
+      const epoch = scopeEpochRef.current;
 
       if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
         setLoaded(null);
@@ -94,7 +96,11 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
             : fetchOrgStudents(targetOrgId, signal),
           role === "student" ? fetchOrgClasses(targetOrgId, signal) : Promise.resolve([]),
         ]);
-        if (signal?.aborted || requestId !== requestIdRef.current) {
+        if (
+          signal?.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current
+        ) {
           return;
         }
         setLoaded({
@@ -106,7 +112,12 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
         setError(null);
         setLoading(false);
       } catch (err: unknown) {
-        if (signal?.aborted || requestId !== requestIdRef.current || isAbortError(err)) {
+        if (
+          signal?.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current ||
+          isAbortError(err)
+        ) {
           return;
         }
         setLoaded(null);
@@ -120,14 +131,23 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
   );
 
   useEffect(() => {
+    scopeEpochRef.current += 1;
+    setUsername("");
+    setDisplayName("");
+    setInitialPassword("");
+    setSelectedClassIds([]);
+    setEditingUserId(null);
+    setEditDisplayName("");
+    setSubmitting(false);
     setReceipt(null);
     setActionError(null);
     setStatusMessage(null);
-    setEditingUserId(null);
-    setSelectedClassIds([]);
     const controller = new AbortController();
     void loadData(controller.signal);
-    return () => controller.abort();
+    return () => {
+      scopeEpochRef.current += 1;
+      controller.abort();
+    };
   }, [loadData]);
 
   const currentData =
@@ -139,6 +159,11 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
 
   const handleCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      return;
+    }
+    const epoch = scopeEpochRef.current;
+    const scopedOrgId = targetOrgId;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
@@ -151,7 +176,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
                 display_name: displayName,
                 initial_password: initialPassword || null,
               },
-              targetOrgId,
+              scopedOrgId,
             )
           : await createOrgStudent(
               {
@@ -160,8 +185,11 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
                 initial_password: initialPassword || null,
                 class_ids: selectedClassIds,
               },
-              targetOrgId,
+              scopedOrgId,
             );
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setUsername("");
       setDisplayName("");
       setInitialPassword("");
@@ -175,37 +203,64 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
       setStatusMessage(`Created ${roleSingular.toLowerCase()} ${created.user.username}.`);
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(
         err instanceof ApiClientError
           ? err.message
           : `Failed to create ${roleSingular.toLowerCase()}`,
       );
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleSaveDisplayName = async (userId: number) => {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      return;
+    }
+    const epoch = scopeEpochRef.current;
+    const scopedOrgId = targetOrgId;
     setSubmitting(true);
     setActionError(null);
     try {
-      await updateOrgUser(userId, { display_name: editDisplayName }, targetOrgId);
+      await updateOrgUser(userId, { display_name: editDisplayName }, scopedOrgId);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setEditingUserId(null);
+      setEditDisplayName("");
       setStatusMessage(`Updated ${roleSingular.toLowerCase()} display name.`);
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to update account");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleResetPassword = async (target: OrgUserDetail) => {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      return;
+    }
+    const epoch = scopeEpochRef.current;
+    const scopedOrgId = targetOrgId;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
     try {
-      const reset = await resetOrgUserPassword(target.id, null, targetOrgId);
+      const reset = await resetOrgUserPassword(target.id, null, scopedOrgId);
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setReceipt({
         title: `Reset password receipt for ${reset.username}`,
         subtitle: `All ${reset.revoked_sessions} active session(s) revoked immediately.`,
@@ -224,31 +279,52 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
       });
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to reset password");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleToggleStatus = async (target: OrgUserDetail) => {
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      return;
+    }
+    const epoch = scopeEpochRef.current;
+    const scopedOrgId = targetOrgId;
     setSubmitting(true);
     setActionError(null);
     setStatusMessage(null);
     try {
       if (target.status === "active") {
-        const res = await disableOrgUser(target.id, targetOrgId);
+        const res = await disableOrgUser(target.id, scopedOrgId);
+        if (epoch !== scopeEpochRef.current) {
+          return;
+        }
         setStatusMessage(
           `Disabled ${target.username} (${res.revoked_sessions} active session(s) revoked).`,
         );
       } else {
-        await enableOrgUser(target.id, targetOrgId);
+        await enableOrgUser(target.id, scopedOrgId);
+        if (epoch !== scopeEpochRef.current) {
+          return;
+        }
         setStatusMessage(`Re-enabled ${target.username}.`);
       }
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to change status");
     } finally {
-      setSubmitting(false);
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 

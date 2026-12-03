@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import csv
 import io
+import re
+import time
+import zipfile
 
 import pytest
 from openpyxl import Workbook
 
 from app.modules.auth.passwords import validate_password_policy
 from app.modules.orgs.bulk_import import (
+    MAX_IMPORT_ROWS,
     BulkImportFormatError,
     parse_student_import_file,
     validate_student_import_rows,
@@ -210,3 +214,100 @@ def test_bulk_import_format_errors() -> None:
     with pytest.raises(BulkImportFormatError) as corrupt_xlsx:
         parse_student_import_file("broken.xlsx", b"not-a-zip-file")
     assert corrupt_xlsx.value.code == "INVALID_XLSX_FILE"
+
+
+def _strip_xlsx_dimension(xlsx_bytes: bytes) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zin, zipfile.ZipFile(out, "w") as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                data = re.sub(rb"<dimension[^>]*/>", b"", data)
+            zout.writestr(item, data)
+    return out.getvalue()
+
+
+def test_csv_bulk_import_strict_rejects_unclosed_and_malformed_quotes() -> None:
+    unclosed_quote = (
+        'username,display_name,initial_password\n'
+        'stu_ok,Alice Zhang,\n'
+        'stu_bad,"Unclosed display name\n'
+        'stu_after,Bob Li,\n'
+    ).encode("utf-8")
+    with pytest.raises(BulkImportFormatError) as exc_info:
+        parse_student_import_file("unclosed.csv", unclosed_quote)
+    assert exc_info.value.code == "INVALID_CSV_FILE"
+
+    malformed_quote = (
+        'username,display_name\n'
+        'stu_bad,"Bad"Trailing\n'
+    ).encode("utf-8")
+    with pytest.raises(BulkImportFormatError) as bad_mid:
+        parse_student_import_file("malformed.csv", malformed_quote)
+    assert bad_mid.value.code == "INVALID_CSV_FILE"
+
+
+def test_xlsx_bulk_import_bounded_rows_and_sparse_coordinates() -> None:
+    exact_rows: list[list[object]] = [["username", "display_name"]]
+    exact_rows.extend([[f"stu_{i}", f"Student {i}"] for i in range(MAX_IMPORT_ROWS)])
+    exact_xlsx = _build_xlsx(exact_rows)
+    parsed_exact = parse_student_import_file("exact.xlsx", exact_xlsx)
+    assert len(parsed_exact) == MAX_IMPORT_ROWS
+
+    too_many_rows: list[list[object]] = [["username", "display_name"]]
+    too_many_rows.extend([[f"stu_{i}", f"Student {i}"] for i in range(MAX_IMPORT_ROWS + 1)])
+    too_many_xlsx = _build_xlsx(too_many_rows)
+    with pytest.raises(BulkImportFormatError) as too_many_exc:
+        parse_student_import_file("too_many.xlsx", too_many_xlsx)
+    assert too_many_exc.value.code == "TOO_MANY_ROWS"
+
+    too_many_no_dim = _strip_xlsx_dimension(too_many_xlsx)
+    with pytest.raises(BulkImportFormatError) as too_many_nodim_exc:
+        parse_student_import_file("too_many_nodim.xlsx", too_many_no_dim)
+    assert too_many_nodim_exc.value.code == "TOO_MANY_ROWS"
+
+    wb_sparse_row = Workbook()
+    ws_row = wb_sparse_row.active
+    assert ws_row is not None
+    ws_row.append(["username", "display_name"])
+    ws_row.append(["stu_1", "Alice"])
+    ws_row["A1000000"] = "sparse_far_row"
+    buf_row = io.BytesIO()
+    wb_sparse_row.save(buf_row)
+    sparse_row_bytes = buf_row.getvalue()
+
+    t0 = time.monotonic()
+    with pytest.raises(BulkImportFormatError) as sparse_row_exc:
+        parse_student_import_file("sparse_row.xlsx", sparse_row_bytes)
+    assert sparse_row_exc.value.code == "TOO_MANY_ROWS"
+    assert time.monotonic() - t0 < 2.0
+
+    t1 = time.monotonic()
+    with pytest.raises(BulkImportFormatError) as sparse_row_nodim_exc:
+        parse_student_import_file("sparse_row_nodim.xlsx", _strip_xlsx_dimension(sparse_row_bytes))
+    assert sparse_row_nodim_exc.value.code == "TOO_MANY_ROWS"
+    assert time.monotonic() - t1 < 2.0
+
+    wb_sparse_col = Workbook()
+    ws_col = wb_sparse_col.active
+    assert ws_col is not None
+    ws_col.append(["username", "display_name"])
+    ws_col["XFD1"] = "sparse_far_col"
+    buf_col = io.BytesIO()
+    wb_sparse_col.save(buf_col)
+
+    t2 = time.monotonic()
+    with pytest.raises(BulkImportFormatError) as sparse_col_exc:
+        parse_student_import_file("sparse_col.xlsx", buf_col.getvalue())
+    assert sparse_col_exc.value.code == "TOO_MANY_COLUMNS"
+    assert time.monotonic() - t2 < 2.0
+
+    wide_data_xlsx = _build_xlsx(
+        [
+            ["username", "display_name"],
+            ["stu_wide", "Wide Row", "Pass#2026", "c4", "c5", "c6", "c7", "c8", "c9"],
+        ]
+    )
+    with pytest.raises(BulkImportFormatError) as wide_data_exc:
+        parse_student_import_file("wide_data.xlsx", wide_data_xlsx)
+    assert wide_data_exc.value.code == "TOO_MANY_COLUMNS"
