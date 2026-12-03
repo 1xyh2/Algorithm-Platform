@@ -4,7 +4,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.org_user import Organization
@@ -23,31 +23,64 @@ class ReconciliationReport:
     organizations_updated: int
 
 
+def _is_mysql_session(db: Session) -> bool:
+    bind = db.get_bind()
+    return bind is not None and bind.dialect.name == "mysql"
+
+
 def reconcile_platform_counters(db: Session) -> ReconciliationReport:
-    submission_rows = db.execute(
-        select(
-            Submission.problem_id,
-            func.count(Submission.id),
-            func.coalesce(
-                func.sum(case((Submission.verdict == "AC", 1), else_=0)),
-                0,
-            ),
-        )
-        .where(Submission.is_terminal.is_(True))
-        .group_by(Submission.problem_id)
-    ).all()
-    expected_problem_counts: dict[int, tuple[int, int]] = {
-        int(problem_id): (int(total_cnt), int(ac_cnt))
-        for problem_id, total_cnt, ac_cnt in submission_rows
-    }
+    is_mysql = _is_mysql_session(db)
+
+    db.rollback()
+    problem_ids = [
+        int(pid)
+        for pid in db.execute(select(Problem.id).order_by(Problem.id.asc())).scalars().all()
+    ]
+    db.rollback()
 
     problems_updated = 0
-    existing_problems = db.execute(
-        select(Problem.id, Problem.submission_count, Problem.accepted_count)
-    ).all()
-    for problem_id, cur_sub_cnt, cur_ac_cnt in existing_problems:
-        exp_sub_cnt, exp_ac_cnt = expected_problem_counts.get(int(problem_id), (0, 0))
-        if int(cur_sub_cnt) != exp_sub_cnt or int(cur_ac_cnt) != exp_ac_cnt:
+    for problem_id in problem_ids:
+        db.rollback()
+        counts_stmt = select(
+            func.coalesce(
+                func.sum(case((Submission.is_terminal.is_(True), 1), else_=0)),
+                0,
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                Submission.is_terminal.is_(True),
+                                Submission.verdict == "AC",
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+        ).where(Submission.problem_id == problem_id)
+        if is_mysql:
+            counts_stmt = counts_stmt.with_for_update(read=True)
+        total_cnt, ac_cnt = db.execute(counts_stmt).one()
+        exp_sub_cnt = int(total_cnt)
+        exp_ac_cnt = int(ac_cnt)
+
+        prob_stmt = select(
+            Problem.submission_count,
+            Problem.accepted_count,
+        ).where(Problem.id == problem_id)
+        if is_mysql:
+            prob_stmt = prob_stmt.with_for_update()
+        prob_row = db.execute(prob_stmt).one_or_none()
+        if prob_row is None:
+            db.rollback()
+            continue
+
+        cur_sub_cnt, cur_ac_cnt = int(prob_row[0]), int(prob_row[1])
+        if cur_sub_cnt != exp_sub_cnt or cur_ac_cnt != exp_ac_cnt:
             db.execute(
                 update(Problem)
                 .where(Problem.id == problem_id)
@@ -57,39 +90,54 @@ def reconcile_platform_counters(db: Session) -> ReconciliationReport:
                 )
             )
             problems_updated += 1
+        db.commit()
 
-    storage_rows = db.execute(
-        select(
-            MediaAsset.org_id,
-            func.coalesce(func.sum(MediaAsset.size_bytes), 0),
-        )
-        .where(
-            MediaAsset.status == "attached",
-            MediaAsset.org_id.is_not(None),
-        )
-        .group_by(MediaAsset.org_id)
-    ).all()
-    expected_org_storage: dict[int, int] = {
-        int(org_id): int(total_bytes)
-        for org_id, total_bytes in storage_rows
-        if org_id is not None
-    }
+    db.rollback()
+    org_ids = [
+        int(oid)
+        for oid in db.execute(
+            select(Organization.id).order_by(Organization.id.asc())
+        ).scalars().all()
+    ]
+    db.rollback()
 
     organizations_updated = 0
-    existing_orgs = db.execute(
-        select(Organization.id, Organization.storage_used_bytes)
-    ).all()
-    for org_id, cur_storage in existing_orgs:
-        exp_storage = expected_org_storage.get(int(org_id), 0)
-        if int(cur_storage) != exp_storage:
+    for org_id in org_ids:
+        db.rollback()
+        storage_stmt = select(
+            func.coalesce(
+                func.sum(
+                    case(
+                        (MediaAsset.status == "attached", MediaAsset.size_bytes),
+                        else_=0,
+                    )
+                ),
+                0,
+            )
+        ).where(MediaAsset.org_id == org_id)
+        if is_mysql:
+            storage_stmt = storage_stmt.with_for_update(read=True)
+        exp_storage = int(db.execute(storage_stmt).scalar_one())
+
+        org_stmt = select(Organization.storage_used_bytes).where(Organization.id == org_id)
+        if is_mysql:
+            org_stmt = org_stmt.with_for_update()
+        org_row = db.execute(org_stmt).one_or_none()
+        if org_row is None:
+            db.rollback()
+            continue
+
+        cur_storage = int(org_row[0])
+        if cur_storage != exp_storage:
             db.execute(
                 update(Organization)
                 .where(Organization.id == org_id)
                 .values(storage_used_bytes=exp_storage)
             )
             organizations_updated += 1
+        db.commit()
 
-    db.commit()
+    db.expire_all()
     return ReconciliationReport(
         problems_updated=problems_updated,
         organizations_updated=organizations_updated,

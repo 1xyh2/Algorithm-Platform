@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import threading
 import time
 from collections.abc import Iterator
 from http.cookies import SimpleCookie
@@ -10,13 +11,13 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.cli import run_seed
 from app.core.config import Settings
-from app.core.db import create_db_engine
+from app.core.db import create_db_engine, create_session_factory
 from app.core.redis_clients import RedisClients, create_redis_clients
 from app.models import (
     Classroom,
@@ -27,21 +28,38 @@ from app.models import (
     Problem,
     ProblemStatement,
     Submission,
+    SubmissionDetail,
     User,
     UserProblemStatus,
 )
+from app.models.org_user import utc_now
+from app.modules.auth.errors import ApiError
 from app.modules.auth.passwords import hash_password
+from app.modules.auth.types import ActorUser, AuthContext, Role, UserStatus
 from app.modules.importer.bundles import (
     build_validated_bundle_from_files,
     create_test_bundle_for_problem,
 )
-from app.modules.judge_transport import STREAM_RESULTS_DEFAULT
+from app.modules.judge_transport import (
+    STREAM_RESULTS_DEFAULT,
+    CaseResultData,
+    CompileResultData,
+    JobSummaryData,
+    JudgeResultEvent,
+    generate_job_id,
+)
 from app.modules.judge_transport.contract import STREAM_PAYLOAD_FIELD
 from app.modules.submissions.domain import (
     profile_analytics_cache_key,
     submission_rate_limit_key,
 )
 from app.modules.submissions.reconcile import reconcile_platform_counters
+from app.modules.submissions.result_handler import apply_submission_result
+from app.modules.submissions.schemas import SubmissionCreateRequest
+from app.modules.submissions.service import (
+    _mark_enqueue_failure_terminal,
+    create_submission,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -1024,3 +1042,486 @@ def test_isolation_draft_gate_rate_limit_workspace_delete_reconcile_and_teach_at
         assert prob_fixed.accepted_count == expected_acs
         assert org_fixed is not None
         assert org_fixed.storage_used_bytes == expected_bytes
+
+
+def test_xadd_error_fallback_does_not_overwrite_concurrently_finished_ac(
+    integration_settings: Settings,
+    db_engine: Engine,
+    redis_clients: RedisClients,
+    world: dict[str, Any],
+) -> None:
+    suffix = secrets.token_hex(4)
+    session_factory = create_session_factory(db_engine)
+    student_id = world["student_a_id"]
+    org_id = world["org_a_id"]
+
+    with session_factory() as setup_db:
+        prob = Problem(
+            problem_code=f"XADD{suffix[:4].upper()}",
+            visibility="org_only",
+            status="draft",
+            origin_org_id=org_id,
+            created_by=world["teacher_a_id"],
+            source_platform="local",
+            external_id=f"xadd_{suffix}",
+            difficulty="easy",
+            time_limit_ms=1000,
+            memory_limit_kb=262_144,
+        )
+        setup_db.add(prob)
+        setup_db.flush()
+        setup_db.add(
+            ProblemStatement(
+                problem_id=prob.id,
+                lang="en",
+                title=f"XADD Race {suffix}",
+                description_md="A+B for XADD race test.",
+                input_format_md="",
+                output_format_md="",
+                constraints_and_hints_md="",
+                samples_json=[{"input": "2 3\n", "output": "5\n"}],
+            )
+        )
+        setup_db.flush()
+        spec = build_validated_bundle_from_files(
+            [("1.in", b"2 3\n"), ("1.out", b"5\n")]
+        )
+        create_test_bundle_for_problem(
+            setup_db,
+            problem=prob,
+            uploaded_by=world["teacher_a_id"],
+            provenance="manual",
+            spec=spec,
+            testcases_dir=integration_settings.testcases_dir,
+            commit=False,
+        )
+        prob.status = "published"
+        setup_db.commit()
+        prob_id = prob.id
+        prob_code = prob.problem_code
+
+    observed_job_id: dict[str, str] = {}
+
+    class _FailAfterWorkerFinishesMQ:
+        def xadd(self, stream: str, fields: dict[str, str], **kwargs: Any) -> Any:
+            redis_clients.mq.xadd(stream, fields, **kwargs)
+            envelope = json.loads(fields[STREAM_PAYLOAD_FIELD])
+            job_id = envelope["job_id"]
+            observed_job_id["job_id"] = job_id
+
+            deadline = time.monotonic() + 30.0
+            while time.monotonic() < deadline:
+                with Session(db_engine) as poll_db:
+                    row = poll_db.execute(
+                        select(Submission).where(Submission.judge_job_id == job_id)
+                    ).scalar_one_or_none()
+                    if row is not None and row.is_terminal:
+                        assert row.verdict == "AC"
+                        break
+                time.sleep(0.1)
+            else:
+                raise AssertionError(f"api-worker did not finish job {job_id} in time")
+
+            raise RuntimeError("simulated Redis read timeout after XADD accepted")
+
+    ctx = AuthContext(
+        actor_user=ActorUser(
+            id=student_id,
+            org_id=org_id,
+            org_name="Sub Alpha",
+            username=world["student_a_username"],
+            display_name=world["student_a_username"],
+            role=Role.STUDENT,
+            status=UserStatus.ACTIVE,
+            must_change_password=False,
+            avatar_url=None,
+            preferred_language="cpp20",
+            bio=None,
+        ),
+        effective_org_id=org_id,
+        is_acting_org=False,
+        session_id=f"test-xadd-{suffix}",
+    )
+
+    _clear_rate_limit(redis_clients, student_id)
+    with session_factory() as api_db:
+        with pytest.raises(ApiError) as exc_info:
+            create_submission(
+                api_db,
+                ctx,
+                prob_code,
+                SubmissionCreateRequest(language="cpp20", source_code=CPP_APLUSB_AC),
+                redis_cache=redis_clients.cache,
+                redis_mq=_FailAfterWorkerFinishesMQ(),  # type: ignore[arg-type]
+                settings=integration_settings,
+            )
+        assert exc_info.value.status_code == 503
+        assert exc_info.value.code == "JUDGE_QUEUE_UNAVAILABLE"
+
+    with Session(db_engine) as verify_db:
+        sub_row = verify_db.execute(
+            select(Submission).where(Submission.judge_job_id == observed_job_id["job_id"])
+        ).scalar_one()
+        detail_row = verify_db.get(SubmissionDetail, sub_row.id)
+        prob_row = verify_db.get(Problem, prob_id)
+        ups_row = verify_db.get(UserProblemStatus, (student_id, prob_id))
+
+        assert sub_row.status == "finished"
+        assert sub_row.verdict == "AC"
+        assert sub_row.is_terminal is True
+        assert detail_row is not None and detail_row.error_message is None
+        assert prob_row is not None
+        assert prob_row.submission_count == 1
+        assert prob_row.accepted_count == 1
+        assert ups_row is not None
+        assert ups_row.status == "ac"
+        assert ups_row.attempt_count == 1
+        assert ups_row.first_ac_at is not None
+
+    with session_factory() as lock_setup_db:
+        prob_lock = Problem(
+            problem_code=f"XADL{suffix[:4].upper()}",
+            visibility="org_only",
+            status="published",
+            origin_org_id=org_id,
+            created_by=world["teacher_a_id"],
+            source_platform="local",
+            external_id=f"xadd_lock_{suffix}",
+            difficulty="easy",
+        )
+        lock_setup_db.add(prob_lock)
+        lock_setup_db.flush()
+        sub_lock = Submission(
+            org_id=org_id,
+            user_id=student_id,
+            problem_id=prob_lock.id,
+            judge_job_id=generate_job_id("submission"),
+            context_type="practice",
+            language="cpp20",
+            bundle_id=f"prob-{prob_lock.id}",
+            bundle_version=1,
+            status="pending",
+            passed_cases=0,
+            total_cases=1,
+            is_terminal=False,
+        )
+        lock_setup_db.add(sub_lock)
+        lock_setup_db.flush()
+        lock_setup_db.add(SubmissionDetail(submission_id=sub_lock.id, source_code=CPP_APLUSB_AC))
+        lock_setup_db.commit()
+        lock_prob_id = prob_lock.id
+        lock_sub_id = sub_lock.id
+
+    worker_locked = threading.Event()
+    errors: list[BaseException] = []
+    fallback_elapsed: list[float] = []
+
+    def _worker_in_flight() -> None:
+        try:
+            with session_factory() as wdb:
+                locked = wdb.execute(
+                    select(Submission).where(Submission.id == lock_sub_id).with_for_update()
+                ).scalar_one()
+                worker_locked.set()
+                time.sleep(0.35)
+                now = utc_now()
+                locked.status = "finished"
+                locked.verdict = "AC"
+                locked.is_terminal = True
+                locked.finished_at = now
+                wdb.execute(
+                    update(Problem)
+                    .where(Problem.id == lock_prob_id)
+                    .values(
+                        submission_count=Problem.submission_count + 1,
+                        accepted_count=Problem.accepted_count + 1,
+                    )
+                )
+                wdb.add(
+                    UserProblemStatus(
+                        user_id=student_id,
+                        problem_id=lock_prob_id,
+                        org_id=org_id,
+                        status="ac",
+                        first_ac_at=now,
+                        attempt_count=1,
+                        updated_at=now,
+                    )
+                )
+                wdb.commit()
+        except BaseException as exc:
+            worker_locked.set()
+            errors.append(exc)
+
+    def _fallback_runner() -> None:
+        try:
+            with session_factory() as fdb:
+                preloaded = fdb.get(Submission, lock_sub_id)
+                assert preloaded is not None and preloaded.is_terminal is False
+                assert worker_locked.wait(timeout=10.0)
+                t0 = time.monotonic()
+                _mark_enqueue_failure_terminal(fdb, lock_sub_id, lock_prob_id)
+                fallback_elapsed.append(time.monotonic() - t0)
+        except BaseException as exc:
+            errors.append(exc)
+
+    tw = threading.Thread(target=_worker_in_flight)
+    tf = threading.Thread(target=_fallback_runner)
+    tw.start()
+    tf.start()
+    tw.join(timeout=15.0)
+    tf.join(timeout=15.0)
+    assert not errors, f"Concurrency thread error: {errors!r}"
+    assert fallback_elapsed and fallback_elapsed[0] >= 0.25
+
+    with Session(db_engine) as verify_db2:
+        sub_row2 = verify_db2.get(Submission, lock_sub_id)
+        detail_row2 = verify_db2.get(SubmissionDetail, lock_sub_id)
+        prob_row2 = verify_db2.get(Problem, lock_prob_id)
+        ups_row2 = verify_db2.get(UserProblemStatus, (student_id, lock_prob_id))
+        assert sub_row2 is not None and sub_row2.verdict == "AC" and sub_row2.is_terminal is True
+        assert detail_row2 is not None and detail_row2.error_message is None
+        assert prob_row2 is not None
+        assert prob_row2.submission_count == 1
+        assert prob_row2.accepted_count == 1
+        assert ups_row2 is not None and ups_row2.status == "ac"
+
+
+def test_reconcile_platform_counters_preserves_concurrent_ac_without_deadlock(
+    db_engine: Engine,
+    redis_clients: RedisClients,
+    world: dict[str, Any],
+) -> None:
+    suffix = secrets.token_hex(4)
+    session_factory = create_session_factory(db_engine)
+    student_id = world["student_a_id"]
+    org_id = world["org_a_id"]
+
+    with session_factory() as setup_db:
+        p_race = Problem(
+            problem_code=f"RCN1{suffix[:4].upper()}",
+            visibility="org_only",
+            status="published",
+            origin_org_id=org_id,
+            created_by=world["teacher_a_id"],
+            source_platform="local",
+            external_id=f"reconcile_race_1_{suffix}",
+            difficulty="easy",
+            submission_count=5,
+            accepted_count=5,
+        )
+        setup_db.add(p_race)
+        setup_db.flush()
+        s_race = Submission(
+            org_id=org_id,
+            user_id=student_id,
+            problem_id=p_race.id,
+            judge_job_id=generate_job_id("submission"),
+            context_type="practice",
+            language="cpp20",
+            bundle_id=f"prob-{p_race.id}",
+            bundle_version=1,
+            status="pending",
+            passed_cases=0,
+            total_cases=1,
+            is_terminal=False,
+        )
+        setup_db.add(s_race)
+        setup_db.flush()
+        setup_db.add(SubmissionDetail(submission_id=s_race.id, source_code=CPP_APLUSB_AC))
+
+        org_race = Organization(
+            name=f"Reconcile Org {suffix}",
+            slug=f"reconcile-org-{suffix}",
+            timezone="Asia/Shanghai",
+            status="active",
+            storage_used_bytes=9999,
+        )
+        setup_db.add(org_race)
+        setup_db.flush()
+
+        p_race2 = Problem(
+            problem_code=f"RCN2{suffix[:4].upper()}",
+            visibility="org_only",
+            status="published",
+            origin_org_id=org_race.id,
+            created_by=world["teacher_a_id"],
+            source_platform="local",
+            external_id=f"reconcile_race_2_{suffix}",
+            difficulty="easy",
+            submission_count=7,
+            accepted_count=0,
+        )
+        setup_db.add(p_race2)
+        setup_db.flush()
+        s_race2_job_id = generate_job_id("submission")
+        s_race2 = Submission(
+            org_id=org_race.id,
+            user_id=student_id,
+            problem_id=p_race2.id,
+            judge_job_id=s_race2_job_id,
+            context_type="practice",
+            language="cpp20",
+            bundle_id=f"prob-{p_race2.id}",
+            bundle_version=1,
+            status="pending",
+            passed_cases=0,
+            total_cases=1,
+            is_terminal=False,
+        )
+        setup_db.add(s_race2)
+        setup_db.flush()
+        setup_db.add(SubmissionDetail(submission_id=s_race2.id, source_code=CPP_APLUSB_AC))
+
+        asset_race = MediaAsset(
+            public_id=f"22222222-2222-2222-2222-{suffix}0002",
+            org_id=org_race.id,
+            uploaded_by=world["teacher_a_id"],
+            problem_id=None,
+            mime_type="image/png",
+            size_bytes=4096,
+            sha256="b" * 64,
+            storage_rel_path=f"test/reconcile_{suffix}.png",
+            status="pending",
+        )
+        setup_db.add(asset_race)
+        setup_db.commit()
+
+        p_race_id = p_race.id
+        s_race_id = s_race.id
+        org_race_id = org_race.id
+        p_race2_id = p_race2.id
+        asset_race_id = asset_race.id
+
+    worker_locked = threading.Event()
+    errors_a: list[BaseException] = []
+
+    def _worker_commit_ac() -> None:
+        try:
+            with session_factory() as wdb:
+                locked_sub = wdb.execute(
+                    select(Submission).where(Submission.id == s_race_id).with_for_update()
+                ).scalar_one()
+                now = utc_now()
+                locked_sub.status = "finished"
+                locked_sub.verdict = "AC"
+                locked_sub.is_terminal = True
+                locked_sub.finished_at = now
+                wdb.execute(
+                    update(Problem)
+                    .where(Problem.id == p_race_id)
+                    .values(
+                        submission_count=Problem.submission_count + 1,
+                        accepted_count=Problem.accepted_count + 1,
+                    )
+                )
+                wdb.flush()
+                worker_locked.set()
+                time.sleep(0.35)
+                wdb.commit()
+        except BaseException as exc:
+            worker_locked.set()
+            errors_a.append(exc)
+
+    def _reconcile_runner_a() -> None:
+        try:
+            assert worker_locked.wait(timeout=10.0)
+            with session_factory() as rdb:
+                reconcile_platform_counters(rdb)
+        except BaseException as exc:
+            errors_a.append(exc)
+
+    tw_a = threading.Thread(target=_worker_commit_ac)
+    tr_a = threading.Thread(target=_reconcile_runner_a)
+    tw_a.start()
+    tr_a.start()
+    tw_a.join(timeout=20.0)
+    tr_a.join(timeout=20.0)
+    assert not errors_a, f"Reconcile/worker concurrency failed: {errors_a!r}"
+
+    with Session(db_engine) as verify_a:
+        p_after_a = verify_a.get(Problem, p_race_id)
+        s_after_a = verify_a.get(Submission, s_race_id)
+        assert s_after_a is not None and s_after_a.verdict == "AC" and s_after_a.is_terminal is True
+        assert p_after_a is not None
+        assert p_after_a.submission_count == 1
+        assert p_after_a.accepted_count == 1
+
+    asset_locked = threading.Event()
+    errors_b: list[BaseException] = []
+
+    ac_event = JudgeResultEvent(
+        schema_version="1.0",
+        job_id=s_race2_job_id,
+        seq=2,
+        event_type="finished",
+        is_final=True,
+        verdict="AC",
+        error=None,
+        compile=CompileResultData(ok=True, message="", time_ms=25),
+        summary=JobSummaryData(time_ms=10, memory_kb=2048, raw_score=100.0, max_score=100.0),
+        exit_code=0,
+        stdout=None,
+        stdout_truncated=False,
+        stderr=None,
+        stderr_truncated=False,
+        raw={},
+        case=None,
+        cases=(CaseResultData(case_id="1", verdict="AC", time_ms=10, memory_kb=2048, score_ratio=1.0),),
+    )
+
+    def _attach_asset_in_flight() -> None:
+        try:
+            with session_factory() as adb:
+                adb.execute(
+                    update(MediaAsset)
+                    .where(MediaAsset.id == asset_race_id, MediaAsset.status == "pending")
+                    .values(status="attached", problem_id=p_race2_id, attached_at=utc_now())
+                )
+                adb.execute(
+                    update(Organization)
+                    .where(Organization.id == org_race_id)
+                    .values(storage_used_bytes=Organization.storage_used_bytes + 4096)
+                )
+                adb.flush()
+                asset_locked.set()
+                time.sleep(0.35)
+                adb.commit()
+        except BaseException as exc:
+            asset_locked.set()
+            errors_b.append(exc)
+
+    def _apply_ac_concurrent() -> None:
+        try:
+            assert asset_locked.wait(timeout=10.0)
+            apply_submission_result(session_factory, redis_clients.cache, ac_event)
+        except BaseException as exc:
+            errors_b.append(exc)
+
+    def _reconcile_runner_b() -> None:
+        try:
+            assert asset_locked.wait(timeout=10.0)
+            with session_factory() as rdb:
+                reconcile_platform_counters(rdb)
+        except BaseException as exc:
+            errors_b.append(exc)
+
+    tm_b = threading.Thread(target=_attach_asset_in_flight)
+    tw_b = threading.Thread(target=_apply_ac_concurrent)
+    tr_b = threading.Thread(target=_reconcile_runner_b)
+    tm_b.start()
+    tw_b.start()
+    tr_b.start()
+    tm_b.join(timeout=20.0)
+    tw_b.join(timeout=20.0)
+    tr_b.join(timeout=20.0)
+    assert not errors_b, f"Concurrent reconcile/apply/attach failed: {errors_b!r}"
+
+    with Session(db_engine) as verify_b:
+        p_after_b = verify_b.get(Problem, p_race2_id)
+        org_after_b = verify_b.get(Organization, org_race_id)
+        assert p_after_b is not None
+        assert p_after_b.submission_count == 1
+        assert p_after_b.accepted_count == 1
+        assert org_after_b is not None
+        assert org_after_b.storage_used_bytes == 4096

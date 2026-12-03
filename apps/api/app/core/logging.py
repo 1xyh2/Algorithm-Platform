@@ -5,8 +5,14 @@ import json
 import logging
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from typing import Any, TextIO
+
+try:
+    from sqlalchemy.exc import StatementError as _SQLAlchemyStatementError
+except ImportError:  # pragma: no cover
+    _SQLAlchemyStatementError = ()  # type: ignore[assignment]
 
 REDACTED = "[REDACTED]"
 
@@ -28,6 +34,20 @@ _INLINE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(://[^:/@\s]+:)([^@\s]+)(@)"), rf"\1{REDACTED}\3"),
     (re.compile(r"(?i)(Bearer\s+)([^\s,;\"']+)"), rf"\1{REDACTED}"),
     (re.compile(r"(?i)((?:Set-)?Cookie\s*[:=]\s*)([^\r\n]+)"), rf"\1{REDACTED}"),
+    (
+        re.compile(
+            r"(?ms)^(\[parameters:\s*).*?\](?=\r?\n(?:\(Background on this error at:|Traceback |During handling |The above exception )|\r?$)"
+        ),
+        rf"\1{REDACTED}]",
+    ),
+    (
+        re.compile(r"(\[parameters:\s*)[^\r\n]*\]"),
+        rf"\1{REDACTED}]",
+    ),
+    (
+        re.compile(r"(?m)^(\[parameters:\s*)(?!\[REDACTED\]\])[^\r\n]+$"),
+        rf"\1{REDACTED}]",
+    ),
     (
         re.compile(
             r"(?i)(\b(?:password|passwd|secret|token|api_key|apikey|session_id|source_code)\s*[:=]\s*)(['\"]?)([^'\"\s,;}{]+)\2"
@@ -70,6 +90,57 @@ def is_sensitive_key(key: str) -> bool:
     return any(token in lowered for token in _SENSITIVE_KEY_TOKENS)
 
 
+@contextmanager
+def _hide_sqlalchemy_parameters(*roots: Any) -> Iterator[None]:
+    patched: list[tuple[Any, bool]] = []
+    visited: set[int] = set()
+    stack: list[Any] = list(roots)
+
+    while stack:
+        obj = stack.pop()
+        if obj is None:
+            continue
+        obj_id = id(obj)
+        if obj_id in visited:
+            continue
+        visited.add(obj_id)
+
+        if isinstance(obj, BaseException):
+            if isinstance(obj, _SQLAlchemyStatementError) or (
+                hasattr(obj, "hide_parameters") and hasattr(obj, "params")
+            ):
+                orig_flag = bool(getattr(obj, "hide_parameters", False))
+                if not orig_flag:
+                    try:
+                        obj.hide_parameters = True
+                        patched.append((obj, orig_flag))
+                    except Exception:
+                        pass
+            for attr in ("__cause__", "__context__", "orig"):
+                nested = getattr(obj, attr, None)
+                if nested is not None:
+                    stack.append(nested)
+            sub_excs = getattr(obj, "exceptions", None)
+            if isinstance(sub_excs, (tuple, list)):
+                stack.extend(sub_excs)
+            for arg in getattr(obj, "args", ()):
+                if isinstance(arg, BaseException):
+                    stack.append(arg)
+        elif isinstance(obj, Mapping):
+            stack.extend(obj.values())
+        elif isinstance(obj, (list, tuple, set)):
+            stack.extend(obj)
+
+    try:
+        yield
+    finally:
+        for exc_obj, orig_flag in patched:
+            try:
+                exc_obj.hide_parameters = orig_flag
+            except Exception:
+                pass
+
+
 class Redactor:
     def __init__(self, secrets: Sequence[str] = ()) -> None:
         self._secrets = tuple(sorted({s for s in secrets if s}, key=len, reverse=True))
@@ -101,7 +172,9 @@ class Redactor:
             return [self.redact_value(item) for item in value]
         if isinstance(value, (int, float, bool)) or value is None:
             return value
-        return self.redact_text(str(value))
+        with _hide_sqlalchemy_parameters(value):
+            rendered = str(value)
+        return self.redact_text(rendered)
 
 
 def normalize_level(level: str) -> str:
@@ -136,21 +209,34 @@ class JsonLogFormatter(logging.Formatter):
         ts = dt.datetime.fromtimestamp(record.created, tz=dt.timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%S.%fZ"
         )
-        payload: dict[str, Any] = {
-            "ts": ts,
-            "level": normalize_level(record.levelname),
-            "service": self._service_name,
-            "logger": record.name,
-            "msg": self._redactor.redact_text(record.getMessage()),
-        }
-        for key, value in record.__dict__.items():
-            if key in _STANDARD_LOG_RECORD_ATTRS or key.startswith("_"):
-                continue
-            payload[key] = self._redactor.redact_value(value, key=key)
-        if record.exc_info:
-            payload["exception"] = self._redactor.redact_text(self.formatException(record.exc_info))
-        if record.stack_info:
-            payload["stack"] = self._redactor.redact_text(self.formatStack(record.stack_info))
+        exc_root = record.exc_info[1] if record.exc_info else None
+        extra_values = [
+            value
+            for key, value in record.__dict__.items()
+            if key not in _STANDARD_LOG_RECORD_ATTRS and not key.startswith("_")
+        ]
+        with _hide_sqlalchemy_parameters(exc_root, record.msg, record.args, extra_values):
+            payload: dict[str, Any] = {
+                "ts": ts,
+                "level": normalize_level(record.levelname),
+                "service": self._service_name,
+                "logger": record.name,
+                "msg": self._redactor.redact_text(record.getMessage()),
+            }
+            for key, value in record.__dict__.items():
+                if key in _STANDARD_LOG_RECORD_ATTRS or key.startswith("_"):
+                    continue
+                payload[key] = self._redactor.redact_value(value, key=key)
+            if record.exc_info:
+                payload["exception"] = self._redactor.redact_text(
+                    self.formatException(record.exc_info)
+                )
+            elif record.exc_text:
+                payload["exception"] = self._redactor.redact_text(record.exc_text)
+            if record.stack_info:
+                payload["stack"] = self._redactor.redact_text(
+                    self.formatStack(record.stack_info)
+                )
         return json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str)
 
 

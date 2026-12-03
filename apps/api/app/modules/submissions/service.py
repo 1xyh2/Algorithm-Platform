@@ -215,10 +215,21 @@ def _mark_enqueue_failure_terminal(
     problem_id: int,
 ) -> None:
     try:
-        now = utc_now()
-        sub = db.get(Submission, submission_id)
+        db.rollback()
+        db.expire_all()
+        stmt = (
+            select(Submission)
+            .where(Submission.id == submission_id)
+            .execution_options(populate_existing=True)
+        )
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "mysql":
+            stmt = stmt.with_for_update()
+        sub = db.execute(stmt).scalar_one_or_none()
         if sub is None or sub.is_terminal:
+            db.rollback()
             return
+        now = utc_now()
         sub.status = "finished"
         sub.verdict = "SE"
         sub.is_terminal = True
@@ -351,19 +362,21 @@ def create_submission(
         reply_to=settings.judge_result_stream,
     )
 
+    submission_id = submission.id
+    problem_id = problem.id
     try:
         enqueue_judge_job(redis_mq, STREAM_JOBS_NORMAL, envelope)
     except Exception as exc:
         logger.exception(
             "failed to enqueue submission job to redis-mq",
             extra={
-                "submission_id": submission.id,
+                "submission_id": submission_id,
                 "judge_job_id": judge_job_id,
                 "user_id": ctx.actor_user.id,
-                "problem_id": problem.id,
+                "problem_id": problem_id,
             },
         )
-        _mark_enqueue_failure_terminal(db, submission.id, problem.id)
+        _mark_enqueue_failure_terminal(db, submission_id, problem_id)
         raise ApiError(
             503,
             "JUDGE_QUEUE_UNAVAILABLE",
