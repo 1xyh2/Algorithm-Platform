@@ -1,0 +1,1165 @@
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.org_user import utc_now
+from app.models.problem import MediaAsset, Problem, TopicTag
+from app.modules.auth.errors import ApiError
+from app.modules.auth.types import AuthContext
+from app.modules.importer.bundles import (
+    BundleValidationError,
+    build_validated_bundle_spec,
+    create_test_bundle_for_problem,
+)
+from app.modules.importer.schemas import (
+    ImportConflictPolicy,
+    ProblemImportItemReport,
+    ProblemImportReportResponse,
+)
+from app.modules.importer.zip_safety import (
+    ZipEntry,
+    ZipLimits,
+    ZipSafetyError,
+    extract_zip_entries_safely,
+    strip_single_wrapper_dir,
+)
+from app.modules.problems.asset_storage import AssetStorage
+from app.modules.problems.markdown_validation import ALLOWED_SOURCE_PLATFORMS, validate_source_url
+from app.modules.problems.media_validation import detect_allowed_image_magic
+from app.modules.problems.schemas import (
+    LanguageLimitOverridePayload,
+    ProblemCreateRequest,
+    ProblemDifficulty,
+    ProblemSamplePayload,
+    ProblemStatementPayload,
+    ProblemUpdateRequest,
+    ProblemVisibility,
+)
+from app.modules.problems.service import (
+    can_edit_problem,
+    can_view_problem,
+    create_or_update_problem,
+)
+
+SCHEMA_VERSION_V1 = "1.0"
+MAX_IMPORT_BATCH_SIZE = 100
+MAX_IMPORT_JSON_BYTES = 16 * 1024 * 1024
+MAX_IMPORT_ZIP_ARCHIVE_BYTES = 80 * 1024 * 1024
+MAX_IMPORT_ZIP_FILE_BYTES = 16 * 1024 * 1024
+MAX_IMPORT_ZIP_TOTAL_BYTES = 128 * 1024 * 1024
+
+IMPORT_ZIP_LIMITS = ZipLimits(
+    max_archive_bytes=MAX_IMPORT_ZIP_ARCHIVE_BYTES,
+    max_file_bytes=MAX_IMPORT_ZIP_FILE_BYTES,
+    max_total_uncompressed_bytes=MAX_IMPORT_ZIP_TOTAL_BYTES,
+    max_files=5000,
+)
+
+_ALLOWED_DIFFICULTIES: frozenset[str] = frozenset({"easy", "medium", "hard"})
+_MD_IMAGE_RE = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<inner>[^)]+)\)")
+
+
+class ImportEnvelopeError(ValueError):
+    def __init__(self, code: str, message: str, *, status_code: int = 422) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+
+
+class ImportItemValidationError(ValueError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class ParsedImportPackage:
+    raw_items: tuple[Any, ...]
+    envelope_on_conflict: ImportConflictPolicy | None
+    envelope_auto_generate_tests: bool
+    assets_by_rel_path: Mapping[str, bytes]
+    testcase_entries: tuple[ZipEntry, ...]
+
+
+@dataclass(frozen=True)
+class ParsedImportItem:
+    source_platform: str
+    external_id: str | None
+    title: str
+    difficulty: ProblemDifficulty
+    source_url: str | None
+    source_difficulty: str | None
+    contest_series: str | None
+    contest_year: int | None
+    time_limit_ms: int
+    memory_limit_kb: int
+    strict_limits: bool
+    language_limit_overrides: dict[str, LanguageLimitOverridePayload] | None
+    topic_tags: tuple[str, ...]
+    statements: tuple[ProblemStatementPayload, ...]
+    auto_generate_tests: bool
+    checker_mode: str | None
+    checker_eps: float | int | str | None
+    subtasks_raw: Any
+
+
+def parse_import_json_bytes(raw_bytes: bytes) -> ParsedImportPackage:
+    if not raw_bytes:
+        raise ImportEnvelopeError("EMPTY_IMPORT_PAYLOAD", "Import JSON payload is empty", status_code=400)
+    if len(raw_bytes) > MAX_IMPORT_JSON_BYTES:
+        raise ImportEnvelopeError(
+            "IMPORT_TOO_LARGE",
+            f"Import JSON exceeds maximum allowed size of {MAX_IMPORT_JSON_BYTES} bytes",
+            status_code=413,
+        )
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ImportEnvelopeError(
+            "INVALID_IMPORT_JSON",
+            f"Import file is not valid UTF-8 JSON: {exc}",
+            status_code=400,
+        ) from exc
+
+    return _parse_envelope_object(payload, assets_by_rel_path={}, testcase_entries=())
+
+
+def parse_import_zip_bytes(raw_bytes: bytes) -> ParsedImportPackage:
+    entries = extract_zip_entries_safely(raw_bytes, limits=IMPORT_ZIP_LIMITS)
+    normalized = strip_single_wrapper_dir(
+        entries,
+        keep_top_dirs=frozenset({"assets", "testcases"}),
+    )
+
+    problems_json_bytes: bytes | None = None
+    assets_by_rel_path: dict[str, bytes] = {}
+    testcase_entries: list[ZipEntry] = []
+
+    for entry in normalized:
+        if entry.rel_path == "problems.json":
+            problems_json_bytes = entry.data
+        elif entry.rel_path.startswith("assets/"):
+            rel_asset = entry.rel_path[len("assets/") :]
+            if rel_asset:
+                assets_by_rel_path[rel_asset] = entry.data
+        elif entry.rel_path.startswith("testcases/"):
+            rel_tc = entry.rel_path[len("testcases/") :]
+            if rel_tc:
+                testcase_entries.append(ZipEntry(rel_path=rel_tc, data=entry.data))
+
+    if problems_json_bytes is None:
+        raise ImportEnvelopeError(
+            "MISSING_PROBLEMS_JSON",
+            "Import ZIP archive must contain problems.json",
+            status_code=422,
+        )
+
+    try:
+        payload = json.loads(problems_json_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ImportEnvelopeError(
+            "INVALID_IMPORT_JSON",
+            f"problems.json is not valid UTF-8 JSON: {exc}",
+            status_code=422,
+        ) from exc
+
+    return _parse_envelope_object(
+        payload,
+        assets_by_rel_path=assets_by_rel_path,
+        testcase_entries=tuple(testcase_entries),
+    )
+
+
+def _parse_envelope_object(
+    payload: Any,
+    *,
+    assets_by_rel_path: Mapping[str, bytes],
+    testcase_entries: tuple[ZipEntry, ...],
+) -> ParsedImportPackage:
+    if not isinstance(payload, dict):
+        raise ImportEnvelopeError(
+            "INVALID_IMPORT_SCHEMA",
+            "Import payload must be a JSON object",
+            status_code=422,
+        )
+
+    schema_version = payload.get("schema_version")
+    if schema_version != SCHEMA_VERSION_V1:
+        raise ImportEnvelopeError(
+            "UNSUPPORTED_SCHEMA_VERSION",
+            f"Unsupported schema_version {schema_version!r}; expected {SCHEMA_VERSION_V1!r}",
+            status_code=422,
+        )
+
+    raw_conflict = payload.get("on_conflict")
+    envelope_on_conflict: ImportConflictPolicy | None = None
+    if raw_conflict is not None:
+        if raw_conflict not in ("skip", "update_statement"):
+            raise ImportEnvelopeError(
+                "INVALID_ON_CONFLICT",
+                f"Invalid on_conflict policy: {raw_conflict!r}",
+                status_code=422,
+            )
+        envelope_on_conflict = raw_conflict
+
+    raw_auto_gen = payload.get("auto_generate_tests", False)
+    if not isinstance(raw_auto_gen, bool):
+        raise ImportEnvelopeError(
+            "INVALID_IMPORT_SCHEMA",
+            "auto_generate_tests must be a boolean",
+            status_code=422,
+        )
+
+    if "problems" in payload:
+        raw_problems = payload["problems"]
+        if not isinstance(raw_problems, list):
+            raise ImportEnvelopeError(
+                "INVALID_IMPORT_SCHEMA",
+                "problems field must be an array",
+                status_code=422,
+            )
+        if len(raw_problems) == 0:
+            raise ImportEnvelopeError(
+                "INVALID_IMPORT_BATCH_SIZE",
+                "Import batch must contain at least 1 problem",
+                status_code=422,
+            )
+        if len(raw_problems) > MAX_IMPORT_BATCH_SIZE:
+            raise ImportEnvelopeError(
+                "INVALID_IMPORT_BATCH_SIZE",
+                f"Import batch exceeds maximum allowed size of {MAX_IMPORT_BATCH_SIZE} problems",
+                status_code=422,
+            )
+        items = tuple(raw_problems)
+    else:
+        items = (payload,)
+
+    return ParsedImportPackage(
+        raw_items=items,
+        envelope_on_conflict=envelope_on_conflict,
+        envelope_auto_generate_tests=raw_auto_gen,
+        assets_by_rel_path=assets_by_rel_path,
+        testcase_entries=testcase_entries,
+    )
+
+
+def _require_int_in_range(
+    obj: Mapping[str, Any],
+    field: str,
+    *,
+    min_val: int,
+    max_val: int,
+) -> int:
+    val = obj.get(field)
+    if val is None or isinstance(val, bool) or not isinstance(val, int):
+        raise ImportItemValidationError(
+            "INVALID_IMPORT_ITEM",
+            f"Missing or non-integer required field '{field}'",
+        )
+    if not (min_val <= val <= max_val):
+        raise ImportItemValidationError(
+            "INVALID_IMPORT_ITEM",
+            f"Field '{field}' must be between {min_val} and {max_val} (got {val})",
+        )
+    return val
+
+
+def _parse_samples(raw_samples: Any) -> list[ProblemSamplePayload]:
+    if not isinstance(raw_samples, list) or len(raw_samples) == 0:
+        raise ImportItemValidationError(
+            "INVALID_IMPORT_ITEM",
+            "Problem must include at least 1 sample in 'samples'",
+        )
+    if len(raw_samples) > 20:
+        raise ImportItemValidationError(
+            "INVALID_IMPORT_ITEM",
+            "Problem may include at most 20 samples",
+        )
+    out: list[ProblemSamplePayload] = []
+    for idx, entry in enumerate(raw_samples):
+        if not isinstance(entry, Mapping):
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                f"Sample #{idx + 1} must be an object",
+            )
+        if not isinstance(entry.get("input"), str) or not isinstance(entry.get("output"), str):
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                f"Sample #{idx + 1} requires string 'input' and 'output' fields",
+            )
+        explanation = entry.get("explanation")
+        if explanation is not None and not isinstance(explanation, str):
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                f"Sample #{idx + 1} explanation must be a string",
+            )
+        try:
+            out.append(
+                ProblemSamplePayload(
+                    input=entry["input"],
+                    output=entry["output"],
+                    explanation=explanation,
+                )
+            )
+        except ValueError as exc:
+            raise ImportItemValidationError("INVALID_IMPORT_ITEM", str(exc)) from exc
+    return out
+
+
+def _extract_four_sections(
+    section_obj: Mapping[str, Any],
+    *,
+    context_label: str,
+) -> tuple[str, str, str, str]:
+    pairs = (
+        ("description", "description_md"),
+        ("input_format", "input_format_md"),
+        ("output_format", "output_format_md"),
+        ("constraints_and_hints", "constraints_and_hints_md"),
+    )
+    values: list[str] = []
+    for primary, alias in pairs:
+        if primary in section_obj:
+            raw_val = section_obj[primary]
+        elif alias in section_obj:
+            raw_val = section_obj[alias]
+        else:
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                f"{context_label} missing required section '{primary}'",
+            )
+        if not isinstance(raw_val, str):
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                f"{context_label} section '{primary}' must be a string",
+            )
+        values.append(raw_val)
+
+    if not values[0].strip():
+        raise ImportItemValidationError(
+            "INVALID_IMPORT_ITEM",
+            f"{context_label} 'description' must not be blank",
+        )
+    return values[0], values[1], values[2], values[3]
+
+
+def parse_import_item(raw: Any) -> ParsedImportItem:
+    if not isinstance(raw, Mapping):
+        raise ImportItemValidationError("INVALID_IMPORT_ITEM", "Problem item must be a JSON object")
+
+    raw_platform = raw.get("source_platform")
+    if not isinstance(raw_platform, str) or raw_platform.strip().lower() not in ALLOWED_SOURCE_PLATFORMS:
+        raise ImportItemValidationError(
+            "INVALID_IMPORT_ITEM",
+            f"source_platform must be one of {sorted(ALLOWED_SOURCE_PLATFORMS)}",
+        )
+    source_platform = raw_platform.strip().lower()
+
+    raw_ext = raw.get("external_id")
+    external_id: str | None = None
+    if raw_ext is not None:
+        if not isinstance(raw_ext, str):
+            raise ImportItemValidationError("INVALID_IMPORT_ITEM", "external_id must be a string")
+        trimmed_ext = raw_ext.strip()
+        if trimmed_ext:
+            if len(trimmed_ext) > 128 or "\x00" in trimmed_ext:
+                raise ImportItemValidationError("INVALID_IMPORT_ITEM", "Invalid external_id")
+            external_id = trimmed_ext
+
+    if source_platform != "local" and not external_id:
+        raise ImportItemValidationError(
+            "INVALID_IMPORT_ITEM",
+            f"external_id is required when source_platform is {source_platform!r}",
+        )
+
+    time_limit_ms = _require_int_in_range(raw, "time_limit_ms", min_val=100, max_val=30000)
+    memory_limit_kb = _require_int_in_range(raw, "memory_limit_kb", min_val=16384, max_val=2097152)
+
+    raw_diff = raw.get("difficulty", "medium")
+    if not isinstance(raw_diff, str) or raw_diff.strip().lower() not in _ALLOWED_DIFFICULTIES:
+        raise ImportItemValidationError(
+            "INVALID_IMPORT_ITEM",
+            "difficulty must be one of 'easy', 'medium', or 'hard'",
+        )
+    difficulty: ProblemDifficulty = raw_diff.strip().lower()  # type: ignore[assignment]
+
+    raw_source_url = raw.get("source_url")
+    if raw_source_url is not None and not isinstance(raw_source_url, str):
+        raise ImportItemValidationError("INVALID_IMPORT_ITEM", "source_url must be a string")
+    try:
+        source_url = validate_source_url(raw_source_url)
+    except ValueError as exc:
+        raise ImportItemValidationError("INVALID_IMPORT_ITEM", str(exc)) from exc
+
+    def _opt_str(key: str, max_len: int) -> str | None:
+        val = raw.get(key)
+        if val is None:
+            return None
+        if not isinstance(val, str):
+            raise ImportItemValidationError("INVALID_IMPORT_ITEM", f"{key} must be a string")
+        cleaned = val.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > max_len:
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                f"{key} must be at most {max_len} characters",
+            )
+        return cleaned
+
+    source_difficulty = _opt_str("source_difficulty", 64)
+    contest_series = _opt_str("contest_series", 64)
+
+    contest_year: int | None = None
+    if raw.get("contest_year") is not None:
+        contest_year = _require_int_in_range(raw, "contest_year", min_val=1970, max_val=2100)
+
+    strict_limits = raw.get("strict_limits", False)
+    if not isinstance(strict_limits, bool):
+        raise ImportItemValidationError("INVALID_IMPORT_ITEM", "strict_limits must be a boolean")
+
+    raw_overrides = raw.get("language_limit_overrides")
+    overrides: dict[str, LanguageLimitOverridePayload] | None = None
+    if raw_overrides is not None:
+        if not isinstance(raw_overrides, Mapping):
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                "language_limit_overrides must be an object",
+            )
+        parsed_overrides: dict[str, LanguageLimitOverridePayload] = {}
+        for lang_key, cfg in raw_overrides.items():
+            if not isinstance(lang_key, str) or not isinstance(cfg, Mapping):
+                raise ImportItemValidationError(
+                    "INVALID_IMPORT_ITEM",
+                    "language_limit_overrides entries must be objects",
+                )
+            try:
+                parsed_overrides[lang_key] = LanguageLimitOverridePayload(**dict(cfg))
+            except ValueError as exc:
+                raise ImportItemValidationError("INVALID_IMPORT_ITEM", str(exc)) from exc
+        overrides = parsed_overrides or None
+
+    raw_auto_gen = raw.get("auto_generate_tests", False)
+    if not isinstance(raw_auto_gen, bool):
+        raise ImportItemValidationError(
+            "INVALID_IMPORT_ITEM",
+            "auto_generate_tests must be a boolean",
+        )
+
+    raw_tags = raw.get("topic_tags")
+    if raw_tags is None and "tags" in raw:
+        raw_tags = raw.get("tags")
+    topic_tags: list[str] = []
+    if raw_tags is not None:
+        if not isinstance(raw_tags, list):
+            raise ImportItemValidationError("INVALID_IMPORT_ITEM", "topic_tags must be an array")
+        if len(raw_tags) > 32:
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                "topic_tags may contain at most 32 entries",
+            )
+        for tag_val in raw_tags:
+            if not isinstance(tag_val, str):
+                raise ImportItemValidationError(
+                    "INVALID_IMPORT_ITEM",
+                    "topic_tags entries must be strings",
+                )
+            trimmed_tag = tag_val.strip()
+            if trimmed_tag:
+                topic_tags.append(trimmed_tag)
+
+    statements: list[ProblemStatementPayload] = []
+    primary_title: str
+
+    if "statements" in raw and raw["statements"] is not None:
+        raw_stmts = raw["statements"]
+        if not isinstance(raw_stmts, list) or len(raw_stmts) == 0 or len(raw_stmts) > 10:
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                "statements must be a non-empty array (1-10 languages)",
+            )
+        top_samples = raw.get("samples")
+        seen_langs: set[str] = set()
+        for idx, stmt_raw in enumerate(raw_stmts):
+            if not isinstance(stmt_raw, Mapping):
+                raise ImportItemValidationError(
+                    "INVALID_IMPORT_ITEM",
+                    f"statements[{idx}] must be an object",
+                )
+            lang = stmt_raw.get("lang")
+            title = stmt_raw.get("title")
+            if not isinstance(lang, str) or not isinstance(title, str) or not title.strip():
+                raise ImportItemValidationError(
+                    "INVALID_IMPORT_ITEM",
+                    f"statements[{idx}] requires non-blank string 'lang' and 'title'",
+                )
+            section_source = stmt_raw.get("statement") if isinstance(stmt_raw.get("statement"), Mapping) else stmt_raw
+            desc, inp, out, hints = _extract_four_sections(
+                section_source,
+                context_label=f"statements[{idx}]",
+            )
+            samples = _parse_samples(
+                stmt_raw.get("samples") if stmt_raw.get("samples") is not None else top_samples
+            )
+            try:
+                stmt_payload = ProblemStatementPayload(
+                    lang=lang,
+                    title=title,
+                    description_md=desc,
+                    input_format_md=inp,
+                    output_format_md=out,
+                    constraints_and_hints_md=hints,
+                    samples=samples,
+                )
+            except ValueError as exc:
+                raise ImportItemValidationError("INVALID_IMPORT_ITEM", str(exc)) from exc
+            if stmt_payload.lang in seen_langs:
+                raise ImportItemValidationError(
+                    "INVALID_IMPORT_ITEM",
+                    f"Duplicate statement language {stmt_payload.lang!r}",
+                )
+            seen_langs.add(stmt_payload.lang)
+            statements.append(stmt_payload)
+        raw_top_title = raw.get("title")
+        primary_title = (
+            raw_top_title.strip()
+            if isinstance(raw_top_title, str) and raw_top_title.strip()
+            else statements[0].title
+        )
+    else:
+        raw_title = raw.get("title")
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            raise ImportItemValidationError("INVALID_IMPORT_ITEM", "Missing required non-blank 'title'")
+        raw_stmt = raw.get("statement")
+        if not isinstance(raw_stmt, Mapping):
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                "Missing required 4-section 'statement' object",
+            )
+        desc, inp, out, hints = _extract_four_sections(raw_stmt, context_label="statement")
+        samples = _parse_samples(raw.get("samples"))
+        raw_lang = raw.get("lang", raw.get("language", "zh"))
+        if not isinstance(raw_lang, str):
+            raise ImportItemValidationError("INVALID_IMPORT_ITEM", "lang must be a string")
+        try:
+            stmt_payload = ProblemStatementPayload(
+                lang=raw_lang,
+                title=raw_title,
+                description_md=desc,
+                input_format_md=inp,
+                output_format_md=out,
+                constraints_and_hints_md=hints,
+                samples=samples,
+            )
+        except ValueError as exc:
+            raise ImportItemValidationError("INVALID_IMPORT_ITEM", str(exc)) from exc
+        statements.append(stmt_payload)
+        primary_title = stmt_payload.title
+
+    checker_mode: str | None = None
+    checker_eps: float | int | str | None = None
+    raw_checker = raw.get("checker")
+    if raw_checker is not None:
+        if not isinstance(raw_checker, Mapping):
+            raise ImportItemValidationError("INVALID_IMPORT_ITEM", "checker must be an object")
+        raw_mode = raw_checker.get("mode", raw_checker.get("type"))
+        if raw_mode is not None:
+            if not isinstance(raw_mode, str):
+                raise ImportItemValidationError("INVALID_IMPORT_ITEM", "checker.mode must be a string")
+            checker_mode = raw_mode
+        if "eps" in raw_checker:
+            checker_eps = raw_checker.get("eps")
+
+    return ParsedImportItem(
+        source_platform=source_platform,
+        external_id=external_id,
+        title=primary_title,
+        difficulty=difficulty,
+        source_url=source_url,
+        source_difficulty=source_difficulty,
+        contest_series=contest_series,
+        contest_year=contest_year,
+        time_limit_ms=time_limit_ms,
+        memory_limit_kb=memory_limit_kb,
+        strict_limits=strict_limits,
+        language_limit_overrides=overrides,
+        topic_tags=tuple(topic_tags),
+        statements=tuple(statements),
+        auto_generate_tests=raw_auto_gen,
+        checker_mode=checker_mode,
+        checker_eps=checker_eps,
+        subtasks_raw=raw.get("subtasks"),
+    )
+
+
+class TopicTagResolver:
+    def __init__(self, tags: Sequence[TopicTag]) -> None:
+        self._by_slug: dict[str, int] = {}
+        self._by_name: dict[str, int] = {}
+        self._by_alias: dict[str, int] = {}
+        for tag in tags:
+            self._by_slug[tag.slug.strip().lower()] = tag.id
+            self._by_name[tag.name.strip().lower()] = tag.id
+            for alias in tag.aliases_json or []:
+                if isinstance(alias, str) and alias.strip():
+                    self._by_alias.setdefault(alias.strip().lower(), tag.id)
+
+    def resolve(self, raw_tags: Sequence[str]) -> tuple[list[int], list[str]]:
+        resolved_ids: list[int] = []
+        seen_ids: set[int] = set()
+        warnings: list[str] = []
+        for raw in raw_tags:
+            key = raw.strip().lower()
+            if not key:
+                continue
+            tag_id = (
+                self._by_slug.get(key)
+                or self._by_name.get(key)
+                or self._by_alias.get(key)
+            )
+            if tag_id is None:
+                warnings.append(f"Unknown topic tag ignored: {raw.strip()}")
+                continue
+            if tag_id not in seen_ids:
+                seen_ids.add(tag_id)
+                resolved_ids.append(tag_id)
+        return resolved_ids, warnings
+
+
+def _split_markdown_link_target(inner: str) -> tuple[str, str]:
+    stripped = inner.strip()
+    if not stripped:
+        return "", ""
+    if stripped.startswith("<"):
+        end = stripped.find(">")
+        if end != -1:
+            return stripped[1:end].strip(), stripped[end + 1 :].strip()
+    parts = stripped.split(None, 1)
+    if len(parts) == 1:
+        return parts[0], ""
+    return parts[0], parts[1].strip()
+
+
+def _collect_item_assets(
+    assets_by_rel_path: Mapping[str, bytes],
+    *,
+    external_id: str | None,
+    single_item_batch: bool,
+) -> dict[str, bytes]:
+    matched: dict[str, bytes] = {}
+    if external_id:
+        prefix = f"{external_id}/"
+        for rel, data in assets_by_rel_path.items():
+            if rel.startswith(prefix):
+                sub = rel[len(prefix) :]
+                if sub:
+                    matched[sub] = data
+    if not matched and single_item_batch:
+        for rel, data in assets_by_rel_path.items():
+            if "/" not in rel:
+                matched[rel] = data
+    return matched
+
+
+def _collect_item_testcases(
+    testcase_entries: Sequence[ZipEntry],
+    *,
+    external_id: str | None,
+    single_item_batch: bool,
+) -> list[ZipEntry]:
+    if not testcase_entries:
+        return []
+    matched: list[ZipEntry] = []
+    if external_id:
+        prefix = f"{external_id}/"
+        for entry in testcase_entries:
+            if entry.rel_path.startswith(prefix):
+                sub = entry.rel_path[len(prefix) :]
+                if sub:
+                    matched.append(ZipEntry(rel_path=sub, data=entry.data))
+    if not matched and single_item_batch:
+        has_prefixed_subdir = any(
+            "/" in entry.rel_path and entry.rel_path.split("/", 1)[0] not in ("cases", "spj")
+            for entry in testcase_entries
+        )
+        if not has_prefixed_subdir:
+            matched = list(testcase_entries)
+    return matched
+
+
+def _resolve_bundled_asset_key(
+    raw_target: str,
+    *,
+    external_id: str | None,
+    item_assets: Mapping[str, bytes],
+) -> str | None:
+    cleaned = raw_target.strip()
+    if not cleaned:
+        return None
+    lower = cleaned.lower()
+    if (
+        lower.startswith(("http://", "https://", "mailto:", "data:", "javascript:", "vbscript:", "file:"))
+        or cleaned.startswith("/api/v1/assets/")
+        or cleaned.startswith("#")
+    ):
+        return None
+
+    rel = cleaned
+    while rel.startswith("./"):
+        rel = rel[2:]
+    rel = rel.lstrip("/")
+
+    candidates: list[str] = [rel]
+    if rel.startswith("assets/"):
+        without_assets = rel[len("assets/") :]
+        candidates.append(without_assets)
+        if external_id and without_assets.startswith(f"{external_id}/"):
+            candidates.append(without_assets[len(external_id) + 1 :])
+    if external_id and rel.startswith(f"{external_id}/"):
+        candidates.append(rel[len(external_id) + 1 :])
+
+    for cand in candidates:
+        if cand in item_assets:
+            return cand
+    return None
+
+
+def _ingest_and_rewrite_item_assets(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    target_org_id: int | None,
+    external_id: str | None,
+    statements: Sequence[ProblemStatementPayload],
+    item_assets: Mapping[str, bytes],
+    asset_storage: AssetStorage,
+    max_asset_bytes: int,
+    written_asset_paths: list[str],
+) -> list[ProblemStatementPayload]:
+    if not item_assets:
+        return list(statements)
+
+    validated_assets: dict[str, tuple[bytes, Any]] = {}
+    for rel_key, raw_bytes in item_assets.items():
+        try:
+            detected = detect_allowed_image_magic(raw_bytes, max_bytes=max_asset_bytes)
+        except ValueError as exc:
+            code = "ASSET_TOO_LARGE" if "maximum allowed size" in str(exc) else "INVALID_IMAGE_FORMAT"
+            raise ImportItemValidationError(
+                code,
+                f"Bundled asset {rel_key!r} rejected: {exc}",
+            ) from exc
+        validated_assets[rel_key] = (raw_bytes, detected)
+
+    uploaded_url_by_key: dict[str, str] = {}
+
+    def _ensure_uploaded(asset_key: str) -> str:
+        existing_url = uploaded_url_by_key.get(asset_key)
+        if existing_url is not None:
+            return existing_url
+
+        raw_bytes, detected = validated_assets[asset_key]
+        public_id = str(uuid.uuid4())
+        storage_rel = asset_storage.build_rel_path(public_id, detected.extension)
+        asset_storage.write_bytes(storage_rel, raw_bytes)
+        written_asset_paths.append(storage_rel)
+
+        asset = MediaAsset(
+            public_id=public_id,
+            org_id=target_org_id,
+            uploaded_by=ctx.actor_user.id,
+            problem_id=None,
+            mime_type=detected.mime_type,
+            size_bytes=detected.size_bytes,
+            sha256=detected.sha256,
+            storage_rel_path=storage_rel,
+            status="pending",
+        )
+        db.add(asset)
+        url = f"/api/v1/assets/{public_id}"
+        uploaded_url_by_key[asset_key] = url
+        return url
+
+    def _rewrite_markdown(md: str) -> str:
+        if not md or "![" not in md:
+            return md
+
+        def _repl(match: re.Match[str]) -> str:
+            alt = match.group("alt")
+            inner = match.group("inner")
+            target, title_part = _split_markdown_link_target(inner)
+            asset_key = _resolve_bundled_asset_key(
+                target,
+                external_id=external_id,
+                item_assets=item_assets,
+            )
+            if asset_key is None:
+                return match.group(0)
+            url = _ensure_uploaded(asset_key)
+            if title_part:
+                return f"![{alt}]({url} {title_part})"
+            return f"![{alt}]({url})"
+
+        return _MD_IMAGE_RE.sub(_repl, md)
+
+    rewritten: list[ProblemStatementPayload] = []
+    for stmt in statements:
+        new_samples = [
+            ProblemSamplePayload(
+                input=s.input,
+                output=s.output,
+                explanation=_rewrite_markdown(s.explanation) if s.explanation else s.explanation,
+            )
+            for s in stmt.samples
+        ]
+        rewritten.append(
+            ProblemStatementPayload(
+                lang=stmt.lang,
+                title=stmt.title,
+                description_md=_rewrite_markdown(stmt.description_md),
+                input_format_md=_rewrite_markdown(stmt.input_format_md),
+                output_format_md=_rewrite_markdown(stmt.output_format_md),
+                constraints_and_hints_md=_rewrite_markdown(stmt.constraints_and_hints_md),
+                samples=new_samples,
+            )
+        )
+
+    if uploaded_url_by_key:
+        db.flush()
+
+    return rewritten
+
+
+def _find_duplicate_problem(
+    db: Session,
+    *,
+    dedup_scope_org_id: int,
+    source_platform: str,
+    external_id: str | None,
+) -> Problem | None:
+    if not external_id:
+        return None
+    return db.execute(
+        select(Problem).where(
+            Problem.dedup_scope_org_id == dedup_scope_org_id,
+            Problem.source_platform == source_platform,
+            Problem.external_id == external_id,
+        )
+    ).scalar_one_or_none()
+
+
+def execute_problem_import(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    package: ParsedImportPackage,
+    visibility: ProblemVisibility,
+    origin_org_id: int | None,
+    on_conflict: ImportConflictPolicy,
+    asset_storage: AssetStorage,
+    testcases_dir: str | Path,
+    max_asset_bytes: int,
+    require_org_id: int | None = None,
+) -> ProblemImportReportResponse:
+    tags = db.execute(select(TopicTag)).scalars().all()
+    tag_resolver = TopicTagResolver(tags)
+
+    dedup_scope_org_id = 0 if visibility == "platform_public" else (origin_org_id or 0)
+    target_asset_org_id = None if visibility == "platform_public" else origin_org_id
+    single_item_batch = len(package.raw_items) == 1
+
+    item_reports: list[ProblemImportItemReport] = []
+    all_warnings: list[str] = []
+    created_count = 0
+    updated_count = 0
+    skipped_count = 0
+    failed_count = 0
+
+    for idx, raw_item in enumerate(package.raw_items):
+        raw_platform = (
+            str(raw_item.get("source_platform"))
+            if isinstance(raw_item, Mapping) and raw_item.get("source_platform") is not None
+            else None
+        )
+        raw_ext_id = (
+            str(raw_item.get("external_id"))
+            if isinstance(raw_item, Mapping) and raw_item.get("external_id") is not None
+            else None
+        )
+        raw_title = (
+            str(raw_item.get("title"))
+            if isinstance(raw_item, Mapping) and raw_item.get("title") is not None
+            else None
+        )
+
+        written_asset_paths: list[str] = []
+        materialized_bundle_dir: Path | None = None
+
+        try:
+            parsed = parse_import_item(raw_item)
+            existing = _find_duplicate_problem(
+                db,
+                dedup_scope_org_id=dedup_scope_org_id,
+                source_platform=parsed.source_platform,
+                external_id=parsed.external_id,
+            )
+
+            if existing is not None and on_conflict == "skip":
+                skipped_count += 1
+                visible_existing = can_view_problem(ctx, existing)
+                item_reports.append(
+                    ProblemImportItemReport(
+                        index=idx,
+                        source_platform=parsed.source_platform,
+                        external_id=parsed.external_id,
+                        title=parsed.title,
+                        status="skipped",
+                        problem_id=existing.id if visible_existing else None,
+                        problem_code=existing.problem_code if visible_existing else None,
+                        has_test_bundle=(
+                            existing.active_test_bundle_id is not None if visible_existing else False
+                        ),
+                    )
+                )
+                continue
+
+            item_assets = _collect_item_assets(
+                package.assets_by_rel_path,
+                external_id=parsed.external_id,
+                single_item_batch=single_item_batch,
+            )
+
+            if existing is not None:
+                if not can_edit_problem(ctx, existing, require_org_id=require_org_id):
+                    raise ImportItemValidationError(
+                        "FORBIDDEN",
+                        "You do not have permission to update this existing problem",
+                    )
+
+                rewritten_statements = _ingest_and_rewrite_item_assets(
+                    db,
+                    ctx=ctx,
+                    target_org_id=existing.origin_org_id,
+                    external_id=parsed.external_id,
+                    statements=parsed.statements,
+                    item_assets=item_assets,
+                    asset_storage=asset_storage,
+                    max_asset_bytes=max_asset_bytes,
+                    written_asset_paths=written_asset_paths,
+                )
+
+                update_kwargs: dict[str, Any] = {
+                    "difficulty": parsed.difficulty,
+                    "time_limit_ms": parsed.time_limit_ms,
+                    "memory_limit_kb": parsed.memory_limit_kb,
+                    "strict_limits": parsed.strict_limits,
+                    "statements": rewritten_statements,
+                }
+                if isinstance(raw_item, Mapping):
+                    if "source_url" in raw_item:
+                        update_kwargs["source_url"] = parsed.source_url
+                    if "source_difficulty" in raw_item:
+                        update_kwargs["source_difficulty"] = parsed.source_difficulty
+                    if "contest_series" in raw_item:
+                        update_kwargs["contest_series"] = parsed.contest_series
+                    if "contest_year" in raw_item:
+                        update_kwargs["contest_year"] = parsed.contest_year
+                    if "language_limit_overrides" in raw_item:
+                        update_kwargs["language_limit_overrides"] = parsed.language_limit_overrides
+
+                update_payload = ProblemUpdateRequest(**update_kwargs)
+                updated_problem = create_or_update_problem(
+                    db,
+                    ctx=ctx,
+                    payload=update_payload,
+                    problem=existing,
+                    origin_org_id=origin_org_id,
+                    commit=False,
+                    testcases_dir=testcases_dir,
+                )
+                db.commit()
+                updated_count += 1
+                item_reports.append(
+                    ProblemImportItemReport(
+                        index=idx,
+                        source_platform=parsed.source_platform,
+                        external_id=parsed.external_id,
+                        title=parsed.title,
+                        status="updated",
+                        problem_id=updated_problem.id,
+                        problem_code=updated_problem.problem_code,
+                        has_test_bundle=updated_problem.active_test_bundle_id is not None,
+                        bundle_version=(
+                            updated_problem.active_test_bundle.version
+                            if updated_problem.active_test_bundle is not None
+                            else None
+                        ),
+                    )
+                )
+                continue
+
+            resolved_tag_ids, item_warnings = tag_resolver.resolve(parsed.topic_tags)
+            rewritten_statements = _ingest_and_rewrite_item_assets(
+                db,
+                ctx=ctx,
+                target_org_id=target_asset_org_id,
+                external_id=parsed.external_id,
+                statements=parsed.statements,
+                item_assets=item_assets,
+                asset_storage=asset_storage,
+                max_asset_bytes=max_asset_bytes,
+                written_asset_paths=written_asset_paths,
+            )
+
+            item_tc_entries = _collect_item_testcases(
+                package.testcase_entries,
+                external_id=parsed.external_id,
+                single_item_batch=single_item_batch,
+            )
+            bundle_spec = None
+            if item_tc_entries:
+                bundle_spec = build_validated_bundle_spec(
+                    item_tc_entries,
+                    checker_mode=parsed.checker_mode,
+                    checker_eps=parsed.checker_eps,
+                    subtasks_raw=parsed.subtasks_raw,
+                )
+
+            create_payload = ProblemCreateRequest(
+                visibility=visibility,
+                status="draft",
+                difficulty=parsed.difficulty,
+                source_platform=parsed.source_platform,  # type: ignore[arg-type]
+                external_id=parsed.external_id,
+                source_url=parsed.source_url,
+                source_difficulty=parsed.source_difficulty,
+                contest_series=parsed.contest_series,
+                contest_year=parsed.contest_year,
+                time_limit_ms=parsed.time_limit_ms,
+                memory_limit_kb=parsed.memory_limit_kb,
+                strict_limits=parsed.strict_limits,
+                language_limit_overrides=parsed.language_limit_overrides,
+                tag_ids=resolved_tag_ids,
+                statements=rewritten_statements,
+            )
+            created_problem = create_or_update_problem(
+                db,
+                ctx=ctx,
+                payload=create_payload,
+                origin_org_id=origin_org_id,
+                commit=False,
+                testcases_dir=testcases_dir,
+            )
+
+            bundle_version: int | None = None
+            if bundle_spec is not None:
+                bundle, materialized = create_test_bundle_for_problem(
+                    db,
+                    problem=created_problem,
+                    uploaded_by=ctx.actor_user.id,
+                    provenance="imported",
+                    spec=bundle_spec,
+                    testcases_dir=testcases_dir,
+                    commit=False,
+                )
+                materialized_bundle_dir = materialized.final_dir
+                bundle_version = bundle.version
+
+            db.commit()
+            created_count += 1
+            for warn in item_warnings:
+                label = parsed.external_id or parsed.title
+                all_warnings.append(f"[item #{idx + 1} {label}] {warn}")
+            item_reports.append(
+                ProblemImportItemReport(
+                    index=idx,
+                    source_platform=parsed.source_platform,
+                    external_id=parsed.external_id,
+                    title=parsed.title,
+                    status="created",
+                    problem_id=created_problem.id,
+                    problem_code=created_problem.problem_code,
+                    has_test_bundle=bundle_version is not None,
+                    bundle_version=bundle_version,
+                    warnings=item_warnings,
+                )
+            )
+        except (ImportItemValidationError, BundleValidationError, ZipSafetyError) as exc:
+            db.rollback()
+            for rel_path in written_asset_paths:
+                asset_storage.delete(rel_path)
+            if materialized_bundle_dir is not None:
+                shutil.rmtree(materialized_bundle_dir, ignore_errors=True)
+            failed_count += 1
+            item_reports.append(
+                ProblemImportItemReport(
+                    index=idx,
+                    source_platform=raw_platform,
+                    external_id=raw_ext_id,
+                    title=raw_title,
+                    status="failed",
+                    error_code=exc.code,
+                    error=exc.message,
+                )
+            )
+        except ApiError as exc:
+            db.rollback()
+            for rel_path in written_asset_paths:
+                asset_storage.delete(rel_path)
+            if materialized_bundle_dir is not None:
+                shutil.rmtree(materialized_bundle_dir, ignore_errors=True)
+            failed_count += 1
+            item_reports.append(
+                ProblemImportItemReport(
+                    index=idx,
+                    source_platform=raw_platform,
+                    external_id=raw_ext_id,
+                    title=raw_title,
+                    status="failed",
+                    error_code=exc.code,
+                    error=exc.detail,
+                )
+            )
+        except Exception as exc:
+            db.rollback()
+            for rel_path in written_asset_paths:
+                asset_storage.delete(rel_path)
+            if materialized_bundle_dir is not None:
+                shutil.rmtree(materialized_bundle_dir, ignore_errors=True)
+            failed_count += 1
+            item_reports.append(
+                ProblemImportItemReport(
+                    index=idx,
+                    source_platform=raw_platform,
+                    external_id=raw_ext_id,
+                    title=raw_title,
+                    status="failed",
+                    error_code="IMPORT_ITEM_FAILED",
+                    error=str(exc),
+                )
+            )
+
+    return ProblemImportReportResponse(
+        schema_version=SCHEMA_VERSION_V1,
+        on_conflict=on_conflict,
+        total=len(package.raw_items),
+        created=created_count,
+        updated=updated_count,
+        skipped=skipped_count,
+        failed=failed_count,
+        warnings=all_warnings,
+        items=item_reports,
+        imported_at=utc_now(),
+    )
