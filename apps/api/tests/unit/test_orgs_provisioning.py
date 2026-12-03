@@ -361,3 +361,42 @@ def test_parse_xlsx_validates_only_active_worksheet_ignoring_wide_inactive_sheet
     with pytest.raises(BulkImportFormatError) as exc:
         parse_student_import_file("multi_sheet_wide_active.xlsx", buf_wide_active.getvalue())
     assert exc.value.code == "TOO_MANY_COLUMNS"
+
+
+def test_parse_xlsx_uses_first_workbook_view_and_releases_non_row_xml_nodes() -> None:
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    from app.modules.orgs.bulk_import import _resolve_active_xlsx_sheet_path
+
+    wb = Workbook()
+    ws_students = wb.active
+    assert ws_students is not None
+    ws_students.title = "Students"
+    ws_students.append(["username", "display_name"])
+    ws_students.append(["stu_view0", "First View Student"])
+    ws_summary = wb.create_sheet("Summary")
+    ws_summary["Q1"] = "wide_summary"
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    # Inject a second workbookView pointing at activeTab="1" (Summary); openpyxl uses views[0].
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(buf.getvalue()), "r") as zin, zipfile.ZipFile(
+        out_buf, "w", zipfile.ZIP_DEFLATED
+    ) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "xl/workbook.xml":
+                xml_text = data.decode("utf-8").replace(
+                    "</bookViews>",
+                    '<workbookView activeTab="1"/></bookViews>',
+                )
+                data = xml_text.encode("utf-8")
+            zout.writestr(item, data)
+
+    with zipfile.ZipFile(io.BytesIO(out_buf.getvalue()), "r") as zcheck:
+        assert _resolve_active_xlsx_sheet_path(zcheck) == "xl/worksheets/sheet1.xml"
+    rows = parse_student_import_file("two_views.xlsx", out_buf.getvalue())
+    assert len(rows) == 1
+    assert rows[0].username == "stu_view0"

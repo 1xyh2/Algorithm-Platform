@@ -214,14 +214,14 @@ def _resolve_active_xlsx_sheet_path(archive: zipfile.ZipFile) -> str | None:
         with archive.open("xl/workbook.xml") as wb_stream:
             wb_root = ET.parse(wb_stream).getroot()
 
-        active_tab = 0
+        active_tab: int | None = None
         sheet_rids: list[str] = []
         for elem in wb_root.iter():
             tag = elem.tag.rsplit("}", 1)[-1]
             if tag == "workbookView":
-                raw_tab = elem.attrib.get("activeTab")
-                if raw_tab is not None and raw_tab.isdigit():
-                    active_tab = int(raw_tab)
+                if active_tab is None:
+                    raw_tab = elem.attrib.get("activeTab")
+                    active_tab = int(raw_tab) if (raw_tab is not None and raw_tab.isdigit()) else 0
             elif tag == "sheet":
                 rid = next(
                     (
@@ -235,9 +235,10 @@ def _resolve_active_xlsx_sheet_path(archive: zipfile.ZipFile) -> str | None:
                     sheet_rids.append(rid)
 
         if sheet_rids:
+            resolved_tab = active_tab or 0
             target_rid = (
-                sheet_rids[active_tab]
-                if 0 <= active_tab < len(sheet_rids)
+                sheet_rids[resolved_tab]
+                if 0 <= resolved_tab < len(sheet_rids)
                 else sheet_rids[0]
             )
             if "xl/_rels/workbook.xml.rels" in names:
@@ -320,10 +321,9 @@ def _validate_xlsx_sheet_bounds(archive: zipfile.ZipFile) -> None:
                         )
             else:
                 finished = parent_stack.pop()
-                if tag in ("c", "row"):
-                    finished.clear()
-                    if parent_stack:
-                        parent_stack[-1].remove(finished)
+                finished.clear()
+                if parent_stack:
+                    parent_stack[-1].remove(finished)
 
 
 def _parse_xlsx_bytes(content: bytes) -> list[RawImportRow]:
