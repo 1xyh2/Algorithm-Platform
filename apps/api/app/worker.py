@@ -23,6 +23,10 @@ from app.modules.problems.asset_gc import (
     run_orphan_asset_gc_once,
     sweep_orphan_pending_assets,
 )
+from app.modules.workspace.trash_gc import (
+    purge_expired_trash_nodes,
+    run_workspace_trash_gc_once,
+)
 
 __all__ = [
     "WorkerContext",
@@ -30,6 +34,7 @@ __all__ = [
     "WorkerTask",
     "build_default_worker_tasks",
     "main",
+    "purge_expired_trash_nodes",
     "sweep_orphan_pending_assets",
 ]
 
@@ -58,6 +63,11 @@ def build_default_worker_tasks(settings: Settings) -> list[WorkerTask]:
             name="orphan_media_asset_gc",
             interval_seconds=settings.orphan_asset_gc_interval_seconds,
             run_once=run_orphan_asset_gc_once,
+        ),
+        WorkerTask(
+            name="workspace_trash_gc",
+            interval_seconds=settings.workspace_trash_gc_interval_seconds,
+            run_once=run_workspace_trash_gc_once,
         ),
     ]
 
