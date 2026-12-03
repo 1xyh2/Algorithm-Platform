@@ -47,7 +47,14 @@ class Settings(BaseSettings):
     session_secret_salt: SecretStr
     fortune_secret_salt: SecretStr
     cookie_secure: bool = True
+    session_cookie_name: str = "algo_session"
+    session_ttl_seconds: int = Field(default=7 * 24 * 60 * 60, ge=60, le=30 * 24 * 60 * 60)
     forwarded_allow_ips: str = "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+
+    bootstrap_super_admin_username: str = "admin"
+    bootstrap_super_admin_display_name: str = "Platform Super Admin"
+    bootstrap_super_admin_password: SecretStr | None = None
+    bootstrap_super_admin_must_change_password: bool = False
 
     testcases_dir: str = "/data/testcases"
     assets_dir: str = "/data/assets"
@@ -95,6 +102,10 @@ class Settings(BaseSettings):
             raw = secret.get_secret_value()
             if raw:
                 values.append(raw)
+        if self.bootstrap_super_admin_password is not None:
+            raw_admin_pw = self.bootstrap_super_admin_password.get_secret_value()
+            if raw_admin_pw:
+                values.append(raw_admin_pw)
         if self.database_url is not None:
             raw_url = self.database_url.get_secret_value().strip()
             if raw_url:
