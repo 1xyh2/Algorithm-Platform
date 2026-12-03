@@ -342,6 +342,9 @@ export function TeachAttendanceView() {
 
   const handleSelectSession = (nextSessionId: number) => {
     if (nextSessionId === selectedSessionId) {
+      if (activeSessionDetail === null && !loadingSessionDetail) {
+        void loadSessionDetail(nextSessionId);
+      }
       return;
     }
     detailControllerRef.current?.abort();
@@ -1080,9 +1083,21 @@ export function TeachAttendanceView() {
                         )}
                       </section>
                     </>
-                  ) : selectedSessionId !== null || loadingSessionDetail ? (
+                  ) : loadingSessionDetail ? (
                     <section className="card" data-testid="attendance-session-detail-loading">
                       <p className="muted-note">Loading attendance session detail...</p>
+                    </section>
+                  ) : selectedSessionId !== null ? (
+                    <section className="card" data-testid="attendance-session-detail-error">
+                      <p className="muted-note">Unable to load attendance session detail.</p>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        data-testid="attendance-session-detail-retry"
+                        onClick={() => void loadSessionDetail(selectedSessionId)}
+                      >
+                        Retry
+                      </button>
                     </section>
                   ) : (
                     <section className="card">

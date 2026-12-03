@@ -182,7 +182,7 @@ pass "All 9 real containers booted healthy (including judge-sandbox + judge-engi
 mysql_cid="$(docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/docker-compose.yml" -f "$COMPOSE_OVERRIDE" ps -q mysql)"
 api_cid="$(docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/docker-compose.yml" -f "$COMPOSE_OVERRIDE" ps -q api)"
 
-echo "=== 3. Verify Alembic upgrade from prior revision (20261203_0004) AND from empty MySQL 8 DB ==="
+echo "=== 3. Verify Alembic upgrade from prior revision (20261203_0005) AND from empty MySQL 8 DB ==="
 docker exec "$mysql_cid" sh -ec '
   MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -u root -e "
     CREATE DATABASE alembic_prior_check CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
@@ -194,7 +194,7 @@ docker exec "$mysql_cid" sh -ec '
 docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/docker-compose.yml" -f "$COMPOSE_OVERRIDE" \
   run --rm --no-deps -e MYSQL_DATABASE=alembic_prior_check api \
   sh -ec '
-    alembic upgrade 20261203_0004
+    alembic upgrade 20261203_0005
     python -c "
 from sqlalchemy import inspect
 from app.core.config import Settings
@@ -219,7 +219,7 @@ daily_cols = {c[\"name\"] for c in insp.get_columns(\"user_daily_checkins\")}
 assert daily_cols == {\"user_id\", \"checkin_date\", \"created_at\"}, daily_cols
 assert insp.get_pk_constraint(\"user_daily_checkins\")[\"constrained_columns\"] == [\"user_id\", \"checkin_date\"]
 with eng.connect() as conn:
-    assert conn.execute(text(\"SELECT version_num FROM alembic_version\")).scalar() == \"20261203_0005\"
+    assert conn.execute(text(\"SELECT version_num FROM alembic_version\")).scalar() == \"20261203_0006\"
 eng.dispose()
 "
   '
@@ -227,7 +227,7 @@ eng.dispose()
 docker exec "$mysql_cid" sh -ec '
   MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -u root -e "DROP DATABASE alembic_prior_check;"
 '
-pass "Alembic upgraded cleanly from prior revision 20261203_0004 to 20261203_0005"
+pass "Alembic upgraded cleanly from prior revision 20261203_0005 to 20261203_0006"
 
 docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/docker-compose.yml" -f "$COMPOSE_OVERRIDE" \
   run --rm --no-deps api alembic upgrade head

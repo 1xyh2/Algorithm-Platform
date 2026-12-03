@@ -12,8 +12,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import mysql
 
-revision: str = "20261203_0005"
-down_revision: str | Sequence[str] | None = "20261203_0004"
+revision: str = "20261203_0006"
+down_revision: str | Sequence[str] | None = "20261203_0005"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
