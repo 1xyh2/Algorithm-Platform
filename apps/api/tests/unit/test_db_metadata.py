@@ -7,6 +7,7 @@ from sqlalchemy import CheckConstraint, Column, ForeignKey, Index, Integer, Meta
 from app.core.config import Settings
 from app.core.db import NAMING_CONVENTION, Base
 from app.main import create_app
+from app.models import Organization, User
 
 
 def test_base_metadata_uses_adr0013_naming_convention() -> None:
@@ -46,3 +47,36 @@ def test_create_app_does_not_import_alembic(sample_settings: Settings) -> None:
     assert app is not None
     alembic_modules_after = {name for name in sys.modules if name == "alembic" or name.startswith("alembic.")}
     assert alembic_modules_after == alembic_modules_before
+
+
+def test_org_and_user_models_registered_with_expected_constraints() -> None:
+    assert "organizations" in Base.metadata.tables
+    assert "users" in Base.metadata.tables
+
+    orgs = Organization.__table__
+    users = User.__table__
+
+    assert orgs.primary_key.name == "pk_organizations"
+    assert {c.name for c in orgs.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_organizations_slug"
+    }
+    assert {c.name for c in orgs.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_organizations_status_valid"
+    }
+
+    assert users.primary_key.name == "pk_users"
+    assert {fk.name for fk in users.foreign_key_constraints} == {
+        "fk_users_org_id_organizations"
+    }
+    assert {c.name for c in users.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_users_username"
+    }
+    assert {c.name for c in users.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_users_role_valid",
+        "ck_users_status_valid",
+        "ck_users_super_admin_org_scope",
+    }
+    assert {ix.name for ix in users.indexes} == {
+        "ix_users_org_id",
+        "ix_users_org_id_role_status",
+    }

@@ -40,13 +40,21 @@ def test_settings_rejects_blank_required_secret(
         Settings()
 
 
-def test_settings_collects_unique_secret_values(sample_settings: Settings) -> None:
-    secrets = sample_settings.secret_values()
+def test_settings_collects_unique_secret_values(
+    base_env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key, value in base_env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("BOOTSTRAP_SUPER_ADMIN_PASSWORD", "test-bootstrap-admin-secret")
+    settings = Settings()
+    secrets = settings.secret_values()
     assert "test-mysql-password-secret" in secrets
     assert "test-redis-cache-secret" in secrets
     assert "test-redis-mq-secret" in secrets
     assert "test-session-salt-secret" in secrets
     assert "test-fortune-salt-secret" in secrets
+    assert "test-bootstrap-admin-secret" in secrets
     assert len(secrets) == len(set(secrets))
 
 

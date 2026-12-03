@@ -1,0 +1,387 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+
+import {
+  clearActingOrgId,
+  readActingOrgId,
+  writeActingOrgId,
+} from "@/lib/acting-org";
+import {
+  ApiClientError,
+  enterActingOrgRequest,
+  exitActingOrgRequest,
+  fetchAdminOrganizations,
+  isAbortError,
+  logoutRequest,
+} from "@/lib/api-client";
+import {
+  getVisibleSubNavItems,
+  getVisibleTopNavItems,
+  resolveSubNavSection,
+} from "@/lib/navigation";
+import {
+  ROLE_LABELS,
+  roleHomePath,
+  type ActingOrg,
+  type OrganizationSummary,
+  type UserSummary,
+} from "@/lib/types";
+
+interface ActingOrgContextValue {
+  user: UserSummary;
+  actingOrg: ActingOrg | null;
+  actingOrgId: number | null;
+  organizations: OrganizationSummary[];
+  loadingOrgs: boolean;
+  switchingOrg: boolean;
+  busy: boolean;
+  error: string | null;
+  enterOrg: (orgId: number) => Promise<void>;
+  exitOrg: () => Promise<void>;
+}
+
+const ActingOrgContext = createContext<ActingOrgContextValue | null>(null);
+
+export function useActingOrg(): ActingOrgContextValue {
+  const ctx = useContext(ActingOrgContext);
+  if (!ctx) {
+    throw new Error("useActingOrg must be used within AppShell");
+  }
+  return ctx;
+}
+
+interface AppShellProps {
+  user: UserSummary;
+  children: ReactNode;
+}
+
+export function AppShell({ user, children }: AppShellProps) {
+  const pathname = usePathname();
+  const isSuperAdmin = user.role === "super_admin";
+
+  const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
+  const [actingOrg, setActingOrg] = useState<ActingOrg | null>(null);
+  const [loadingOrgs, setLoadingOrgs] = useState<boolean>(isSuperAdmin);
+  const [switchingOrg, setSwitchingOrg] = useState<boolean>(false);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState<boolean>(false);
+
+  const orgListRequestIdRef = useRef(0);
+  const switchControllerRef = useRef<AbortController | null>(null);
+  const switchRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      switchControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/v1/auth/me", {
+      credentials: "include",
+      cache: "no-store",
+      signal: controller.signal,
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [user.id, pathname]);
+
+  useEffect(() => {
+    const requestId = ++orgListRequestIdRef.current;
+
+    if (!isSuperAdmin) {
+      clearActingOrgId();
+      setActingOrg(null);
+      setOrganizations([]);
+      setLoadingOrgs(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoadingOrgs(true);
+
+    fetchAdminOrganizations(controller.signal)
+      .then((orgs) => {
+        if (controller.signal.aborted || requestId !== orgListRequestIdRef.current) {
+          return;
+        }
+        setOrganizations(orgs);
+        const storedId = readActingOrgId();
+        if (storedId !== null) {
+          const matched = orgs.find((o) => o.id === storedId) ?? null;
+          if (matched) {
+            setActingOrg(matched);
+          } else {
+            clearActingOrgId();
+            setActingOrg(null);
+          }
+        }
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (
+          controller.signal.aborted ||
+          requestId !== orgListRequestIdRef.current ||
+          isAbortError(err)
+        ) {
+          return;
+        }
+        setError(err instanceof Error ? err.message : "Failed to load organizations");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && requestId === orgListRequestIdRef.current) {
+          setLoadingOrgs(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [isSuperAdmin]);
+
+  const enterOrg = useCallback(async (orgId: number) => {
+    switchControllerRef.current?.abort();
+    const controller = new AbortController();
+    switchControllerRef.current = controller;
+    const requestId = ++switchRequestIdRef.current;
+
+    setBusy(true);
+    setSwitchingOrg(true);
+    setError(null);
+    try {
+      const response = await enterActingOrgRequest(orgId, controller.signal);
+      if (controller.signal.aborted || requestId !== switchRequestIdRef.current) {
+        return;
+      }
+      writeActingOrgId(response.acting_org.id);
+      setActingOrg(response.acting_org);
+    } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        requestId !== switchRequestIdRef.current ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      const message =
+        err instanceof ApiClientError || err instanceof Error
+          ? err.message
+          : "Failed to enter organization context";
+      setError(message);
+    } finally {
+      if (requestId === switchRequestIdRef.current) {
+        setBusy(false);
+        setSwitchingOrg(false);
+      }
+    }
+  }, []);
+
+  const exitOrg = useCallback(async () => {
+    switchControllerRef.current?.abort();
+    const controller = new AbortController();
+    switchControllerRef.current = controller;
+    const requestId = ++switchRequestIdRef.current;
+
+    setBusy(true);
+    setSwitchingOrg(true);
+    setError(null);
+    try {
+      await exitActingOrgRequest(actingOrg?.id ?? readActingOrgId(), controller.signal);
+      if (controller.signal.aborted || requestId !== switchRequestIdRef.current) {
+        return;
+      }
+      clearActingOrgId();
+      setActingOrg(null);
+    } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        requestId !== switchRequestIdRef.current ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      const message =
+        err instanceof ApiClientError || err instanceof Error
+          ? err.message
+          : "Failed to exit organization context";
+      setError(message);
+    } finally {
+      if (requestId === switchRequestIdRef.current) {
+        setBusy(false);
+        setSwitchingOrg(false);
+      }
+    }
+  }, [actingOrg]);
+
+  const handleLogout = async () => {
+    setSigningOut(true);
+    try {
+      await logoutRequest();
+    } finally {
+      window.location.assign("/login");
+    }
+  };
+
+  const topItems = useMemo(() => getVisibleTopNavItems(user.role), [user.role]);
+  const subSection = resolveSubNavSection(pathname);
+  const subItems = useMemo(
+    () => (subSection ? getVisibleSubNavItems(subSection, user.role) : []),
+    [subSection, user.role],
+  );
+
+  const actingOrgId = actingOrg?.id ?? null;
+
+  const contextValue = useMemo<ActingOrgContextValue>(
+    () => ({
+      user,
+      actingOrg,
+      actingOrgId,
+      organizations,
+      loadingOrgs,
+      switchingOrg,
+      busy,
+      error,
+      enterOrg,
+      exitOrg,
+    }),
+    [user, actingOrg, actingOrgId, organizations, loadingOrgs, switchingOrg, busy, error, enterOrg, exitOrg],
+  );
+
+  return (
+    <ActingOrgContext.Provider value={contextValue}>
+      <div className="app-root">
+        <div className="sticky-chrome">
+          {isSuperAdmin && actingOrg ? (
+            <div
+              className="acting-org-banner"
+              role="region"
+              aria-label="Acting organization context"
+              data-testid="acting-org-banner"
+            >
+              <div className="acting-org-left">
+                <span className="acting-org-pill">X-Acting-Org-Id: {actingOrg.id}</span>
+                <span>
+                  Acting in <strong>{actingOrg.name}</strong> ({actingOrg.slug}) as Super Admin{" "}
+                  <span className="mono">{user.username}</span>. Cross-organization writes are
+                  audited under your actor ID.
+                </span>
+              </div>
+              <div className="acting-org-actions">
+                {organizations.length > 1 ? (
+                  <label className="acting-org-left" htmlFor="acting-org-switcher">
+                    <span>Switch Organization</span>
+                    <select
+                      id="acting-org-switcher"
+                      aria-label="Switch Organization"
+                      className="acting-org-select"
+                      value={String(actingOrg.id)}
+                      disabled={busy}
+                      onChange={(event) => {
+                        const nextId = Number.parseInt(event.target.value, 10);
+                        if (Number.isInteger(nextId) && nextId > 0 && nextId !== actingOrg.id) {
+                          void enterOrg(nextId);
+                        }
+                      }}
+                    >
+                      {organizations.map((org) => (
+                        <option key={org.id} value={String(org.id)}>
+                          {org.name} ({org.slug})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+                <button
+                  type="button"
+                  className="acting-org-btn exit"
+                  disabled={busy}
+                  onClick={() => void exitOrg()}
+                >
+                  Exit Context
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          <header className="va-header">
+            <Link className="va-brand" href={roleHomePath(user.role)}>
+              <span className="brand-mark">OI</span>
+              <span>Algorithm Platform</span>
+            </Link>
+
+            <nav className="va-nav" aria-label="Primary navigation">
+              {topItems.map((item) => {
+                const active =
+                  pathname === item.matchPrefix ||
+                  pathname.startsWith(`${item.matchPrefix}/`);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`va-nav-item${active ? " active" : ""}`}
+                    aria-current={active ? "page" : undefined}
+                  >
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
+
+            <div className="va-right">
+              {user.org_name ? <span className="badge">{user.org_name}</span> : null}
+              <span className="badge badge-accent" data-testid="user-role-badge">
+                {ROLE_LABELS[user.role]} · {user.display_name}
+              </span>
+              <Link href="/change-password" className="btn btn-sm btn-ghost">
+                Password
+              </Link>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={signingOut}
+                onClick={() => void handleLogout()}
+              >
+                {signingOut ? "Signing out..." : "Sign Out"}
+              </button>
+            </div>
+          </header>
+
+          {subItems.length > 0 ? (
+            <nav className="va-subnav" aria-label="Section navigation">
+              {subItems.map((tab) => {
+                const active = tab.exact
+                  ? pathname === tab.href
+                  : pathname === tab.href || pathname.startsWith(`${tab.href}/`);
+                return (
+                  <Link
+                    key={tab.href}
+                    href={tab.href}
+                    className={`va-subtab${active ? " active" : ""}`}
+                    aria-current={active ? "page" : undefined}
+                  >
+                    {tab.label}
+                  </Link>
+                );
+              })}
+            </nav>
+          ) : null}
+        </div>
+
+        <main className="app-main">{children}</main>
+      </div>
+    </ActingOrgContext.Provider>
+  );
+}

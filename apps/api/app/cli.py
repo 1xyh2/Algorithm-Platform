@@ -7,13 +7,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.logging import configure_logging
+from app.models.org_user import User
+from app.modules.auth.passwords import hash_password, validate_password_policy
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +45,71 @@ def _verify_alembic_baseline(session: Session, _settings: Settings) -> SeedHookR
     )
 
 
+def _seed_bootstrap_super_admin(session: Session, settings: Settings) -> SeedHookResult:
+    username = settings.bootstrap_super_admin_username.strip()
+    if not username:
+        raise RuntimeError("BOOTSTRAP_SUPER_ADMIN_USERNAME must not be blank")
+
+    existing = session.execute(select(User).where(User.username == username)).scalar_one_or_none()
+    if existing is not None:
+        if existing.role != "super_admin" or existing.org_id is not None:
+            raise RuntimeError(
+                f"bootstrap username {username!r} is already taken by a non-super_admin account"
+            )
+        return SeedHookResult(
+            name="bootstrap_super_admin",
+            status="unchanged",
+            detail=f"super_admin '{username}' already exists",
+        )
+
+    raw_password = (
+        settings.bootstrap_super_admin_password.get_secret_value()
+        if settings.bootstrap_super_admin_password is not None
+        else ""
+    )
+    if not raw_password.strip():
+        raise RuntimeError(
+            "BOOTSTRAP_SUPER_ADMIN_PASSWORD is required to create the initial super_admin user"
+        )
+    validate_password_policy(raw_password)
+
+    display_name = settings.bootstrap_super_admin_display_name.strip() or username
+    user = User(
+        org_id=None,
+        username=username,
+        display_name=display_name,
+        password_hash=hash_password(raw_password),
+        role="super_admin",
+        status="active",
+        must_change_password=settings.bootstrap_super_admin_must_change_password,
+        preferred_language="cpp20",
+    )
+    try:
+        with session.begin_nested():
+            session.add(user)
+            session.flush()
+    except IntegrityError:
+        concurrent = session.execute(
+            select(User).where(User.username == username)
+        ).scalar_one_or_none()
+        if concurrent is not None and concurrent.role == "super_admin" and concurrent.org_id is None:
+            return SeedHookResult(
+                name="bootstrap_super_admin",
+                status="unchanged",
+                detail=f"super_admin '{username}' already exists",
+            )
+        raise
+
+    return SeedHookResult(
+        name="bootstrap_super_admin",
+        status="applied",
+        detail=f"created super_admin '{username}'",
+    )
+
+
 _SEED_HOOKS: list[SeedHook] = [
     SeedHook(name="alembic_baseline_check", run=_verify_alembic_baseline),
+    SeedHook(name="bootstrap_super_admin", run=_seed_bootstrap_super_admin),
 ]
 
 
