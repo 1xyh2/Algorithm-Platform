@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -13,6 +13,7 @@ ProblemVisibility = Literal["private", "org_only", "platform_public"]
 ProblemStatus = Literal["draft", "published", "archived"]
 ProblemDifficulty = Literal["easy", "medium", "hard"]
 SourcePlatform = Literal["luogu", "codeforces", "atcoder", "local"]
+TestBundleProvenance = Literal["manual", "imported", "ai_generated"]
 
 _LANG_RE = re.compile(r"^[a-z]{2}(?:-[a-z0-9]{1,8})?$")
 MAX_DESCRIPTION_MD_BYTES = 1_048_576
@@ -316,7 +317,9 @@ class TestBundleSummary(BaseModel):
     id: int
     bundle_id: str
     version: int
+    provenance: TestBundleProvenance
     checker_type: str
+    checker_config: dict[str, Any] | None = None
     testcase_count: int
     total_size_bytes: int
     manifest_sha256: str
@@ -370,6 +373,7 @@ class ProblemListResponse(BaseModel):
 
 
 class ProblemDetailResponse(ProblemListItemResponse):
+    active_bundle_id: int | None = None
     language_limit_overrides: dict[str, LanguageLimitOverridePayload] | None
     effective_limits: dict[str, EffectiveLimitResponse]
     statements: list[ProblemStatementResponse]

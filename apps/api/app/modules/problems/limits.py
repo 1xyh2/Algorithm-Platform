@@ -36,7 +36,14 @@ def compute_effective_limits(
     if time_limit_ms <= 0 or memory_limit_kb <= 0:
         raise ValueError("Baseline limits must be positive integers")
 
-    time_mult, mem_mult = (1.0, 1.0) if strict_limits else DEFAULT_LANGUAGE_MULTIPLIERS[lang]
+    if strict_limits:
+        return EffectiveLimit(
+            language=lang,
+            time_limit_ms=time_limit_ms,
+            memory_limit_kb=memory_limit_kb,
+        )
+
+    time_mult, mem_mult = DEFAULT_LANGUAGE_MULTIPLIERS[lang]
     resolved_time = max(1, int(round(time_limit_ms * time_mult)))
     resolved_mem = max(1, int(round(memory_limit_kb * mem_mult)))
 
@@ -46,11 +53,15 @@ def compute_effective_limits(
             raw_time = override.get("time_limit_ms")
             raw_mem = override.get("memory_limit_kb")
             if raw_time is not None:
+                if isinstance(raw_time, bool):
+                    raise ValueError("Override time_limit_ms must be an integer")
                 parsed_time = int(raw_time)
                 if parsed_time <= 0:
                     raise ValueError("Override time_limit_ms must be positive")
                 resolved_time = parsed_time
             if raw_mem is not None:
+                if isinstance(raw_mem, bool):
+                    raise ValueError("Override memory_limit_kb must be an integer")
                 parsed_mem = int(raw_mem)
                 if parsed_mem <= 0:
                     raise ValueError("Override memory_limit_kb must be positive")

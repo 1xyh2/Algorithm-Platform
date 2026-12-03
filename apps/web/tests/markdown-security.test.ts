@@ -84,6 +84,10 @@ test("renderSafeMarkdownToHtml renders valid KaTeX math, safe asset images, and 
     "",
     "![diagram](/api/v1/assets/11111111-2222-4333-8444-555555555555)",
     "",
+    "![ref-diagram][fig]",
+    "",
+    '[fig]: /api/v1/assets/22222222-3333-4444-8555-666666666666 "Ref Title"',
+    "",
     "![relative figure](./figure.png)",
     "",
     "[Local Guide](./guide.md) and [Root Guide](/guide.md)",
@@ -99,6 +103,11 @@ test("renderSafeMarkdownToHtml renders valid KaTeX math, safe asset images, and 
     html.includes('src="/api/v1/assets/11111111-2222-4333-8444-555555555555"'),
     true,
     `expected safe asset img in: ${html}`,
+  );
+  assert.equal(
+    html.includes('src="/api/v1/assets/22222222-3333-4444-8555-666666666666"'),
+    true,
+    `expected reference-style asset img in: ${html}`,
   );
   assert.equal(html.includes('src="./figure.png"'), true, `expected relative img in: ${html}`);
   assert.equal(html.includes('href="./guide.md"'), true, `expected relative link in: ${html}`);

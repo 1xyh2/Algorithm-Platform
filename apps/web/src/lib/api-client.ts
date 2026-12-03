@@ -4,8 +4,10 @@ import type {
   AdminContextResponse,
   BulkStudentImportResponse,
   ChangePasswordResponse,
+  CheckerMode,
   ClassDetail,
   CreateOrganizationResponse,
+  ImportConflictPolicy,
   LoginResponse,
   MediaAssetUploadResponse,
   MemberActionResponse,
@@ -17,6 +19,7 @@ import type {
   ProblemCreatePayload,
   ProblemDetail,
   ProblemDifficulty,
+  ProblemImportReport,
   ProblemListResponse,
   ProblemStatus,
   ProblemUpdatePayload,
@@ -24,6 +27,8 @@ import type {
   ProvisionedUserResponse,
   SourcePlatform,
   TeachContextResponse,
+  TestBundleDetail,
+  TestBundleListResponse,
   TopicTagSummary,
   UserSummary,
 } from "@/lib/types";
@@ -818,4 +823,159 @@ export function restoreAdminProblem(
     `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/restore`,
     { method: "POST", includeStoredActingOrg: false, signal },
   );
+}
+
+export function publishTeachProblem(
+  idOrCode: string,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/publish`,
+    { method: "POST", actingOrgId, signal },
+  );
+}
+
+export function publishAdminProblem(
+  idOrCode: string,
+  signal?: AbortSignal,
+): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/publish`,
+    { method: "POST", includeStoredActingOrg: false, signal },
+  );
+}
+
+export function fetchTeachProblemBundles(
+  idOrCode: string,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TestBundleListResponse> {
+  return apiFetch<TestBundleListResponse>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/test-bundles`,
+    { actingOrgId, signal },
+  );
+}
+
+export function fetchAdminProblemBundles(
+  idOrCode: string,
+  signal?: AbortSignal,
+): Promise<TestBundleListResponse> {
+  return apiFetch<TestBundleListResponse>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/test-bundles`,
+    { includeStoredActingOrg: false, signal },
+  );
+}
+
+export interface UploadTestBundleParams {
+  zipFile?: File | null;
+  caseFiles?: File[];
+  checkerType: CheckerMode;
+  checkerEps?: string;
+  spjFile?: File | null;
+  spjSource?: string;
+  subtasksJson?: string;
+}
+
+function buildTestBundleFormData(params: UploadTestBundleParams): FormData {
+  const formData = new FormData();
+  if (params.zipFile) {
+    formData.append("file", params.zipFile, params.zipFile.name);
+  } else if (params.caseFiles && params.caseFiles.length > 0) {
+    for (const file of params.caseFiles) {
+      formData.append("files", file, file.name);
+    }
+  }
+  formData.append("checker_type", params.checkerType);
+  if (params.checkerType === "float_tolerance" && params.checkerEps?.trim()) {
+    formData.append("checker_eps", params.checkerEps.trim());
+  }
+  if (params.checkerType === "custom_spj") {
+    if (params.spjFile) {
+      formData.append("spj_file", params.spjFile, params.spjFile.name);
+    } else if (params.spjSource?.trim()) {
+      formData.append("spj_source", params.spjSource);
+    }
+  }
+  if (params.subtasksJson?.trim()) {
+    formData.append("subtasks_json", params.subtasksJson.trim());
+  }
+  return formData;
+}
+
+export function uploadTeachProblemBundle(
+  idOrCode: string,
+  params: UploadTestBundleParams,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TestBundleDetail> {
+  return apiFetch<TestBundleDetail>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/test-bundles`,
+    {
+      method: "POST",
+      body: buildTestBundleFormData(params),
+      actingOrgId,
+      signal,
+    },
+  );
+}
+
+export function uploadAdminProblemBundle(
+  idOrCode: string,
+  params: UploadTestBundleParams,
+  signal?: AbortSignal,
+): Promise<TestBundleDetail> {
+  return apiFetch<TestBundleDetail>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/test-bundles`,
+    {
+      method: "POST",
+      body: buildTestBundleFormData(params),
+      includeStoredActingOrg: false,
+      signal,
+    },
+  );
+}
+
+export interface ImportProblemsParams {
+  file: File;
+  onConflict: ImportConflictPolicy;
+  visibility: ProblemVisibility;
+  autoGenerateTests: boolean;
+}
+
+function buildImportFormData(params: ImportProblemsParams): FormData {
+  const formData = new FormData();
+  formData.append("file", params.file, params.file.name);
+  formData.append("on_conflict", params.onConflict);
+  formData.append("visibility", params.visibility);
+  formData.append("auto_generate_tests", String(params.autoGenerateTests));
+  return formData;
+}
+
+export function importTeachProblems(
+  params: ImportProblemsParams,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ProblemImportReport> {
+  return apiFetch<ProblemImportReport>("/api/v1/teach/problems/import", {
+    method: "POST",
+    body: buildImportFormData(params),
+    actingOrgId,
+    signal,
+  });
+}
+
+export function importAdminProblems(
+  params: ImportProblemsParams,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ProblemImportReport> {
+  const includeOrg = params.visibility !== "platform_public";
+  return apiFetch<ProblemImportReport>("/api/v1/admin/problems/import", {
+    method: "POST",
+    body: buildImportFormData(params),
+    actingOrgId: includeOrg ? actingOrgId : undefined,
+    includeStoredActingOrg: includeOrg,
+    signal,
+  });
 }

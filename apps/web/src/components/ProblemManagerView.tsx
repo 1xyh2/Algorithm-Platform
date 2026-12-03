@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useActingOrg } from "@/components/AppShell";
 import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
+import { TestBundlePanel } from "@/components/TestBundlePanel";
 import { TopicTagManager } from "@/components/TopicTagManager";
 import {
   ApiClientError,
@@ -19,6 +20,8 @@ import {
   fetchTeachProblems,
   fetchTopicTags,
   isAbortError,
+  publishAdminProblem,
+  publishTeachProblem,
   restoreAdminProblem,
   restoreTeachProblem,
   updateAdminProblem,
@@ -179,6 +182,8 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingCode, setEditingCode] = useState<string | null>(null);
+  const [bundleTargetCode, setBundleTargetCode] = useState<string | null>(null);
+  const initialBundleParamConsumedRef = useRef(false);
   const [visibility, setVisibility] = useState<ProblemVisibility>(
     mode === "admin" ? "platform_public" : "org_only",
   );
@@ -244,6 +249,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     abortAllRequests();
     setLoadedList(null);
     setEditorOpen(false);
+    setBundleTargetCode(null);
     resetEditorFields();
     setSubmitting(false);
     setError(null);
@@ -258,6 +264,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     abortAllRequests();
     setLoadedList(null);
     setEditorOpen(false);
+    setBundleTargetCode(null);
     resetEditorFields();
     setSubmitting(false);
     setError(null);
@@ -366,6 +373,34 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     loadedList?.scopeKey === scopeKey
       ? loadedList.data
       : null;
+
+  useEffect(() => {
+    if (initialBundleParamConsumedRef.current || !listData) {
+      return;
+    }
+    if (typeof window === "undefined") {
+      return;
+    }
+    const requested = new URLSearchParams(window.location.search).get("bundle")?.trim();
+    if (!requested) {
+      initialBundleParamConsumedRef.current = true;
+      return;
+    }
+    const matched = listData.items.find(
+      (item) => item.problem_code.toUpperCase() === requested.toUpperCase(),
+    );
+    if (matched) {
+      setBundleTargetCode(matched.problem_code);
+      initialBundleParamConsumedRef.current = true;
+    }
+  }, [listData]);
+
+  const activeBundleProblem = useMemo(() => {
+    if (!bundleTargetCode || !listData) {
+      return null;
+    }
+    return listData.items.find((item) => item.problem_code === bundleTargetCode) ?? null;
+  }, [bundleTargetCode, listData]);
 
   const tagGroups = useMemo(() => {
     const categories = tags.filter((t) => t.parent_id === null);
@@ -626,6 +661,38 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     }
   };
 
+  const handlePublish = async (problemCode: string) => {
+    mutationControllerRef.current?.abort();
+    const controller = new AbortController();
+    mutationControllerRef.current = controller;
+    const epoch = scopeEpochRef.current;
+
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated =
+        mode === "admin"
+          ? await publishAdminProblem(problemCode, controller.signal)
+          : await publishTeachProblem(problemCode, targetOrgId, controller.signal);
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+        return;
+      }
+      setFeedback(`Published ${updated.problem_code}.`);
+      await loadList();
+    } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
+      setError(
+        err instanceof ApiClientError
+          ? `${err.message} (${err.code})`
+          : err instanceof Error
+            ? err.message
+            : "Publish failed",
+      );
+    }
+  };
+
   const handleArchiveToggle = async (problemCode: string, currentStatus: ProblemStatus) => {
     mutationControllerRef.current?.abort();
     const controller = new AbortController();
@@ -704,14 +771,23 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
           ) : null}
 
           {adminTab === "problems" ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              data-testid="create-problem-btn"
-              onClick={openCreateForm}
-            >
-              New Problem
-            </button>
+            <>
+              <Link
+                href={mode === "admin" ? "/admin/problems/import" : "/teach/problems/import"}
+                className="btn"
+                data-testid="import-problems-link"
+              >
+                Import Problems
+              </Link>
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-testid="create-problem-btn"
+                onClick={openCreateForm}
+              >
+                New Problem
+              </button>
+            </>
           ) : null}
         </div>
       </div>
@@ -1193,6 +1269,22 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
             </section>
           ) : null}
 
+          {activeBundleProblem ? (
+            <TestBundlePanel
+              key={`${scopeKey}:${activeBundleProblem.problem_code}`}
+              mode={mode}
+              problemCode={activeBundleProblem.problem_code}
+              problemTitle={activeBundleProblem.title}
+              problemStatus={activeBundleProblem.status}
+              hasTestBundle={activeBundleProblem.has_test_bundle}
+              actingOrgId={targetOrgId}
+              scopeKey={scopeKey}
+              switchingOrg={switchingOrg}
+              onClose={() => setBundleTargetCode(null)}
+              onProblemMutated={loadList}
+            />
+          ) : null}
+
           <section className="card">
             <div className="card-header-row">
               <h2 className="section-heading" style={{ margin: 0 }}>
@@ -1298,8 +1390,34 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                             <button
                               type="button"
                               className="btn btn-sm"
+                              data-testid={`manage-bundles-${item.problem_code}`}
+                              onClick={() => {
+                                setEditorOpen(false);
+                                setBundleTargetCode(item.problem_code);
+                              }}
+                            >
+                              Test Data
+                            </button>
+                            {item.status === "draft" ? (
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${
+                                  item.has_test_bundle ? "btn-primary" : ""
+                                }`}
+                                data-testid={`publish-problem-${item.problem_code}`}
+                                onClick={() => void handlePublish(item.problem_code)}
+                              >
+                                Publish
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="btn btn-sm"
                               data-testid={`edit-problem-${item.problem_code}`}
-                              onClick={() => void openEditForm(item.problem_code)}
+                              onClick={() => {
+                                setBundleTargetCode(null);
+                                void openEditForm(item.problem_code);
+                              }}
                             >
                               Edit
                             </button>

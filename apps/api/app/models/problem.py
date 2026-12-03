@@ -331,6 +331,10 @@ class TestBundle(Base):
             "checker_type IN ('standard','float_tolerance','custom_spj')",
             name="checker_type_valid",
         ),
+        CheckConstraint(
+            "provenance IN ('manual','imported','ai_generated')",
+            name="provenance_valid",
+        ),
         Index("ix_test_bundles_problem_id_version", "problem_id", sa.desc("version")),
         MYSQL_TABLE_OPTIONS,
     )
@@ -343,6 +347,12 @@ class TestBundle(Base):
     )
     bundle_id: Mapped[str] = mapped_column(String(64), nullable=False)
     version: Mapped[int] = mapped_column(UNSIGNED_INT, nullable=False)
+    provenance: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="manual",
+        server_default=text("'manual'"),
+    )
     checker_type: Mapped[str] = mapped_column(String(32), nullable=False)
     checker_config_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     testcase_count: Mapped[int] = mapped_column(UNSIGNED_INT, nullable=False)
