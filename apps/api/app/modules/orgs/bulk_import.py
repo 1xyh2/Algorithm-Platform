@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -207,57 +208,122 @@ def _col_letters_to_index(letters: str) -> int:
     return idx
 
 
-def _validate_xlsx_sheet_bounds(archive: zipfile.ZipFile) -> None:
-    sheet_names = [
+def _resolve_active_xlsx_sheet_path(archive: zipfile.ZipFile) -> str | None:
+    names = set(archive.namelist())
+    if "xl/workbook.xml" in names:
+        with archive.open("xl/workbook.xml") as wb_stream:
+            wb_root = ET.parse(wb_stream).getroot()
+
+        active_tab = 0
+        sheet_rids: list[str] = []
+        for elem in wb_root.iter():
+            tag = elem.tag.rsplit("}", 1)[-1]
+            if tag == "workbookView":
+                raw_tab = elem.attrib.get("activeTab")
+                if raw_tab is not None and raw_tab.isdigit():
+                    active_tab = int(raw_tab)
+            elif tag == "sheet":
+                rid = next(
+                    (
+                        val
+                        for key, val in elem.attrib.items()
+                        if key.endswith("}id") or key == "r:id"
+                    ),
+                    None,
+                )
+                if rid:
+                    sheet_rids.append(rid)
+
+        if sheet_rids:
+            target_rid = (
+                sheet_rids[active_tab]
+                if 0 <= active_tab < len(sheet_rids)
+                else sheet_rids[0]
+            )
+            if "xl/_rels/workbook.xml.rels" in names:
+                with archive.open("xl/_rels/workbook.xml.rels") as rels_stream:
+                    rels_root = ET.parse(rels_stream).getroot()
+                for rel in rels_root.iter():
+                    if rel.tag.rsplit("}", 1)[-1] != "Relationship":
+                        continue
+                    if rel.attrib.get("Id") != target_rid:
+                        continue
+                    raw_target = rel.attrib.get("Target", "").strip()
+                    if not raw_target:
+                        break
+                    resolved = (
+                        posixpath.normpath(raw_target.lstrip("/"))
+                        if raw_target.startswith("/")
+                        else posixpath.normpath(posixpath.join("xl", raw_target))
+                    )
+                    if resolved in names:
+                        return resolved
+                    break
+
+    if "xl/worksheets/sheet1.xml" in names:
+        return "xl/worksheets/sheet1.xml"
+    fallback_sheets = sorted(
         name
-        for name in archive.namelist()
+        for name in names
         if name.startswith("xl/worksheets/") and name.endswith(".xml")
-    ]
-    for sheet_name in sheet_names:
-        row_count = 0
-        col_in_row = 0
-        with archive.open(sheet_name) as stream:
-            for event, elem in ET.iterparse(stream, events=("start", "end")):
-                tag = elem.tag.rsplit("}", 1)[-1]
-                if event == "start":
-                    if tag == "row":
-                        row_count += 1
-                        col_in_row = 0
-                        raw_r = elem.attrib.get("r")
-                        if raw_r and raw_r.isdigit() and int(raw_r) > MAX_XLSX_SCAN_ROWS:
+    )
+    return fallback_sheets[0] if fallback_sheets else None
+
+
+def _validate_xlsx_sheet_bounds(archive: zipfile.ZipFile) -> None:
+    sheet_name = _resolve_active_xlsx_sheet_path(archive)
+    if sheet_name is None:
+        return
+    row_count = 0
+    col_in_row = 0
+    parent_stack: list[ET.Element] = []
+    with archive.open(sheet_name) as stream:
+        for event, elem in ET.iterparse(stream, events=("start", "end")):
+            tag = elem.tag.rsplit("}", 1)[-1]
+            if event == "start":
+                parent_stack.append(elem)
+                if tag == "row":
+                    row_count += 1
+                    col_in_row = 0
+                    raw_r = elem.attrib.get("r")
+                    if raw_r and raw_r.isdigit() and int(raw_r) > MAX_XLSX_SCAN_ROWS:
+                        raise BulkImportFormatError(
+                            "TOO_MANY_ROWS",
+                            f"Import file exceeds maximum of {MAX_IMPORT_ROWS} student rows",
+                        )
+                    if row_count > MAX_XLSX_SCAN_ROWS:
+                        raise BulkImportFormatError(
+                            "TOO_MANY_ROWS",
+                            f"Import file exceeds maximum of {MAX_IMPORT_ROWS} student rows",
+                        )
+                elif tag == "c":
+                    col_in_row += 1
+                    raw_ref = elem.attrib.get("r", "")
+                    match = _CELL_COL_RE.match(raw_ref)
+                    if match:
+                        col_idx = _col_letters_to_index(match.group(1))
+                        row_idx = int(match.group(2))
+                        if row_idx > MAX_XLSX_SCAN_ROWS:
                             raise BulkImportFormatError(
                                 "TOO_MANY_ROWS",
                                 f"Import file exceeds maximum of {MAX_IMPORT_ROWS} student rows",
                             )
-                        if row_count > MAX_XLSX_SCAN_ROWS:
-                            raise BulkImportFormatError(
-                                "TOO_MANY_ROWS",
-                                f"Import file exceeds maximum of {MAX_IMPORT_ROWS} student rows",
-                            )
-                    elif tag == "c":
-                        col_in_row += 1
-                        raw_ref = elem.attrib.get("r", "")
-                        match = _CELL_COL_RE.match(raw_ref)
-                        if match:
-                            col_idx = _col_letters_to_index(match.group(1))
-                            row_idx = int(match.group(2))
-                            if row_idx > MAX_XLSX_SCAN_ROWS:
-                                raise BulkImportFormatError(
-                                    "TOO_MANY_ROWS",
-                                    f"Import file exceeds maximum of {MAX_IMPORT_ROWS} student rows",
-                                )
-                            if col_idx > MAX_IMPORT_COLUMNS:
-                                raise BulkImportFormatError(
-                                    "TOO_MANY_COLUMNS",
-                                    f"Worksheet exceeds maximum allowed width of {MAX_IMPORT_COLUMNS} columns",
-                                )
-                        elif col_in_row > MAX_IMPORT_COLUMNS:
+                        if col_idx > MAX_IMPORT_COLUMNS:
                             raise BulkImportFormatError(
                                 "TOO_MANY_COLUMNS",
                                 f"Worksheet exceeds maximum allowed width of {MAX_IMPORT_COLUMNS} columns",
                             )
-                elif tag in ("c", "row"):
-                    elem.clear()
+                    elif col_in_row > MAX_IMPORT_COLUMNS:
+                        raise BulkImportFormatError(
+                            "TOO_MANY_COLUMNS",
+                            f"Worksheet exceeds maximum allowed width of {MAX_IMPORT_COLUMNS} columns",
+                        )
+            else:
+                finished = parent_stack.pop()
+                if tag in ("c", "row"):
+                    finished.clear()
+                    if parent_stack:
+                        parent_stack[-1].remove(finished)
 
 
 def _parse_xlsx_bytes(content: bytes) -> list[RawImportRow]:

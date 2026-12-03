@@ -335,3 +335,29 @@ def test_parse_xlsx_write_only_rejects_2001_rows_and_column_17() -> None:
     with pytest.raises(BulkImportFormatError) as col_exc:
         parse_student_import_file("write_only_col17.xlsx", buf_cols.getvalue())
     assert col_exc.value.code == "TOO_MANY_COLUMNS"
+
+
+def test_parse_xlsx_validates_only_active_worksheet_ignoring_wide_inactive_sheet() -> None:
+    wb = Workbook()
+    ws_students = wb.active
+    assert ws_students is not None
+    ws_students.title = "Students"
+    ws_students.append(["username", "display_name"])
+    ws_students.append(["stu_active_01", "Active Student"])
+
+    ws_summary = wb.create_sheet("Summary")
+    ws_summary["Q1"] = "wide_summary_note"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    rows = parse_student_import_file("multi_sheet_ok.xlsx", buf.getvalue())
+    assert len(rows) == 1
+    assert rows[0].username == "stu_active_01"
+
+    # Switching active tab to the wide summary sheet must still be rejected.
+    wb.active = 1
+    buf_wide_active = io.BytesIO()
+    wb.save(buf_wide_active)
+    with pytest.raises(BulkImportFormatError) as exc:
+        parse_student_import_file("multi_sheet_wide_active.xlsx", buf_wide_active.getvalue())
+    assert exc.value.code == "TOO_MANY_COLUMNS"
