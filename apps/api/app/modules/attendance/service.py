@@ -126,12 +126,28 @@ def get_daily_checkin_status(
     )
 
 
+def _invalidate_profile_analytics_cache_many(
+    redis_cache: Redis | None,
+    user_ids: Sequence[int],
+) -> None:
+    if redis_cache is None:
+        return
+    unique_ids = list(dict.fromkeys(int(uid) for uid in user_ids))
+    if not unique_ids:
+        return
+    try:
+        redis_cache.delete(*(f"profile:analytics:{uid}" for uid in unique_ids))
+    except Exception:
+        return
+
+
 def perform_daily_checkin(
     db: Session,
     *,
     ctx: AuthContext,
     fortune_secret_salt: str,
     now_utc: dt.datetime | None = None,
+    redis_cache: Redis | None = None,
 ) -> DailyCheckinActionResponse:
     tz_name = _resolve_user_timezone(db, ctx)
     effective_now = now_utc or utc_now()
@@ -156,6 +172,7 @@ def perform_daily_checkin(
         db.add(entry)
         try:
             db.commit()
+            _invalidate_profile_analytics_cache(redis_cache, ctx.actor_user.id)
         except IntegrityError:
             db.rollback()
             already_checked_in = True
@@ -325,6 +342,7 @@ def create_attendance_session(
     duration_minutes: int,
     late_grace_minutes: int,
     now_utc: dt.datetime | None = None,
+    redis_cache: Redis | None = None,
 ) -> AttendanceSessionDetailResponse:
     cls = get_authorized_teach_class(db, scoped, class_id)
     if cls.status != ClassStatus.ACTIVE.value:
@@ -382,6 +400,7 @@ def create_attendance_session(
 
     db.commit()
     db.refresh(session)
+    _invalidate_profile_analytics_cache_many(redis_cache, active_student_ids)
     return _build_session_detail(db, session, class_name=cls.name, now_utc=opens_at)
 
 

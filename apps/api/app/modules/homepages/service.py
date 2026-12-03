@@ -11,7 +11,7 @@ from app.models.attendance import AttendanceRecord, AttendanceSession
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
 from app.models.org_user import Organization, User, utc_now
 from app.models.problem import Problem, ProblemStatement
-from app.models.submission import Submission
+from app.models.submission import Submission, UserProblemStatus
 from app.modules.attendance.domain import (
     AttendanceRecordStatus,
     AttendanceSessionStatus,
@@ -35,7 +35,10 @@ from app.modules.auth.types import (
 from app.modules.homepages.judge_probe import probe_judge_engine
 from app.modules.homepages.schemas import (
     AdminHomeResponse,
+    DashboardDifficultyBreakdown,
     DashboardHomeResponse,
+    DashboardPracticeSummary,
+    DashboardRecentSubmissionItem,
     HomeAttendanceSessionItem,
     HomeProblemSummaryItem,
     OrgAttendanceSummary,
@@ -48,6 +51,7 @@ from app.modules.homepages.schemas import (
 )
 from app.modules.orgs.schemas import ClassStatus
 from app.modules.orgs.service import get_authorized_teach_class
+from app.modules.problems.service import can_view_problem
 
 
 def _acting_org_to_response(org: ActingOrg) -> ActingOrgResponse:
@@ -178,10 +182,99 @@ def build_dashboard_home(
         .all()
     )
 
+    status_rows = db.execute(
+        select(UserProblemStatus.status, Problem.difficulty)
+        .join(Problem, Problem.id == UserProblemStatus.problem_id)
+        .where(UserProblemStatus.user_id == ctx.actor_user.id)
+    ).all()
+    distinct_ac_count = 0
+    attempted_count = 0
+    diff_counts = {"easy": 0, "medium": 0, "hard": 0}
+    for st, diff in status_rows:
+        if st == "ac":
+            distinct_ac_count += 1
+            if diff in diff_counts:
+                diff_counts[diff] += 1
+        elif st == "attempted":
+            attempted_count += 1
+
+    total_submissions = int(
+        db.execute(
+            select(func.count(Submission.id)).where(
+                Submission.user_id == ctx.actor_user.id,
+                or_(Submission.verdict.is_(None), Submission.verdict != "SE"),
+            )
+        ).scalar_one()
+    )
+
+    recent_sub_rows = (
+        db.execute(
+            select(Submission)
+            .options(selectinload(Submission.problem).selectinload(Problem.statements))
+            .where(Submission.user_id == ctx.actor_user.id)
+            .order_by(Submission.created_at.desc(), Submission.id.desc())
+            .limit(8)
+        )
+        .scalars()
+        .all()
+    )
+    recent_submissions: list[DashboardRecentSubmissionItem] = []
+    for sub in recent_sub_rows:
+        prob = sub.problem
+        prob_code = prob.problem_code if prob is not None else f"#{sub.problem_id}"
+        can_view_stmt = prob is not None and can_view_problem(ctx, prob)
+        if (
+            ctx.is_super_admin
+            and ctx.is_acting_org
+            and prob is not None
+            and prob.visibility != "platform_public"
+            and prob.origin_org_id != ctx.effective_org_id
+        ):
+            can_view_stmt = False
+        prob_visibility = prob.visibility if prob is not None else "private"
+        prob_status = prob.status if prob is not None else "archived"
+        prob_title = (
+            "Private Problem"
+            if prob_visibility == "private" and not can_view_stmt
+            else (_choose_problem_title(prob.statements, prob_code) if prob is not None else prob_code)
+        )
+        recent_submissions.append(
+            DashboardRecentSubmissionItem(
+                submission_id=sub.id,
+                problem_id=sub.problem_id,
+                problem_code=prob_code,
+                problem_title=prob_title,
+                problem_status=prob_status,
+                problem_visibility=prob_visibility,
+                can_view_problem_statement=can_view_stmt,
+                language=sub.language,
+                status=sub.status,
+                verdict=sub.verdict,
+                raw_score=sub.raw_score,
+                max_score=sub.max_score,
+                time_ms=sub.time_ms,
+                memory_kb=sub.memory_kb,
+                passed_cases=sub.passed_cases,
+                total_cases=sub.total_cases,
+                created_at=sub.created_at,
+            )
+        )
+
     return DashboardHomeResponse(
         daily_checkin=daily_checkin,
         active_attendance_sessions=active_sessions,
         recent_problems=[_problem_to_home_item(p) for p in recent_problems],
+        practice_summary=DashboardPracticeSummary(
+            distinct_ac_count=distinct_ac_count,
+            attempted_count=attempted_count,
+            total_submissions=total_submissions,
+            difficulty_breakdown=DashboardDifficultyBreakdown(
+                easy=diff_counts["easy"],
+                medium=diff_counts["medium"],
+                hard=diff_counts["hard"],
+            ),
+        ),
+        recent_submissions=recent_submissions,
     )
 
 

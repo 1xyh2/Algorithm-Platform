@@ -52,6 +52,10 @@ from app.modules.orgs.service import (
     user_to_summary,
 )
 from app.modules.orgs.validators import validate_class_name
+from app.modules.profiles.service import (
+    invalidate_profile_analytics_cache,
+    invalidate_profile_analytics_cache_many,
+)
 
 router = APIRouter(prefix="/api/v1/org", tags=["org-provisioning"])
 
@@ -183,6 +187,7 @@ def get_org_user(
 def update_org_user(
     user_id: int,
     payload: UpdateUserRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -195,6 +200,7 @@ def update_org_user(
         display_name=payload.display_name,
         preferred_language=payload.preferred_language,
     )
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, updated.id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -261,6 +267,7 @@ def disable_org_user(
         target,
         new_status=UserStatus.DISABLED,
     )
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, updated.id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -293,6 +300,7 @@ def enable_org_user(
         target,
         new_status=UserStatus.ACTIVE,
     )
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, updated.id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -329,6 +337,7 @@ def list_org_classes(
 @router.post("/classes", response_model=ClassDetailResponse, status_code=201)
 def create_org_class(
     payload: CreateClassRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -340,6 +349,10 @@ def create_org_class(
         lead_teacher_id=payload.lead_teacher_id,
         teacher_ids=payload.teacher_ids,
         student_ids=payload.student_ids,
+    )
+    invalidate_profile_analytics_cache_many(
+        request.app.state.redis_clients.cache,
+        payload.student_ids,
     )
     record_super_admin_org_write(
         audit_recorder,
@@ -486,12 +499,14 @@ def remove_org_class_teacher(
 def enroll_org_class_student(
     class_id: int,
     payload: EnrollClassStudentRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> ClassDetailResponse:
     cls = get_org_class_or_404(db, class_id, scoped.org_id)
     updated = enroll_student_in_class(db, cls=cls, student_id=payload.student_id)
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, payload.student_id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -510,12 +525,14 @@ def enroll_org_class_student(
 def remove_org_class_student(
     class_id: int,
     student_id: int,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> ClassDetailResponse:
     cls = get_org_class_or_404(db, class_id, scoped.org_id)
     updated = remove_student_from_class(db, cls=cls, student_id=student_id)
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, student_id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,

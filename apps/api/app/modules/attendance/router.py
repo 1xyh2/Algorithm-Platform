@@ -71,6 +71,7 @@ def post_daily_checkin(
         db,
         ctx=ctx,
         fortune_secret_salt=request.app.state.settings.fortune_secret_salt.get_secret_value(),
+        redis_cache=request.app.state.redis_clients.cache,
     )
 
 
@@ -113,6 +114,7 @@ def post_student_attendance_checkin(
 def post_teach_attendance_session(
     class_id: int,
     payload: CreateAttendanceSessionRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -124,6 +126,7 @@ def post_teach_attendance_session(
         title=payload.title,
         duration_minutes=payload.duration_minutes,
         late_grace_minutes=payload.late_grace_minutes,
+        redis_cache=request.app.state.redis_clients.cache,
     )
     record_super_admin_org_write(
         audit_recorder,

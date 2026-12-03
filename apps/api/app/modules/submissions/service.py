@@ -39,6 +39,7 @@ from app.modules.submissions.schemas import (
 )
 from app.modules.submissions.store import (
     acquire_submission_rate_limit,
+    invalidate_profile_analytics_cache,
     rollback_submission_rate_limit,
 )
 
@@ -382,6 +383,14 @@ def create_submission(
             "JUDGE_QUEUE_UNAVAILABLE",
             "Judge queue is temporarily unavailable",
         ) from exc
+
+    try:
+        invalidate_profile_analytics_cache(redis_cache, ctx.actor_user.id)
+    except Exception:
+        logger.warning(
+            "failed to invalidate profile analytics cache after submission creation",
+            extra={"user_id": ctx.actor_user.id, "submission_id": submission.id},
+        )
 
     logger.info(
         "submission enqueued",
