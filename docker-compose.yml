@@ -105,8 +105,8 @@ services:
       ASSETS_DIR: /data/assets
       STAGING_DIR: /data/staging
     volumes:
-      - ${JUDGE_TESTCASES_DIR:-./var/testcases}:/data/testcases:rw
-      - ${PLATFORM_ASSETS_DIR:-./var/assets}:/data/assets:rw
+      - ${JUDGE_TESTCASES_DIR:-judge_testcases_data}:/data/testcases:rw
+      - ${PLATFORM_ASSETS_DIR:-platform_assets_data}:/data/assets:rw
       - ${JUDGE_STAGING_VOLUME:-judge_staging_data}:/data/staging:rw
     networks:
       - edge
@@ -172,8 +172,8 @@ services:
       ASSETS_DIR: /data/assets
       STAGING_DIR: /data/staging
     volumes:
-      - ${JUDGE_TESTCASES_DIR:-./var/testcases}:/data/testcases:rw
-      - ${PLATFORM_ASSETS_DIR:-./var/assets}:/data/assets:rw
+      - ${JUDGE_TESTCASES_DIR:-judge_testcases_data}:/data/testcases:ro
+      - ${PLATFORM_ASSETS_DIR:-platform_assets_data}:/data/assets:rw
       - ${JUDGE_STAGING_VOLUME:-judge_staging_data}:/data/staging:rw
     networks:
       - app
@@ -224,7 +224,7 @@ services:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        - "fetch('http://127.0.0.1:3000/api/health', { signal: AbortSignal.timeout(4000) }).then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
       interval: 10s
       timeout: 5s
       retries: 5
@@ -246,9 +246,22 @@ services:
       - /bin/sh
       - -ec
       - |
-        sed -e 's/server 127\.0\.0\.1:8000;/server api:8000;/g' \
-            -e 's/server 127\.0\.0\.1:3000;/server web:3000;/g' \
-            /etc/nginx/algorithm-platform.conf > /etc/nginx/conf.d/default.conf
+        awk '
+          /^upstream algorithm_platform_(api|web) \{/ { skip = 1; next }
+          skip && /^\}/ { skip = 0; next }
+          skip { next }
+          { print }
+          /server_name _;/ {
+            print ""
+            print "    resolver 127.0.0.11 valid=5s ipv6=off;"
+            print "    resolver_timeout 5s;"
+            print "    set $$api_upstream http://api:8000;"
+            print "    set $$web_upstream http://web:3000;"
+          }
+        ' /etc/nginx/algorithm-platform.conf \
+          | sed -e 's|proxy_pass http://algorithm_platform_api;|proxy_pass $$api_upstream;|g' \
+                -e 's|proxy_pass http://algorithm_platform_web;|proxy_pass $$web_upstream;|g' \
+          > /etc/nginx/conf.d/default.conf
         exec nginx -g 'daemon off;'
     networks:
       - edge
@@ -292,7 +305,7 @@ services:
       - -parallelism=${JUDGE_SANDBOX_PARALLELISM:-4}
       - -grpc-msg-size=128m
     volumes:
-      - ${JUDGE_TESTCASES_DIR:-./var/testcases}:/data/testcases:ro
+      - ${JUDGE_TESTCASES_DIR:-judge_testcases_data}:/data/testcases:ro
     networks:
       - judge-internal
     healthcheck:
@@ -366,7 +379,7 @@ services:
       JUDGE_LOG_LEVEL: ${JUDGE_LOG_LEVEL:-info}
       JUDGE_SLOTS: ${JUDGE_SLOTS:-4}
     volumes:
-      - ${JUDGE_TESTCASES_DIR:-./var/testcases}:/data/testcases:ro
+      - ${JUDGE_TESTCASES_DIR:-judge_testcases_data}:/data/testcases:ro
       - ${JUDGE_STAGING_VOLUME:-judge_staging_data}:/data/staging:rw
     networks:
       - judge-mq
@@ -398,4 +411,6 @@ networks:
 volumes:
   mysql_data:
   redis_mq_data:
+  judge_testcases_data:
+  platform_assets_data:
   judge_staging_data:

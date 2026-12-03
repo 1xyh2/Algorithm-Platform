@@ -123,4 +123,32 @@ chmod 600 "$tmp_file"
 mv "$tmp_file" "$ENV_FILE"
 trap - EXIT
 
+ensure_host_data_dir() {
+  local raw="$1"
+  if [[ "$raw" == \"*\" && "$raw" == *\" ]]; then
+    raw="${raw:1:${#raw}-2}"
+  elif [[ "$raw" == \'*\' && "$raw" == *\' ]]; then
+    raw="${raw:1:${#raw}-2}"
+  fi
+  case "$raw" in
+    /*|./*|../*)
+      local target="$raw"
+      if [[ "$target" != /* ]]; then
+        target="$(cd "$(dirname "$ENV_FILE")" && pwd)/$target"
+      fi
+      mkdir -p "$target"
+      chmod 0755 "$target"
+      if [[ "$(id -u)" -eq 0 ]]; then
+        chown 65532:65532 "$target"
+      fi
+      ;;
+  esac
+}
+
+while IFS= read -r line || [[ -n "$line" ]]; do
+  if [[ "$line" =~ ^(JUDGE_TESTCASES_DIR|PLATFORM_ASSETS_DIR|JUDGE_STAGING_VOLUME)=(.*)$ ]]; then
+    ensure_host_data_dir "${BASH_REMATCH[2]}"
+  fi
+done < "$ENV_FILE"
+
 printf 'Initialized %s (mode 600).\n' "$ENV_FILE"

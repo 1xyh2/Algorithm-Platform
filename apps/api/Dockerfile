@@ -31,6 +31,7 @@ COPY app ./app
 RUN groupadd --gid 65532 appuser && \
     useradd --uid 65532 --gid 65532 --home-dir /app --no-create-home --shell /usr/sbin/nologin appuser && \
     mkdir -p /data/testcases /data/assets /data/staging && \
+    chmod 0755 /data /data/testcases /data/assets /data/staging && \
     chown -R 65532:65532 /app /data
 
 USER 65532:65532
