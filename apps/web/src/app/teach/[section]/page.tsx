@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 
 import { AppShell } from "@/components/AppShell";
 import { ProblemManagerView } from "@/components/ProblemManagerView";
-import { TeachView } from "@/components/RolePortalViews";
+import { TeachAttendanceView } from "@/components/TeachAttendanceView";
 import { TeachClassesView } from "@/components/TeachClassesView";
 import { requirePageAuth } from "@/lib/server-auth";
 
@@ -35,7 +35,7 @@ export default async function TeachSectionPage({ params }: TeachSectionPageProps
       ) : section === "problems" ? (
         <ProblemManagerView mode="teach" />
       ) : (
-        <TeachView section={label} />
+        <TeachAttendanceView />
       )}
     </AppShell>
   );

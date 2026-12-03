@@ -1,0 +1,589 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+
+import { useActingOrg } from "@/components/AppShell";
+import { ApiClientError, isAbortError } from "@/lib/api-client";
+import {
+  fetchDashboardHome,
+  submitDailyCheckin,
+  submitStudentAttendanceCheckin,
+} from "@/lib/attendance-api";
+import {
+  attendanceStatusBadgeClass,
+  formatUtcTimestamp,
+  type DashboardHomeResponse,
+} from "@/lib/attendance-types";
+import { ROLE_LABELS, hasRoleAtLeast } from "@/lib/types";
+import "./attendance-home.css";
+
+interface LoadedDashboardState {
+  scopeKey: string;
+  data: DashboardHomeResponse;
+}
+
+export function DashboardHomeView() {
+  const { user, actingOrg, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
+  const [loaded, setLoaded] = useState<LoadedDashboardState | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [checkingInDaily, setCheckingInDaily] = useState(false);
+  const [dailyError, setDailyError] = useState<string | null>(null);
+
+  const [codeInputs, setCodeInputs] = useState<Record<number, string>>({});
+  const [submittingSessionId, setSubmittingSessionId] = useState<number | null>(null);
+  const [sessionFeedback, setSessionFeedback] = useState<
+    Record<number, { type: "success" | "danger"; message: string }>
+  >({});
+
+  const scopeEpochRef = useRef(0);
+  const requestIdRef = useRef(0);
+  const dailyReqRef = useRef(0);
+  const checkinReqRef = useRef(0);
+  const dashboardControllerRef = useRef<AbortController | null>(null);
+  const dailyControllerRef = useRef<AbortController | null>(null);
+  const checkinControllerRef = useRef<AbortController | null>(null);
+
+  const isSuperAdmin = user.role === "super_admin";
+  const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
+  const targetOrgId = isSuperAdmin ? actingOrgId : undefined;
+  const scopeKey = isSuperAdmin
+    ? actingOrgId !== null
+      ? `acting:${actingOrgId}`
+      : "platform"
+    : `native:${user.id}:${user.org_id ?? "none"}`;
+
+  const abortAllRequests = useCallback(() => {
+    dashboardControllerRef.current?.abort();
+    dashboardControllerRef.current = null;
+    dailyControllerRef.current?.abort();
+    dailyControllerRef.current = null;
+    checkinControllerRef.current?.abort();
+    checkinControllerRef.current = null;
+  }, []);
+
+  const loadDashboard = useCallback(
+    async (silent = false) => {
+      dashboardControllerRef.current?.abort();
+      dashboardControllerRef.current = null;
+      const epoch = scopeEpochRef.current;
+      const requestId = ++requestIdRef.current;
+      if (waitingForInitialOrg || switchingOrg) {
+        setLoaded(null);
+        setError(null);
+        setLoading(true);
+        return;
+      }
+      const controller = new AbortController();
+      dashboardControllerRef.current = controller;
+      if (!silent) {
+        setLoaded((prev) => (prev && prev.scopeKey === scopeKey ? prev : null));
+        setLoading(true);
+      }
+      try {
+        const res = await fetchDashboardHome(targetOrgId, controller.signal);
+        if (
+          controller.signal.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current
+        ) {
+          return;
+        }
+        setLoaded({ scopeKey, data: res });
+        setError(null);
+      } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          requestId !== requestIdRef.current ||
+          epoch !== scopeEpochRef.current ||
+          isAbortError(err)
+        ) {
+          return;
+        }
+        setLoaded(null);
+        setError(err instanceof ApiClientError ? err.message : "Failed to load dashboard");
+      } finally {
+        if (
+          !controller.signal.aborted &&
+          requestId === requestIdRef.current &&
+          epoch === scopeEpochRef.current
+        ) {
+          setLoading(false);
+        }
+        if (dashboardControllerRef.current === controller) {
+          dashboardControllerRef.current = null;
+        }
+      }
+    },
+    [waitingForInitialOrg, switchingOrg, targetOrgId, scopeKey],
+  );
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    dailyReqRef.current += 1;
+    checkinReqRef.current += 1;
+    abortAllRequests();
+    setCheckingInDaily(false);
+    setSubmittingSessionId(null);
+    setCodeInputs({});
+    setDailyError(null);
+    setSessionFeedback({});
+    void loadDashboard(false);
+    return () => {
+      scopeEpochRef.current += 1;
+      abortAllRequests();
+    };
+  }, [loadDashboard, abortAllRequests]);
+
+  const handleDailyCheckin = async () => {
+    dailyControllerRef.current?.abort();
+    const controller = new AbortController();
+    dailyControllerRef.current = controller;
+    const epoch = scopeEpochRef.current;
+    const reqId = ++dailyReqRef.current;
+    const expectedScopeKey = scopeKey;
+    const scopedOrgId = targetOrgId;
+    setCheckingInDaily(true);
+    setDailyError(null);
+    try {
+      const result = await submitDailyCheckin(scopedOrgId, controller.signal);
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        reqId !== dailyReqRef.current
+      ) {
+        return;
+      }
+      setLoaded((prev) =>
+        prev && prev.scopeKey === expectedScopeKey
+          ? {
+              scopeKey: prev.scopeKey,
+              data: {
+                ...prev.data,
+                daily_checkin: {
+                  checked_in: result.checked_in,
+                  checkin_date: result.checkin_date,
+                  timezone: result.timezone,
+                  streak: result.streak,
+                  total_checkins: result.total_checkins,
+                  checked_in_at: result.checked_in_at,
+                  fortune: result.fortune,
+                },
+              },
+            }
+          : prev,
+      );
+    } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        reqId !== dailyReqRef.current ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      setDailyError(err instanceof ApiClientError ? err.message : "Daily check-in failed");
+    } finally {
+      if (epoch === scopeEpochRef.current && reqId === dailyReqRef.current) {
+        setCheckingInDaily(false);
+      }
+      if (dailyControllerRef.current === controller) {
+        dailyControllerRef.current = null;
+      }
+    }
+  };
+
+  const handleAttendanceSubmit = async (sessionId: number, event: FormEvent) => {
+    event.preventDefault();
+    const code = (codeInputs[sessionId] || "").trim();
+    if (!code) {
+      setSessionFeedback((prev) => ({
+        ...prev,
+        [sessionId]: { type: "danger", message: "Enter the check-in code provided by your teacher." },
+      }));
+      return;
+    }
+
+    checkinControllerRef.current?.abort();
+    const controller = new AbortController();
+    checkinControllerRef.current = controller;
+    const epoch = scopeEpochRef.current;
+    const reqId = ++checkinReqRef.current;
+    const scopedOrgId = targetOrgId;
+    setSubmittingSessionId(sessionId);
+    setSessionFeedback((prev) => {
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+    try {
+      const res = await submitStudentAttendanceCheckin(
+        sessionId,
+        code,
+        scopedOrgId,
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        reqId !== checkinReqRef.current
+      ) {
+        return;
+      }
+      setCodeInputs((prev) => ({ ...prev, [sessionId]: "" }));
+      setSessionFeedback((prev) => ({
+        ...prev,
+        [sessionId]: {
+          type: "success",
+          message: res.already_checked_in
+            ? `Already recorded as ${res.status}.`
+            : `Checked in successfully (${res.status}).`,
+        },
+      }));
+      await loadDashboard(true);
+    } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        reqId !== checkinReqRef.current ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      setSessionFeedback((prev) => ({
+        ...prev,
+        [sessionId]: {
+          type: "danger",
+          message: err instanceof ApiClientError ? err.message : "Attendance check-in failed",
+        },
+      }));
+    } finally {
+      if (epoch === scopeEpochRef.current && reqId === checkinReqRef.current) {
+        setSubmittingSessionId(null);
+      }
+      if (checkinControllerRef.current === controller) {
+        checkinControllerRef.current = null;
+      }
+    }
+  };
+
+  const data =
+    !waitingForInitialOrg && !switchingOrg && loaded?.scopeKey === scopeKey ? loaded.data : null;
+  const daily = data?.daily_checkin ?? null;
+  const activeSessions = data?.active_attendance_sessions ?? [];
+  const recentProblems = data?.recent_problems ?? [];
+  const tz = daily?.timezone ?? actingOrg?.timezone ?? "Asia/Shanghai";
+
+  return (
+    <div className="section-stack">
+      <div className="page-header" style={{ marginBottom: 0 }}>
+        <div>
+          <h1 className="page-title">Welcome, {user.display_name}</h1>
+          <p className="page-subtitle">
+            Signed in as <span className="mono">{user.username}</span> ({ROLE_LABELS[user.role]})
+            {user.org_name ? ` in ${user.org_name}` : " with platform scope"}.
+          </p>
+        </div>
+        <div className="row-actions">
+          <Link href="/problems" className="btn btn-primary btn-sm">
+            Browse Problems
+          </Link>
+          <Link href="/workspace" className="btn btn-sm">
+            Open Coding Workspace
+          </Link>
+          {hasRoleAtLeast(user.role, "teacher") ? (
+            <Link href="/teach" className="btn btn-sm">
+              Teaching
+            </Link>
+          ) : null}
+          {hasRoleAtLeast(user.role, "org_admin") ? (
+            <Link href="/org" className="btn btn-sm">
+              Org Admin
+            </Link>
+          ) : null}
+          {user.role === "super_admin" ? (
+            <Link href="/admin" className="btn btn-sm">
+              Platform Admin
+            </Link>
+          ) : null}
+        </div>
+      </div>
+
+      {error ? (
+        <div className="alert alert-danger" role="alert">
+          {error}
+        </div>
+      ) : null}
+
+      {loading && !data ? (
+        <section className="card" data-testid="dashboard-loading">
+          Loading your dashboard...
+        </section>
+      ) : (
+        <>
+          {user.role === "student" ? (
+            <section className="card" data-testid="dashboard-active-attendance">
+              <div className="card-header-row">
+                <div>
+                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                    Active Class Attendance Sessions
+                  </h2>
+                  <p className="muted-note">
+                    Enter your teacher&apos;s check-in code to record formal class attendance.
+                  </p>
+                </div>
+                <span className="badge badge-accent">{activeSessions.length} open</span>
+              </div>
+
+              {activeSessions.length === 0 ? (
+                <p className="muted-note">No active class attendance sessions right now.</p>
+              ) : (
+                <div className="section-stack" style={{ gap: 12 }}>
+                  {activeSessions.map((sess) => {
+                    const fb = sessionFeedback[sess.session_id];
+                    const canSubmit = sess.my_status === "absent";
+                    return (
+                      <div
+                        key={sess.session_id}
+                        className={`session-card-item${canSubmit ? " active-highlight" : ""}`}
+                        data-testid={`active-attendance-session-${sess.session_id}`}
+                      >
+                        <div className="card-header-row" style={{ marginBottom: 0 }}>
+                          <div>
+                            <strong>{sess.class_name}</strong>
+                            {sess.title ? <span> · {sess.title}</span> : null}
+                            <div className="muted-note">
+                              Closes {formatUtcTimestamp(sess.closes_at, tz)}
+                              {sess.late_until !== sess.closes_at
+                                ? ` · Late until ${formatUtcTimestamp(sess.late_until, tz)}`
+                                : ""}
+                            </div>
+                          </div>
+                          <div className="row-actions">
+                            {sess.is_late_window ? (
+                              <span className="badge badge-warning">Late Window</span>
+                            ) : (
+                              <span className="badge badge-success">On-Time Window</span>
+                            )}
+                            <span
+                              className={attendanceStatusBadgeClass(sess.my_status)}
+                              data-testid={`active-attendance-status-${sess.session_id}`}
+                            >
+                              {sess.my_status}
+                            </span>
+                          </div>
+                        </div>
+
+                        {canSubmit ? (
+                          <form
+                            className="row-actions"
+                            onSubmit={(e) => void handleAttendanceSubmit(sess.session_id, e)}
+                          >
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              className="input mono"
+                              style={{ maxWidth: 200 }}
+                              placeholder="Enter 6-digit code"
+                              aria-label={`Attendance code for ${sess.class_name}`}
+                              data-testid={`attendance-code-input-${sess.session_id}`}
+                              value={codeInputs[sess.session_id] ?? ""}
+                              onChange={(e) =>
+                                setCodeInputs((prev) => ({
+                                  ...prev,
+                                  [sess.session_id]: e.target.value,
+                                }))
+                              }
+                            />
+                            <button
+                              type="submit"
+                              className="btn btn-primary"
+                              disabled={submittingSessionId === sess.session_id}
+                              data-testid={`attendance-checkin-submit-${sess.session_id}`}
+                            >
+                              {submittingSessionId === sess.session_id
+                                ? "Checking in..."
+                                : "Check In"}
+                            </button>
+                          </form>
+                        ) : (
+                          <p className="muted-note">
+                            Recorded as <strong>{sess.my_status}</strong>
+                            {sess.checked_in_at
+                              ? ` at ${formatUtcTimestamp(sess.checked_in_at, tz)}`
+                              : ""}
+                            .
+                          </p>
+                        )}
+
+                        {fb ? (
+                          <div
+                            className={`alert ${fb.type === "success" ? "alert-success" : "alert-danger"}`}
+                            role="status"
+                          >
+                            {fb.message}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : null}
+
+          <div className="home-two-col">
+            <section className="card" data-testid="dashboard-daily-checkin">
+              <div className="card-header-row">
+                <div>
+                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                    Daily Check-in &amp; Fortune
+                  </h2>
+                  <p className="muted-note">
+                    Personal daily streak in <span className="mono">{tz}</span> (separate from
+                    class attendance).
+                  </p>
+                </div>
+                {daily ? (
+                  <span className="badge badge-accent" data-testid="daily-checkin-streak">
+                    Streak: {daily.streak} {daily.streak === 1 ? "day" : "days"}
+                  </span>
+                ) : null}
+              </div>
+
+              {dailyError ? (
+                <div className="alert alert-danger" role="alert" style={{ marginBottom: 12 }}>
+                  {dailyError}
+                </div>
+              ) : null}
+
+              {daily ? (
+                daily.checked_in && daily.fortune ? (
+                  <div data-testid="daily-fortune-card">
+                    <div className="fortune-banner">
+                      <div>
+                        <div className="stat-label">Today&apos;s Fortune ({daily.checkin_date})</div>
+                        <div className="fortune-level" data-testid="daily-fortune-level">
+                          {daily.fortune.level}
+                        </div>
+                      </div>
+                      <div style={{ textAlign: "right" }}>
+                        <div className="stat-label">Total Check-ins</div>
+                        <div className="stat-value" style={{ marginTop: 2, fontSize: 20 }}>
+                          {daily.total_checkins}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="fortune-columns">
+                      <div className="fortune-column" data-testid="daily-fortune-good">
+                        <h3 className="fortune-column-title good">宜 · Recommended</h3>
+                        {daily.fortune.good.map((item) => (
+                          <div key={item.title} className="fortune-item">
+                            <div className="fortune-item-title">{item.title}</div>
+                            <div className="fortune-item-detail">{item.detail}</div>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="fortune-column" data-testid="daily-fortune-bad">
+                        <h3 className="fortune-column-title bad">忌 · Avoid</h3>
+                        {daily.fortune.bad.map((item) => (
+                          <div key={item.title} className="fortune-item">
+                            <div className="fortune-item-title">{item.title}</div>
+                            <div className="fortune-item-detail">{item.detail}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="section-stack" style={{ gap: 12 }}>
+                    <p style={{ margin: 0, color: "var(--text-secondary)" }}>
+                      Date: <span className="mono">{daily.checkin_date}</span> · Total check-ins:{" "}
+                      <strong>{daily.total_checkins}</strong>. Check in today to extend your
+                      consecutive streak and draw today&apos;s algorithm fortune.
+                    </p>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={checkingInDaily}
+                        data-testid="daily-checkin-btn"
+                        onClick={() => void handleDailyCheckin()}
+                      >
+                        {checkingInDaily ? "Checking in..." : "Daily Check-in"}
+                      </button>
+                    </div>
+                  </div>
+                )
+              ) : null}
+            </section>
+
+            <section className="card" data-testid="dashboard-recent-problems">
+              <div className="card-header-row">
+                <div>
+                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                    Recent Published Problems
+                  </h2>
+                  <p className="muted-note">
+                    Preferred language: <span className="mono">{user.preferred_language}</span>
+                  </p>
+                </div>
+                <Link href="/problems" className="btn btn-sm">
+                  All Problems
+                </Link>
+              </div>
+
+              {recentProblems.length === 0 ? (
+                <p className="muted-note">No published problems available yet.</p>
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Code</th>
+                        <th>Title</th>
+                        <th>Difficulty</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recentProblems.map((prob) => (
+                        <tr key={prob.id}>
+                          <td className="mono">
+                            <Link href={`/problems/${prob.problem_code}`} className="text-link">
+                              {prob.problem_code}
+                            </Link>
+                          </td>
+                          <td>
+                            <Link href={`/problems/${prob.problem_code}`} className="text-link">
+                              {prob.title}
+                            </Link>
+                          </td>
+                          <td>
+                            <span
+                              className={`badge ${
+                                prob.difficulty === "easy"
+                                  ? "badge-success"
+                                  : prob.difficulty === "hard"
+                                    ? "badge-danger"
+                                    : "badge-warning"
+                              }`}
+                            >
+                              {prob.difficulty}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
