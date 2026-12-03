@@ -89,6 +89,54 @@ end
 return 0
 """
 
+_SAVE_TERMINAL_IF_NOT_TERMINAL_LUA = """
+local key = KEYS[1]
+local payload = ARGV[1]
+local ttl = tonumber(ARGV[2])
+
+local raw = redis.call('GET', key)
+if not raw then
+  return 0
+end
+
+local ok, decoded = pcall(cjson.decode, raw)
+if not ok or type(decoded) ~= 'table' then
+  return 0
+end
+
+local st = decoded['status']
+if st == 'OK' or st == 'CE' or st == 'TLE' or st == 'MLE' or st == 'RE' or st == 'OLE' or st == 'SE' then
+  return 0
+end
+
+redis.call('SET', key, payload, 'EX', ttl)
+return 1
+"""
+
+_SAVE_IF_STATUS_LUA = """
+local key = KEYS[1]
+local expected_status = ARGV[1]
+local payload = ARGV[2]
+local ttl = tonumber(ARGV[3])
+
+local raw = redis.call('GET', key)
+if not raw then
+  return 0
+end
+
+local ok, decoded = pcall(cjson.decode, raw)
+if not ok or type(decoded) ~= 'table' then
+  return 0
+end
+
+if decoded['status'] ~= expected_status then
+  return 0
+end
+
+redis.call('SET', key, payload, 'EX', ttl)
+return 1
+"""
+
 
 def custom_run_key(job_id: str) -> str:
     return f"custom_run:{job_id}"
@@ -176,6 +224,40 @@ def save_custom_run_record(
     ttl_seconds: int,
 ) -> None:
     redis_cache.set(custom_run_key(record.job_id), record.to_json(), ex=int(ttl_seconds))
+
+
+def save_custom_run_terminal_if_not_terminal(
+    redis_cache: Redis,
+    record: CustomRunRecord,
+    *,
+    ttl_seconds: int,
+) -> bool:
+    written = redis_cache.eval(
+        _SAVE_TERMINAL_IF_NOT_TERMINAL_LUA,
+        1,
+        custom_run_key(record.job_id),
+        record.to_json(),
+        str(int(ttl_seconds)),
+    )
+    return int(written) == 1
+
+
+def transition_custom_run_status(
+    redis_cache: Redis,
+    record: CustomRunRecord,
+    *,
+    expected_status: str,
+    ttl_seconds: int,
+) -> bool:
+    written = redis_cache.eval(
+        _SAVE_IF_STATUS_LUA,
+        1,
+        custom_run_key(record.job_id),
+        expected_status,
+        record.to_json(),
+        str(int(ttl_seconds)),
+    )
+    return int(written) == 1
 
 
 def load_custom_run_record(redis_cache: Redis, job_id: str) -> CustomRunRecord | None:

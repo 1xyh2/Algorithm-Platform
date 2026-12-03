@@ -39,14 +39,14 @@ class ResultDispatcher:
         job_type = self._job_type_resolver(event)
         if job_type is None:
             logger.warning(
-                "unrecognized judge result job_id prefix",
+                "unrecognized judge result job_id prefix; leaving entry pending",
                 extra={"job_id": event.job_id, "event_type": event.event_type},
             )
             return False
         handler = self._handlers.get(job_type)
         if handler is None:
             logger.warning(
-                "no judge result handler registered for job_type",
+                "no judge result handler registered for job_type; leaving entry pending",
                 extra={"job_id": event.job_id, "job_type": job_type},
             )
             return False
@@ -82,6 +82,7 @@ class JudgeResultConsumer:
         autoclaim_idle_ms: int = 30_000,
         autoclaim_interval_seconds: float = 10.0,
         autoclaim_count: int = 20,
+        autoclaim_max_pages: int = 100,
     ) -> None:
         self._redis_mq = redis_mq
         self._stream = stream
@@ -95,6 +96,7 @@ class JudgeResultConsumer:
         self._autoclaim_idle_ms = autoclaim_idle_ms
         self._autoclaim_interval_seconds = autoclaim_interval_seconds
         self._autoclaim_count = autoclaim_count
+        self._autoclaim_max_pages = max(1, autoclaim_max_pages)
         self._last_autoclaim_at = 0.0
 
     def ensure_group(self) -> None:
@@ -134,7 +136,7 @@ class JudgeResultConsumer:
             return True
 
         try:
-            self._dispatcher.dispatch(event)
+            handled = self._dispatcher.dispatch(event)
         except Exception:
             logger.exception(
                 "judge result handler failed; leaving entry pending for retry",
@@ -147,13 +149,18 @@ class JudgeResultConsumer:
             )
             return False
 
+        if not handled:
+            return False
+
         self._redis_mq.xack(self._stream, self._group, msg_id)
         return True
 
     def recover_idle_pending(self) -> int:
         processed = 0
         cursor = "0-0"
-        while not self._stop_event.is_set():
+        pages = 0
+        while not self._stop_event.is_set() and pages < self._autoclaim_max_pages:
+            pages += 1
             raw = self._redis_mq.xautoclaim(
                 name=self._stream,
                 groupname=self._group,
@@ -162,12 +169,13 @@ class JudgeResultConsumer:
                 start_id=cursor,
                 count=self._autoclaim_count,
             )
-            next_cursor = str(raw[0])
+            next_cursor = raw[0].decode("utf-8") if isinstance(raw[0], bytes) else str(raw[0])
             claimed = raw[1] if len(raw) > 1 else []
             for msg_id, fields in claimed:
-                if self._process_entry(str(msg_id), fields):
+                decoded_id = msg_id.decode("utf-8") if isinstance(msg_id, bytes) else str(msg_id)
+                if self._process_entry(decoded_id, fields):
                     processed += 1
-            if next_cursor == "0-0" or not claimed:
+            if next_cursor == "0-0" or next_cursor == cursor:
                 break
             cursor = next_cursor
         self._last_autoclaim_at = time.monotonic()

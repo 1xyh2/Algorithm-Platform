@@ -14,7 +14,8 @@ from app.modules.custom_runs.store import (
     load_custom_run_record,
     publish_custom_run_event,
     release_custom_run_inflight,
-    save_custom_run_record,
+    save_custom_run_terminal_if_not_terminal,
+    transition_custom_run_status,
 )
 from app.modules.judge_transport.consumer import ResultHandler
 from app.modules.judge_transport.contract import JudgeResultEvent
@@ -36,22 +37,20 @@ def apply_custom_run_result(
         )
         return None
 
-    if existing.is_terminal:
-        release_custom_run_inflight(
-            redis_cache,
-            user_id=existing.user_id,
-            job_id=existing.job_id,
-        )
-        publish_custom_run_event(redis_cache, existing)
-        return existing
-
     is_terminal_event = event.is_final or event.event_type == "finished"
     if not is_terminal_event:
         if existing.status == "queued":
             running_record = replace(existing, status="running")
-            save_custom_run_record(redis_cache, running_record, ttl_seconds=result_ttl_seconds)
-            publish_custom_run_event(redis_cache, running_record)
-            return running_record
+            written = transition_custom_run_status(
+                redis_cache,
+                running_record,
+                expected_status="queued",
+                ttl_seconds=result_ttl_seconds,
+            )
+            if written:
+                publish_custom_run_event(redis_cache, running_record)
+                return running_record
+            return load_custom_run_record(redis_cache, event.job_id)
         return existing
 
     status = map_judge_verdict_to_custom_run_status(event.verdict)
@@ -73,12 +72,19 @@ def apply_custom_run_result(
         exit_code=event.exit_code,
         error_message=event.error,
     )
-    save_custom_run_record(redis_cache, terminal_record, ttl_seconds=result_ttl_seconds)
+    written = save_custom_run_terminal_if_not_terminal(
+        redis_cache,
+        terminal_record,
+        ttl_seconds=result_ttl_seconds,
+    )
     release_custom_run_inflight(
         redis_cache,
         user_id=existing.user_id,
         job_id=existing.job_id,
     )
+    if not written:
+        return load_custom_run_record(redis_cache, event.job_id)
+
     publish_custom_run_event(redis_cache, terminal_record)
 
     logger.info(

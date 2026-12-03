@@ -5,6 +5,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator
+from typing import Any
 
 import anyio
 from fastapi import APIRouter, Depends, Request, status
@@ -46,6 +47,66 @@ _SSE_HEADERS: dict[str, str] = {
     "X-Accel-Buffering": "no",
     "Connection": "keep-alive",
 }
+
+_SSE_SUBSCRIBE_ACK_TIMEOUT_SECONDS = 5.0
+_SSE_CLEANUP_UNSUBSCRIBE_TIMEOUT_SECONDS = 2.0
+_SSE_CLEANUP_CLOSE_TIMEOUT_SECONDS = 2.0
+_PENDING_SSE_CLEANUP_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def _await_subscribe_confirmation(
+    pubsub: Any,
+    channel: str,
+    *,
+    timeout: float = _SSE_SUBSCRIBE_ACK_TIMEOUT_SECONDS,
+) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Timed out waiting for Redis subscribe confirmation on {channel}")
+        msg = await pubsub.get_message(
+            ignore_subscribe_messages=False,
+            timeout=min(0.5, remaining),
+        )
+        if msg is None or msg.get("type") != "subscribe":
+            continue
+        msg_channel = msg.get("channel")
+        if isinstance(msg_channel, bytes):
+            msg_channel = msg_channel.decode("utf-8", errors="replace")
+        if msg_channel is None or msg_channel == channel:
+            return
+
+
+async def _close_pubsub(
+    pubsub: Any,
+    channel: str | None,
+    *,
+    async_cache: AsyncRedis | None = None,
+) -> None:
+    if channel is not None:
+        try:
+            await asyncio.wait_for(
+                pubsub.unsubscribe(channel),
+                timeout=_SSE_CLEANUP_UNSUBSCRIBE_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            pass
+    try:
+        await asyncio.wait_for(
+            pubsub.aclose(),
+            timeout=_SSE_CLEANUP_CLOSE_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        pass
+    if async_cache is not None:
+        try:
+            await asyncio.wait_for(
+                async_cache.aclose(),
+                timeout=_SSE_CLEANUP_CLOSE_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            pass
 
 
 def _resolve_sse_auth_and_owner(request: Request, job_id: str) -> tuple[AuthContext, CustomRunRecord]:
@@ -120,9 +181,13 @@ async def stream_custom_run_events(
             if shared_async_cache is not None
             else create_async_redis_cache(settings)
         )
-        pubsub = async_cache.pubsub(ignore_subscribe_messages=True)
+        pubsub = async_cache.pubsub(ignore_subscribe_messages=False)
+        subscribed = False
         try:
             await pubsub.subscribe(channel)
+            subscribed = True
+            subscribe_timeout = min(_SSE_SUBSCRIBE_ACK_TIMEOUT_SECONDS, max(0.5, stream_timeout))
+            await _await_subscribe_confirmation(pubsub, channel, timeout=subscribe_timeout)
 
             raw_current = await async_cache.get(record_key)
             current = CustomRunRecord.from_json(raw_current)
@@ -196,19 +261,17 @@ async def stream_custom_run_events(
             )
             return
         finally:
-            try:
-                await pubsub.unsubscribe(channel)
-            except Exception:
-                pass
-            try:
-                await pubsub.aclose()
-            except Exception:
-                pass
-            if owns_client:
-                try:
-                    await async_cache.aclose()
-                except Exception:
-                    pass
+            cleanup_task = asyncio.create_task(
+                _close_pubsub(
+                    pubsub,
+                    channel if subscribed else None,
+                    async_cache=async_cache if owns_client else None,
+                )
+            )
+            _PENDING_SSE_CLEANUP_TASKS.add(cleanup_task)
+            cleanup_task.add_done_callback(_PENDING_SSE_CLEANUP_TASKS.discard)
+            with anyio.CancelScope(shield=True):
+                await asyncio.shield(cleanup_task)
 
     return StreamingResponse(
         event_stream(),

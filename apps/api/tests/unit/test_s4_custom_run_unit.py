@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from app.core.config import Settings
 from app.main import create_app
@@ -15,6 +18,7 @@ from app.modules.custom_runs.domain import (
     DEFAULT_UNBOUND_TIME_LIMIT_MS,
     MAX_BOUND_MEMORY_LIMIT_KB,
     MAX_BOUND_TIME_LIMIT_MS,
+    TERMINAL_STATUSES,
     CustomRunRecord,
     CustomRunValidationError,
     format_sse_event,
@@ -180,6 +184,28 @@ class _InMemoryCacheRedis:
                 self.kv.pop(inflight_key, None)
             self.kv.pop(record_key, None)
             return 1
+        if "cjson.decode" in script:
+            record_key = str(args[0])
+            raw = self.get(record_key)
+            if raw is None:
+                return 0
+            try:
+                decoded = json.loads(raw)
+            except json.JSONDecodeError:
+                return 0
+            if not isinstance(decoded, dict):
+                return 0
+            if "expected_status" in script:
+                expected_status, payload, ttl = str(args[1]), str(args[2]), int(args[3])
+                if decoded.get("status") != expected_status:
+                    return 0
+                self.kv[record_key] = (payload, ttl)
+                return 1
+            payload, ttl = str(args[1]), int(args[2])
+            if decoded.get("status") in TERMINAL_STATUSES:
+                return 0
+            self.kv[record_key] = (payload, ttl)
+            return 1
         inflight_key = str(args[0])
         job_id = str(args[1])
         if self.get(inflight_key) == job_id:
@@ -259,6 +285,29 @@ def test_apply_custom_run_result_preserves_owner_releases_matching_lock_only_and
     assert again is not None
     assert again.status == "OK"
     assert again.stdout == "42\n"
+    assert len(cache.published) == 1
+
+    late_running = JudgeResultEvent(
+        schema_version="1.0",
+        job_id="cr_job1",
+        seq=0,
+        event_type="running",
+        is_final=False,
+        verdict=None,
+        error=None,
+        compile=None,
+        summary=None,
+        exit_code=None,
+        stdout=None,
+        stdout_truncated=False,
+        stderr=None,
+        stderr_truncated=False,
+        raw={},
+    )
+    still_ok = apply_custom_run_result(cache, late_running, result_ttl_seconds=1800)  # type: ignore[arg-type]
+    assert still_ok is not None
+    assert still_ok.status == "OK"
+    assert len(cache.published) == 1
 
 
 def test_create_custom_run_reads_problem_orm_limit_overrides_and_caps(
@@ -413,8 +462,12 @@ def test_sse_subscribes_before_rechecking_cache_and_handles_live_completion(
     )
 
     events_order: list[str] = []
+    pubsub_init_ignore_flags: list[bool] = []
 
     class _FakePubSub:
+        def __init__(self) -> None:
+            self._get_calls = 0
+
         async def subscribe(self, channel: str) -> None:
             events_order.append(f"subscribe:{channel}")
 
@@ -423,8 +476,20 @@ def test_sse_subscribes_before_rechecking_cache_and_handles_live_completion(
             ignore_subscribe_messages: bool = False,
             timeout: float = 0.0,
         ) -> dict[str, Any] | None:
-            _ = (ignore_subscribe_messages, timeout)
-            events_order.append("get_message")
+            _ = timeout
+            self._get_calls += 1
+            events_order.append(f"get_message:ignore={ignore_subscribe_messages}")
+            if self._get_calls == 1:
+                assert ignore_subscribe_messages is False
+                return None
+            if self._get_calls == 2:
+                assert ignore_subscribe_messages is False
+                return {
+                    "type": "subscribe",
+                    "channel": custom_run_events_channel("cr_live1"),
+                    "data": 1,
+                }
+            assert ignore_subscribe_messages is True
             return {
                 "type": "message",
                 "channel": custom_run_events_channel("cr_live1"),
@@ -439,7 +504,7 @@ def test_sse_subscribes_before_rechecking_cache_and_handles_live_completion(
 
     class _FakeAsyncCache:
         def pubsub(self, ignore_subscribe_messages: bool = False) -> _FakePubSub:
-            _ = ignore_subscribe_messages
+            pubsub_init_ignore_flags.append(ignore_subscribe_messages)
             return _FakePubSub()
 
         async def get(self, key: str) -> str | None:
@@ -459,10 +524,13 @@ def test_sse_subscribes_before_rechecking_cache_and_handles_live_completion(
     client = TestClient(app)
     resp = client.get("/api/v1/custom-runs/cr_live1/events")
     assert resp.status_code == 200
-    assert events_order[:3] == [
+    assert pubsub_init_ignore_flags == [False]
+    assert events_order[:5] == [
         f"subscribe:{custom_run_events_channel('cr_live1')}",
+        "get_message:ignore=False",
+        "get_message:ignore=False",
         f"get:{custom_run_key('cr_live1')}",
-        "get_message",
+        "get_message:ignore=True",
     ]
     assert f"unsubscribe:{custom_run_events_channel('cr_live1')}" in events_order
     assert "aclose" in events_order
@@ -470,3 +538,121 @@ def test_sse_subscribes_before_rechecking_cache_and_handles_live_completion(
         "result", finished.to_public_dict()
     )
     assert resp.text == expected_body
+
+
+def test_sse_shielded_cleanup_completes_under_anyio_cancel_scope(
+    sample_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.modules.custom_runs.router as cr_router
+
+    app = create_app(sample_settings)
+    queued = CustomRunRecord(
+        job_id="cr_cancel1",
+        user_id=10,
+        org_id=1,
+        problem_id=None,
+        language="python3",
+        status="queued",
+        time_limit_ms=2000,
+        memory_limit_kb=262_144,
+        created_at="2026-12-03T12:00:00.000000Z",
+    )
+    cleanup_events: list[str] = []
+    waiting_in_poll = asyncio.Event()
+
+    class _BlockingPubSub:
+        def __init__(self) -> None:
+            self._acked = False
+
+        async def subscribe(self, channel: str) -> None:
+            _ = channel
+
+        async def get_message(
+            self,
+            ignore_subscribe_messages: bool = False,
+            timeout: float = 0.0,
+        ) -> dict[str, Any] | None:
+            _ = timeout
+            if not self._acked:
+                assert ignore_subscribe_messages is False
+                self._acked = True
+                return {
+                    "type": "subscribe",
+                    "channel": custom_run_events_channel("cr_cancel1"),
+                    "data": 1,
+                }
+            waiting_in_poll.set()
+            await asyncio.sleep(30.0)
+            return None
+
+        async def unsubscribe(self, channel: str) -> None:
+            await asyncio.sleep(0.02)
+            cleanup_events.append(f"unsubscribe:{channel}")
+
+        async def aclose(self) -> None:
+            await asyncio.sleep(0.02)
+            cleanup_events.append("aclose")
+
+    class _FakeAsyncCache:
+        def pubsub(self, ignore_subscribe_messages: bool = False) -> _BlockingPubSub:
+            assert ignore_subscribe_messages is False
+            return _BlockingPubSub()
+
+        async def get(self, _key: str) -> str | None:
+            return queued.to_json()
+
+    app.state.async_redis_cache = _FakeAsyncCache()
+    app.state.redis_clients = type("Clients", (), {"cache": _InMemoryCacheRedis(), "mq": object()})()
+    app.state.session_factory = lambda: None
+
+    monkeypatch.setattr(
+        cr_router,
+        "_resolve_sse_auth_and_owner",
+        lambda _req, _jid: (_student_ctx(10, 1), queued),
+    )
+
+    async def _run() -> None:
+        disconnect_gate = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await disconnect_gate.wait()
+            return {"type": "http.disconnect"}
+
+        sent_chunks: list[dict[str, Any]] = []
+
+        async def send(message: dict[str, Any]) -> None:
+            sent_chunks.append(message)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "GET",
+            "path": "/api/v1/custom-runs/cr_cancel1/events",
+            "raw_path": b"/api/v1/custom-runs/cr_cancel1/events",
+            "query_string": b"",
+            "headers": [],
+            "app": app,
+        }
+        request = Request(scope, receive)
+        response = await cr_router.stream_custom_run_events("cr_cancel1", request)
+
+        async with anyio.create_task_group() as tg:
+            async def _trigger_disconnect() -> None:
+                await waiting_in_poll.wait()
+                disconnect_gate.set()
+
+            tg.start_soon(_trigger_disconnect)
+            await response(scope, receive, send)
+
+        assert any(
+            msg.get("type") == "http.response.body" and b"event: status" in msg.get("body", b"")
+            for msg in sent_chunks
+        )
+
+    asyncio.run(_run())
+    assert cleanup_events == [
+        f"unsubscribe:{custom_run_events_channel('cr_cancel1')}",
+        "aclose",
+    ]

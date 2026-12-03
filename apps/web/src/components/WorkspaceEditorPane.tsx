@@ -342,7 +342,10 @@ export function WorkspaceEditorPane({
       if (inFlightPromiseRef.current) {
         await inFlightPromiseRef.current;
       }
-      if (dirtyRef.current && !isConflict()) {
+      if (isConflict() || saveStateRef.current.kind === "error") {
+        return null;
+      }
+      if (dirtyRef.current) {
         return flushSaveInternalRef.current();
       }
       return fileRef.current;
@@ -475,7 +478,12 @@ export function WorkspaceEditorPane({
         const sameTarget =
           activeKeyRef.current === snapshotKey ||
           (snapshotKey.startsWith("lazy:") && activeKeyRef.current.startsWith("file:"));
-        if (sameTarget && dirtyRef.current && saveStateRef.current.kind !== "conflict") {
+        if (
+          sameTarget &&
+          dirtyRef.current &&
+          saveStateRef.current.kind !== "conflict" &&
+          saveStateRef.current.kind !== "error"
+        ) {
           if (pendingFollowupRef.current) {
             pendingFollowupRef.current = false;
             void flushSaveInternalRef.current();
@@ -1107,11 +1115,45 @@ export function WorkspaceEditorPane({
     setConsoleOpen(true);
     cleanupActiveRun();
     const epoch = runEpochRef.current;
+
+    const readSaveState = (): WorkspaceSaveState => saveStateRef.current;
+    const conflictMessage =
+      "Version conflict detected. Resolve the conflict (Load Latest, Force Overwrite, or Save as Copy) before running.";
+
+    const preRunSaveState = readSaveState();
+    if (preRunSaveState.kind === "conflict") {
+      setRunPhase({ kind: "error", message: conflictMessage });
+      return;
+    }
+
     setRunPhase({ kind: "submitting" });
 
-    if (dirtyRef.current && saveStateRef.current.kind !== "conflict") {
-      await flushSaveInternalRef.current();
+    const needsPreRunSave =
+      dirtyRef.current ||
+      inFlightPromiseRef.current !== null ||
+      preRunSaveState.kind === "unsaved" ||
+      preRunSaveState.kind === "saving" ||
+      preRunSaveState.kind === "error";
+
+    if (needsPreRunSave) {
+      const saved = await flushSaveInternalRef.current();
       if (runEpochRef.current !== epoch) {
+        return;
+      }
+      const postSaveState = readSaveState();
+      if (postSaveState.kind === "conflict") {
+        setRunPhase({ kind: "error", message: conflictMessage });
+        return;
+      }
+      if (saved === null || postSaveState.kind === "error") {
+        const reason =
+          postSaveState.kind === "error"
+            ? postSaveState.message
+            : "Workspace changes could not be saved.";
+        setRunPhase({
+          kind: "error",
+          message: `Cannot run until changes are saved: ${reason}`,
+        });
         return;
       }
     }

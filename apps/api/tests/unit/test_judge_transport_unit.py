@@ -140,6 +140,7 @@ class _FakeMqRedis:
         self.busygroup_on_create = False
         self.read_batches: list[Any] = []
         self.autoclaim_batches: list[Any] = []
+        self.autoclaim_start_ids: list[str] = []
 
     def xadd(
         self,
@@ -190,7 +191,8 @@ class _FakeMqRedis:
         start_id: str = "0-0",
         count: int | None = None,
     ) -> Any:
-        _ = (name, groupname, consumername, min_idle_time, start_id, count)
+        _ = (name, groupname, consumername, min_idle_time, count)
+        self.autoclaim_start_ids.append(start_id)
         if self.autoclaim_batches:
             return self.autoclaim_batches.pop(0)
         return ["0-0", [], []]
@@ -287,6 +289,120 @@ def test_consumer_group_busygroup_idempotent_and_xack_only_after_handler_succeed
     consumer.poll_once()
     assert [ev.job_id for ev in received] == ["cr_ok", "cr_fail"]
     assert (STREAM_RESULTS_DEFAULT, "api-worker", "2-0") in fake.xack_calls
+
+
+def test_xautoclaim_advances_past_empty_pages_and_respects_max_pages_bound() -> None:
+    fake = _FakeMqRedis()
+    received: list[str] = []
+    dispatcher = ResultDispatcher()
+    dispatcher.register("custom_run", lambda ev: received.append(ev.job_id))
+
+    ev_page3 = json.dumps(
+        {
+            "schema_version": "1.0",
+            "job_id": "cr_page3",
+            "seq": 1,
+            "event_type": "finished",
+            "is_final": True,
+            "verdict": "AC",
+        }
+    )
+    fake.autoclaim_batches = [
+        ["10-0", [], []],
+        ["20-0", [], []],
+        ["0-0", [("21-0", {"payload": ev_page3})], []],
+    ]
+    consumer = JudgeResultConsumer(
+        redis_mq=fake,  # type: ignore[arg-type]
+        stream=STREAM_RESULTS_DEFAULT,
+        group="api-worker",
+        dispatcher=dispatcher,
+        autoclaim_interval_seconds=0.0,
+        autoclaim_max_pages=10,
+    )
+    recovered = consumer.recover_idle_pending()
+    assert recovered == 1
+    assert received == ["cr_page3"]
+    assert fake.autoclaim_start_ids == ["0-0", "10-0", "20-0"]
+    assert fake.xack_calls == [(STREAM_RESULTS_DEFAULT, "api-worker", "21-0")]
+
+    bounded_fake = _FakeMqRedis()
+    bounded_fake.autoclaim_batches = [
+        ["1-0", [], []],
+        ["2-0", [], []],
+        ["3-0", [], []],
+    ]
+    bounded_consumer = JudgeResultConsumer(
+        redis_mq=bounded_fake,  # type: ignore[arg-type]
+        stream=STREAM_RESULTS_DEFAULT,
+        group="api-worker",
+        dispatcher=dispatcher,
+        autoclaim_max_pages=2,
+    )
+    assert bounded_consumer.recover_idle_pending() == 0
+    assert bounded_fake.autoclaim_start_ids == ["0-0", "1-0"]
+
+
+def test_unregistered_job_type_leaves_entry_pending_while_corrupt_entries_are_xacked(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = _FakeMqRedis()
+    dispatcher = ResultDispatcher()
+    dispatcher.register("custom_run", lambda _ev: None)
+
+    ev_submission = json.dumps(
+        {
+            "schema_version": "1.0",
+            "job_id": "sub_future_42",
+            "seq": 1,
+            "event_type": "finished",
+            "is_final": True,
+            "verdict": "AC",
+        }
+    )
+    ev_unknown_prefix = json.dumps(
+        {
+            "schema_version": "1.0",
+            "job_id": "future_prefix_7",
+            "seq": 1,
+            "event_type": "finished",
+            "is_final": True,
+            "verdict": "AC",
+        }
+    )
+    fake.read_batches = [
+        [
+            (
+                STREAM_RESULTS_DEFAULT,
+                [
+                    ("10-0", {"payload": ev_submission}),
+                    ("11-0", {"payload": ev_unknown_prefix}),
+                    ("12-0", {"wrong_field": "x"}),
+                    ("13-0", {"payload": "{corrupt"}),
+                ],
+            )
+        ]
+    ]
+
+    consumer = JudgeResultConsumer(
+        redis_mq=fake,  # type: ignore[arg-type]
+        stream=STREAM_RESULTS_DEFAULT,
+        group="api-worker",
+        dispatcher=dispatcher,
+        autoclaim_interval_seconds=9999.0,
+    )
+    consumer._last_autoclaim_at = time.monotonic()
+
+    with caplog.at_level("WARNING"):
+        processed = consumer.poll_once()
+
+    assert processed == 2
+    assert fake.xack_calls == [
+        (STREAM_RESULTS_DEFAULT, "api-worker", "12-0"),
+        (STREAM_RESULTS_DEFAULT, "api-worker", "13-0"),
+    ]
+    assert any("no judge result handler registered for job_type" in r.message for r in caplog.records)
+    assert any("unrecognized judge result job_id prefix" in r.message for r in caplog.records)
 
 
 def test_worker_runtime_readiness_turns_503_when_consumer_heartbeat_stale_or_dead(

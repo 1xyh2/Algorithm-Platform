@@ -167,3 +167,87 @@ test("Student runs C++20 A+B via Sample Fill + SSE Custom Run with lazy auto-sav
 
   expect(externalRequests).toEqual([]);
 });
+
+test("Run aborts without POST /api/v1/custom-runs when pre-run save fails or file is in 409 Conflict", async ({
+  page,
+}) => {
+  await loginViaUi(page, STUDENT_USERNAME, DEFAULT_PASSWORD);
+  await expect(page).toHaveURL(/\/dashboard$/);
+
+  const fileName = `run_gate_${Date.now().toString(36)}.cpp`;
+  const createdResp = await page.request.post("/api/v1/workspace/files", {
+    data: {
+      name: fileName,
+      language: "cpp20",
+      content: "#include <iostream>\nint main() { std::cout << 1 << '\\n'; return 0; }\n",
+    },
+  });
+  expect(createdResp.status()).toBe(201);
+  const fileId = ((await createdResp.json()) as { node: { id: number } }).node.id;
+
+  const customRunPosts: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === "/api/v1/custom-runs") {
+      customRunPosts.push(req.url());
+    }
+  });
+
+  await page.goto(`/workspace?file=${fileId}`);
+  await waitForMonacoReady(page);
+
+  await page.route(`**/api/v1/workspace/files/${fileId}`, async (route) => {
+    if (route.request().method() === "PUT") {
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "Simulated pre-run save failure" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await setMonacoSource(
+    page,
+    "#include <iostream>\nint main() { std::cout << 2 << '\\n'; return 0; }\n",
+  );
+  await page.getByTestId("custom-run-btn").click();
+
+  await expect(page.getByTestId("workspace-save-indicator")).toHaveText("Save failed", {
+    timeout: 10000,
+  });
+  await expect(page.getByTestId("custom-run-error")).toContainText(
+    "Cannot run until changes are saved",
+    { timeout: 10000 },
+  );
+  expect(customRunPosts).toEqual([]);
+
+  await page.unroute(`**/api/v1/workspace/files/${fileId}`);
+
+  const serverBump = await page.request.put(`/api/v1/workspace/files/${fileId}`, {
+    data: {
+      content: "#include <iostream>\nint main() { std::cout << 99 << '\\n'; return 0; }\n",
+      expected_version: 1,
+      language: "cpp20",
+    },
+  });
+  expect(serverBump.status()).toBe(200);
+
+  await setMonacoSource(
+    page,
+    "#include <iostream>\nint main() { std::cout << 3 << '\\n'; return 0; }\n",
+  );
+  await page.getByTestId("custom-run-btn").click();
+
+  await expect(page.getByTestId("workspace-conflict-bar")).toBeVisible({ timeout: 10000 });
+  await expect(page.getByTestId("custom-run-error")).toContainText("Resolve the conflict", {
+    timeout: 10000,
+  });
+  expect(customRunPosts).toEqual([]);
+
+  await page.getByTestId("custom-run-btn").click();
+  await expect(page.getByTestId("custom-run-error")).toContainText("Resolve the conflict", {
+    timeout: 10000,
+  });
+  expect(customRunPosts).toEqual([]);
+});

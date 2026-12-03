@@ -1,23 +1,28 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import secrets
+import threading
 import time
 from collections.abc import Iterator
 from http.cookies import SimpleCookie
 from typing import Any
 
+import anyio
 import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
+from starlette.requests import Request
 
 from app.cli import run_seed
 from app.core.config import Settings
 from app.core.db import create_db_engine
-from app.core.redis_clients import RedisClients, create_redis_clients
+from app.core.redis_clients import RedisClients, create_async_redis_cache, create_redis_clients
+from app.main import create_app
 from app.models import (
     Organization,
     Problem,
@@ -26,10 +31,22 @@ from app.models import (
     User,
 )
 from app.modules.auth.passwords import hash_password
+from app.modules.auth.types import ActorUser, AuthContext, Role, UserStatus
+from app.modules.custom_runs.domain import CustomRunRecord, utc_now_iso
+from app.modules.custom_runs.result_handler import apply_custom_run_result
 from app.modules.custom_runs.store import (
+    custom_run_events_channel,
     custom_run_inflight_key,
     custom_run_key,
     custom_run_rate_limit_key,
+    load_custom_run_record,
+    save_custom_run_record,
+    save_custom_run_terminal_if_not_terminal,
+)
+from app.modules.judge_transport import (
+    JudgeResultConsumer,
+    JudgeResultEvent,
+    ResultDispatcher,
 )
 
 pytestmark = pytest.mark.integration
@@ -527,6 +544,23 @@ def test_custom_run_end_to_end_verdicts_truncation_limits_and_zero_mysql_writes(
         assert trunc_result["stdout_truncated"] is True
         assert len(trunc_result["stdout"].encode("utf-8")) <= 64 * 1024
 
+        _clear_user_rate_state(redis_clients, student_id)
+        stderr_trunc_resp = client.request(
+            "POST",
+            "/api/v1/custom-runs",
+            json={
+                "language": "python3",
+                "source_code": "import sys\nsys.stderr.write('E' * 30000)\n",
+                "stdin": "",
+            },
+        )
+        assert stderr_trunc_resp.status_code == 202
+        stderr_trunc_result = _poll_until_terminal(client, stderr_trunc_resp.json()["job_id"])
+        assert stderr_trunc_result["status"] == "OK"
+        assert stderr_trunc_result["stderr_truncated"] is True
+        assert stderr_trunc_result["stdout_truncated"] is False
+        assert 0 < len(stderr_trunc_result["stderr"].encode("utf-8")) <= 16_384
+
         with db_engine.connect() as conn:
             row_counts_after = {
                 tbl: int(conn.execute(text(f"SELECT COUNT(*) FROM `{tbl}`")).scalar_one())
@@ -743,3 +777,424 @@ def test_custom_run_inflight_lock_cooldown_and_sliding_window_rate_limit(
         assert win_retry is not None and win_retry.isdigit() and int(win_retry) >= 1
 
         _clear_user_rate_state(redis_clients, user_id)
+
+
+def test_sse_disconnect_releases_async_redis_pool_and_unsubscribes_cleanly(
+    integration_settings: Settings,
+    redis_clients: RedisClients,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.modules.custom_runs.router as cr_router
+
+    suffix = secrets.token_hex(4)
+    job_id = f"cr_sse_cancel_{suffix}"
+    channel = custom_run_events_channel(job_id)
+    record = CustomRunRecord(
+        job_id=job_id,
+        user_id=9001,
+        org_id=1,
+        problem_id=None,
+        language="python3",
+        status="queued",
+        time_limit_ms=2000,
+        memory_limit_kb=262_144,
+        created_at=utc_now_iso(),
+    )
+    save_custom_run_record(redis_clients.cache, record, ttl_seconds=60)
+
+    actor_ctx = AuthContext(
+        actor_user=ActorUser(
+            id=9001,
+            org_id=1,
+            org_name="Alpha",
+            username=f"sse_user_{suffix}",
+            display_name="SSE User",
+            role=Role.STUDENT,
+            status=UserStatus.ACTIVE,
+            must_change_password=False,
+            avatar_url=None,
+            preferred_language="python3",
+            bio=None,
+        ),
+        effective_org_id=1,
+        is_acting_org=False,
+        session_id=f"sess_{suffix}",
+        acting_org=None,
+    )
+
+    monkeypatch.setattr(
+        cr_router,
+        "_resolve_sse_auth_and_owner",
+        lambda _req, _jid: (actor_ctx, record),
+    )
+
+    async def _verify_disconnect_and_cancel() -> None:
+        async_cache = create_async_redis_cache(integration_settings)
+        app = create_app(integration_settings)
+        app.state.async_redis_cache = async_cache
+        app.state.redis_clients = redis_clients
+        app.state.session_factory = lambda: None
+        try:
+            status_sent = asyncio.Event()
+            disconnect_gate = asyncio.Event()
+
+            async def receive() -> dict[str, Any]:
+                await disconnect_gate.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(message: dict[str, Any]) -> None:
+                if (
+                    message.get("type") == "http.response.body"
+                    and b"event: status" in message.get("body", b"")
+                ):
+                    status_sent.set()
+
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1",
+                "method": "GET",
+                "path": f"/api/v1/custom-runs/{job_id}/events",
+                "raw_path": f"/api/v1/custom-runs/{job_id}/events".encode(),
+                "query_string": b"",
+                "headers": [],
+                "app": app,
+            }
+            request = Request(scope, receive)
+            response = await cr_router.stream_custom_run_events(job_id, request)
+
+            async with anyio.create_task_group() as tg:
+                async def _disconnect_after_status() -> None:
+                    await asyncio.wait_for(status_sent.wait(), timeout=5.0)
+                    await asyncio.sleep(0.05)
+                    assert dict(redis_clients.cache.pubsub_numsub(channel))[channel] == 1
+                    assert len(async_cache.connection_pool._in_use_connections) >= 1
+                    disconnect_gate.set()
+
+                tg.start_soon(_disconnect_after_status)
+                await response(scope, receive, send)
+
+            assert len(async_cache.connection_pool._in_use_connections) == 0
+            assert dict(redis_clients.cache.pubsub_numsub(channel))[channel] == 0
+
+            async def idle_receive() -> dict[str, Any]:
+                await asyncio.sleep(60.0)
+                return {"type": "http.disconnect"}
+
+            direct_request = Request(scope, idle_receive)
+            direct_response = await cr_router.stream_custom_run_events(job_id, direct_request)
+            got_first_chunk = asyncio.Event()
+
+            async def _consume() -> None:
+                async for chunk in direct_response.body_iterator:
+                    if isinstance(chunk, str) and "event: status" in chunk:
+                        got_first_chunk.set()
+
+            task = asyncio.create_task(_consume())
+            await asyncio.wait_for(got_first_chunk.wait(), timeout=5.0)
+            await asyncio.sleep(0.05)
+            assert dict(redis_clients.cache.pubsub_numsub(channel))[channel] == 1
+            assert len(async_cache.connection_pool._in_use_connections) >= 1
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+            assert len(async_cache.connection_pool._in_use_connections) == 0
+            assert dict(redis_clients.cache.pubsub_numsub(channel))[channel] == 0
+        finally:
+            await async_cache.aclose()
+
+    try:
+        asyncio.run(_verify_disconnect_and_cancel())
+    finally:
+        redis_clients.cache.delete(custom_run_key(job_id))
+
+
+def test_atomic_terminal_write_lua_never_overwrites_first_verdict_under_concurrency(
+    redis_clients: RedisClients,
+) -> None:
+    suffix = secrets.token_hex(4)
+    created_keys: list[str] = []
+
+    def _make_record(job_id: str, status: str = "queued", stdout: str = "", error: str | None = None) -> CustomRunRecord:
+        return CustomRunRecord(
+            job_id=job_id,
+            user_id=9002,
+            org_id=1,
+            problem_id=None,
+            language="python3",
+            status=status,  # type: ignore[arg-type]
+            time_limit_ms=2000,
+            memory_limit_kb=262_144,
+            created_at=utc_now_iso(),
+            finished_at=utc_now_iso() if status not in ("queued", "running") else None,
+            stdout=stdout,
+            error_message=error,
+        )
+
+    try:
+        seq_job = f"cr_lua_seq_{suffix}"
+        created_keys.append(custom_run_key(seq_job))
+        save_custom_run_record(redis_clients.cache, _make_record(seq_job, "queued"), ttl_seconds=60)
+        redis_clients.cache.set(custom_run_inflight_key(9002), seq_job, ex=45)
+
+        seq_channel = custom_run_events_channel(seq_job)
+        pubsub = redis_clients.cache.pubsub(ignore_subscribe_messages=False)
+        pubsub.subscribe(seq_channel)
+        try:
+            ack = pubsub.get_message(ignore_subscribe_messages=False, timeout=2.0)
+            assert ack is not None and ack.get("type") == "subscribe"
+
+            ok_ev = JudgeResultEvent(
+                schema_version="1.0",
+                job_id=seq_job,
+                seq=1,
+                event_type="finished",
+                is_final=True,
+                verdict="AC",
+                error=None,
+                compile=None,
+                summary=None,
+                exit_code=0,
+                stdout="winner\n",
+                stdout_truncated=False,
+                stderr="",
+                stderr_truncated=False,
+                raw={},
+            )
+            se_ev = JudgeResultEvent(
+                schema_version="1.0",
+                job_id=seq_job,
+                seq=2,
+                event_type="finished",
+                is_final=True,
+                verdict="SE",
+                error="late competing error",
+                compile=None,
+                summary=None,
+                exit_code=None,
+                stdout=None,
+                stdout_truncated=False,
+                stderr=None,
+                stderr_truncated=False,
+                raw={},
+            )
+            running_ev = JudgeResultEvent(
+                schema_version="1.0",
+                job_id=seq_job,
+                seq=0,
+                event_type="running",
+                is_final=False,
+                verdict=None,
+                error=None,
+                compile=None,
+                summary=None,
+                exit_code=None,
+                stdout=None,
+                stdout_truncated=False,
+                stderr=None,
+                stderr_truncated=False,
+                raw={},
+            )
+
+            first = apply_custom_run_result(redis_clients.cache, ok_ev, result_ttl_seconds=60)
+            second = apply_custom_run_result(redis_clients.cache, se_ev, result_ttl_seconds=60)
+            third = apply_custom_run_result(redis_clients.cache, running_ev, result_ttl_seconds=60)
+
+            assert first is not None and first.status == "OK"
+            assert second is not None and second.status == "OK" and second.stdout == "winner\n"
+            assert third is not None and third.status == "OK"
+            stored = load_custom_run_record(redis_clients.cache, seq_job)
+            assert stored is not None and stored.status == "OK" and stored.stdout == "winner\n"
+
+            published_msgs: list[dict[str, Any]] = []
+            for _ in range(5):
+                msg = pubsub.get_message(ignore_subscribe_messages=True, timeout=0.05)
+                if msg is None:
+                    break
+                if msg.get("type") == "message":
+                    published_msgs.append(json.loads(str(msg["data"])))
+            assert len(published_msgs) == 1
+            assert published_msgs[0]["status"] == "OK"
+        finally:
+            pubsub.unsubscribe(seq_channel)
+            pubsub.close()
+
+        for idx in range(15):
+            race_job = f"cr_lua_race_{suffix}_{idx}"
+            created_keys.append(custom_run_key(race_job))
+            save_custom_run_record(redis_clients.cache, _make_record(race_job, "queued"), ttl_seconds=60)
+
+            ok_rec = _make_record(race_job, "OK", stdout="ok-win\n")
+            se_rec = _make_record(race_job, "SE", error="se-lose")
+            barrier = threading.Barrier(2)
+            outcomes: dict[str, bool] = {}
+
+            def _writer(label: str, rec: CustomRunRecord) -> None:
+                barrier.wait(timeout=5.0)
+                outcomes[label] = save_custom_run_terminal_if_not_terminal(
+                    redis_clients.cache,
+                    rec,
+                    ttl_seconds=60,
+                )
+
+            t1 = threading.Thread(target=_writer, args=("OK", ok_rec))
+            t2 = threading.Thread(target=_writer, args=("SE", se_rec))
+            t1.start()
+            t2.start()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+
+            assert list(outcomes.values()).count(True) == 1
+            assert list(outcomes.values()).count(False) == 1
+            winner_status = "OK" if outcomes["OK"] else "SE"
+            final_rec = load_custom_run_record(redis_clients.cache, race_job)
+            assert final_rec is not None
+            assert final_rec.status == winner_status
+
+            tle_rec = _make_record(race_job, "TLE")
+            assert (
+                save_custom_run_terminal_if_not_terminal(
+                    redis_clients.cache,
+                    tle_rec,
+                    ttl_seconds=60,
+                )
+                is False
+            )
+            after_tle = load_custom_run_record(redis_clients.cache, race_job)
+            assert after_tle is not None and after_tle.status == winner_status
+    finally:
+        if created_keys:
+            redis_clients.cache.delete(*created_keys)
+        redis_clients.cache.delete(custom_run_inflight_key(9002))
+
+
+def test_real_redis_xautoclaim_advances_past_empty_page_and_preserves_unhandled_job_types(
+    redis_clients: RedisClients,
+) -> None:
+    suffix = secrets.token_hex(4)
+    stream = f"test:judge:results:autoclaim:{suffix}"
+    group = f"test-autoclaim-group-{suffix}"
+    dispatched: list[str] = []
+
+    dispatcher = ResultDispatcher()
+    dispatcher.register("custom_run", lambda ev: dispatched.append(ev.job_id))
+    consumer = JudgeResultConsumer(
+        redis_mq=redis_clients.mq,
+        stream=stream,
+        group=group,
+        dispatcher=dispatcher,
+        consumer_name="recovery-worker",
+        block_ms=10,
+        autoclaim_idle_ms=150,
+        autoclaim_interval_seconds=9999.0,
+        autoclaim_count=1,
+    )
+
+    try:
+        consumer.ensure_group()
+
+        non_idle_ids: list[str] = []
+        for idx in range(15):
+            payload = json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "job_id": f"cr_nonidle_{idx}",
+                    "seq": 1,
+                    "event_type": "finished",
+                    "is_final": True,
+                    "verdict": "AC",
+                }
+            )
+            non_idle_ids.append(str(redis_clients.mq.xadd(stream, {"payload": payload})))
+
+        target_payload = json.dumps(
+            {
+                "schema_version": "1.0",
+                "job_id": "cr_idle_page2",
+                "seq": 1,
+                "event_type": "finished",
+                "is_final": True,
+                "verdict": "AC",
+            }
+        )
+        target_msg_id = str(redis_clients.mq.xadd(stream, {"payload": target_payload}))
+
+        delivered = redis_clients.mq.xreadgroup(
+            groupname=group,
+            consumername="dead-worker",
+            streams={stream: ">"},
+            count=20,
+        )
+        assert delivered and len(delivered[0][1]) == 16
+
+        time.sleep(0.25)
+
+        redis_clients.mq.xclaim(
+            stream,
+            group,
+            "live-worker",
+            min_idle_time=0,
+            message_ids=non_idle_ids,
+            idle=0,
+            justid=True,
+        )
+
+        probe = redis_clients.mq.xautoclaim(
+            name=stream,
+            groupname=group,
+            consumername="probe-worker",
+            min_idle_time=150,
+            start_id="0-0",
+            count=1,
+        )
+        assert probe[1] == []
+        assert str(probe[0]) != "0-0"
+
+        recovered = consumer.recover_idle_pending()
+        assert recovered == 1
+        assert dispatched == ["cr_idle_page2"]
+
+        target_pending = redis_clients.mq.xpending_range(
+            stream,
+            group,
+            min=target_msg_id,
+            max=target_msg_id,
+            count=1,
+        )
+        assert target_pending == []
+
+        unhandled_payload = json.dumps(
+            {
+                "schema_version": "1.0",
+                "job_id": "sub_unhandled_future",
+                "seq": 1,
+                "event_type": "finished",
+                "is_final": True,
+                "verdict": "AC",
+            }
+        )
+        sub_msg_id = str(redis_clients.mq.xadd(stream, {"payload": unhandled_payload}))
+        corrupt_msg_id = str(redis_clients.mq.xadd(stream, {"payload": "{not-valid-json"}))
+
+        consumer._last_autoclaim_at = time.monotonic()
+        consumer.poll_once()
+
+        sub_pending = redis_clients.mq.xpending_range(
+            stream,
+            group,
+            min=sub_msg_id,
+            max=sub_msg_id,
+            count=1,
+        )
+        assert len(sub_pending) == 1
+        corrupt_pending = redis_clients.mq.xpending_range(
+            stream,
+            group,
+            min=corrupt_msg_id,
+            max=corrupt_msg_id,
+            count=1,
+        )
+        assert corrupt_pending == []
+    finally:
+        redis_clients.mq.delete(stream)
