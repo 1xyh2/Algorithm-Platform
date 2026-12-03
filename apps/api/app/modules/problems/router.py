@@ -31,6 +31,7 @@ from app.modules.problems.service import (
     archive_problem,
     create_or_update_problem,
     get_editable_problem_or_404,
+    get_user_problem_status,
     get_visible_problem_or_404,
     list_problems,
     problem_to_detail,
@@ -113,7 +114,12 @@ def get_problem_detail(
     db: Session = Depends(get_db),
 ) -> ProblemDetailResponse:
     problem = get_visible_problem_or_404(db, ctx, id_or_code)
-    return problem_to_detail(problem)
+    user_status = get_user_problem_status(
+        db,
+        user_id=ctx.actor_user.id,
+        problem_id=problem.id,
+    )
+    return problem_to_detail(problem, user_status=user_status)
 
 
 @router.patch("/api/v1/problems/{id_or_code}", response_model=ProblemDetailResponse)

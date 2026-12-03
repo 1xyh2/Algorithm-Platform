@@ -1,0 +1,476 @@
+from __future__ import annotations
+
+import logging
+from typing import Any, Literal
+
+from redis import Redis
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session, selectinload
+
+from app.core.config import Settings
+from app.models.org_user import utc_now
+from app.models.problem import Problem
+from app.models.submission import Submission, SubmissionDetail
+from app.modules.auth.errors import ApiError
+from app.modules.auth.types import AuthContext, Role
+from app.modules.judge_transport import (
+    STREAM_JOBS_NORMAL,
+    build_submission_job_envelope,
+    enqueue_judge_job,
+    generate_job_id,
+)
+from app.modules.problems.limits import compute_effective_limits
+from app.modules.problems.service import (
+    can_edit_problem,
+    get_visible_problem_or_404,
+    verify_active_test_bundle_for_publish,
+)
+from app.modules.submissions.domain import (
+    SubmissionValidationError,
+    normalize_submission_language,
+    validate_submission_source_code,
+)
+from app.modules.submissions.schemas import (
+    SubmissionCaseResult,
+    SubmissionCreateRequest,
+    SubmissionDetailResponse,
+    SubmissionListResponse,
+    SubmissionSummaryResponse,
+)
+from app.modules.submissions.store import (
+    acquire_submission_rate_limit,
+    rollback_submission_rate_limit,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _parse_case_results(raw_cases: Any) -> list[SubmissionCaseResult]:
+    if not isinstance(raw_cases, list):
+        return []
+    parsed: list[SubmissionCaseResult] = []
+    for item in raw_cases:
+        if not isinstance(item, dict):
+            continue
+        case_id = item.get("case_id")
+        verdict = item.get("verdict")
+        if not isinstance(case_id, str) or not isinstance(verdict, str):
+            continue
+        parsed.append(
+            SubmissionCaseResult(
+                case_id=case_id,
+                subtask_id=item.get("subtask_id") if isinstance(item.get("subtask_id"), str) else None,
+                verdict=verdict,
+                time_ms=int(item.get("time_ms") or 0),
+                memory_kb=int(item.get("memory_kb") or 0),
+                score_ratio=float(item.get("score_ratio") or 0.0),
+                checker_message=str(item.get("checker_message") or ""),
+                exit_code=item.get("exit_code") if isinstance(item.get("exit_code"), int) else None,
+            )
+        )
+    return parsed
+
+
+def submission_to_summary(
+    submission: Submission,
+    *,
+    problem_code: str | None = None,
+    username: str | None = None,
+    display_name: str | None = None,
+) -> SubmissionSummaryResponse:
+    resolved_problem_code = problem_code
+    if resolved_problem_code is None and "problem" in submission.__dict__ and submission.problem is not None:
+        resolved_problem_code = submission.problem.problem_code
+
+    resolved_username = username
+    resolved_display_name = display_name
+    if "user" in submission.__dict__ and submission.user is not None:
+        if resolved_username is None:
+            resolved_username = submission.user.username
+        if resolved_display_name is None:
+            resolved_display_name = submission.user.display_name
+
+    return SubmissionSummaryResponse(
+        id=submission.id,
+        org_id=submission.org_id,
+        user_id=submission.user_id,
+        username=resolved_username,
+        display_name=resolved_display_name,
+        problem_id=submission.problem_id,
+        problem_code=resolved_problem_code,
+        judge_job_id=submission.judge_job_id,
+        context_type=submission.context_type,  # type: ignore[arg-type]
+        context_id=submission.context_id,
+        language=submission.language,
+        bundle_id=submission.bundle_id,
+        bundle_version=submission.bundle_version,
+        status=submission.status,  # type: ignore[arg-type]
+        verdict=submission.verdict,  # type: ignore[arg-type]
+        time_ms=submission.time_ms,
+        memory_kb=submission.memory_kb,
+        raw_score=submission.raw_score,
+        max_score=submission.max_score,
+        passed_cases=submission.passed_cases,
+        total_cases=submission.total_cases,
+        is_terminal=bool(submission.is_terminal),
+        created_at=submission.created_at,
+        finished_at=submission.finished_at,
+    )
+
+
+def submission_to_detail(
+    submission: Submission,
+    detail: SubmissionDetail,
+    *,
+    problem_code: str | None = None,
+    username: str | None = None,
+    display_name: str | None = None,
+) -> SubmissionDetailResponse:
+    summary = submission_to_summary(
+        submission,
+        problem_code=problem_code,
+        username=username,
+        display_name=display_name,
+    )
+    return SubmissionDetailResponse(
+        **summary.model_dump(),
+        source_code=detail.source_code,
+        compile_output=detail.compile_output,
+        case_results=_parse_case_results(detail.case_results_json),
+        error_message=detail.error_message,
+    )
+
+
+def can_view_submission(
+    ctx: AuthContext,
+    submission: Submission,
+    problem: Problem | None = None,
+) -> bool:
+    if ctx.is_super_admin:
+        if ctx.is_acting_org:
+            return (
+                submission.org_id == ctx.effective_org_id
+                or submission.user_id == ctx.actor_user.id
+            )
+        return True
+
+    role = ctx.actor_user.role
+    if role == Role.STUDENT:
+        return (
+            submission.user_id == ctx.actor_user.id
+            and submission.org_id == ctx.actor_user.org_id
+        )
+
+    if submission.org_id is None or submission.org_id != ctx.effective_org_id:
+        return False
+
+    if role == Role.ORG_ADMIN:
+        return True
+
+    if (
+        submission.user_id != ctx.actor_user.id
+        and problem is not None
+        and problem.visibility == "private"
+        and problem.created_by != ctx.actor_user.id
+    ):
+        return False
+    return True
+
+
+def _resolve_problem_in_scope_or_404(
+    db: Session,
+    ctx: AuthContext,
+    problem_id_or_code: str,
+) -> Problem:
+    problem = get_visible_problem_or_404(db, ctx, problem_id_or_code)
+    if (
+        ctx.is_super_admin
+        and ctx.is_acting_org
+        and problem.visibility != "platform_public"
+        and problem.origin_org_id != ctx.effective_org_id
+    ):
+        raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+    return problem
+
+
+def _rate_limit_error(reason: str, retry_after: int) -> ApiError:
+    if reason == "cooldown":
+        return ApiError(
+            429,
+            "SUBMISSION_COOLDOWN",
+            f"Submission cooldown active; retry in {retry_after}s",
+            headers={"Retry-After": str(retry_after)},
+        )
+    return ApiError(
+        429,
+        "SUBMISSION_RATE_LIMITED",
+        f"Submission rate limit exceeded; retry in {retry_after}s",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+def _mark_enqueue_failure_terminal(
+    db: Session,
+    submission_id: int,
+    problem_id: int,
+) -> None:
+    try:
+        now = utc_now()
+        sub = db.get(Submission, submission_id)
+        if sub is None or sub.is_terminal:
+            return
+        sub.status = "finished"
+        sub.verdict = "SE"
+        sub.is_terminal = True
+        sub.finished_at = now
+        detail = db.get(SubmissionDetail, submission_id)
+        if detail is not None:
+            detail.error_message = "Failed to enqueue submission job to judge queue"
+        db.execute(
+            update(Problem)
+            .where(Problem.id == problem_id)
+            .values(submission_count=Problem.submission_count + 1)
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception(
+            "failed to mark submission terminal SE after enqueue error",
+            extra={"submission_id": submission_id},
+        )
+
+
+def create_submission(
+    db: Session,
+    ctx: AuthContext,
+    problem_id_or_code: str,
+    payload: SubmissionCreateRequest,
+    *,
+    redis_cache: Redis,
+    redis_mq: Redis,
+    settings: Settings,
+) -> SubmissionSummaryResponse:
+    try:
+        language = normalize_submission_language(payload.language)
+        validate_submission_source_code(payload.source_code)
+    except SubmissionValidationError as exc:
+        raise ApiError(exc.status_code, exc.code, exc.detail) from exc
+
+    problem = _resolve_problem_in_scope_or_404(db, ctx, problem_id_or_code)
+
+    if ctx.actor_user.role == Role.STUDENT:
+        if problem.status != "published":
+            raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+    else:
+        if problem.status == "archived":
+            raise ApiError(
+                422,
+                "PROBLEM_ARCHIVED",
+                "Archived problems do not accept new submissions",
+            )
+        if problem.status == "draft" and not can_edit_problem(ctx, problem):
+            raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+
+    bundle = verify_active_test_bundle_for_publish(
+        db,
+        problem,
+        testcases_dir=settings.testcases_dir,
+    )
+
+    limits = compute_effective_limits(
+        time_limit_ms=problem.time_limit_ms,
+        memory_limit_kb=problem.memory_limit_kb,
+        language=language,
+        strict_limits=bool(problem.strict_limits),
+        language_limit_overrides=problem.language_limit_overrides_json,
+    )
+
+    judge_job_id = generate_job_id("submission")
+    rate_result = acquire_submission_rate_limit(
+        redis_cache,
+        user_id=ctx.actor_user.id,
+        job_id=judge_job_id,
+        max_submissions=settings.submission_rate_limit_max_submissions,
+        window_seconds=settings.submission_rate_limit_window_seconds,
+        cooldown_seconds=settings.submission_cooldown_seconds,
+    )
+    if not rate_result.allowed:
+        raise _rate_limit_error(rate_result.reason, rate_result.retry_after_seconds)
+
+    now = utc_now()
+    submission = Submission(
+        org_id=ctx.actor_user.org_id,
+        user_id=ctx.actor_user.id,
+        problem_id=problem.id,
+        judge_job_id=judge_job_id,
+        context_type="practice",
+        context_id=None,
+        language=language,
+        bundle_id=bundle.bundle_id,
+        bundle_version=bundle.version,
+        status="pending",
+        verdict=None,
+        passed_cases=0,
+        total_cases=bundle.testcase_count,
+        is_terminal=False,
+        created_at=now,
+    )
+    try:
+        db.add(submission)
+        db.flush()
+        db.add(
+            SubmissionDetail(
+                submission_id=submission.id,
+                source_code=payload.source_code,
+            )
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            rollback_submission_rate_limit(
+                redis_cache,
+                user_id=ctx.actor_user.id,
+                member=rate_result.member,
+            )
+        except Exception:
+            logger.exception(
+                "failed to roll back submission rate limit after DB error",
+                extra={"judge_job_id": judge_job_id, "user_id": ctx.actor_user.id},
+            )
+        raise
+
+    envelope = build_submission_job_envelope(
+        job_id=judge_job_id,
+        language=language,
+        source_code=payload.source_code,
+        time_limit_ms=limits.time_limit_ms,
+        memory_limit_kb=limits.memory_limit_kb,
+        bundle_id=bundle.bundle_id,
+        bundle_version=bundle.version,
+        reply_to=settings.judge_result_stream,
+    )
+
+    try:
+        enqueue_judge_job(redis_mq, STREAM_JOBS_NORMAL, envelope)
+    except Exception as exc:
+        logger.exception(
+            "failed to enqueue submission job to redis-mq",
+            extra={
+                "submission_id": submission.id,
+                "judge_job_id": judge_job_id,
+                "user_id": ctx.actor_user.id,
+                "problem_id": problem.id,
+            },
+        )
+        _mark_enqueue_failure_terminal(db, submission.id, problem.id)
+        raise ApiError(
+            503,
+            "JUDGE_QUEUE_UNAVAILABLE",
+            "Judge queue is temporarily unavailable",
+        ) from exc
+
+    logger.info(
+        "submission enqueued",
+        extra={
+            "submission_id": submission.id,
+            "judge_job_id": judge_job_id,
+            "user_id": ctx.actor_user.id,
+            "problem_id": problem.id,
+            "language": language,
+            "bundle_id": bundle.bundle_id,
+            "bundle_version": bundle.version,
+            "time_limit_ms": limits.time_limit_ms,
+            "memory_limit_kb": limits.memory_limit_kb,
+        },
+    )
+    return submission_to_summary(
+        submission,
+        problem_code=problem.problem_code,
+        username=ctx.actor_user.username,
+        display_name=ctx.actor_user.display_name,
+    )
+
+
+def get_visible_submission_or_404(
+    db: Session,
+    ctx: AuthContext,
+    submission_id: int,
+    *,
+    include_detail: bool = True,
+) -> Submission:
+    options: list[Any] = [
+        selectinload(Submission.problem),
+        selectinload(Submission.user),
+    ]
+    if include_detail:
+        options.append(selectinload(Submission.detail))
+    submission = db.execute(
+        select(Submission).options(*options).where(Submission.id == submission_id)
+    ).scalar_one_or_none()
+    if submission is None or not can_view_submission(ctx, submission, submission.problem):
+        raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission not found")
+    return submission
+
+
+def get_submission_detail(
+    db: Session,
+    ctx: AuthContext,
+    submission_id: int,
+) -> SubmissionDetailResponse:
+    submission = get_visible_submission_or_404(db, ctx, submission_id, include_detail=True)
+    detail = submission.detail
+    if detail is None:
+        raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission detail not found")
+    return submission_to_detail(submission, detail)
+
+
+def list_problem_submissions(
+    db: Session,
+    ctx: AuthContext,
+    problem_id_or_code: str,
+    *,
+    scope: Literal["mine", "org"] = "mine",
+    page: int = 1,
+    page_size: int = 20,
+) -> SubmissionListResponse:
+    problem = _resolve_problem_in_scope_or_404(db, ctx, problem_id_or_code)
+
+    filters: list[Any] = [Submission.problem_id == problem.id]
+    if ctx.actor_user.role == Role.STUDENT or scope == "mine":
+        filters.append(Submission.user_id == ctx.actor_user.id)
+    elif ctx.is_super_admin:
+        if ctx.is_acting_org:
+            filters.append(Submission.org_id == ctx.effective_org_id)
+    else:
+        filters.append(Submission.org_id == ctx.effective_org_id)
+        if (
+            ctx.actor_user.role == Role.TEACHER
+            and problem.visibility == "private"
+            and problem.created_by != ctx.actor_user.id
+        ):
+            filters.append(Submission.user_id == ctx.actor_user.id)
+
+    total = int(
+        db.execute(select(func.count(Submission.id)).where(*filters)).scalar_one()
+    )
+    offset = (page - 1) * page_size
+    rows = (
+        db.execute(
+            select(Submission)
+            .options(selectinload(Submission.user))
+            .where(*filters)
+            .order_by(Submission.created_at.desc(), Submission.id.desc())
+            .offset(offset)
+            .limit(page_size)
+        )
+        .scalars()
+        .all()
+    )
+
+    return SubmissionListResponse(
+        items=[submission_to_summary(row, problem_code=problem.problem_code) for row in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )

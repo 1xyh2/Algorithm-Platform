@@ -52,6 +52,30 @@ class JobSummaryData:
 
 
 @dataclass(frozen=True)
+class CaseResultData:
+    case_id: str
+    verdict: str
+    time_ms: int
+    memory_kb: int
+    subtask_id: str | None = None
+    score_ratio: float = 0.0
+    checker_message: str = ""
+    exit_code: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "case_id": self.case_id,
+            "subtask_id": self.subtask_id,
+            "verdict": self.verdict,
+            "time_ms": self.time_ms,
+            "memory_kb": self.memory_kb,
+            "score_ratio": self.score_ratio,
+            "checker_message": self.checker_message,
+            "exit_code": self.exit_code,
+        }
+
+
+@dataclass(frozen=True)
 class JudgeResultEvent:
     schema_version: str
     job_id: str
@@ -68,6 +92,8 @@ class JudgeResultEvent:
     stderr: str | None
     stderr_truncated: bool
     raw: dict[str, Any]
+    case: CaseResultData | None = None
+    cases: tuple[CaseResultData, ...] = ()
 
 
 def generate_job_id(job_type: JobType) -> str:
@@ -127,6 +153,95 @@ def build_custom_run_job_envelope(
             "stdin": stdin,
         },
     }
+
+
+def build_submission_job_envelope(
+    *,
+    job_id: str,
+    language: str,
+    source_code: str,
+    time_limit_ms: int,
+    memory_limit_kb: int,
+    bundle_id: str,
+    bundle_version: int | str,
+    checker: dict[str, Any] | None = None,
+    stop_on_first_failure: bool = False,
+    reply_to: str = STREAM_RESULTS_DEFAULT,
+    caller_id: str = CALLER_ID_PLATFORM,
+    created_at: dt.datetime | None = None,
+) -> dict[str, Any]:
+    cleaned_job_id = job_id.strip()
+    if not cleaned_job_id:
+        raise ValueError("job_id is required")
+    cleaned_reply_to = reply_to.strip()
+    if not cleaned_reply_to:
+        raise ValueError("reply_to is required")
+    cleaned_bundle_id = bundle_id.strip()
+    if not cleaned_bundle_id:
+        raise ValueError("bundle_id is required")
+    cleaned_version = str(bundle_version).strip()
+    if not cleaned_version:
+        raise ValueError("bundle_version is required")
+    if time_limit_ms <= 0 or memory_limit_kb <= 0:
+        raise ValueError("time_limit_ms and memory_limit_kb must be positive")
+
+    payload: dict[str, Any] = {
+        "language": language,
+        "source_code": source_code,
+        "time_limit_ms": int(time_limit_ms),
+        "memory_limit_kb": int(memory_limit_kb),
+        "test_bundle": {
+            "bundle_id": cleaned_bundle_id,
+            "version": cleaned_version,
+        },
+    }
+    if checker is not None:
+        payload["checker"] = checker
+    if stop_on_first_failure:
+        payload["stop_on_first_failure"] = True
+
+    return {
+        "schema_version": SCHEMA_VERSION_V1,
+        "content_type": CONTENT_TYPE_JSON,
+        "job_id": cleaned_job_id,
+        "caller_id": caller_id,
+        "job_type": "submission",
+        "priority": "normal",
+        "reply_to": cleaned_reply_to,
+        "created_at": _utc_rfc3339(created_at),
+        "payload": payload,
+    }
+
+
+def _parse_case_result(raw: Any, *, field: str) -> CaseResultData:
+    if not isinstance(raw, dict):
+        raise ContractParseError(f"{field} must be a JSON object")
+    raw_case_id = raw.get("case_id")
+    if not isinstance(raw_case_id, str) or not raw_case_id.strip():
+        raise ContractParseError(f"{field}.case_id must be a non-empty string")
+    raw_verdict = raw.get("verdict")
+    if not isinstance(raw_verdict, str) or not raw_verdict.strip():
+        raise ContractParseError(f"{field}.verdict must be a non-empty string")
+    raw_subtask = raw.get("subtask_id")
+    subtask_id = (
+        raw_subtask.strip() if isinstance(raw_subtask, str) and raw_subtask.strip() else None
+    )
+    raw_time_ms = _optional_int(raw.get("time_ms"), field=f"{field}.time_ms")
+    raw_memory_kb = _optional_int(raw.get("memory_kb"), field=f"{field}.memory_kb")
+    raw_score_ratio = _optional_float(raw.get("score_ratio"), field=f"{field}.score_ratio")
+    raw_checker_msg = raw.get("checker_message")
+    checker_message = raw_checker_msg if isinstance(raw_checker_msg, str) else ""
+    exit_code = _optional_int(raw.get("exit_code"), field=f"{field}.exit_code")
+    return CaseResultData(
+        case_id=raw_case_id.strip(),
+        subtask_id=subtask_id,
+        verdict=raw_verdict.strip(),
+        time_ms=max(0, raw_time_ms or 0),
+        memory_kb=max(0, raw_memory_kb or 0),
+        score_ratio=raw_score_ratio if raw_score_ratio is not None else 0.0,
+        checker_message=checker_message,
+        exit_code=exit_code,
+    )
 
 
 def _optional_int(value: Any, *, field: str) -> int | None:
@@ -213,6 +328,19 @@ def parse_result_event(raw: str | bytes | dict[str, Any]) -> JudgeResultEvent:
     raw_stderr = data.get("stderr")
     stderr = raw_stderr if isinstance(raw_stderr, str) else None
 
+    case_data: CaseResultData | None = None
+    raw_case = data.get("case")
+    if raw_case is not None:
+        case_data = _parse_case_result(raw_case, field="case")
+
+    cases_list: list[CaseResultData] = []
+    raw_cases = data.get("cases")
+    if raw_cases is not None:
+        if not isinstance(raw_cases, list):
+            raise ContractParseError("cases must be a JSON array")
+        for idx, item in enumerate(raw_cases):
+            cases_list.append(_parse_case_result(item, field=f"cases[{idx}]"))
+
     return JudgeResultEvent(
         schema_version=schema_version,
         job_id=job_id,
@@ -229,4 +357,6 @@ def parse_result_event(raw: str | bytes | dict[str, Any]) -> JudgeResultEvent:
         stderr=stderr,
         stderr_truncated=bool(data.get("stderr_truncated", False)),
         raw=data,
+        case=case_data,
+        cases=tuple(cases_list),
     )
