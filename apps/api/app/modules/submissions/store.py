@@ -8,8 +8,8 @@ from typing import Any, Literal
 
 from redis import Redis
 
+from app.modules.profiles.cache import invalidate_profile_analytics_cache
 from app.modules.submissions.domain import (
-    profile_analytics_cache_key,
     submission_events_channel,
     submission_rate_limit_key,
 )
@@ -112,5 +112,11 @@ def publish_submission_event(
     return int(redis_cache.publish(submission_events_channel(submission_id), encoded))
 
 
-def invalidate_profile_analytics_cache(redis_cache: Redis, user_id: int) -> int:
-    return int(redis_cache.delete(profile_analytics_cache_key(user_id)))
+__all__ = [
+    "RateLimitReason",
+    "RateLimitResult",
+    "acquire_submission_rate_limit",
+    "invalidate_profile_analytics_cache",
+    "publish_submission_event",
+    "rollback_submission_rate_limit",
+]

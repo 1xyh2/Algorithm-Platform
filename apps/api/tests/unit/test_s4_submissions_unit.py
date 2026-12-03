@@ -34,6 +34,7 @@ from app.modules.judge_transport import (
     infer_job_type,
     parse_result_event,
 )
+from app.modules.profiles.cache import profile_analytics_cache_version_key
 from app.modules.submissions.domain import (
     SubmissionValidationError,
     compute_next_user_problem_status,
@@ -302,6 +303,7 @@ class _FakeCacheRedis:
     def __init__(self) -> None:
         self.published: list[tuple[str, dict[str, Any]]] = []
         self.deleted: list[str] = []
+        self.versions: dict[str, int] = {}
 
     def publish(self, channel: str, payload: str) -> int:
         self.published.append((channel, json.loads(payload)))
@@ -310,6 +312,17 @@ class _FakeCacheRedis:
     def delete(self, *keys: str) -> int:
         self.deleted.extend(keys)
         return len(keys)
+
+    def eval(self, _script: str, numkeys: int, *args: Any) -> int:
+        keys = list(args[:numkeys])
+        deleted = 0
+        for idx in range(0, len(keys), 2):
+            ver_key = str(keys[idx])
+            data_key = str(keys[idx + 1])
+            self.versions[ver_key] = self.versions.get(ver_key, 0) + 1
+            self.deleted.append(data_key)
+            deleted += 1
+        return deleted
 
 
 def test_apply_submission_result_idempotency_projection_and_reconciliation() -> None:
@@ -463,6 +476,7 @@ def test_apply_submission_result_idempotency_projection_and_reconciliation() -> 
     )
 
     assert profile_analytics_cache_key(user_id) in cache.deleted
+    assert cache.versions.get(profile_analytics_cache_version_key(user_id), 0) >= 1
     assert any(
         ch == submission_events_channel(sub1_id) and msg["event"] == "result"
         for ch, msg in cache.published

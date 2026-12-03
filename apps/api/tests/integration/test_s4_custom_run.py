@@ -20,7 +20,7 @@ from starlette.requests import Request
 
 from app.cli import run_seed
 from app.core.config import Settings
-from app.core.db import create_db_engine
+from app.core.db import create_db_engine, create_session_factory
 from app.core.redis_clients import RedisClients, create_async_redis_cache, create_redis_clients
 from app.main import create_app
 from app.models import (
@@ -30,8 +30,8 @@ from app.models import (
     TestBundle,
     User,
 )
+from app.modules.auth.errors import ApiError
 from app.modules.auth.passwords import hash_password
-from app.modules.auth.types import ActorUser, AuthContext, Role, UserStatus
 from app.modules.custom_runs.domain import CustomRunRecord, utc_now_iso
 from app.modules.custom_runs.result_handler import apply_custom_run_result
 from app.modules.custom_runs.store import (
@@ -339,6 +339,8 @@ def fixtures(db_engine: Engine) -> dict[str, Any]:
         session.commit()
         return {
             "password": password,
+            "org_alpha_id": org_alpha.id,
+            "org_beta_id": org_beta.id,
             "student_a": {"id": student_a.id, "username": student_a.username},
             "student_peer": {"id": student_peer.id, "username": student_peer.username},
             "teacher_a": {"id": teacher_a.id, "username": teacher_a.username},
@@ -781,18 +783,35 @@ def test_custom_run_inflight_lock_cooldown_and_sliding_window_rate_limit(
 
 def test_sse_disconnect_releases_async_redis_pool_and_unsubscribes_cleanly(
     integration_settings: Settings,
+    db_engine: Engine,
     redis_clients: RedisClients,
-    monkeypatch: pytest.MonkeyPatch,
+    fixtures: dict[str, Any],
 ) -> None:
     import app.modules.custom_runs.router as cr_router
+
+    cookie_name = integration_settings.session_cookie_name
+    password = fixtures["password"]
+    owner = fixtures["student_a"]
+    other_org_user = fixtures["student_b"]
+
+    with (
+        _SessionClient(cookie_name) as owner_client,
+        _SessionClient(cookie_name) as other_client,
+    ):
+        assert owner_client.login(owner["username"], password).status_code == 200
+        assert other_client.login(other_org_user["username"], password).status_code == 200
+        assert owner_client.session_id is not None
+        assert other_client.session_id is not None
+        owner_cookie_header = f"{cookie_name}={owner_client.session_id}".encode("latin-1")
+        other_cookie_header = f"{cookie_name}={other_client.session_id}".encode("latin-1")
 
     suffix = secrets.token_hex(4)
     job_id = f"cr_sse_cancel_{suffix}"
     channel = custom_run_events_channel(job_id)
     record = CustomRunRecord(
         job_id=job_id,
-        user_id=9001,
-        org_id=1,
+        user_id=int(owner["id"]),
+        org_id=int(fixtures["org_alpha_id"]),
         problem_id=None,
         language="python3",
         status="queued",
@@ -802,39 +821,49 @@ def test_sse_disconnect_releases_async_redis_pool_and_unsubscribes_cleanly(
     )
     save_custom_run_record(redis_clients.cache, record, ttl_seconds=60)
 
-    actor_ctx = AuthContext(
-        actor_user=ActorUser(
-            id=9001,
-            org_id=1,
-            org_name="Alpha",
-            username=f"sse_user_{suffix}",
-            display_name="SSE User",
-            role=Role.STUDENT,
-            status=UserStatus.ACTIVE,
-            must_change_password=False,
-            avatar_url=None,
-            preferred_language="python3",
-            bio=None,
-        ),
-        effective_org_id=1,
-        is_acting_org=False,
-        session_id=f"sess_{suffix}",
-        acting_org=None,
-    )
-
-    monkeypatch.setattr(
-        cr_router,
-        "_resolve_sse_auth_and_owner",
-        lambda _req, _jid: (actor_ctx, record),
-    )
+    session_factory = create_session_factory(db_engine)
 
     async def _verify_disconnect_and_cancel() -> None:
         async_cache = create_async_redis_cache(integration_settings)
         app = create_app(integration_settings)
         app.state.async_redis_cache = async_cache
         app.state.redis_clients = redis_clients
-        app.state.session_factory = lambda: None
+        app.state.session_factory = session_factory
+
+        def _make_scope(headers: list[tuple[bytes, bytes]]) -> dict[str, Any]:
+            return {
+                "type": "http",
+                "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1",
+                "method": "GET",
+                "path": f"/api/v1/custom-runs/{job_id}/events",
+                "raw_path": f"/api/v1/custom-runs/{job_id}/events".encode(),
+                "query_string": b"",
+                "headers": headers,
+                "app": app,
+            }
+
         try:
+            async def noop_receive() -> dict[str, Any]:
+                return {"type": "http.disconnect"}
+
+            # Real auth & ownership checks run end-to-end (no monkeypatch bypass):
+            # unauthenticated -> 401, cross-org user -> 404, zero pool/pubsub leaks.
+            with pytest.raises(ApiError) as unauth_exc:
+                await cr_router.stream_custom_run_events(
+                    job_id, Request(_make_scope([]), noop_receive)
+                )
+            assert unauth_exc.value.status_code == 401
+
+            with pytest.raises(ApiError) as other_exc:
+                await cr_router.stream_custom_run_events(
+                    job_id,
+                    Request(_make_scope([(b"cookie", other_cookie_header)]), noop_receive),
+                )
+            assert other_exc.value.status_code == 404
+            assert len(async_cache.connection_pool._in_use_connections) == 0
+            assert dict(redis_clients.cache.pubsub_numsub(channel))[channel] == 0
+
             status_sent = asyncio.Event()
             disconnect_gate = asyncio.Event()
 
@@ -849,18 +878,8 @@ def test_sse_disconnect_releases_async_redis_pool_and_unsubscribes_cleanly(
                 ):
                     status_sent.set()
 
-            scope = {
-                "type": "http",
-                "asgi": {"version": "3.0", "spec_version": "2.3"},
-                "http_version": "1.1",
-                "method": "GET",
-                "path": f"/api/v1/custom-runs/{job_id}/events",
-                "raw_path": f"/api/v1/custom-runs/{job_id}/events".encode(),
-                "query_string": b"",
-                "headers": [],
-                "app": app,
-            }
-            request = Request(scope, receive)
+            owner_scope = _make_scope([(b"cookie", owner_cookie_header)])
+            request = Request(owner_scope, receive)
             response = await cr_router.stream_custom_run_events(job_id, request)
 
             async with anyio.create_task_group() as tg:
@@ -872,7 +891,7 @@ def test_sse_disconnect_releases_async_redis_pool_and_unsubscribes_cleanly(
                     disconnect_gate.set()
 
                 tg.start_soon(_disconnect_after_status)
-                await response(scope, receive, send)
+                await response(owner_scope, receive, send)
 
             assert len(async_cache.connection_pool._in_use_connections) == 0
             assert dict(redis_clients.cache.pubsub_numsub(channel))[channel] == 0
@@ -881,7 +900,7 @@ def test_sse_disconnect_releases_async_redis_pool_and_unsubscribes_cleanly(
                 await asyncio.sleep(60.0)
                 return {"type": "http.disconnect"}
 
-            direct_request = Request(scope, idle_receive)
+            direct_request = Request(owner_scope, idle_receive)
             direct_response = await cr_router.stream_custom_run_events(job_id, direct_request)
             got_first_chunk = asyncio.Event()
 

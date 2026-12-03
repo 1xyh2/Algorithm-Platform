@@ -275,8 +275,13 @@ export function TeachHomeView() {
                           data-testid={`attention-student-${student.username}`}
                         >
                           <td>
-                            <strong>{student.display_name}</strong>{" "}
-                            <span className="mono muted-note">({student.username})</span>
+                            <Link
+                              href={`/profile/${encodeURIComponent(student.username)}`}
+                              className="text-link"
+                            >
+                              <strong>{student.display_name}</strong>{" "}
+                              <span className="mono muted-note">({student.username})</span>
+                            </Link>
                           </td>
                           <td>{student.class_name}</td>
                           <td className="mono">{student.recent_submissions_7d}</td>

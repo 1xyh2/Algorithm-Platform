@@ -176,6 +176,13 @@ def _load_user_nodes(db: Session, ctx: AuthContext) -> list[WorkspaceNode]:
 
 def _visible_problem_predicates(ctx: AuthContext) -> list[Any]:
     if ctx.is_super_admin:
+        if ctx.is_acting_org and ctx.effective_org_id is not None:
+            return [
+                or_(
+                    Problem.visibility == "platform_public",
+                    Problem.origin_org_id == ctx.effective_org_id,
+                )
+            ]
         return []
 
     role = ctx.actor_user.role

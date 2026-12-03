@@ -159,10 +159,45 @@ export interface HomeProblemSummaryItem {
   updated_at: string;
 }
 
+export interface DashboardDifficultyBreakdown {
+  easy: number;
+  medium: number;
+  hard: number;
+}
+
+export interface DashboardPracticeSummary {
+  distinct_ac_count: number;
+  attempted_count: number;
+  total_submissions: number;
+  difficulty_breakdown: DashboardDifficultyBreakdown;
+}
+
+export interface DashboardRecentSubmissionItem {
+  submission_id: number;
+  problem_id: number;
+  problem_code: string;
+  problem_title: string;
+  problem_status: string;
+  problem_visibility: string;
+  can_view_problem_statement: boolean;
+  language: string;
+  status: string;
+  verdict: string | null;
+  raw_score: number | null;
+  max_score: number | null;
+  time_ms: number | null;
+  memory_kb: number | null;
+  passed_cases: number;
+  total_cases: number;
+  created_at: string;
+}
+
 export interface DashboardHomeResponse {
   daily_checkin: DailyCheckinStatus;
   active_attendance_sessions: ActiveAttendanceSession[];
   recent_problems: HomeProblemSummaryItem[];
+  practice_summary?: DashboardPracticeSummary;
+  recent_submissions?: DashboardRecentSubmissionItem[];
 }
 
 export interface TeachClassOption {

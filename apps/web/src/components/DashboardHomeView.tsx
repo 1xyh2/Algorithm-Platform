@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { ApiClientError, isAbortError } from "@/lib/api-client";
 import {
   fetchDashboardHome,
@@ -15,8 +16,15 @@ import {
   formatUtcTimestamp,
   type DashboardHomeResponse,
 } from "@/lib/attendance-types";
+import {
+  fetchSubmissionDetail,
+  formatSubmissionMemoryKb,
+  verdictToneClass,
+  type SubmissionDetail,
+} from "@/lib/submission-api";
 import { ROLE_LABELS, hasRoleAtLeast } from "@/lib/types";
 import "./attendance-home.css";
+import "./workspace.css";
 
 interface LoadedDashboardState {
   scopeKey: string;
@@ -38,6 +46,11 @@ export function DashboardHomeView() {
     Record<number, { type: "success" | "danger"; message: string }>
   >({});
 
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerLoading, setDrawerLoading] = useState(false);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [drawerDetail, setDrawerDetail] = useState<SubmissionDetail | null>(null);
+
   const scopeEpochRef = useRef(0);
   const requestIdRef = useRef(0);
   const dailyReqRef = useRef(0);
@@ -45,6 +58,7 @@ export function DashboardHomeView() {
   const dashboardControllerRef = useRef<AbortController | null>(null);
   const dailyControllerRef = useRef<AbortController | null>(null);
   const checkinControllerRef = useRef<AbortController | null>(null);
+  const drawerControllerRef = useRef<AbortController | null>(null);
 
   const isSuperAdmin = user.role === "super_admin";
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
@@ -62,6 +76,8 @@ export function DashboardHomeView() {
     dailyControllerRef.current = null;
     checkinControllerRef.current?.abort();
     checkinControllerRef.current = null;
+    drawerControllerRef.current?.abort();
+    drawerControllerRef.current = null;
   }, []);
 
   const loadDashboard = useCallback(
@@ -269,11 +285,44 @@ export function DashboardHomeView() {
     }
   };
 
+  const handleOpenSubmissionDetail = async (submissionId: number) => {
+    drawerControllerRef.current?.abort();
+    const controller = new AbortController();
+    drawerControllerRef.current = controller;
+    setDrawerOpen(true);
+    setDrawerLoading(true);
+    setDrawerError(null);
+    setDrawerDetail(null);
+    try {
+      const detail = await fetchSubmissionDetail(submissionId, targetOrgId, controller.signal);
+      if (controller.signal.aborted) {
+        return;
+      }
+      setDrawerDetail(detail);
+    } catch (err: unknown) {
+      if (controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
+      setDrawerError(err instanceof ApiClientError ? err.message : "Failed to load submission");
+    } finally {
+      if (!controller.signal.aborted) {
+        setDrawerLoading(false);
+      }
+    }
+  };
+
   const data =
     !waitingForInitialOrg && !switchingOrg && loaded?.scopeKey === scopeKey ? loaded.data : null;
   const daily = data?.daily_checkin ?? null;
   const activeSessions = data?.active_attendance_sessions ?? [];
   const recentProblems = data?.recent_problems ?? [];
+  const practiceSummary = data?.practice_summary ?? {
+    distinct_ac_count: 0,
+    attempted_count: 0,
+    total_submissions: 0,
+    difficulty_breakdown: { easy: 0, medium: 0, hard: 0 },
+  };
+  const recentSubmissions = data?.recent_submissions ?? [];
   const tz = daily?.timezone ?? actingOrg?.timezone ?? "Asia/Shanghai";
 
   return (
@@ -292,6 +341,13 @@ export function DashboardHomeView() {
           </Link>
           <Link href="/workspace" className="btn btn-sm">
             Open Coding Workspace
+          </Link>
+          <Link
+            href={`/profile/${encodeURIComponent(user.username)}`}
+            className="btn btn-sm"
+            data-testid="dashboard-my-profile-link"
+          >
+            My Profile
           </Link>
           {hasRoleAtLeast(user.role, "teacher") ? (
             <Link href="/teach" className="btn btn-sm">
@@ -433,6 +489,140 @@ export function DashboardHomeView() {
               )}
             </section>
           ) : null}
+
+          <div className="home-two-col">
+            <section className="card" data-testid="dashboard-practice-summary">
+              <div className="card-header-row">
+                <div>
+                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                    Practice Summary
+                  </h2>
+                  <p className="muted-note">
+                    Live progress from <span className="mono">user_problem_status</span> and graded
+                    submissions.
+                  </p>
+                </div>
+                <Link
+                  href={`/profile/${encodeURIComponent(user.username)}`}
+                  className="btn btn-sm"
+                >
+                  Full Analytics
+                </Link>
+              </div>
+
+              <div className="card-grid" style={{ marginBottom: 12 }}>
+                <div className="limit-chip">
+                  <span className="stat-label">Solved (AC)</span>
+                  <strong data-testid="dashboard-distinct-ac-count">
+                    {practiceSummary.distinct_ac_count}
+                  </strong>
+                </div>
+                <div className="limit-chip">
+                  <span className="stat-label">Attempted</span>
+                  <strong data-testid="dashboard-attempted-count">
+                    {practiceSummary.attempted_count}
+                  </strong>
+                </div>
+                <div className="limit-chip">
+                  <span className="stat-label">Total Submissions</span>
+                  <strong data-testid="dashboard-total-submissions">
+                    {practiceSummary.total_submissions}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="pill-list">
+                <span className="badge badge-success">
+                  Easy: {practiceSummary.difficulty_breakdown.easy}
+                </span>
+                <span className="badge badge-warning">
+                  Medium: {practiceSummary.difficulty_breakdown.medium}
+                </span>
+                <span className="badge badge-danger">
+                  Hard: {practiceSummary.difficulty_breakdown.hard}
+                </span>
+              </div>
+            </section>
+
+            <section className="card" data-testid="dashboard-recent-submissions">
+              <div className="card-header-row">
+                <div>
+                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                    Recent Submissions
+                  </h2>
+                  <p className="muted-note">Latest graded submissions across all problems.</p>
+                </div>
+                <Link
+                  href={`/profile/${encodeURIComponent(user.username)}`}
+                  className="btn btn-sm"
+                >
+                  View History
+                </Link>
+              </div>
+
+              {recentSubmissions.length === 0 ? (
+                <p className="muted-note">
+                  No submissions yet. Open a problem to submit your first solution.
+                </p>
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Problem</th>
+                        <th>Verdict</th>
+                        <th>Time / Mem</th>
+                        <th>Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recentSubmissions.map((sub) => (
+                        <tr
+                          key={sub.submission_id}
+                          data-testid={`dashboard-submission-row-${sub.submission_id}`}
+                        >
+                          <td>
+                            {sub.can_view_problem_statement ? (
+                              <Link
+                                href={`/problems/${encodeURIComponent(sub.problem_code)}`}
+                                className="text-link"
+                              >
+                                <span className="mono">{sub.problem_code}</span> · {sub.problem_title}
+                              </Link>
+                            ) : (
+                              <span>
+                                <span className="mono">{sub.problem_code}</span> · {sub.problem_title}
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <span
+                              className={`ws-verdict-pill ${verdictToneClass(sub.verdict ?? sub.status)}`}
+                            >
+                              {sub.verdict ?? sub.status}
+                            </span>
+                          </td>
+                          <td className="mono" style={{ fontSize: 12 }}>
+                            {sub.time_ms !== null ? `${sub.time_ms} ms` : "—"} ·{" "}
+                            {formatSubmissionMemoryKb(sub.memory_kb)}
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => void handleOpenSubmissionDetail(sub.submission_id)}
+                            >
+                              Inspect
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
 
           <div className="home-two-col">
             <section className="card" data-testid="dashboard-daily-checkin">
@@ -584,6 +774,20 @@ export function DashboardHomeView() {
           </div>
         </>
       )}
+
+      {drawerOpen ? (
+        <SubmissionDetailDrawer
+          submission={drawerDetail}
+          loading={drawerLoading}
+          error={drawerError}
+          onClose={() => {
+            drawerControllerRef.current?.abort();
+            setDrawerOpen(false);
+            setDrawerDetail(null);
+            setDrawerError(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

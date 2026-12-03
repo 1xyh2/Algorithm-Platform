@@ -54,6 +54,12 @@ from app.modules.auth.rbac import assert_same_org_or_404
 from app.modules.auth.types import AuthContext, OrgScopedAuthContext, Role, UserStatus
 from app.modules.orgs.schemas import ClassStatus
 from app.modules.orgs.service import get_authorized_teach_class
+from app.modules.profiles.cache import (
+    invalidate_profile_analytics_cache as _invalidate_profile_analytics_cache,
+)
+from app.modules.profiles.cache import (
+    invalidate_profile_analytics_cache_many as _invalidate_profile_analytics_cache_many,
+)
 
 
 def _fortune_to_response(fortune: DailyFortune) -> DailyFortuneResponse:
@@ -75,15 +81,6 @@ def _resolve_user_timezone(db: Session, ctx: AuthContext) -> str:
             return tz_name
     tz_name, _ = resolve_timezone(None)
     return tz_name
-
-
-def _invalidate_profile_analytics_cache(redis_cache: Redis | None, user_id: int) -> None:
-    if redis_cache is None:
-        return
-    try:
-        redis_cache.delete(f"profile:analytics:{user_id}")
-    except Exception:
-        return
 
 
 def get_daily_checkin_status(
@@ -132,6 +129,7 @@ def perform_daily_checkin(
     ctx: AuthContext,
     fortune_secret_salt: str,
     now_utc: dt.datetime | None = None,
+    redis_cache: Redis | None = None,
 ) -> DailyCheckinActionResponse:
     tz_name = _resolve_user_timezone(db, ctx)
     effective_now = now_utc or utc_now()
@@ -156,6 +154,7 @@ def perform_daily_checkin(
         db.add(entry)
         try:
             db.commit()
+            _invalidate_profile_analytics_cache(redis_cache, ctx.actor_user.id)
         except IntegrityError:
             db.rollback()
             already_checked_in = True
@@ -325,6 +324,7 @@ def create_attendance_session(
     duration_minutes: int,
     late_grace_minutes: int,
     now_utc: dt.datetime | None = None,
+    redis_cache: Redis | None = None,
 ) -> AttendanceSessionDetailResponse:
     cls = get_authorized_teach_class(db, scoped, class_id)
     if cls.status != ClassStatus.ACTIVE.value:
@@ -382,6 +382,7 @@ def create_attendance_session(
 
     db.commit()
     db.refresh(session)
+    _invalidate_profile_analytics_cache_many(redis_cache, active_student_ids)
     return _build_session_detail(db, session, class_name=cls.name, now_utc=opens_at)
 
 

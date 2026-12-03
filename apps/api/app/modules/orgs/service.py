@@ -45,6 +45,7 @@ from app.modules.orgs.validators import (
     validate_timezone,
     validate_username,
 )
+from app.modules.profiles.cache import invalidate_profile_analytics_cache
 
 
 def org_to_summary(org: Organization) -> OrganizationSummaryResponse:
@@ -311,6 +312,7 @@ def apply_user_updates(
     *,
     display_name: str | None = None,
     preferred_language: str | None = None,
+    redis_cache: Redis | None = None,
 ) -> User:
     if display_name is None and preferred_language is None:
         raise ApiError(400, "EMPTY_UPDATE", "At least one field must be provided")
@@ -323,6 +325,7 @@ def apply_user_updates(
         raise ApiError(400, "INVALID_USER_INPUT", str(exc)) from None
     db.commit()
     db.refresh(user)
+    invalidate_profile_analytics_cache(redis_cache, user.id)
     return user
 
 
@@ -374,6 +377,7 @@ def set_user_status(
     revoked = 0
     if new_status == UserStatus.DISABLED:
         revoked = revoke_all_user_sessions(redis_cache, user.id)
+    invalidate_profile_analytics_cache(redis_cache, user.id)
     return user, revoked
 
 

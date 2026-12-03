@@ -39,6 +39,7 @@ from app.modules.orgs.service import (
     reset_user_password_with_receipt,
     user_to_summary,
 )
+from app.modules.profiles.service import invalidate_profile_analytics_cache
 
 router = APIRouter(prefix="/api/v1/teach", tags=["teach-classes"])
 
@@ -116,12 +117,14 @@ def list_teach_org_students(
 def enroll_teach_class_student(
     class_id: int,
     payload: EnrollClassStudentRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> ClassDetailResponse:
     cls = get_authorized_teach_class(db, scoped, class_id)
     updated = enroll_student_in_class(db, cls=cls, student_id=payload.student_id)
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, payload.student_id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -232,6 +235,7 @@ def create_and_enroll_teach_class_student(
 def remove_teach_class_student(
     class_id: int,
     student_id: int,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -243,6 +247,7 @@ def remove_teach_class_student(
         student_id=student_id,
         require_enrolled=True,
     )
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, student_id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,

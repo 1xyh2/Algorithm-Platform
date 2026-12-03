@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
@@ -960,8 +961,13 @@ export function TeachAttendanceView() {
                                       data-testid={`attendance-record-row-${rec.username}`}
                                     >
                                       <td>
-                                        <strong>{rec.display_name}</strong>
-                                        <div className="mono muted-note">{rec.username}</div>
+                                        <Link
+                                          href={`/profile/${encodeURIComponent(rec.username)}`}
+                                          className="text-link"
+                                        >
+                                          <strong>{rec.display_name}</strong>
+                                          <div className="mono muted-note">{rec.username}</div>
+                                        </Link>
                                       </td>
                                       <td>
                                         <span className={attendanceStatusBadgeClass(rec.status)}>
@@ -1149,8 +1155,13 @@ export function TeachAttendanceView() {
                               data-testid={`attendance-summary-row-${st.username}`}
                             >
                               <td>
-                                <strong>{st.display_name}</strong>{" "}
-                                <span className="mono muted-note">({st.username})</span>
+                                <Link
+                                  href={`/profile/${encodeURIComponent(st.username)}`}
+                                  className="text-link"
+                                >
+                                  <strong>{st.display_name}</strong>{" "}
+                                  <span className="mono muted-note">({st.username})</span>
+                                </Link>
                                 {!st.is_currently_enrolled ? (
                                   <span className="badge" style={{ marginLeft: 6 }}>
                                     Historical

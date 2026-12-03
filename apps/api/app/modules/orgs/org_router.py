@@ -7,7 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.models.classroom import Classroom
+from app.models.attendance import AttendanceRecord, AttendanceSession
+from app.models.classroom import Classroom, ClassStudent, ClassTeacher
 from app.models.org_user import User
 from app.modules.auth.audit import AuditRecorder
 from app.modules.auth.errors import ApiError
@@ -52,8 +53,52 @@ from app.modules.orgs.service import (
     user_to_summary,
 )
 from app.modules.orgs.validators import validate_class_name
+from app.modules.profiles.service import (
+    invalidate_profile_analytics_cache,
+    invalidate_profile_analytics_cache_many,
+)
 
 router = APIRouter(prefix="/api/v1/org", tags=["org-provisioning"])
+
+
+def _class_member_user_ids(db: Session, class_id: int, org_id: int) -> list[int]:
+    student_ids = (
+        db.execute(
+            select(ClassStudent.student_id).where(
+                ClassStudent.class_id == class_id,
+                ClassStudent.org_id == org_id,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    teacher_ids = (
+        db.execute(
+            select(ClassTeacher.teacher_id).where(
+                ClassTeacher.class_id == class_id,
+                ClassTeacher.org_id == org_id,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    attendance_student_ids = (
+        db.execute(
+            select(AttendanceRecord.student_id)
+            .join(
+                AttendanceSession,
+                AttendanceSession.id == AttendanceRecord.session_id,
+            )
+            .where(
+                AttendanceSession.class_id == class_id,
+                AttendanceSession.org_id == org_id,
+            )
+            .distinct()
+        )
+        .scalars()
+        .all()
+    )
+    return list(dict.fromkeys([*student_ids, *teacher_ids, *attendance_student_ids]))
 
 
 def _assert_can_manage_org_user(scoped: OrgScopedAuthContext, target: User) -> None:
@@ -183,6 +228,7 @@ def get_org_user(
 def update_org_user(
     user_id: int,
     payload: UpdateUserRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -194,6 +240,7 @@ def update_org_user(
         target,
         display_name=payload.display_name,
         preferred_language=payload.preferred_language,
+        redis_cache=request.app.state.redis_clients.cache,
     )
     record_super_admin_org_write(
         audit_recorder,
@@ -329,6 +376,7 @@ def list_org_classes(
 @router.post("/classes", response_model=ClassDetailResponse, status_code=201)
 def create_org_class(
     payload: CreateClassRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -340,6 +388,13 @@ def create_org_class(
         lead_teacher_id=payload.lead_teacher_id,
         teacher_ids=payload.teacher_ids,
         student_ids=payload.student_ids,
+    )
+    affected_user_ids = [*payload.student_ids, *payload.teacher_ids]
+    if payload.lead_teacher_id is not None:
+        affected_user_ids.append(payload.lead_teacher_id)
+    invalidate_profile_analytics_cache_many(
+        request.app.state.redis_clients.cache,
+        affected_user_ids,
     )
     record_super_admin_org_write(
         audit_recorder,
@@ -366,6 +421,7 @@ def get_org_class(
 def update_org_class(
     class_id: int,
     payload: UpdateClassRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -377,6 +433,10 @@ def update_org_class(
         raise ApiError(400, "INVALID_CLASS_NAME", str(exc)) from None
     db.commit()
     db.refresh(cls)
+    invalidate_profile_analytics_cache_many(
+        request.app.state.redis_clients.cache,
+        _class_member_user_ids(db, cls.id, scoped.org_id),
+    )
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -391,6 +451,7 @@ def update_org_class(
 @router.post("/classes/{class_id}/archive", response_model=ClassDetailResponse)
 def archive_org_class(
     class_id: int,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -399,6 +460,10 @@ def archive_org_class(
     cls.status = ClassStatus.ARCHIVED.value
     db.commit()
     db.refresh(cls)
+    invalidate_profile_analytics_cache_many(
+        request.app.state.redis_clients.cache,
+        _class_member_user_ids(db, cls.id, scoped.org_id),
+    )
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -413,6 +478,7 @@ def archive_org_class(
 @router.post("/classes/{class_id}/restore", response_model=ClassDetailResponse)
 def restore_org_class(
     class_id: int,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -421,6 +487,10 @@ def restore_org_class(
     cls.status = ClassStatus.ACTIVE.value
     db.commit()
     db.refresh(cls)
+    invalidate_profile_analytics_cache_many(
+        request.app.state.redis_clients.cache,
+        _class_member_user_ids(db, cls.id, scoped.org_id),
+    )
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -436,6 +506,7 @@ def restore_org_class(
 def assign_org_class_teacher(
     class_id: int,
     payload: AssignClassTeacherRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -447,6 +518,7 @@ def assign_org_class_teacher(
         teacher_id=payload.teacher_id,
         is_lead=payload.is_lead,
     )
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, payload.teacher_id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -465,12 +537,14 @@ def assign_org_class_teacher(
 def remove_org_class_teacher(
     class_id: int,
     teacher_id: int,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> ClassDetailResponse:
     cls = get_org_class_or_404(db, class_id, scoped.org_id)
     updated = remove_teacher_from_class(db, cls=cls, teacher_id=teacher_id)
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, teacher_id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -486,12 +560,14 @@ def remove_org_class_teacher(
 def enroll_org_class_student(
     class_id: int,
     payload: EnrollClassStudentRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> ClassDetailResponse:
     cls = get_org_class_or_404(db, class_id, scoped.org_id)
     updated = enroll_student_in_class(db, cls=cls, student_id=payload.student_id)
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, payload.student_id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -510,12 +586,14 @@ def enroll_org_class_student(
 def remove_org_class_student(
     class_id: int,
     student_id: int,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> ClassDetailResponse:
     cls = get_org_class_or_404(db, class_id, scoped.org_id)
     updated = remove_student_from_class(db, cls=cls, student_id=student_id)
+    invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, student_id)
     record_super_admin_org_write(
         audit_recorder,
         scoped,

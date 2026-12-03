@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.modules.attendance.domain import AttendanceSessionStatus
 from app.modules.attendance.schemas import (
@@ -25,10 +25,49 @@ class HomeProblemSummaryItem(BaseModel):
     updated_at: dt.datetime
 
 
+class DashboardDifficultyBreakdown(BaseModel):
+    easy: int = 0
+    medium: int = 0
+    hard: int = 0
+
+
+class DashboardPracticeSummary(BaseModel):
+    distinct_ac_count: int = 0
+    attempted_count: int = 0
+    total_submissions: int = 0
+    difficulty_breakdown: DashboardDifficultyBreakdown = Field(
+        default_factory=DashboardDifficultyBreakdown
+    )
+
+
+class DashboardRecentSubmissionItem(BaseModel):
+    submission_id: int
+    problem_id: int
+    problem_code: str
+    problem_title: str
+    problem_status: str
+    problem_visibility: str
+    can_view_problem_statement: bool
+    language: str
+    status: str
+    verdict: str | None = None
+    raw_score: int | None = None
+    max_score: int | None = None
+    time_ms: int | None = None
+    memory_kb: int | None = None
+    passed_cases: int = 0
+    total_cases: int = 0
+    created_at: dt.datetime
+
+
 class DashboardHomeResponse(BaseModel):
     daily_checkin: DailyCheckinStatusResponse
     active_attendance_sessions: list[ActiveAttendanceSessionResponse]
     recent_problems: list[HomeProblemSummaryItem]
+    practice_summary: DashboardPracticeSummary = Field(
+        default_factory=DashboardPracticeSummary
+    )
+    recent_submissions: list[DashboardRecentSubmissionItem] = Field(default_factory=list)
 
 
 class TeachClassOption(BaseModel):
