@@ -23,11 +23,21 @@ export class ApiClientError extends Error {
   }
 }
 
+export function isAbortError(err: unknown): boolean {
+  return (
+    (typeof DOMException !== "undefined" &&
+      err instanceof DOMException &&
+      err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
 interface ApiFetchOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   actingOrgId?: number | null;
   includeStoredActingOrg?: boolean;
+  signal?: AbortSignal;
 }
 
 export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
@@ -54,6 +64,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     credentials: "same-origin",
     cache: "no-store",
+    signal: options.signal,
   });
 
   if (!response.ok) {
@@ -107,12 +118,13 @@ export function fetchMe(): Promise<MeResponse> {
   return apiFetch<MeResponse>("/api/v1/auth/me");
 }
 
-export function fetchAdminOrganizations(): Promise<OrganizationSummary[]> {
-  return apiFetch<OrganizationSummary[]>("/api/v1/admin/organizations");
+export function fetchAdminOrganizations(signal?: AbortSignal): Promise<OrganizationSummary[]> {
+  return apiFetch<OrganizationSummary[]>("/api/v1/admin/organizations", { signal });
 }
 
 export function enterActingOrgRequest(
   orgId: number,
+  signal?: AbortSignal,
 ): Promise<{ acting_org: ActingOrg; actor_user_id: number }> {
   return apiFetch<{ acting_org: ActingOrg; actor_user_id: number }>(
     "/api/v1/admin/acting-org/enter",
@@ -120,12 +132,14 @@ export function enterActingOrgRequest(
       method: "POST",
       body: { org_id: orgId },
       actingOrgId: orgId,
+      signal,
     },
   );
 }
 
 export function exitActingOrgRequest(
   orgId: number | null,
+  signal?: AbortSignal,
 ): Promise<{ status: string; actor_user_id: number; exited_org_id: number | null }> {
   return apiFetch<{ status: string; actor_user_id: number; exited_org_id: number | null }>(
     "/api/v1/admin/acting-org/exit",
@@ -133,22 +147,35 @@ export function exitActingOrgRequest(
       method: "POST",
       body: orgId !== null ? { org_id: orgId } : {},
       actingOrgId: orgId,
+      signal,
     },
   );
 }
 
-export function fetchAdminContext(): Promise<AdminContextResponse> {
-  return apiFetch<AdminContextResponse>("/api/v1/admin/context");
+export function fetchAdminContext(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<AdminContextResponse> {
+  return apiFetch<AdminContextResponse>("/api/v1/admin/context", { actingOrgId, signal });
 }
 
-export function fetchOrgContext(actingOrgId?: number | null): Promise<OrgContextResponse> {
-  return apiFetch<OrgContextResponse>("/api/v1/org/context", { actingOrgId });
+export function fetchOrgContext(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<OrgContextResponse> {
+  return apiFetch<OrgContextResponse>("/api/v1/org/context", { actingOrgId, signal });
 }
 
-export function fetchOrgMembers(actingOrgId?: number | null): Promise<UserSummary[]> {
-  return apiFetch<UserSummary[]>("/api/v1/org/members", { actingOrgId });
+export function fetchOrgMembers(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<UserSummary[]> {
+  return apiFetch<UserSummary[]>("/api/v1/org/members", { actingOrgId, signal });
 }
 
-export function fetchTeachContext(actingOrgId?: number | null): Promise<TeachContextResponse> {
-  return apiFetch<TeachContextResponse>("/api/v1/teach/context", { actingOrgId });
+export function fetchTeachContext(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TeachContextResponse> {
+  return apiFetch<TeachContextResponse>("/api/v1/teach/context", { actingOrgId, signal });
 }

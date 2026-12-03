@@ -25,6 +25,7 @@ export function LoginForm({ nextPath }: LoginFormProps) {
       clearActingOrgId();
       const response = await loginRequest(username.trim(), password);
       const safeNext = sanitizeNextPath(nextPath);
+      const safeHome = sanitizeNextPath(response.home_path) ?? "/dashboard";
 
       if (response.user.must_change_password) {
         const target = safeNext
@@ -34,7 +35,7 @@ export function LoginForm({ nextPath }: LoginFormProps) {
         return;
       }
 
-      window.location.assign(safeNext ?? response.home_path);
+      window.location.assign(safeNext ?? safeHome);
     } catch (err: unknown) {
       if (err instanceof ApiClientError) {
         setError(err.message);

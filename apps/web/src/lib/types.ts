@@ -104,24 +104,41 @@ export function hasRoleAtLeast(role: UserRole, minRole: UserRole): boolean {
   return ROLE_RANK[role] >= ROLE_RANK[minRole];
 }
 
+const SANITIZE_BASE_ORIGIN = "http://localhost.local";
+const ASCII_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+const DISALLOWED_NEXT_PATHNAMES = new Set(["/", "/login", "/change-password", "/403"]);
+
 export function sanitizeNextPath(raw: string | null | undefined): string | null {
   if (!raw) {
     return null;
   }
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+  if (raw.includes("\\") || ASCII_CONTROL_CHAR_RE.test(raw)) {
     return null;
   }
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, SANITIZE_BASE_ORIGIN);
+  } catch {
+    return null;
+  }
+
   if (
-    trimmed === "/" ||
-    trimmed === "/login" ||
-    trimmed.startsWith("/login?") ||
-    trimmed === "/change-password" ||
-    trimmed.startsWith("/change-password?") ||
-    trimmed === "/403" ||
-    trimmed.startsWith("/403?")
+    parsed.origin !== SANITIZE_BASE_ORIGIN ||
+    !parsed.pathname.startsWith("/") ||
+    parsed.pathname.startsWith("//")
   ) {
     return null;
   }
-  return trimmed;
+
+  const normalizedPathname = parsed.pathname.replace(/\/+$/, "") || "/";
+  if (DISALLOWED_NEXT_PATHNAMES.has(normalizedPathname)) {
+    return null;
+  }
+
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }

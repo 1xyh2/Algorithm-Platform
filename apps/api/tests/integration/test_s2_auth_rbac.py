@@ -20,7 +20,14 @@ from app.core.db import create_db_engine
 from app.core.redis_clients import RedisClients, create_redis_clients
 from app.models import Organization, User
 from app.modules.auth.passwords import hash_password
-from app.modules.auth.sessions import session_key, user_sessions_key
+from app.modules.auth.sessions import (
+    create_session,
+    delete_session,
+    get_session,
+    refresh_session_ttl,
+    session_key,
+    user_sessions_key,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -406,11 +413,21 @@ def test_login_cookie_attributes_sliding_ttl_and_logout(
         redis_clients.cache.expire(u_key, 120)
         assert redis_clients.cache.ttl(s_key) <= 120
 
-        me_resp = client.get(f"{_api_base_url()}/api/v1/auth/me")
+        me_resp = client.get(
+            f"{_api_base_url()}/api/v1/auth/me",
+            headers={"X-Forwarded-Proto": "https"},
+        )
         assert me_resp.status_code == 200
         assert me_resp.json()["user"]["id"] == s2_fixtures.student_a_id
         assert redis_clients.cache.ttl(s_key) > settings.session_ttl_seconds - 60
         assert redis_clients.cache.ttl(u_key) > settings.session_ttl_seconds - 60
+        me_set_cookies = me_resp.headers.get_list("set-cookie")
+        assert len(me_set_cookies) == 1
+        assert f"{s2_fixtures.cookie_name}={sid}" in me_set_cookies[0]
+        assert f"Max-Age={settings.session_ttl_seconds}" in me_set_cookies[0]
+        assert "HttpOnly" in me_set_cookies[0]
+        assert "SameSite=lax" in me_set_cookies[0] or "SameSite=Lax" in me_set_cookies[0]
+        assert "Secure" in me_set_cookies[0]
 
         logout_resp = client.post(f"{_api_base_url()}/api/v1/auth/logout")
         assert logout_resp.status_code == 200
@@ -420,6 +437,56 @@ def test_login_cookie_attributes_sliding_ttl_and_logout(
 
         after_logout = client.get(f"{_api_base_url()}/api/v1/auth/me")
         assert after_logout.status_code == 401
+        assert after_logout.headers.get_list("set-cookie") == []
+
+
+def test_atomic_session_refresh_never_resurrects_revoked_session(
+    s2_fixtures: S2Fixtures,
+    redis_clients: RedisClients,
+) -> None:
+    settings = Settings()
+    uid = s2_fixtures.student_a_id
+    u_key = user_sessions_key(uid)
+
+    rec = create_session(redis_clients.cache, uid, settings.session_ttl_seconds)
+    s_key = session_key(rec.session_id)
+    assert get_session(redis_clients.cache, rec.session_id) is not None
+
+    delete_session(redis_clients.cache, rec.session_id, user_id=uid)
+    assert redis_clients.cache.exists(s_key) == 0
+    assert not redis_clients.cache.sismember(u_key, rec.session_id)
+
+    assert refresh_session_ttl(redis_clients.cache, rec, settings.session_ttl_seconds) is None
+    assert redis_clients.cache.exists(s_key) == 0
+    assert not redis_clients.cache.sismember(u_key, rec.session_id)
+
+    with _SessionClient(s2_fixtures.cookie_name) as client:
+        client.session_id = rec.session_id
+        revoked_me = client.get(f"{_api_base_url()}/api/v1/auth/me")
+        assert revoked_me.status_code == 401
+        assert revoked_me.headers.get_list("set-cookie") == []
+        assert redis_clients.cache.exists(s_key) == 0
+        assert not redis_clients.cache.sismember(u_key, rec.session_id)
+
+    rec2 = create_session(redis_clients.cache, uid, settings.session_ttl_seconds)
+    s_key2 = session_key(rec2.session_id)
+    try:
+        redis_clients.cache.srem(u_key, rec2.session_id)
+        assert redis_clients.cache.exists(s_key2) == 1
+        assert not redis_clients.cache.sismember(u_key, rec2.session_id)
+
+        assert refresh_session_ttl(redis_clients.cache, rec2, settings.session_ttl_seconds) is None
+        assert not redis_clients.cache.sismember(u_key, rec2.session_id)
+
+        with _SessionClient(s2_fixtures.cookie_name) as client:
+            client.session_id = rec2.session_id
+            partial_me = client.get(f"{_api_base_url()}/api/v1/auth/me")
+            assert partial_me.status_code == 401
+            assert partial_me.headers.get_list("set-cookie") == []
+            assert not redis_clients.cache.sismember(u_key, rec2.session_id)
+    finally:
+        redis_clients.cache.delete(s_key2)
+        redis_clients.cache.srem(u_key, rec2.session_id)
 
 
 def test_must_change_password_gate_and_session_rotation(
@@ -469,7 +536,12 @@ def test_must_change_password_gate_and_session_rotation(
         assert changed.status_code == 200
         assert changed.json()["user"]["must_change_password"] is False
         assert changed.json()["revoked_sessions"] >= 2
+        assert old_dev1_sid is not None
         assert dev1.session_id is not None and dev1.session_id != old_dev1_sid
+        change_cookies = changed.headers.get_list("set-cookie")
+        assert len(change_cookies) == 1
+        assert f"{s2_fixtures.cookie_name}={dev1.session_id}" in change_cookies[0]
+        assert old_dev1_sid not in change_cookies[0]
 
         dev1_me = dev1.get(f"{_api_base_url()}/api/v1/auth/me")
         assert dev1_me.status_code == 200

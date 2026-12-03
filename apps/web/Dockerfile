@@ -10,7 +10,7 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npx next typegen && npm run typecheck && npm run build
+RUN npx next typegen && npm run typecheck && npm test && npm run build
 
 FROM ${NODE_IMAGE} AS runner
 WORKDIR /app

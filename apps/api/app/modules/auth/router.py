@@ -15,8 +15,9 @@ from app.modules.auth.passwords import (
     verify_password,
 )
 from app.modules.auth.rbac import (
+    clear_session_cookie,
     get_session_auth_context,
-    should_set_secure_cookie,
+    set_session_cookie,
 )
 from app.modules.auth.schemas import (
     ActingOrgResponse,
@@ -43,33 +44,6 @@ from app.modules.auth.types import (
 )
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
-
-
-def _set_session_cookie(
-    response: Response,
-    request: Request,
-    settings: Settings,
-    session_id: str,
-) -> None:
-    response.set_cookie(
-        key=settings.session_cookie_name,
-        value=session_id,
-        max_age=settings.session_ttl_seconds,
-        httponly=True,
-        samesite="lax",
-        secure=should_set_secure_cookie(request, settings),
-        path="/",
-    )
-
-
-def _clear_session_cookie(response: Response, request: Request, settings: Settings) -> None:
-    response.delete_cookie(
-        key=settings.session_cookie_name,
-        path="/",
-        httponly=True,
-        samesite="lax",
-        secure=should_set_secure_cookie(request, settings),
-    )
 
 
 def _user_to_actor(user: User, org_name: str | None) -> ActorUser:
@@ -118,7 +92,7 @@ def login(
         org_name = org.name
 
     session_rec = create_session(redis_cache, user.id, settings.session_ttl_seconds)
-    _set_session_cookie(response, request, settings, session_rec.session_id)
+    set_session_cookie(response, request, settings, session_rec.session_id)
 
     actor = _user_to_actor(user, org_name)
     return LoginResponse(
@@ -137,7 +111,7 @@ def logout(
     session_id = request.cookies.get(settings.session_cookie_name)
     if session_id:
         delete_session(redis_cache, session_id)
-    _clear_session_cookie(response, request, settings)
+    clear_session_cookie(response, request, settings)
     return LogoutResponse(status="logged_out")
 
 
@@ -193,7 +167,7 @@ def change_password(
 
     revoked = revoke_all_user_sessions(redis_cache, user.id)
     rotated = create_session(redis_cache, user.id, settings.session_ttl_seconds)
-    _set_session_cookie(response, request, settings, rotated.session_id)
+    set_session_cookie(response, request, settings, rotated.session_id)
 
     org_name = ctx.actor_user.org_name
     updated_actor = _user_to_actor(user, org_name)

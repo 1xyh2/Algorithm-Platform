@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from fastapi import Depends, Request
+from fastapi import Depends, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import Settings
 from app.core.db import get_db
@@ -52,6 +53,88 @@ def should_set_secure_cookie(request: Request, settings: Settings) -> bool:
     if forwarded_proto == "https":
         return True
     return request.scope.get("scheme") == "https" or request.url.scheme == "https"
+
+
+def set_session_cookie(
+    response: Response,
+    request: Request,
+    settings: Settings,
+    session_id: str,
+) -> None:
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=session_id,
+        max_age=settings.session_ttl_seconds,
+        httponly=True,
+        samesite="lax",
+        secure=should_set_secure_cookie(request, settings),
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response, request: Request, settings: Settings) -> None:
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=should_set_secure_cookie(request, settings),
+    )
+
+
+def build_session_cookie_header(
+    request: Request,
+    settings: Settings,
+    session_id: str,
+) -> str:
+    carrier = Response()
+    set_session_cookie(carrier, request, settings, session_id)
+    return carrier.headers["set-cookie"]
+
+
+class SessionCookieRefreshMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        app = scope.get("app")
+        state = getattr(app, "state", None)
+        settings: Settings | None = getattr(state, "settings", None)
+        if settings is None:
+            await self.app(scope, receive, send)
+            return
+
+        cookie_prefix = f"{settings.session_cookie_name}=".lower()
+
+        async def send_with_refreshed_cookie(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                req_state = scope.get("state")
+                refreshed_sid = (
+                    req_state.get("refreshed_session_id")
+                    if isinstance(req_state, dict)
+                    else None
+                )
+                status_code = int(message.get("status", 500))
+                if isinstance(refreshed_sid, str) and refreshed_sid and status_code < 400:
+                    headers = MutableHeaders(scope=message)
+                    already_set = any(
+                        hdr.lstrip().lower().startswith(cookie_prefix)
+                        for hdr in headers.getlist("set-cookie")
+                    )
+                    if not already_set:
+                        headers.append(
+                            "set-cookie",
+                            build_session_cookie_header(
+                                Request(scope), settings, refreshed_sid
+                            ),
+                        )
+            await send(message)
+
+        await self.app(scope, receive, send_with_refreshed_cookie)
 
 
 def parse_acting_org_header(raw_value: str | None) -> int | None:
@@ -177,7 +260,10 @@ def resolve_auth_context(
         if user_org is None or user_org.status != OrgStatus.ACTIVE:
             raise ApiError(401, "ORG_INACTIVE", "Organization is not active")
 
-    refresh_session_ttl(redis_cache, session_rec, settings.session_ttl_seconds)
+    refreshed = refresh_session_ttl(redis_cache, session_rec, settings.session_ttl_seconds)
+    if refreshed is None:
+        raise ApiError(401, "UNAUTHENTICATED", "Session expired or invalid")
+    request.state.refreshed_session_id = refreshed.session_id
 
     actor = _to_actor_user(user, user_org.name if user_org is not None else None)
     if enforce_password_changed and actor.must_change_password:

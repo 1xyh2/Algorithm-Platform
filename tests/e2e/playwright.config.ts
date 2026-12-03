@@ -1,6 +1,17 @@
 import fs from "node:fs";
 import { defineConfig } from "@playwright/test";
 
+function ensureShortChromeTmpDir(): void {
+  const current = process.env.TMPDIR?.trim();
+  if (current && current.length > 50 && fs.existsSync("/tmp")) {
+    process.env.TMPDIR = "/tmp";
+    process.env.TEMP = "/tmp";
+    process.env.TMP = "/tmp";
+  }
+}
+
+ensureShortChromeTmpDir();
+
 function resolveChromiumExecutable(): string | undefined {
   const explicit = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim();
   if (explicit) {

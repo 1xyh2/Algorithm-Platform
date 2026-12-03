@@ -13,7 +13,10 @@ from app.core.redis_clients import create_redis_clients
 from app.modules.auth.audit import StructuredLogAuditRecorder
 from app.modules.auth.context_router import router as rbac_context_router
 from app.modules.auth.errors import register_api_error_handlers
-from app.modules.auth.rbac import MustChangePasswordMiddleware
+from app.modules.auth.rbac import (
+    MustChangePasswordMiddleware,
+    SessionCookieRefreshMiddleware,
+)
 from app.modules.auth.router import router as auth_router
 from app.modules.health.router import router as health_router
 
@@ -66,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = resolved_settings
     app.state.audit_recorder = StructuredLogAuditRecorder()
     register_api_error_handlers(app)
+    app.add_middleware(SessionCookieRefreshMiddleware)
     app.add_middleware(MustChangePasswordMiddleware)
     app.include_router(health_router)
     app.include_router(auth_router)

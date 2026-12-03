@@ -37,6 +37,7 @@ async function assertNoUnshippedChrome(page: Page): Promise<void> {
   }
   const bodyText = await page.locator("body").innerText();
   expect(bodyText).not.toMatch(/coming soon/i);
+  expect(bodyText).not.toMatch(/phase 1a shell route/i);
 }
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
@@ -56,7 +57,7 @@ test("unauthenticated visits redirect to /login?next=... with no org selector", 
 });
 
 test("student role-home redirect, filtered Option A nav, and unified 403 page", async ({ page }) => {
-  await page.goto("/login");
+  await page.goto("/login?next=//evil.com");
   await loginViaUi(page, ENV.studentUsername, ENV.defaultPassword);
   await expect(page).toHaveURL(/\/dashboard$/);
 
@@ -67,6 +68,10 @@ test("student role-home redirect, filtered Option A nav, and unified 403 page", 
   const navLabels = await primaryNav.locator("a").allTextContents();
   expect(navLabels).toEqual(["Home", "Problems", "Coding Workspace"]);
   await expect(page.getByTestId("acting-org-banner")).toHaveCount(0);
+  await assertNoUnshippedChrome(page);
+
+  await page.goto("/problems");
+  await expect(page.getByRole("heading", { name: "Problems" })).toBeVisible();
   await assertNoUnshippedChrome(page);
 
   await page.goto("/org");
@@ -95,6 +100,10 @@ test("teacher login respects ?next= and shows compact /teach sub-nav", async ({ 
   const subLabels = await subNav.locator("a").allTextContents();
   expect(subLabels).toEqual(["Overview", "Classes", "Problems", "Attendance"]);
   await expect(page.getByRole("main").getByText(ENV.orgAlphaName)).toBeVisible();
+  await assertNoUnshippedChrome(page);
+
+  await page.goto("/workspace");
+  await expect(page.getByRole("heading", { name: "Coding Workspace" })).toBeVisible();
   await assertNoUnshippedChrome(page);
 
   await page.goto("/org");
@@ -239,4 +248,85 @@ test("super admin X-Acting-Org-Id banner enter, switch, tab isolation, and exit"
   } finally {
     await context.close();
   }
+});
+
+test("switching X-Acting-Org-Id clears stale org data immediately and ignores slow prior-org responses", async ({
+  page,
+}) => {
+  expect(ENV.superAdminPassword.length).toBeGreaterThan(0);
+
+  await page.goto("/login");
+  await loginViaUi(page, ENV.superAdminUsername, ENV.superAdminPassword);
+  await expect(page).toHaveURL(/\/admin$/);
+
+  const alphaRow = page.getByTestId(`admin-org-row-${ENV.orgAlphaSlug}`);
+  await expect(alphaRow).toBeVisible();
+  const alphaId = (await alphaRow.locator("td").first().innerText()).trim();
+  const betaRow = page.getByTestId(`admin-org-row-${ENV.orgBetaSlug}`);
+  await expect(betaRow).toBeVisible();
+  const betaId = (await betaRow.locator("td").first().innerText()).trim();
+
+  await alphaRow.getByRole("button", { name: "Enter Context" }).click();
+  const banner = page.getByTestId("acting-org-banner");
+  await expect(banner).toContainText(ENV.orgAlphaName);
+
+  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Org Admin" }).click();
+  await expect(page).toHaveURL(/\/org$/);
+  await expect(page.getByRole("main").getByText(ENV.studentUsername)).toBeVisible();
+
+  let releaseBeta: (() => void) | null = null;
+  const betaGate = new Promise<void>((resolve) => {
+    releaseBeta = resolve;
+  });
+
+  let releaseSlowAlpha: (() => void) | null = null;
+  const slowAlphaGate = new Promise<void>((resolve) => {
+    releaseSlowAlpha = resolve;
+  });
+
+  let delayBetaOnce = true;
+  let delayAlpha = false;
+  let slowAlphaStartedResolve: (() => void) | null = null;
+  const slowAlphaStarted = new Promise<void>((resolve) => {
+    slowAlphaStartedResolve = resolve;
+  });
+
+  await page.route("**/api/v1/org/*", async (route) => {
+    const headerOrgId = route.request().headers()["x-acting-org-id"];
+    if (delayBetaOnce && headerOrgId === betaId) {
+      await betaGate;
+    } else if (delayAlpha && headerOrgId === alphaId) {
+      slowAlphaStartedResolve?.();
+      await slowAlphaGate;
+    }
+    try {
+      await route.continue();
+    } catch {
+      return;
+    }
+  });
+
+  await banner.getByLabel("Switch Organization").selectOption(betaId);
+  await expect(page.getByTestId("org-context-loading")).toBeVisible();
+  await expect(page.getByRole("main").getByText(ENV.studentUsername)).toHaveCount(0);
+  await expect(page.getByRole("main").getByText(ENV.orgAlphaName)).toHaveCount(0);
+
+  delayBetaOnce = false;
+  releaseBeta!();
+  await expect(page.getByRole("main").getByText("e2e_student_b")).toBeVisible();
+  await expect(page.getByRole("main").getByText(ENV.studentUsername)).toHaveCount(0);
+
+  delayAlpha = true;
+  await banner.getByLabel("Switch Organization").selectOption(alphaId);
+  await slowAlphaStarted;
+  await expect(page.getByTestId("org-context-loading")).toBeVisible();
+  await expect(page.getByRole("main").getByText("e2e_student_b")).toHaveCount(0);
+
+  await banner.getByLabel("Switch Organization").selectOption(betaId);
+  await expect(page.getByRole("main").getByText("e2e_student_b")).toBeVisible();
+
+  releaseSlowAlpha!();
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("main").getByText("e2e_student_b")).toBeVisible();
+  await expect(page.getByRole("main").getByText(ENV.studentUsername)).toHaveCount(0);
 });

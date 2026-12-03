@@ -13,6 +13,7 @@ if [[ -n "${TMPDIR:-}" ]]; then
   mkdir -p "$TMPDIR"
 fi
 TMP_ROOT="$(mktemp -d)"
+PW_TMPDIR="$(mktemp -d /tmp/pw-s2-XXXXXX)"
 ENV_FILE="$TMP_ROOT/s2.env"
 
 cleanup_stack() {
@@ -28,7 +29,7 @@ cleanup() {
   docker rm -f "${COMPOSE_PROJECT}-pytest" >/dev/null 2>&1 || true
   cleanup_stack
   docker image rm -f "$API_RUNTIME_IMAGE" "$API_TEST_IMAGE" "$WEB_IMAGE" >/dev/null 2>&1 || true
-  rm -rf "$TMP_ROOT"
+  rm -rf "$TMP_ROOT" "$PW_TMPDIR"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -106,9 +107,10 @@ docker_build_with_proxy -t "$WEB_IMAGE" "$REPO_ROOT/apps/web"
 pass "Built API runtime, API test, and Web standalone images"
 
 docker run --rm "$API_TEST_IMAGE" pytest -v tests/unit
+(cd "$REPO_ROOT/apps/web" && npm test)
 heads_out="$(docker run --rm "$API_RUNTIME_IMAGE" alembic heads)"
 [[ "$(printf '%s\n' "$heads_out" | grep -c '(head)' || true)" -eq 1 ]] || fail "expected single Alembic head, got: $heads_out"
-pass "API unit tests passed and Alembic reports single head ($heads_out)"
+pass "API and Web unit tests passed and Alembic reports single head ($heads_out)"
 
 echo "=== 2. Generate ephemeral .env and boot real Compose stack (--profile proxy) ==="
 read -r API_PORT WEB_PORT NGINX_PORT <<<"$(pick_free_ports 3)"
@@ -353,6 +355,9 @@ fi
 
 (
   cd "$REPO_ROOT/tests/e2e"
+  TMPDIR="$PW_TMPDIR" \
+  TEMP="$PW_TMPDIR" \
+  TMP="$PW_TMPDIR" \
   E2E_BASE_URL="http://127.0.0.1:${NGINX_PORT}" \
   E2E_SUPER_ADMIN_USERNAME="$BOOTSTRAP_ADMIN_USER" \
   E2E_SUPER_ADMIN_PASSWORD="$BOOTSTRAP_ADMIN_PASS" \

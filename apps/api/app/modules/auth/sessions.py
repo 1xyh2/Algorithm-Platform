@@ -10,6 +10,27 @@ from redis import Redis
 SESSION_KEY_PREFIX = "session:"
 USER_SESSIONS_KEY_PREFIX = "user_sessions:"
 
+_REFRESH_SESSION_LUA = """
+local s_key = KEYS[1]
+local u_key = KEYS[2]
+local sid = ARGV[1]
+local payload = ARGV[2]
+local ttl = tonumber(ARGV[3])
+
+if not ttl or ttl <= 0 then
+    return 0
+end
+
+if redis.call('EXISTS', s_key) == 1 and redis.call('SISMEMBER', u_key, sid) == 1 then
+    local updated = redis.call('SET', s_key, payload, 'XX', 'EX', ttl)
+    if updated then
+        redis.call('EXPIRE', u_key, ttl)
+        return 1
+    end
+end
+return 0
+"""
+
 
 def session_key(session_id: str) -> str:
     return f"{SESSION_KEY_PREFIX}{session_id}"
@@ -74,6 +95,8 @@ def get_session(redis_cache: Redis, session_id: str) -> SessionRecord | None:
         last_seen_at = str(data.get("last_seen_at", created_at))
     except (ValueError, KeyError, TypeError):
         return None
+    if not redis_cache.sismember(user_sessions_key(user_id), session_id):
+        return None
     return SessionRecord(
         session_id=session_id,
         user_id=user_id,
@@ -86,18 +109,26 @@ def refresh_session_ttl(
     redis_cache: Redis,
     record: SessionRecord,
     ttl_seconds: int,
-) -> SessionRecord:
+) -> SessionRecord | None:
+    if ttl_seconds <= 0:
+        return None
     refreshed = SessionRecord(
         session_id=record.session_id,
         user_id=record.user_id,
         created_at=record.created_at,
         last_seen_at=_utc_iso_now(),
     )
-    pipe = redis_cache.pipeline(transaction=True)
-    pipe.set(session_key(refreshed.session_id), refreshed.to_json(), ex=ttl_seconds)
-    pipe.sadd(user_sessions_key(refreshed.user_id), refreshed.session_id)
-    pipe.expire(user_sessions_key(refreshed.user_id), ttl_seconds)
-    pipe.execute()
+    updated = redis_cache.eval(
+        _REFRESH_SESSION_LUA,
+        2,
+        session_key(refreshed.session_id),
+        user_sessions_key(refreshed.user_id),
+        refreshed.session_id,
+        refreshed.to_json(),
+        str(ttl_seconds),
+    )
+    if int(updated or 0) != 1:
+        return None
     return refreshed
 
 

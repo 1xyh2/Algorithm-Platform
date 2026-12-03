@@ -36,7 +36,8 @@ export function ChangePasswordForm({ user, nextPath, forced }: ChangePasswordFor
     try {
       const response = await changePasswordRequest(currentPassword, newPassword);
       const safeNext = sanitizeNextPath(nextPath);
-      window.location.assign(safeNext ?? response.home_path);
+      const safeHome = sanitizeNextPath(response.home_path) ?? "/dashboard";
+      window.location.assign(safeNext ?? safeHome);
     } catch (err: unknown) {
       if (err instanceof ApiClientError) {
         setError(err.message);

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import {
@@ -10,6 +10,7 @@ import {
   fetchOrgContext,
   fetchOrgMembers,
   fetchTeachContext,
+  isAbortError,
 } from "@/lib/api-client";
 import {
   ROLE_LABELS,
@@ -143,38 +144,71 @@ export function DashboardView() {
   );
 }
 
-export function TeachView({ section }: { section: string }) {
-  const { user, actingOrg } = useActingOrg();
-  const [context, setContext] = useState<TeachContextResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+interface LoadedTeachState {
+  scopeKey: string;
+  context: TeachContextResponse;
+}
 
-  const needsActingOrg = user.role === "super_admin" && actingOrg === null;
+export function TeachView({ section }: { section: string }) {
+  const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
+  const [loaded, setLoaded] = useState<LoadedTeachState | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const requestIdRef = useRef(0);
+
+  const isSuperAdmin = user.role === "super_admin";
+  const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
+  const needsActingOrg = isSuperAdmin && !loadingOrgs && actingOrgId === null;
+  const scopeKey = isSuperAdmin
+    ? actingOrgId !== null
+      ? `acting:${actingOrgId}`
+      : "none"
+    : `native:${user.org_id ?? "none"}`;
 
   useEffect(() => {
-    if (needsActingOrg) {
-      setContext(null);
+    const requestId = ++requestIdRef.current;
+
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      setLoaded(null);
       setError(null);
+      setLoading(!needsActingOrg);
       return;
     }
 
-    let cancelled = false;
-    fetchTeachContext(user.role === "super_admin" ? actingOrg?.id : undefined)
+    const controller = new AbortController();
+    const targetOrgId = isSuperAdmin ? actingOrgId : undefined;
+
+    setLoaded(null);
+    setError(null);
+    setLoading(true);
+
+    fetchTeachContext(targetOrgId, controller.signal)
       .then((res) => {
-        if (!cancelled) {
-          setContext(res);
-          setError(null);
+        if (controller.signal.aborted || requestId !== requestIdRef.current) {
+          return;
         }
+        setLoaded({ scopeKey, context: res });
+        setError(null);
+        setLoading(false);
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(err instanceof ApiClientError ? err.message : "Failed to load teaching context");
+        if (controller.signal.aborted || requestId !== requestIdRef.current || isAbortError(err)) {
+          return;
         }
+        setLoaded(null);
+        setError(err instanceof ApiClientError ? err.message : "Failed to load teaching context");
+        setLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [needsActingOrg, user.role, actingOrg]);
+  }, [isSuperAdmin, actingOrgId, waitingForInitialOrg, switchingOrg, needsActingOrg, scopeKey]);
+
+  const currentContext =
+    !waitingForInitialOrg && !switchingOrg && !loading && loaded?.scopeKey === scopeKey
+      ? loaded.context
+      : null;
 
   return (
     <div>
@@ -187,77 +221,117 @@ export function TeachView({ section }: { section: string }) {
         </div>
       </div>
 
-      {needsActingOrg ? (
+      {waitingForInitialOrg || switchingOrg ? (
+        <section className="card" data-testid="teach-context-loading">
+          Loading teaching context...
+        </section>
+      ) : needsActingOrg ? (
         <ActingOrgRequiredCard scopeLabel="teaching endpoints" />
       ) : error ? (
         <div className="alert alert-danger" role="alert">
           {error}
         </div>
-      ) : context ? (
+      ) : currentContext ? (
         <div className="card-grid">
           <section className="card">
             <div className="stat-label">Active Organization</div>
-            <div className="stat-value">{context.organization.name}</div>
+            <div className="stat-value">{currentContext.organization.name}</div>
             <div className="stat-meta">
-              Slug: <span className="mono">{context.organization.slug}</span> · Timezone:{" "}
-              {context.organization.timezone}
+              Slug: <span className="mono">{currentContext.organization.slug}</span> · Timezone:{" "}
+              {currentContext.organization.timezone}
             </div>
           </section>
           <section className="card">
             <div className="stat-label">Actor Scope</div>
-            <div className="stat-value">{ROLE_LABELS[context.actor_role]}</div>
+            <div className="stat-value">{ROLE_LABELS[currentContext.actor_role]}</div>
             <div className="stat-meta">
-              Actor ID: <span className="mono">{context.actor_user_id}</span> ·{" "}
-              {context.is_acting_org ? "Acting via X-Acting-Org-Id" : "Native organization scope"}
+              Actor ID: <span className="mono">{currentContext.actor_user_id}</span> ·{" "}
+              {currentContext.is_acting_org
+                ? "Acting via X-Acting-Org-Id"
+                : "Native organization scope"}
             </div>
           </section>
         </div>
       ) : (
-        <section className="card">Loading teaching context...</section>
+        <section className="card" data-testid="teach-context-loading">
+          Loading teaching context...
+        </section>
       )}
     </div>
   );
 }
 
-export function OrgView({ section }: { section: string }) {
-  const { user, actingOrg } = useActingOrg();
-  const [context, setContext] = useState<OrgContextResponse | null>(null);
-  const [members, setMembers] = useState<UserSummary[]>([]);
-  const [error, setError] = useState<string | null>(null);
+interface LoadedOrgState {
+  scopeKey: string;
+  context: OrgContextResponse;
+  members: UserSummary[];
+}
 
-  const needsActingOrg = user.role === "super_admin" && actingOrg === null;
+export function OrgView({ section }: { section: string }) {
+  const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
+  const [loaded, setLoaded] = useState<LoadedOrgState | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const requestIdRef = useRef(0);
+
+  const isSuperAdmin = user.role === "super_admin";
+  const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
+  const needsActingOrg = isSuperAdmin && !loadingOrgs && actingOrgId === null;
+  const scopeKey = isSuperAdmin
+    ? actingOrgId !== null
+      ? `acting:${actingOrgId}`
+      : "none"
+    : `native:${user.org_id ?? "none"}`;
 
   useEffect(() => {
-    if (needsActingOrg) {
-      setContext(null);
-      setMembers([]);
+    const requestId = ++requestIdRef.current;
+
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      setLoaded(null);
       setError(null);
+      setLoading(!needsActingOrg);
       return;
     }
 
-    let cancelled = false;
-    const targetOrgId = user.role === "super_admin" ? actingOrg?.id : undefined;
+    const controller = new AbortController();
+    const targetOrgId = isSuperAdmin ? actingOrgId : undefined;
 
-    Promise.all([fetchOrgContext(targetOrgId), fetchOrgMembers(targetOrgId)])
+    setLoaded(null);
+    setError(null);
+    setLoading(true);
+
+    Promise.all([
+      fetchOrgContext(targetOrgId, controller.signal),
+      fetchOrgMembers(targetOrgId, controller.signal),
+    ])
       .then(([ctxRes, memberList]) => {
-        if (!cancelled) {
-          setContext(ctxRes);
-          setMembers(memberList);
-          setError(null);
+        if (controller.signal.aborted || requestId !== requestIdRef.current) {
+          return;
         }
+        setLoaded({ scopeKey, context: ctxRes, members: memberList });
+        setError(null);
+        setLoading(false);
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(
-            err instanceof ApiClientError ? err.message : "Failed to load organization context",
-          );
+        if (controller.signal.aborted || requestId !== requestIdRef.current || isAbortError(err)) {
+          return;
         }
+        setLoaded(null);
+        setError(
+          err instanceof ApiClientError ? err.message : "Failed to load organization context",
+        );
+        setLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [needsActingOrg, user.role, actingOrg]);
+  }, [isSuperAdmin, actingOrgId, waitingForInitialOrg, switchingOrg, needsActingOrg, scopeKey]);
+
+  const currentData =
+    !waitingForInitialOrg && !switchingOrg && !loading && loaded?.scopeKey === scopeKey
+      ? loaded
+      : null;
 
   return (
     <div>
@@ -270,34 +344,40 @@ export function OrgView({ section }: { section: string }) {
         </div>
       </div>
 
-      {needsActingOrg ? (
+      {waitingForInitialOrg || switchingOrg ? (
+        <section className="card" data-testid="org-context-loading">
+          Loading organization context...
+        </section>
+      ) : needsActingOrg ? (
         <ActingOrgRequiredCard scopeLabel="organization administration" />
       ) : error ? (
         <div className="alert alert-danger" role="alert">
           {error}
         </div>
-      ) : context ? (
+      ) : currentData ? (
         <>
           <div className="card-grid">
             <section className="card">
               <div className="stat-label">Organization</div>
-              <div className="stat-value">{context.organization.name}</div>
+              <div className="stat-value">{currentData.context.organization.name}</div>
               <div className="stat-meta">
-                ID: <span className="mono">{context.organization.id}</span> ·{" "}
-                <span className="mono">{context.organization.slug}</span>
+                ID: <span className="mono">{currentData.context.organization.id}</span> ·{" "}
+                <span className="mono">{currentData.context.organization.slug}</span>
               </div>
             </section>
             <section className="card">
               <div className="stat-label">Members</div>
-              <div className="stat-value">{context.member_count}</div>
-              <div className="stat-meta">Strictly isolated to organization #{context.organization.id}</div>
+              <div className="stat-value">{currentData.context.member_count}</div>
+              <div className="stat-meta">
+                Strictly isolated to organization #{currentData.context.organization.id}
+              </div>
             </section>
             <section className="card">
               <div className="stat-label">Actor Attribution</div>
-              <div className="stat-value">#{context.actor_user_id}</div>
+              <div className="stat-value">#{currentData.context.actor_user_id}</div>
               <div className="stat-meta">
-                {ROLE_LABELS[context.actor_role]}
-                {context.is_acting_org ? " (X-Acting-Org-Id active)" : ""}
+                {ROLE_LABELS[currentData.context.actor_role]}
+                {currentData.context.is_acting_org ? " (X-Acting-Org-Id active)" : ""}
               </div>
             </section>
           </div>
@@ -315,7 +395,7 @@ export function OrgView({ section }: { section: string }) {
                 </tr>
               </thead>
               <tbody>
-                {members.map((member) => (
+                {currentData.members.map((member) => (
                   <tr key={member.id}>
                     <td className="mono">{member.id}</td>
                     <td className="mono">{member.username}</td>
@@ -337,38 +417,46 @@ export function OrgView({ section }: { section: string }) {
           </section>
         </>
       ) : (
-        <section className="card">Loading organization context...</section>
+        <section className="card" data-testid="org-context-loading">
+          Loading organization context...
+        </section>
       )}
     </div>
   );
 }
 
 export function AdminView({ section }: { section: string }) {
-  const { actingOrg, organizations, loadingOrgs, busy, error, enterOrg, exitOrg } = useActingOrg();
+  const { actingOrg, actingOrgId, organizations, loadingOrgs, busy, error, enterOrg, exitOrg } =
+    useActingOrg();
   const [adminCtx, setAdminCtx] = useState<AdminContextResponse | null>(null);
   const [ctxError, setCtxError] = useState<string | null>(null);
+  const requestIdRef = useRef(0);
 
   useEffect(() => {
-    let cancelled = false;
-    fetchAdminContext()
+    const requestId = ++requestIdRef.current;
+    const controller = new AbortController();
+
+    fetchAdminContext(actingOrgId, controller.signal)
       .then((res) => {
-        if (!cancelled) {
-          setAdminCtx(res);
-          setCtxError(null);
+        if (controller.signal.aborted || requestId !== requestIdRef.current) {
+          return;
         }
+        setAdminCtx(res);
+        setCtxError(null);
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setCtxError(
-            err instanceof ApiClientError ? err.message : "Failed to load platform context",
-          );
+        if (controller.signal.aborted || requestId !== requestIdRef.current || isAbortError(err)) {
+          return;
         }
+        setCtxError(
+          err instanceof ApiClientError ? err.message : "Failed to load platform context",
+        );
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [actingOrg]);
+  }, [actingOrgId]);
 
   return (
     <div>
@@ -481,7 +569,9 @@ export function AdminView({ section }: { section: string }) {
 }
 
 export function ModuleShellView({ title, subtitle }: { title: string; subtitle: string }) {
-  const { user } = useActingOrg();
+  const { user, actingOrg } = useActingOrg();
+  const orgLabel =
+    user.org_name ?? (actingOrg ? `${actingOrg.name} (Acting)` : "Platform Scope");
 
   return (
     <div>
@@ -492,12 +582,21 @@ export function ModuleShellView({ title, subtitle }: { title: string; subtitle: 
         </div>
       </div>
 
-      <section className="card">
-        <p style={{ margin: 0, color: "var(--text-secondary)" }}>
-          Authenticated as <strong className="mono">{user.username}</strong> ({ROLE_LABELS[user.role]}
-          ). This Phase 1A shell route is ready for module content.
-        </p>
-      </section>
+      <div className="card-grid">
+        <section className="card">
+          <div className="stat-label">Signed-In Account</div>
+          <div className="stat-value">{user.display_name}</div>
+          <div className="stat-meta">
+            <span className="mono">{user.username}</span> · {ROLE_LABELS[user.role]}
+          </div>
+        </section>
+
+        <section className="card">
+          <div className="stat-label">Active Scope</div>
+          <div className="stat-value">{orgLabel}</div>
+          <div className="stat-meta">Preferred language: {user.preferred_language}</div>
+        </section>
+      </div>
     </div>
   );
 }

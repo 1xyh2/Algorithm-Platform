@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -22,6 +23,7 @@ import {
   enterActingOrgRequest,
   exitActingOrgRequest,
   fetchAdminOrganizations,
+  isAbortError,
   logoutRequest,
 } from "@/lib/api-client";
 import {
@@ -40,8 +42,10 @@ import {
 interface ActingOrgContextValue {
   user: UserSummary;
   actingOrg: ActingOrg | null;
+  actingOrgId: number | null;
   organizations: OrganizationSummary[];
   loadingOrgs: boolean;
+  switchingOrg: boolean;
   busy: boolean;
   error: string | null;
   enterOrg: (orgId: number) => Promise<void>;
@@ -70,11 +74,24 @@ export function AppShell({ user, children }: AppShellProps) {
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
   const [actingOrg, setActingOrg] = useState<ActingOrg | null>(null);
   const [loadingOrgs, setLoadingOrgs] = useState<boolean>(isSuperAdmin);
+  const [switchingOrg, setSwitchingOrg] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState<boolean>(false);
 
+  const orgListRequestIdRef = useRef(0);
+  const switchControllerRef = useRef<AbortController | null>(null);
+  const switchRequestIdRef = useRef(0);
+
   useEffect(() => {
+    return () => {
+      switchControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    const requestId = ++orgListRequestIdRef.current;
+
     if (!isSuperAdmin) {
       clearActingOrgId();
       setActingOrg(null);
@@ -83,12 +100,12 @@ export function AppShell({ user, children }: AppShellProps) {
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setLoadingOrgs(true);
 
-    fetchAdminOrganizations()
+    fetchAdminOrganizations(controller.signal)
       .then((orgs) => {
-        if (cancelled) {
+        if (controller.signal.aborted || requestId !== orgListRequestIdRef.current) {
           return;
         }
         setOrganizations(orgs);
@@ -105,55 +122,97 @@ export function AppShell({ user, children }: AppShellProps) {
         setError(null);
       })
       .catch((err: unknown) => {
-        if (cancelled) {
+        if (
+          controller.signal.aborted ||
+          requestId !== orgListRequestIdRef.current ||
+          isAbortError(err)
+        ) {
           return;
         }
         setError(err instanceof Error ? err.message : "Failed to load organizations");
       })
       .finally(() => {
-        if (!cancelled) {
+        if (!controller.signal.aborted && requestId === orgListRequestIdRef.current) {
           setLoadingOrgs(false);
         }
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [isSuperAdmin]);
 
   const enterOrg = useCallback(async (orgId: number) => {
+    switchControllerRef.current?.abort();
+    const controller = new AbortController();
+    switchControllerRef.current = controller;
+    const requestId = ++switchRequestIdRef.current;
+
     setBusy(true);
+    setSwitchingOrg(true);
     setError(null);
     try {
-      const response = await enterActingOrgRequest(orgId);
+      const response = await enterActingOrgRequest(orgId, controller.signal);
+      if (controller.signal.aborted || requestId !== switchRequestIdRef.current) {
+        return;
+      }
       writeActingOrgId(response.acting_org.id);
       setActingOrg(response.acting_org);
     } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        requestId !== switchRequestIdRef.current ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       const message =
         err instanceof ApiClientError || err instanceof Error
           ? err.message
           : "Failed to enter organization context";
       setError(message);
     } finally {
-      setBusy(false);
+      if (requestId === switchRequestIdRef.current) {
+        setBusy(false);
+        setSwitchingOrg(false);
+      }
     }
   }, []);
 
   const exitOrg = useCallback(async () => {
+    switchControllerRef.current?.abort();
+    const controller = new AbortController();
+    switchControllerRef.current = controller;
+    const requestId = ++switchRequestIdRef.current;
+
     setBusy(true);
+    setSwitchingOrg(true);
     setError(null);
     try {
-      await exitActingOrgRequest(actingOrg?.id ?? readActingOrgId());
+      await exitActingOrgRequest(actingOrg?.id ?? readActingOrgId(), controller.signal);
+      if (controller.signal.aborted || requestId !== switchRequestIdRef.current) {
+        return;
+      }
       clearActingOrgId();
       setActingOrg(null);
     } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        requestId !== switchRequestIdRef.current ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       const message =
         err instanceof ApiClientError || err instanceof Error
           ? err.message
           : "Failed to exit organization context";
       setError(message);
     } finally {
-      setBusy(false);
+      if (requestId === switchRequestIdRef.current) {
+        setBusy(false);
+        setSwitchingOrg(false);
+      }
     }
   }, [actingOrg]);
 
@@ -173,18 +232,22 @@ export function AppShell({ user, children }: AppShellProps) {
     [subSection, user.role],
   );
 
+  const actingOrgId = actingOrg?.id ?? null;
+
   const contextValue = useMemo<ActingOrgContextValue>(
     () => ({
       user,
       actingOrg,
+      actingOrgId,
       organizations,
       loadingOrgs,
+      switchingOrg,
       busy,
       error,
       enterOrg,
       exitOrg,
     }),
-    [user, actingOrg, organizations, loadingOrgs, busy, error, enterOrg, exitOrg],
+    [user, actingOrg, actingOrgId, organizations, loadingOrgs, switchingOrg, busy, error, enterOrg, exitOrg],
   );
 
   return (
