@@ -1,13 +1,27 @@
 from app.core.db import NAMING_CONVENTION, Base
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
 from app.models.org_user import Organization, User
+from app.models.problem import (
+    MediaAsset,
+    Problem,
+    ProblemStatement,
+    ProblemTopicTag,
+    TestBundle,
+    TopicTag,
+)
 
 __all__ = [
     "Base",
     "ClassStudent",
     "ClassTeacher",
     "Classroom",
+    "MediaAsset",
     "NAMING_CONVENTION",
     "Organization",
+    "Problem",
+    "ProblemStatement",
+    "ProblemTopicTag",
+    "TestBundle",
+    "TopicTag",
     "User",
 ]

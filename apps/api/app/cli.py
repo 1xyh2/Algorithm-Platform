@@ -17,6 +17,7 @@ from app.core.db import create_db_engine, create_session_factory
 from app.core.logging import configure_logging
 from app.models.org_user import User
 from app.modules.auth.passwords import hash_password, validate_password_policy
+from app.modules.problems.topic_tags_seed import seed_topic_tags
 
 logger = logging.getLogger(__name__)
 
@@ -107,9 +108,19 @@ def _seed_bootstrap_super_admin(session: Session, settings: Settings) -> SeedHoo
     )
 
 
+def _seed_topic_tags(session: Session, settings: Settings) -> SeedHookResult:
+    status, detail = seed_topic_tags(session, settings)
+    return SeedHookResult(
+        name="topic_tags",
+        status="applied" if status == "applied" else "unchanged",
+        detail=detail,
+    )
+
+
 _SEED_HOOKS: list[SeedHook] = [
     SeedHook(name="alembic_baseline_check", run=_verify_alembic_baseline),
     SeedHook(name="bootstrap_super_admin", run=_seed_bootstrap_super_admin),
+    SeedHook(name="topic_tags", run=_seed_topic_tags),
 ]
 
 

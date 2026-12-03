@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  isSafeMarkdownUrl,
+  renderSafeMarkdownToHtml,
+  sanitizeMarkdownUrl,
+} from "../src/lib/markdown-security.ts";
+
+test("isSafeMarkdownUrl allows http, https, mailto, and safe relative paths only", () => {
+  const allowed = [
+    "https://codeforces.com/problemset/problem/1000/A",
+    "http://example.com/problem",
+    "mailto:coach@example.org",
+    "/api/v1/assets/11111111-2222-4333-8444-555555555555",
+    "/problems/P1001",
+    "/guide.md",
+    "./guide.md",
+    "./figure.png",
+    "../img.png",
+    "assets/pic.png",
+    "#constraints",
+    "?lang=en",
+  ];
+  for (const url of allowed) {
+    assert.equal(isSafeMarkdownUrl(url), true, `expected safe URL: ${url}`);
+    assert.equal(sanitizeMarkdownUrl(url), url);
+  }
+});
+
+test("isSafeMarkdownUrl blocks javascript, data, vbscript, protocol-relative, and obfuscated URLs", () => {
+  const blocked = [
+    "",
+    "   ",
+    "javascript:alert(1)",
+    "JAVASCRIPT:alert(1)",
+    "java\tscript:alert(1)",
+    "java\nscript:alert(1)",
+    "\tjavascript:alert(1)",
+    "javascript :alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "data:image/svg+xml;base64,PHN2Zz4=",
+    "vbscript:msgbox(1)",
+    "file:///etc/passwd",
+    "ftp://example.com/archive.zip",
+    "http:evil.com",
+    "custom-scheme:payload",
+    "//evil.com/payload.js",
+    "//evil.com/x",
+    "/\\evil.com",
+    "./sub\\img.png",
+  ];
+  for (const url of blocked) {
+    assert.equal(isSafeMarkdownUrl(url), false, `expected blocked URL: ${JSON.stringify(url)}`);
+    assert.equal(sanitizeMarkdownUrl(url), "");
+  }
+});
+
+test("renderSafeMarkdownToHtml strips raw HTML scripts/handlers and blocks javascript/data links", () => {
+  const malicious = [
+    "<script>window.__xss=1</script>",
+    '<img src="x" onerror="window.__xss=2" />',
+    '<iframe src="https://evil.com"></iframe>',
+    "[click bad](javascript:alert(1))",
+    "![bad img](data:text/html,<script>alert(1)</script>)",
+    "$\\href{javascript:alert(1)}{evil-math}$",
+  ].join("\n\n");
+
+  const html = renderSafeMarkdownToHtml(malicious);
+
+  assert.equal(html.includes("<script"), false, `unexpected <script> in output: ${html}`);
+  assert.equal(html.includes("<iframe"), false, `unexpected <iframe> in output: ${html}`);
+  assert.equal(/onerror\s*=/i.test(html), false, `unexpected onerror handler in output: ${html}`);
+  assert.equal(/href\s*=\s*["']\s*javascript:/i.test(html), false, `unexpected javascript href: ${html}`);
+  assert.equal(/src\s*=\s*["']\s*data:/i.test(html), false, `unexpected data img src: ${html}`);
+  assert.equal(html.includes("evil-math") && /<a[^>]*javascript:/i.test(html), false);
+});
+
+test("renderSafeMarkdownToHtml renders valid KaTeX math, safe asset images, and highlighted code fences", () => {
+  const safe = [
+    "Given $a^2 + b^2 = c^2$ and:",
+    "",
+    "$$\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}$$",
+    "",
+    "![diagram](/api/v1/assets/11111111-2222-4333-8444-555555555555)",
+    "",
+    "![relative figure](./figure.png)",
+    "",
+    "[Local Guide](./guide.md) and [Root Guide](/guide.md)",
+    "",
+    "```cpp",
+    "int main() { return 0; }",
+    "```",
+  ].join("\n");
+
+  const html = renderSafeMarkdownToHtml(safe);
+  assert.equal(html.includes('class="katex"'), true, `expected KaTeX markup in: ${html}`);
+  assert.equal(
+    html.includes('src="/api/v1/assets/11111111-2222-4333-8444-555555555555"'),
+    true,
+    `expected safe asset img in: ${html}`,
+  );
+  assert.equal(html.includes('src="./figure.png"'), true, `expected relative img in: ${html}`);
+  assert.equal(html.includes('href="./guide.md"'), true, `expected relative link in: ${html}`);
+  assert.equal(html.includes('href="/guide.md"'), true, `expected root-relative link in: ${html}`);
+  assert.equal(html.includes("hljs"), true, `expected highlighted code block in: ${html}`);
+});

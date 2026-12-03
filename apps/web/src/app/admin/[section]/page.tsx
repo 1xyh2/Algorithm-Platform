@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 
 import { AdminOrgsView } from "@/components/AdminOrgsView";
 import { AppShell } from "@/components/AppShell";
+import { ProblemManagerView } from "@/components/ProblemManagerView";
 import { AdminView } from "@/components/RolePortalViews";
 import { requirePageAuth } from "@/lib/server-auth";
 
@@ -28,7 +29,13 @@ export default async function AdminSectionPage({ params }: AdminSectionPageProps
   }
   return (
     <AppShell user={session.user}>
-      {section === "orgs" ? <AdminOrgsView /> : <AdminView section={label} />}
+      {section === "orgs" ? (
+        <AdminOrgsView />
+      ) : section === "problems" ? (
+        <ProblemManagerView mode="admin" />
+      ) : (
+        <AdminView section={label} />
+      )}
     </AppShell>
   );
 }

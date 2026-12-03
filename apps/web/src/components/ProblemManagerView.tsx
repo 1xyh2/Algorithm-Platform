@@ -1,0 +1,1330 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+
+import { useActingOrg } from "@/components/AppShell";
+import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
+import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
+import { TopicTagManager } from "@/components/TopicTagManager";
+import {
+  ApiClientError,
+  archiveAdminProblem,
+  archiveTeachProblem,
+  createAdminProblem,
+  createTeachProblem,
+  fetchAdminProblemDetail,
+  fetchAdminProblems,
+  fetchTeachProblemDetail,
+  fetchTeachProblems,
+  fetchTopicTags,
+  isAbortError,
+  restoreAdminProblem,
+  restoreTeachProblem,
+  updateAdminProblem,
+  updateTeachProblem,
+} from "@/lib/api-client";
+import type {
+  LanguageLimitOverride,
+  ProblemCreatePayload,
+  ProblemDetail,
+  ProblemDifficulty,
+  ProblemListResponse,
+  ProblemSample,
+  ProblemStatementPayload,
+  ProblemStatus,
+  ProblemVisibility,
+  SourcePlatform,
+  TopicTagSummary,
+} from "@/lib/types";
+
+interface ProblemManagerViewProps {
+  mode: "teach" | "admin";
+}
+
+interface LoadedProblemManagerState {
+  scopeKey: string;
+  data: ProblemListResponse;
+}
+
+const OVERRIDE_LANGUAGES = [
+  { key: "cpp17", label: "C++17", timeMult: 1.0, memMult: 1.0 },
+  { key: "cpp20", label: "C++20", timeMult: 1.0, memMult: 1.0 },
+  { key: "go", label: "Go", timeMult: 1.5, memMult: 1.0 },
+  { key: "java21", label: "Java 21", timeMult: 2.0, memMult: 1.5 },
+  { key: "python3", label: "Python 3", timeMult: 3.0, memMult: 1.5 },
+] as const;
+
+type SupportedLanguageKey = (typeof OVERRIDE_LANGUAGES)[number]["key"];
+type LanguageOverrideFormState = Record<
+  SupportedLanguageKey,
+  { time_limit_ms: string; memory_limit_kb: string }
+>;
+
+function emptyLanguageOverrides(): LanguageOverrideFormState {
+  return {
+    cpp17: { time_limit_ms: "", memory_limit_kb: "" },
+    cpp20: { time_limit_ms: "", memory_limit_kb: "" },
+    go: { time_limit_ms: "", memory_limit_kb: "" },
+    java21: { time_limit_ms: "", memory_limit_kb: "" },
+    python3: { time_limit_ms: "", memory_limit_kb: "" },
+  };
+}
+
+function hydrateLanguageOverrides(
+  raw: Record<string, LanguageLimitOverride> | null | undefined,
+): LanguageOverrideFormState {
+  const next = emptyLanguageOverrides();
+  if (!raw) {
+    return next;
+  }
+  for (const { key } of OVERRIDE_LANGUAGES) {
+    const entry = raw[key];
+    if (!entry) {
+      continue;
+    }
+    if (entry.time_limit_ms != null) {
+      next[key].time_limit_ms = String(entry.time_limit_ms);
+    }
+    if (entry.memory_limit_kb != null) {
+      next[key].memory_limit_kb = String(entry.memory_limit_kb);
+    }
+  }
+  return next;
+}
+
+function parseLanguageOverrides(state: LanguageOverrideFormState): {
+  value: Record<string, LanguageLimitOverride> | null;
+  error: string | null;
+} {
+  const out: Record<string, LanguageLimitOverride> = {};
+  for (const { key, label } of OVERRIDE_LANGUAGES) {
+    const rawTime = state[key].time_limit_ms.trim();
+    const rawMem = state[key].memory_limit_kb.trim();
+    const entry: LanguageLimitOverride = {};
+
+    if (rawTime !== "") {
+      if (!/^\d+$/.test(rawTime)) {
+        return { value: null, error: `${label} time override must be an integer (100-60000 ms).` };
+      }
+      const parsedTime = Number.parseInt(rawTime, 10);
+      if (parsedTime < 100 || parsedTime > 60000) {
+        return {
+          value: null,
+          error: `${label} time override must be between 100 and 60000 ms.`,
+        };
+      }
+      entry.time_limit_ms = parsedTime;
+    }
+
+    if (rawMem !== "") {
+      if (!/^\d+$/.test(rawMem)) {
+        return {
+          value: null,
+          error: `${label} memory override must be an integer (16384-4194304 KiB).`,
+        };
+      }
+      const parsedMem = Number.parseInt(rawMem, 10);
+      if (parsedMem < 16384 || parsedMem > 4194304) {
+        return {
+          value: null,
+          error: `${label} memory override must be between 16384 and 4194304 KiB.`,
+        };
+      }
+      entry.memory_limit_kb = parsedMem;
+    }
+
+    if (entry.time_limit_ms !== undefined || entry.memory_limit_kb !== undefined) {
+      out[key] = entry;
+    }
+  }
+  return { value: Object.keys(out).length > 0 ? out : null, error: null };
+}
+
+function emptyStatement(lang: string): ProblemStatementPayload {
+  return {
+    lang,
+    title: "",
+    description_md: "",
+    input_format_md: "",
+    output_format_md: "",
+    constraints_and_hints_md: "",
+    samples: [{ input: "", output: "", explanation: "" }],
+  };
+}
+
+export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
+  const { user, actingOrgId, actingOrg, loadingOrgs, switchingOrg } = useActingOrg();
+  const isSuperAdmin = user.role === "super_admin";
+  const requiresActingOrg = mode === "teach" && isSuperAdmin;
+  const waitingForInitialOrg = requiresActingOrg && loadingOrgs;
+  const needsActingOrg = requiresActingOrg && !loadingOrgs && actingOrgId === null;
+  const targetOrgId = mode === "teach" && isSuperAdmin ? actingOrgId : undefined;
+  const scopeKey = `${mode}:${
+    isSuperAdmin
+      ? actingOrgId !== null
+        ? `acting:${actingOrgId}`
+        : "none"
+      : `native:${user.org_id ?? "none"}`
+  }`;
+
+  const [adminTab, setAdminTab] = useState<"problems" | "tags">("problems");
+  const [tags, setTags] = useState<TopicTagSummary[]>([]);
+  const [loadedList, setLoadedList] = useState<LoadedProblemManagerState | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<ProblemStatus | "">("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [missingDataOnly, setMissingDataOnly] = useState(false);
+
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingCode, setEditingCode] = useState<string | null>(null);
+  const [visibility, setVisibility] = useState<ProblemVisibility>(
+    mode === "admin" ? "platform_public" : "org_only",
+  );
+  const [difficulty, setDifficulty] = useState<ProblemDifficulty>("medium");
+  const [sourcePlatform, setSourcePlatform] = useState<SourcePlatform>("local");
+  const [externalId, setExternalId] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [sourceDifficulty, setSourceDifficulty] = useState("");
+  const [contestSeries, setContestSeries] = useState("");
+  const [contestYear, setContestYear] = useState("");
+  const [timeLimitMs, setTimeLimitMs] = useState("1000");
+  const [memoryLimitKb, setMemoryLimitKb] = useState("262144");
+  const [strictLimits, setStrictLimits] = useState(false);
+  const [languageOverrides, setLanguageOverrides] = useState<LanguageOverrideFormState>(() =>
+    emptyLanguageOverrides(),
+  );
+  const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
+  const [statements, setStatements] = useState<ProblemStatementPayload[]>([emptyStatement("zh")]);
+  const [activeLang, setActiveLang] = useState("zh");
+
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const reqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+  const scopeEpochRef = useRef(0);
+  const listControllerRef = useRef<AbortController | null>(null);
+  const detailControllerRef = useRef<AbortController | null>(null);
+  const mutationControllerRef = useRef<AbortController | null>(null);
+
+  const abortAllRequests = useCallback(() => {
+    listControllerRef.current?.abort();
+    listControllerRef.current = null;
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    mutationControllerRef.current?.abort();
+    mutationControllerRef.current = null;
+  }, []);
+
+  const resetEditorFields = useCallback(() => {
+    setEditingCode(null);
+    setVisibility(mode === "admin" ? "platform_public" : "org_only");
+    setDifficulty("medium");
+    setSourcePlatform("local");
+    setExternalId("");
+    setSourceUrl("");
+    setSourceDifficulty("");
+    setContestSeries("");
+    setContestYear("");
+    setTimeLimitMs("1000");
+    setMemoryLimitKb("262144");
+    setStrictLimits(false);
+    setLanguageOverrides(emptyLanguageOverrides());
+    setSelectedTagIds([]);
+    setStatements([emptyStatement("zh")]);
+    setActiveLang("zh");
+    setFormError(null);
+  }, [mode]);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    abortAllRequests();
+    setLoadedList(null);
+    setEditorOpen(false);
+    resetEditorFields();
+    setSubmitting(false);
+    setError(null);
+    setFeedback(null);
+  }, [scopeKey, abortAllRequests, resetEditorFields]);
+
+  useEffect(() => {
+    if (!switchingOrg) {
+      return;
+    }
+    scopeEpochRef.current += 1;
+    abortAllRequests();
+    setLoadedList(null);
+    setEditorOpen(false);
+    resetEditorFields();
+    setSubmitting(false);
+    setError(null);
+    setFeedback(null);
+  }, [switchingOrg, abortAllRequests, resetEditorFields]);
+
+  useEffect(() => {
+    return () => {
+      scopeEpochRef.current += 1;
+      abortAllRequests();
+    };
+  }, [abortAllRequests]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchTopicTags(controller.signal)
+      .then((list) => {
+        if (!controller.signal.aborted) {
+          setTags(list);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [adminTab]);
+
+  const loadList = useCallback(async () => {
+    listControllerRef.current?.abort();
+    listControllerRef.current = null;
+
+    const reqId = ++reqIdRef.current;
+    const epoch = scopeEpochRef.current;
+
+    if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
+      setLoadedList(null);
+      setError(null);
+      setLoading(!needsActingOrg);
+      return;
+    }
+
+    const controller = new AbortController();
+    listControllerRef.current = controller;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const params = {
+        q: searchQuery.trim() || undefined,
+        status: statusFilter || undefined,
+        missing_test_data: missingDataOnly ? true : undefined,
+        page_size: 50,
+      };
+      const res =
+        mode === "admin"
+          ? await fetchAdminProblems(params, controller.signal)
+          : await fetchTeachProblems(params, targetOrgId, controller.signal);
+      if (
+        controller.signal.aborted ||
+        reqId !== reqIdRef.current ||
+        epoch !== scopeEpochRef.current
+      ) {
+        return;
+      }
+      setLoadedList({ scopeKey, data: res });
+      setLoading(false);
+    } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        reqId !== reqIdRef.current ||
+        epoch !== scopeEpochRef.current ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      setLoadedList(null);
+      setError(
+        err instanceof ApiClientError || err instanceof Error
+          ? err.message
+          : "Failed to load problems",
+      );
+      setLoading(false);
+    }
+  }, [
+    missingDataOnly,
+    mode,
+    needsActingOrg,
+    scopeKey,
+    searchQuery,
+    statusFilter,
+    switchingOrg,
+    targetOrgId,
+    waitingForInitialOrg,
+  ]);
+
+  useEffect(() => {
+    void loadList();
+    return () => {
+      listControllerRef.current?.abort();
+      listControllerRef.current = null;
+    };
+  }, [loadList]);
+
+  const listData =
+    !waitingForInitialOrg &&
+    !switchingOrg &&
+    !needsActingOrg &&
+    loadedList?.scopeKey === scopeKey
+      ? loadedList.data
+      : null;
+
+  const tagGroups = useMemo(() => {
+    const categories = tags.filter((t) => t.parent_id === null);
+    const byParent = new Map<number, TopicTagSummary[]>();
+    for (const tag of tags) {
+      if (tag.parent_id !== null) {
+        const list = byParent.get(tag.parent_id) ?? [];
+        list.push(tag);
+        byParent.set(tag.parent_id, list);
+      }
+    }
+    return categories.map((cat) => ({
+      category: cat,
+      children: byParent.get(cat.id) ?? [],
+    }));
+  }, [tags]);
+
+  const closeEditor = () => {
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    setEditorOpen(false);
+    setEditingCode(null);
+    setFormError(null);
+  };
+
+  const openCreateForm = () => {
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    resetEditorFields();
+    setFeedback(null);
+    setEditorOpen(true);
+  };
+
+  const openEditForm = async (problemCode: string) => {
+    detailControllerRef.current?.abort();
+    const controller = new AbortController();
+    detailControllerRef.current = controller;
+    const detailReqId = ++detailReqIdRef.current;
+    const epoch = scopeEpochRef.current;
+
+    setFormError(null);
+    setFeedback(null);
+    try {
+      const detail: ProblemDetail =
+        mode === "admin"
+          ? await fetchAdminProblemDetail(problemCode, controller.signal)
+          : await fetchTeachProblemDetail(problemCode, targetOrgId, controller.signal);
+      if (
+        controller.signal.aborted ||
+        detailReqId !== detailReqIdRef.current ||
+        epoch !== scopeEpochRef.current
+      ) {
+        return;
+      }
+      setEditingCode(detail.problem_code);
+      setVisibility(detail.visibility);
+      setDifficulty(detail.difficulty);
+      setSourcePlatform((detail.source_platform as SourcePlatform) || "local");
+      setExternalId(detail.external_id ?? "");
+      setSourceUrl(detail.source_url ?? "");
+      setSourceDifficulty(detail.source_difficulty ?? "");
+      setContestSeries(detail.contest_series ?? "");
+      setContestYear(detail.contest_year ? String(detail.contest_year) : "");
+      setTimeLimitMs(String(detail.time_limit_ms));
+      setMemoryLimitKb(String(detail.memory_limit_kb));
+      setStrictLimits(detail.strict_limits);
+      setLanguageOverrides(hydrateLanguageOverrides(detail.language_limit_overrides));
+      setSelectedTagIds(detail.tags.map((t) => t.id));
+      const mapped = detail.statements.map((stmt) => ({
+        lang: stmt.lang,
+        title: stmt.title,
+        description_md: stmt.description_md,
+        input_format_md: stmt.input_format_md,
+        output_format_md: stmt.output_format_md,
+        constraints_and_hints_md: stmt.constraints_and_hints_md,
+        samples:
+          stmt.samples.length > 0
+            ? stmt.samples.map((s) => ({
+                input: s.input,
+                output: s.output,
+                explanation: s.explanation ?? "",
+              }))
+            : [{ input: "", output: "", explanation: "" }],
+      }));
+      setStatements(mapped.length > 0 ? mapped : [emptyStatement("zh")]);
+      setActiveLang(mapped[0]?.lang ?? "zh");
+      setEditorOpen(true);
+    } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        detailReqId !== detailReqIdRef.current ||
+        epoch !== scopeEpochRef.current ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Failed to load problem details");
+    }
+  };
+
+  const updateLanguageOverride = (
+    lang: SupportedLanguageKey,
+    field: "time_limit_ms" | "memory_limit_kb",
+    value: string,
+  ) => {
+    setLanguageOverrides((prev) => ({
+      ...prev,
+      [lang]: {
+        ...prev[lang],
+        [field]: value,
+      },
+    }));
+  };
+
+  const activeStatement =
+    statements.find((s) => s.lang === activeLang) ?? statements[0] ?? emptyStatement("zh");
+
+  const updateActiveStatement = (patch: Partial<ProblemStatementPayload>) => {
+    setStatements((prev) =>
+      prev.map((stmt) => (stmt.lang === activeStatement.lang ? { ...stmt, ...patch } : stmt)),
+    );
+  };
+
+  const addSecondLanguage = (lang: string) => {
+    if (statements.some((s) => s.lang === lang)) {
+      setActiveLang(lang);
+      return;
+    }
+    setStatements((prev) => [...prev, emptyStatement(lang)]);
+    setActiveLang(lang);
+  };
+
+  const removeLanguage = (lang: string) => {
+    if (statements.length <= 1) {
+      return;
+    }
+    const next = statements.filter((s) => s.lang !== lang);
+    setStatements(next);
+    if (activeLang === lang) {
+      setActiveLang(next[0].lang);
+    }
+  };
+
+  const updateSample = (index: number, patch: Partial<ProblemSample>) => {
+    const nextSamples = activeStatement.samples.map((sample, idx) =>
+      idx === index ? { ...sample, ...patch } : sample,
+    );
+    updateActiveStatement({ samples: nextSamples });
+  };
+
+  const addSample = () => {
+    updateActiveStatement({
+      samples: [...activeStatement.samples, { input: "", output: "", explanation: "" }],
+    });
+  };
+
+  const removeSample = (index: number) => {
+    updateActiveStatement({
+      samples: activeStatement.samples.filter((_, idx) => idx !== index),
+    });
+  };
+
+  const toggleTagId = (tagId: number) => {
+    setSelectedTagIds((prev) =>
+      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId],
+    );
+  };
+
+  const handleSaveProblem = async (event: FormEvent) => {
+    event.preventDefault();
+    setFormError(null);
+    setFeedback(null);
+
+    let serializedOverrides: Record<string, LanguageLimitOverride> | null = null;
+    if (!strictLimits) {
+      const parsed = parseLanguageOverrides(languageOverrides);
+      if (parsed.error) {
+        setFormError(parsed.error);
+        return;
+      }
+      serializedOverrides = parsed.value;
+    }
+
+    mutationControllerRef.current?.abort();
+    const controller = new AbortController();
+    mutationControllerRef.current = controller;
+    const epoch = scopeEpochRef.current;
+
+    setSubmitting(true);
+
+    const cleanedStatements = statements.map((stmt) => ({
+      ...stmt,
+      title: stmt.title.trim(),
+      samples: stmt.samples
+        .filter((s) => s.input !== "" || s.output !== "" || (s.explanation ?? "").trim() !== "")
+        .map((s) => ({
+          input: s.input,
+          output: s.output,
+          explanation: s.explanation?.trim() ? s.explanation : null,
+        })),
+    }));
+
+    const parsedYear = contestYear.trim() ? Number.parseInt(contestYear.trim(), 10) : null;
+    const payload: ProblemCreatePayload = {
+      visibility,
+      difficulty,
+      source_platform: sourcePlatform,
+      external_id: externalId.trim() || null,
+      source_url: sourceUrl.trim() || null,
+      source_difficulty: sourceDifficulty.trim() || null,
+      contest_series: contestSeries.trim() || null,
+      contest_year: parsedYear,
+      time_limit_ms: Number.parseInt(timeLimitMs, 10) || 1000,
+      memory_limit_kb: Number.parseInt(memoryLimitKb, 10) || 262144,
+      strict_limits: strictLimits,
+      language_limit_overrides: serializedOverrides,
+      tag_ids: selectedTagIds,
+      statements: cleanedStatements,
+    };
+
+    try {
+      let saved: ProblemDetail;
+      if (editingCode) {
+        saved =
+          mode === "admin"
+            ? await updateAdminProblem(editingCode, payload, controller.signal)
+            : await updateTeachProblem(editingCode, payload, targetOrgId, controller.signal);
+        if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+          return;
+        }
+        setFeedback(`Updated ${saved.problem_code} (${saved.title}).`);
+      } else {
+        saved =
+          mode === "admin"
+            ? await createAdminProblem(payload, controller.signal)
+            : await createTeachProblem(payload, targetOrgId, controller.signal);
+        if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+          return;
+        }
+        setFeedback(`Created ${saved.problem_code} (${saved.title}) as Draft.`);
+      }
+      setEditorOpen(false);
+      setEditingCode(null);
+      await loadList();
+    } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
+      setFormError(
+        err instanceof ApiClientError || err instanceof Error
+          ? err.message
+          : "Failed to save problem",
+      );
+    } finally {
+      if (epoch === scopeEpochRef.current) {
+        setSubmitting(false);
+      }
+    }
+  };
+
+  const handleArchiveToggle = async (problemCode: string, currentStatus: ProblemStatus) => {
+    mutationControllerRef.current?.abort();
+    const controller = new AbortController();
+    mutationControllerRef.current = controller;
+    const epoch = scopeEpochRef.current;
+
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated =
+        currentStatus === "archived"
+          ? mode === "admin"
+            ? await restoreAdminProblem(problemCode, controller.signal)
+            : await restoreTeachProblem(problemCode, targetOrgId, controller.signal)
+          : mode === "admin"
+            ? await archiveAdminProblem(problemCode, controller.signal)
+            : await archiveTeachProblem(problemCode, targetOrgId, controller.signal);
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+        return;
+      }
+      setFeedback(
+        updated.status === "archived"
+          ? `Archived ${updated.problem_code}.`
+          : `Restored ${updated.problem_code} to Draft.`,
+      );
+      await loadList();
+    } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Action failed");
+    }
+  };
+
+  if (needsActingOrg) {
+    return <ActingOrgRequiredCard scopeLabel="Teaching · Problems" />;
+  }
+
+  return (
+    <div className="section-stack" data-testid={`problem-manager-${mode}`}>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">
+            {mode === "admin" ? "Platform Admin · Public Problems" : "Teaching · Problems"}
+          </h1>
+          <p className="page-subtitle">
+            {mode === "admin"
+              ? "Manage Platform Public problems, draft queue, and the controlled two-level topic tag taxonomy."
+              : `Author and manage Org Only & Private problems${actingOrg ? ` for ${actingOrg.name}` : user.org_name ? ` for ${user.org_name}` : ""}.`}
+          </p>
+        </div>
+
+        <div className="row-actions">
+          {mode === "admin" ? (
+            <div className="row-actions" role="tablist" aria-label="Admin problem bank tabs">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={adminTab === "problems"}
+                className={`btn btn-sm ${adminTab === "problems" ? "btn-primary" : ""}`}
+                onClick={() => setAdminTab("problems")}
+              >
+                Problems
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={adminTab === "tags"}
+                data-testid="admin-topic-tags-tab"
+                className={`btn btn-sm ${adminTab === "tags" ? "btn-primary" : ""}`}
+                onClick={() => setAdminTab("tags")}
+              >
+                Topic Tags
+              </button>
+            </div>
+          ) : null}
+
+          {adminTab === "problems" ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-testid="create-problem-btn"
+              onClick={openCreateForm}
+            >
+              New Problem
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {mode === "admin" && adminTab === "tags" ? (
+        <TopicTagManager />
+      ) : (
+        <>
+          {feedback ? (
+            <div className="alert alert-success" role="status" data-testid="problem-manager-feedback">
+              {feedback}
+            </div>
+          ) : null}
+          {error ? (
+            <div className="alert alert-danger" role="alert">
+              {error}
+            </div>
+          ) : null}
+
+          {editorOpen ? (
+            <section className="card" data-testid="problem-authoring-form">
+              <div className="card-header-row">
+                <h2 className="section-heading" style={{ margin: 0 }}>
+                  {editingCode ? `Edit Problem ${editingCode}` : "Create New Problem"}
+                </h2>
+                <button type="button" className="btn btn-sm" onClick={closeEditor}>
+                  Close Editor
+                </button>
+              </div>
+
+              {formError ? (
+                <div className="alert alert-danger" role="alert" style={{ marginBottom: 12 }}>
+                  {formError}
+                </div>
+              ) : null}
+
+              <form className="form-stack" onSubmit={(e) => void handleSaveProblem(e)}>
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor="prob-visibility">Visibility</label>
+                    <select
+                      id="prob-visibility"
+                      className="select"
+                      value={visibility}
+                      data-testid="problem-visibility-select"
+                      onChange={(e) => setVisibility(e.target.value as ProblemVisibility)}
+                    >
+                      {mode === "admin" ? (
+                        <option value="platform_public">Platform Public</option>
+                      ) : null}
+                      <option value="org_only">Org Only</option>
+                      <option value="private">Private (Author Only)</option>
+                    </select>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="prob-difficulty">Difficulty</label>
+                    <select
+                      id="prob-difficulty"
+                      className="select"
+                      value={difficulty}
+                      data-testid="problem-difficulty-select"
+                      onChange={(e) => setDifficulty(e.target.value as ProblemDifficulty)}
+                    >
+                      <option value="easy">Easy</option>
+                      <option value="medium">Medium</option>
+                      <option value="hard">Hard</option>
+                    </select>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="prob-platform">Source Platform</label>
+                    <select
+                      id="prob-platform"
+                      className="select"
+                      value={sourcePlatform}
+                      onChange={(e) => setSourcePlatform(e.target.value as SourcePlatform)}
+                    >
+                      <option value="local">Local / Custom</option>
+                      <option value="luogu">Luogu</option>
+                      <option value="codeforces">Codeforces</option>
+                      <option value="atcoder">AtCoder</option>
+                    </select>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="prob-external-id">External ID (optional)</label>
+                    <input
+                      id="prob-external-id"
+                      className="input mono"
+                      value={externalId}
+                      placeholder="1000A / P1000 / abc300_a"
+                      onChange={(e) => setExternalId(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="prob-source-url">Source URL (optional, http/https)</label>
+                    <input
+                      id="prob-source-url"
+                      className="input"
+                      value={sourceUrl}
+                      placeholder="https://codeforces.com/problemset/problem/1000/A"
+                      onChange={(e) => setSourceUrl(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="prob-source-diff">Source Difficulty (optional)</label>
+                    <input
+                      id="prob-source-diff"
+                      className="input"
+                      value={sourceDifficulty}
+                      placeholder="CF 1400 / 普及/提高-"
+                      onChange={(e) => setSourceDifficulty(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="prob-series">Contest Series (optional)</label>
+                    <input
+                      id="prob-series"
+                      className="input"
+                      value={contestSeries}
+                      placeholder="CSP-S / NOIP / CF Div.2"
+                      onChange={(e) => setContestSeries(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="prob-year">Contest Year (optional)</label>
+                    <input
+                      id="prob-year"
+                      type="number"
+                      className="input"
+                      value={contestYear}
+                      placeholder="2025"
+                      onChange={(e) => setContestYear(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="prob-time-limit">C++ Time Limit (ms)</label>
+                    <input
+                      id="prob-time-limit"
+                      type="number"
+                      className="input mono"
+                      min={100}
+                      max={30000}
+                      required
+                      value={timeLimitMs}
+                      onChange={(e) => setTimeLimitMs(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="prob-mem-limit">C++ Memory Limit (KiB)</label>
+                    <input
+                      id="prob-mem-limit"
+                      type="number"
+                      className="input mono"
+                      min={16384}
+                      max={2097152}
+                      required
+                      value={memoryLimitKb}
+                      onChange={(e) => setMemoryLimitKb(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={strictLimits}
+                    data-testid="problem-strict-limits-checkbox"
+                    onChange={(e) => setStrictLimits(e.target.checked)}
+                  />
+                  <span>Strict 1x limits across all languages (disable default multipliers)</span>
+                </label>
+
+                {!strictLimits ? (
+                  <div
+                    className="override-section"
+                    data-testid="language-limit-overrides-section"
+                  >
+                    <div className="field">
+                      <label>Per-Language Limit Overrides (optional)</label>
+                      <p className="muted-note">
+                        Leave blank to apply default language multipliers to the C++ baseline limits.
+                      </p>
+                    </div>
+                    <div className="override-grid">
+                      {OVERRIDE_LANGUAGES.map((lang) => {
+                        const baseTime = Number.parseInt(timeLimitMs, 10) || 1000;
+                        const baseMem = Number.parseInt(memoryLimitKb, 10) || 262144;
+                        const defaultTime = Math.round(baseTime * lang.timeMult);
+                        const defaultMem = Math.round(baseMem * lang.memMult);
+                        return (
+                          <div key={lang.key} className="override-card">
+                            <strong className="mono" style={{ fontSize: 12.5 }}>
+                              {lang.label}
+                            </strong>
+                            <div className="override-inputs">
+                              <div className="field">
+                                <label htmlFor={`prob-override-${lang.key}-time`}>Time (ms)</label>
+                                <input
+                                  id={`prob-override-${lang.key}-time`}
+                                  type="number"
+                                  className="input mono"
+                                  min={100}
+                                  max={60000}
+                                  placeholder={String(defaultTime)}
+                                  data-testid={`override-${lang.key}-time`}
+                                  value={languageOverrides[lang.key].time_limit_ms}
+                                  onChange={(e) =>
+                                    updateLanguageOverride(lang.key, "time_limit_ms", e.target.value)
+                                  }
+                                />
+                              </div>
+                              <div className="field">
+                                <label htmlFor={`prob-override-${lang.key}-memory`}>
+                                  Memory (KiB)
+                                </label>
+                                <input
+                                  id={`prob-override-${lang.key}-memory`}
+                                  type="number"
+                                  className="input mono"
+                                  min={16384}
+                                  max={4194304}
+                                  placeholder={String(defaultMem)}
+                                  data-testid={`override-${lang.key}-memory`}
+                                  value={languageOverrides[lang.key].memory_limit_kb}
+                                  onChange={(e) =>
+                                    updateLanguageOverride(
+                                      lang.key,
+                                      "memory_limit_kb",
+                                      e.target.value,
+                                    )
+                                  }
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="field">
+                  <label>Topic Tags ({selectedTagIds.length} selected)</label>
+                  <div className="tag-picker-box">
+                    {tagGroups.map(({ category, children }) => (
+                      <div key={category.id} className="tag-picker-group">
+                        <div className="tag-picker-cat">{category.name}</div>
+                        <div className="row-actions" style={{ gap: 6 }}>
+                          {children.map((child) => {
+                            const selected = selectedTagIds.includes(child.id);
+                            return (
+                              <button
+                                key={child.id}
+                                type="button"
+                                className={`btn btn-sm ${selected ? "btn-primary" : ""}`}
+                                onClick={() => toggleTagId(child.id)}
+                              >
+                                {child.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="statement-editor-section">
+                  <div className="card-header-row">
+                    <div className="row-actions">
+                      <strong style={{ fontSize: 14 }}>Statement Languages:</strong>
+                      {statements.map((stmt) => (
+                        <div key={stmt.lang} className="row-actions" style={{ gap: 4 }}>
+                          <button
+                            type="button"
+                            data-testid={`editor-lang-tab-${stmt.lang}`}
+                            className={`btn btn-sm ${
+                              stmt.lang === activeStatement.lang ? "btn-primary" : ""
+                            }`}
+                            onClick={() => setActiveLang(stmt.lang)}
+                          >
+                            {stmt.lang === "zh" ? "中文 (zh)" : stmt.lang === "en" ? "English (en)" : stmt.lang}
+                          </button>
+                          {statements.length > 1 ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              title={`Remove ${stmt.lang}`}
+                              onClick={() => removeLanguage(stmt.lang)}
+                            >
+                              ×
+                            </button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="row-actions">
+                      {!statements.some((s) => s.lang === "en") ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          data-testid="add-lang-en-btn"
+                          onClick={() => addSecondLanguage("en")}
+                        >
+                          + Add English (en)
+                        </button>
+                      ) : null}
+                      {!statements.some((s) => s.lang === "zh") ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          data-testid="add-lang-zh-btn"
+                          onClick={() => addSecondLanguage("zh")}
+                        >
+                          + Add 中文 (zh)
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="form-stack">
+                    <div className="field">
+                      <label htmlFor={`stmt-title-${activeStatement.lang}`}>
+                        Title ({activeStatement.lang})
+                      </label>
+                      <input
+                        id={`stmt-title-${activeStatement.lang}`}
+                        className="input"
+                        required
+                        value={activeStatement.title}
+                        placeholder="e.g. 线段树区间求和 / Range Sum Query"
+                        data-testid={`stmt-title-${activeStatement.lang}`}
+                        onChange={(e) => updateActiveStatement({ title: e.target.value })}
+                      />
+                    </div>
+
+                    <MarkdownLatexEditor
+                      id={`stmt-desc-${activeStatement.lang}`}
+                      label={`Description (${activeStatement.lang})`}
+                      value={activeStatement.description_md}
+                      onChange={(next) => updateActiveStatement({ description_md: next })}
+                      placeholder="Write problem description using Markdown and $LaTeX$..."
+                      rows={8}
+                      allowImageUpload
+                      actingOrgId={mode === "admin" ? null : targetOrgId}
+                      testIdPrefix={`stmt-desc-${activeStatement.lang}`}
+                    />
+
+                    <MarkdownLatexEditor
+                      id={`stmt-input-${activeStatement.lang}`}
+                      label={`Input Format (${activeStatement.lang})`}
+                      value={activeStatement.input_format_md}
+                      onChange={(next) => updateActiveStatement({ input_format_md: next })}
+                      placeholder="Describe input format..."
+                      rows={4}
+                      allowImageUpload={false}
+                      testIdPrefix={`stmt-input-${activeStatement.lang}`}
+                    />
+
+                    <MarkdownLatexEditor
+                      id={`stmt-output-${activeStatement.lang}`}
+                      label={`Output Format (${activeStatement.lang})`}
+                      value={activeStatement.output_format_md}
+                      onChange={(next) => updateActiveStatement({ output_format_md: next })}
+                      placeholder="Describe output format..."
+                      rows={4}
+                      allowImageUpload={false}
+                      testIdPrefix={`stmt-output-${activeStatement.lang}`}
+                    />
+
+                    <MarkdownLatexEditor
+                      id={`stmt-constraints-${activeStatement.lang}`}
+                      label={`Constraints & Hints (${activeStatement.lang})`}
+                      value={activeStatement.constraints_and_hints_md}
+                      onChange={(next) =>
+                        updateActiveStatement({ constraints_and_hints_md: next })
+                      }
+                      placeholder="$1 \le n \le 10^5$"
+                      rows={4}
+                      allowImageUpload={false}
+                      testIdPrefix={`stmt-constraints-${activeStatement.lang}`}
+                    />
+
+                    <div className="field">
+                      <div className="card-header-row" style={{ marginBottom: 6 }}>
+                        <label>Samples ({activeStatement.lang})</label>
+                        <button type="button" className="btn btn-sm" onClick={addSample}>
+                          + Add Sample
+                        </button>
+                      </div>
+                      <div className="section-stack" style={{ gap: 10 }}>
+                        {activeStatement.samples.map((sample, idx) => (
+                          <div key={idx} className="sample-editor-card">
+                            <div className="card-header-row" style={{ marginBottom: 8 }}>
+                              <strong>Sample #{idx + 1}</strong>
+                              {activeStatement.samples.length > 1 ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-danger"
+                                  onClick={() => removeSample(idx)}
+                                >
+                                  Remove
+                                </button>
+                              ) : null}
+                            </div>
+                            <div className="sample-grid">
+                              <div className="field">
+                                <label htmlFor={`sample-in-${activeStatement.lang}-${idx}`}>
+                                  Input
+                                </label>
+                                <textarea
+                                  id={`sample-in-${activeStatement.lang}-${idx}`}
+                                  className="md-textarea mono"
+                                  rows={3}
+                                  value={sample.input}
+                                  onChange={(e) => updateSample(idx, { input: e.target.value })}
+                                />
+                              </div>
+                              <div className="field">
+                                <label htmlFor={`sample-out-${activeStatement.lang}-${idx}`}>
+                                  Output
+                                </label>
+                                <textarea
+                                  id={`sample-out-${activeStatement.lang}-${idx}`}
+                                  className="md-textarea mono"
+                                  rows={3}
+                                  value={sample.output}
+                                  onChange={(e) => updateSample(idx, { output: e.target.value })}
+                                />
+                              </div>
+                            </div>
+                            <div className="field" style={{ marginTop: 8 }}>
+                              <label htmlFor={`sample-exp-${activeStatement.lang}-${idx}`}>
+                                Explanation (optional Markdown)
+                              </label>
+                              <input
+                                id={`sample-exp-${activeStatement.lang}-${idx}`}
+                                className="input"
+                                value={sample.explanation ?? ""}
+                                onChange={(e) =>
+                                  updateSample(idx, { explanation: e.target.value })
+                                }
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="row-actions">
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={submitting}
+                    data-testid="save-problem-submit"
+                  >
+                    {submitting
+                      ? "Saving..."
+                      : editingCode
+                        ? "Save Changes"
+                        : "Create Problem Draft"}
+                  </button>
+                  <button type="button" className="btn" onClick={closeEditor}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </section>
+          ) : null}
+
+          <section className="card">
+            <div className="card-header-row">
+              <h2 className="section-heading" style={{ margin: 0 }}>
+                Managed Problems {listData ? `(${listData.total})` : ""}
+              </h2>
+              <div className="row-actions">
+                <input
+                  className="inline-input"
+                  value={searchQuery}
+                  placeholder="Filter by code or title..."
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                <select
+                  className="inline-input"
+                  value={statusFilter}
+                  aria-label="Filter by status"
+                  onChange={(e) => setStatusFilter(e.target.value as ProblemStatus | "")}
+                >
+                  <option value="">All Statuses</option>
+                  <option value="draft">Draft</option>
+                  <option value="published">Published</option>
+                  <option value="archived">Archived</option>
+                </select>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={missingDataOnly}
+                    onChange={(e) => setMissingDataOnly(e.target.checked)}
+                  />
+                  <span>Missing Test Data Only</span>
+                </label>
+              </div>
+            </div>
+
+            {loading && !listData ? (
+              <p className="muted-note">Loading managed problems...</p>
+            ) : listData && listData.items.length === 0 ? (
+              <p className="muted-note">No problems found. Click &ldquo;New Problem&rdquo; to author one.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Code</th>
+                      <th>Title</th>
+                      <th>Status</th>
+                      <th>Test Data</th>
+                      <th>Visibility</th>
+                      <th>Difficulty</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(listData?.items ?? []).map((item) => (
+                      <tr key={item.id} data-testid={`managed-problem-row-${item.problem_code}`}>
+                        <td className="mono" style={{ fontWeight: 700 }}>
+                          {item.problem_code}
+                        </td>
+                        <td>
+                          <Link
+                            href={`/problems/${item.problem_code}`}
+                            className="text-link"
+                            style={{ fontWeight: 600 }}
+                          >
+                            {item.title}
+                          </Link>
+                        </td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              item.status === "published"
+                                ? "badge-success"
+                                : item.status === "draft"
+                                  ? "badge-warning"
+                                  : ""
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </td>
+                        <td>
+                          {item.has_test_bundle ? (
+                            <span className="badge badge-success">Ready</span>
+                          ) : (
+                            <span className="badge badge-danger">Missing Test Data</span>
+                          )}
+                        </td>
+                        <td>
+                          <span className="badge">{item.visibility}</span>
+                        </td>
+                        <td>
+                          <span className="badge">{item.difficulty}</span>
+                        </td>
+                        <td>
+                          <div className="row-actions">
+                            <Link
+                              href={`/problems/${item.problem_code}`}
+                              className="btn btn-sm"
+                              data-testid={`view-problem-${item.problem_code}`}
+                            >
+                              View
+                            </Link>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              data-testid={`edit-problem-${item.problem_code}`}
+                              onClick={() => void openEditForm(item.problem_code)}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${
+                                item.status === "archived" ? "" : "btn-danger"
+                              }`}
+                              onClick={() =>
+                                void handleArchiveToggle(item.problem_code, item.status)
+                              }
+                            >
+                              {item.status === "archived" ? "Restore" : "Archive"}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.cli import SeedHook, SeedHookResult, run_seed
 from app.core.config import Settings
-from app.models import Base, Organization, User
+from app.models import Base, Organization, TopicTag, User
 from app.modules.auth.passwords import hash_password, verify_password
 
 
@@ -83,10 +83,12 @@ def test_seed_bootstrap_super_admin_is_idempotent(
         assert [(r.name, r.status) for r in first] == [
             ("alembic_baseline_check", "unchanged"),
             ("bootstrap_super_admin", "applied"),
+            ("topic_tags", "applied"),
         ]
         assert [(r.name, r.status) for r in second] == [
             ("alembic_baseline_check", "unchanged"),
             ("bootstrap_super_admin", "unchanged"),
+            ("topic_tags", "unchanged"),
         ]
 
         with Session(engine) as session:
@@ -100,6 +102,14 @@ def test_seed_bootstrap_super_admin_is_idempotent(
             assert admin.status == "active"
             assert admin.must_change_password is True
             assert verify_password("BootstrapPass#2026", admin.password_hash) is True
+
+            tags = session.execute(select(TopicTag)).scalars().all()
+            categories = [t for t in tags if t.parent_id is None]
+            children = [t for t in tags if t.parent_id is not None]
+            assert len(categories) >= 5
+            assert len(children) >= 20
+            slugs = {t.slug for t in tags}
+            assert {"dynamic-programming", "graph-theory", "data-structures", "segment-tree", "shortest-path"} <= slugs
     finally:
         engine.dispose()
 
