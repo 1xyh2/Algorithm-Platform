@@ -311,3 +311,27 @@ def test_xlsx_bulk_import_bounded_rows_and_sparse_coordinates() -> None:
     with pytest.raises(BulkImportFormatError) as wide_data_exc:
         parse_student_import_file("wide_data.xlsx", wide_data_xlsx)
     assert wide_data_exc.value.code == "TOO_MANY_COLUMNS"
+
+
+def test_parse_xlsx_write_only_rejects_2001_rows_and_column_17() -> None:
+    wb_rows = Workbook(write_only=True)
+    ws_rows = wb_rows.create_sheet()
+    ws_rows.append(["username", "display_name"])
+    for idx in range(MAX_IMPORT_ROWS + 1):
+        ws_rows.append([f"stu_{idx:04d}", f"Student {idx}"])
+    buf_rows = io.BytesIO()
+    wb_rows.save(buf_rows)
+    with pytest.raises(BulkImportFormatError) as row_exc:
+        parse_student_import_file("write_only_too_many.xlsx", buf_rows.getvalue())
+    assert row_exc.value.code == "TOO_MANY_ROWS"
+
+    wb_cols = Workbook(write_only=True)
+    ws_cols = wb_cols.create_sheet()
+    ws_cols.append(["username", "display_name"])
+    wide_row = ["stu_wide", "Wide Student"] + [""] * 14 + ["col17_secret"]
+    ws_cols.append(wide_row)
+    buf_cols = io.BytesIO()
+    wb_cols.save(buf_cols)
+    with pytest.raises(BulkImportFormatError) as col_exc:
+        parse_student_import_file("write_only_col17.xlsx", buf_cols.getvalue())
+    assert col_exc.value.code == "TOO_MANY_COLUMNS"

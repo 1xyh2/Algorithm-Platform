@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -196,21 +197,86 @@ def _parse_csv_bytes(content: bytes) -> list[RawImportRow]:
         ) from exc
 
 
+_CELL_COL_RE = re.compile(r"^([A-Za-z]+)([0-9]+)$")
+
+
+def _col_letters_to_index(letters: str) -> int:
+    idx = 0
+    for ch in letters.upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx
+
+
+def _validate_xlsx_sheet_bounds(archive: zipfile.ZipFile) -> None:
+    sheet_names = [
+        name
+        for name in archive.namelist()
+        if name.startswith("xl/worksheets/") and name.endswith(".xml")
+    ]
+    for sheet_name in sheet_names:
+        row_count = 0
+        col_in_row = 0
+        with archive.open(sheet_name) as stream:
+            for event, elem in ET.iterparse(stream, events=("start", "end")):
+                tag = elem.tag.rsplit("}", 1)[-1]
+                if event == "start":
+                    if tag == "row":
+                        row_count += 1
+                        col_in_row = 0
+                        raw_r = elem.attrib.get("r")
+                        if raw_r and raw_r.isdigit() and int(raw_r) > MAX_XLSX_SCAN_ROWS:
+                            raise BulkImportFormatError(
+                                "TOO_MANY_ROWS",
+                                f"Import file exceeds maximum of {MAX_IMPORT_ROWS} student rows",
+                            )
+                        if row_count > MAX_XLSX_SCAN_ROWS:
+                            raise BulkImportFormatError(
+                                "TOO_MANY_ROWS",
+                                f"Import file exceeds maximum of {MAX_IMPORT_ROWS} student rows",
+                            )
+                    elif tag == "c":
+                        col_in_row += 1
+                        raw_ref = elem.attrib.get("r", "")
+                        match = _CELL_COL_RE.match(raw_ref)
+                        if match:
+                            col_idx = _col_letters_to_index(match.group(1))
+                            row_idx = int(match.group(2))
+                            if row_idx > MAX_XLSX_SCAN_ROWS:
+                                raise BulkImportFormatError(
+                                    "TOO_MANY_ROWS",
+                                    f"Import file exceeds maximum of {MAX_IMPORT_ROWS} student rows",
+                                )
+                            if col_idx > MAX_IMPORT_COLUMNS:
+                                raise BulkImportFormatError(
+                                    "TOO_MANY_COLUMNS",
+                                    f"Worksheet exceeds maximum allowed width of {MAX_IMPORT_COLUMNS} columns",
+                                )
+                        elif col_in_row > MAX_IMPORT_COLUMNS:
+                            raise BulkImportFormatError(
+                                "TOO_MANY_COLUMNS",
+                                f"Worksheet exceeds maximum allowed width of {MAX_IMPORT_COLUMNS} columns",
+                            )
+                elif tag in ("c", "row"):
+                    elem.clear()
+
+
 def _parse_xlsx_bytes(content: bytes) -> list[RawImportRow]:
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             total_uncompressed = sum(info.file_size for info in archive.infolist())
-    except zipfile.BadZipFile as exc:
+            if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
+                raise BulkImportFormatError(
+                    "FILE_TOO_LARGE",
+                    "Uncompressed .xlsx workbook exceeds maximum allowed size",
+                )
+            _validate_xlsx_sheet_bounds(archive)
+    except BulkImportFormatError:
+        raise
+    except (zipfile.BadZipFile, ET.ParseError) as exc:
         raise BulkImportFormatError(
             "INVALID_XLSX_FILE",
             "Uploaded file is not a valid .xlsx workbook",
         ) from exc
-
-    if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
-        raise BulkImportFormatError(
-            "FILE_TOO_LARGE",
-            "Uncompressed .xlsx workbook exceeds maximum allowed size",
-        )
 
     workbook = None
     try:
@@ -238,8 +304,6 @@ def _parse_xlsx_bytes(content: bytes) -> list[RawImportRow]:
             for idx, row in enumerate(
                 sheet.iter_rows(
                     min_row=1,
-                    max_row=MAX_XLSX_SCAN_ROWS,
-                    max_col=MAX_IMPORT_COLUMNS,
                     values_only=True,
                 ),
                 start=1,
