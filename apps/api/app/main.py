@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.logging import configure_logging
-from app.core.redis_clients import create_redis_clients
+from app.core.redis_clients import create_async_redis_cache, create_redis_clients
 from app.modules.attendance.router import router as attendance_router
 from app.modules.auth.audit import StructuredLogAuditRecorder
 from app.modules.auth.context_router import router as rbac_context_router
@@ -19,6 +19,7 @@ from app.modules.auth.rbac import (
     SessionCookieRefreshMiddleware,
 )
 from app.modules.auth.router import router as auth_router
+from app.modules.custom_runs.router import router as custom_runs_router
 from app.modules.health.router import router as health_router
 from app.modules.importer.router import router as importer_router
 from app.modules.homepages.router import router as homepages_router
@@ -47,12 +48,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_db_engine(resolved_settings)
         session_factory = create_session_factory(engine)
         redis_clients = create_redis_clients(resolved_settings)
+        async_redis_cache = create_async_redis_cache(resolved_settings)
 
         app.state.settings = resolved_settings
         app.state.redactor = redactor
         app.state.db_engine = engine
         app.state.session_factory = session_factory
         app.state.redis_clients = redis_clients
+        app.state.async_redis_cache = async_redis_cache
         app.state.audit_recorder = StructuredLogAuditRecorder()
         app.state.asset_storage = AssetStorage(resolved_settings.assets_dir)
 
@@ -68,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             logger.info("api shutting down")
+            await async_redis_cache.aclose()
             redis_clients.close()
             engine.dispose()
 
@@ -97,4 +101,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(attendance_router)
     app.include_router(homepages_router)
     app.include_router(workspace_router)
+    app.include_router(custom_runs_router)
     return app

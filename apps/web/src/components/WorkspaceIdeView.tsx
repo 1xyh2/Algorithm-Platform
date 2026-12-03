@@ -195,7 +195,7 @@ export function WorkspaceIdeView({
   const activeProblemCode = activeFile?.node.problem_code ?? null;
 
   useEffect(() => {
-    if (!showProblemDrawer || !activeProblemCode) {
+    if (!activeProblemCode) {
       setPreviewProblem(null);
       setProblemDrawerError(null);
       setLoadingProblem(false);
@@ -228,7 +228,15 @@ export function WorkspaceIdeView({
         setLoadingProblem(false);
       });
     return () => controller.abort();
-  }, [actingOrgId, activeProblemCode, isSuperAdmin, showProblemDrawer]);
+  }, [actingOrgId, activeProblemCode, isSuperAdmin]);
+
+  const boundProblemSamples = useMemo(() => {
+    if (!previewProblem || previewProblem.problem_code !== activeProblemCode) {
+      return [];
+    }
+    const stmtWithSamples = previewProblem.statements.find((stmt) => stmt.samples.length > 0);
+    return stmtWithSamples?.samples ?? [];
+  }, [activeProblemCode, previewProblem]);
 
   const activeNodeMap = useMemo(() => {
     const map = new Map<number, WorkspaceNodeSummary>();
@@ -790,6 +798,7 @@ export function WorkspaceIdeView({
             userId={user.id}
             file={activeFile}
             reloadToken={fileReloadToken}
+            problemSamples={boundProblemSamples}
             preferredLanguage={preferredLanguage}
             actingOrgId={isSuperAdmin ? actingOrgId : undefined}
             policyHooks={policyHooks}

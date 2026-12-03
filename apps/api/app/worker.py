@@ -17,8 +17,19 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.db import check_mysql, create_db_engine, create_session_factory
 from app.core.logging import Redactor, configure_logging
-from app.core.redis_clients import RedisClients, check_redis, create_redis_clients
+from app.core.redis_clients import (
+    RedisClients,
+    check_redis,
+    create_redis_clients,
+    create_redis_mq_consumer_client,
+)
+from app.modules.custom_runs.result_handler import make_custom_run_result_handler
 from app.modules.health.service import DependencyStatus, evaluate_readiness
+from app.modules.judge_transport.consumer import (
+    JudgeResultConsumer,
+    ResultDispatcher,
+    ResultHandler,
+)
 from app.modules.problems.asset_gc import (
     run_orphan_asset_gc_once,
     sweep_orphan_pending_assets,
@@ -32,6 +43,7 @@ __all__ = [
     "WorkerContext",
     "WorkerRuntime",
     "WorkerTask",
+    "build_default_result_dispatcher",
     "build_default_worker_tasks",
     "main",
     "purge_expired_trash_nodes",
@@ -72,11 +84,28 @@ def build_default_worker_tasks(settings: Settings) -> list[WorkerTask]:
     ]
 
 
+def build_default_result_dispatcher(
+    redis_clients: RedisClients,
+    settings: Settings,
+) -> ResultDispatcher:
+    dispatcher = ResultDispatcher()
+    dispatcher.register(
+        "custom_run",
+        make_custom_run_result_handler(
+            redis_clients.cache,
+            result_ttl_seconds=settings.custom_run_result_ttl_seconds,
+        ),
+    )
+    return dispatcher
+
+
 class WorkerRuntime:
     def __init__(
         self,
         settings: Settings,
         tasks: list[WorkerTask] | None = None,
+        result_dispatcher: ResultDispatcher | None = None,
+        enable_judge_result_consumer: bool = True,
     ) -> None:
         self._settings = settings
         self._service_name = settings.service_name or "api-worker"
@@ -102,11 +131,45 @@ class WorkerRuntime:
         self._stop_event = threading.Event()
         self._heartbeat_lock = threading.Lock()
         self._last_heartbeat: float | None = None
+        self._last_consumer_heartbeat: float | None = None
+        self._enable_judge_result_consumer = enable_judge_result_consumer
+        self._result_dispatcher = (
+            result_dispatcher
+            if result_dispatcher is not None
+            else build_default_result_dispatcher(self._redis_clients, settings)
+        )
+        self._consumer_mq_client = (
+            create_redis_mq_consumer_client(
+                settings,
+                block_ms=settings.judge_result_block_ms,
+            )
+            if enable_judge_result_consumer
+            else None
+        )
+        self._result_consumer = (
+            JudgeResultConsumer(
+                redis_mq=self._consumer_mq_client,
+                stream=settings.judge_result_stream,
+                group=settings.judge_result_consumer_group,
+                dispatcher=self._result_dispatcher,
+                stop_event=self._stop_event,
+                on_heartbeat=self._record_consumer_heartbeat,
+                block_ms=settings.judge_result_block_ms,
+                autoclaim_idle_ms=settings.judge_result_autoclaim_idle_ms,
+                autoclaim_interval_seconds=settings.judge_result_autoclaim_interval_seconds,
+            )
+            if self._consumer_mq_client is not None
+            else None
+        )
+        self._consumer_thread: threading.Thread | None = None
         self._http_server: ThreadingHTTPServer | None = None
         self._http_thread: threading.Thread | None = None
 
     def register_task(self, task: WorkerTask) -> None:
         self._tasks.append(task)
+
+    def register_result_handler(self, job_type: str, handler: ResultHandler) -> None:
+        self._result_dispatcher.register(job_type, handler)
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -114,6 +177,10 @@ class WorkerRuntime:
     def _record_heartbeat(self) -> None:
         with self._heartbeat_lock:
             self._last_heartbeat = time.monotonic()
+
+    def _record_consumer_heartbeat(self) -> None:
+        with self._heartbeat_lock:
+            self._last_consumer_heartbeat = time.monotonic()
 
     def _check_heartbeat(self) -> DependencyStatus:
         max_age_ms = int(self._settings.api_worker_heartbeat_max_age_seconds * 1000)
@@ -135,7 +202,38 @@ class WorkerRuntime:
             )
         return DependencyStatus(status="ok", age_ms=age_ms, max_age_ms=max_age_ms)
 
+    def _check_consumer_heartbeat(self) -> DependencyStatus:
+        max_age_ms = int(self._settings.api_worker_heartbeat_max_age_seconds * 1000)
+        if self._consumer_thread is not None and not self._consumer_thread.is_alive():
+            return DependencyStatus(
+                status="error",
+                max_age_ms=max_age_ms,
+                error="judge result consumer thread is not alive",
+            )
+        with self._heartbeat_lock:
+            hb = self._last_consumer_heartbeat
+        if hb is None:
+            return DependencyStatus(
+                status="error",
+                max_age_ms=max_age_ms,
+                error="judge result consumer loop has not started",
+            )
+        age_ms = max(0, int((time.monotonic() - hb) * 1000))
+        if age_ms > max_age_ms:
+            return DependencyStatus(
+                status="error",
+                age_ms=age_ms,
+                max_age_ms=max_age_ms,
+                error=f"judge result consumer heartbeat stale ({age_ms}ms > {max_age_ms}ms)",
+            )
+        return DependencyStatus(status="ok", age_ms=age_ms, max_age_ms=max_age_ms)
+
     def evaluate_ready(self) -> tuple[int, dict[str, Any]]:
+        extra_checks: dict[str, Callable[[], DependencyStatus]] = {
+            "worker_loop": self._check_heartbeat,
+        }
+        if self._enable_judge_result_consumer:
+            extra_checks["judge_result_consumer"] = self._check_consumer_heartbeat
         status_code, report = evaluate_readiness(
             probes={
                 "mysql": lambda: check_mysql(self._db_engine),
@@ -143,7 +241,7 @@ class WorkerRuntime:
                 "redis_mq": lambda: check_redis(self._redis_clients.mq),
             },
             redactor=self._redactor,
-            extra_checks={"worker_loop": self._check_heartbeat},
+            extra_checks=extra_checks,
         )
         return status_code, report.to_dict()
 
@@ -210,7 +308,19 @@ class WorkerRuntime:
                 logger.exception("worker task failed", extra={"task_name": task.name})
             self._task_next_run[task.name] = time.monotonic() + task.interval_seconds
 
+    def _start_result_consumer(self) -> None:
+        if self._result_consumer is None:
+            return
+        thread = threading.Thread(
+            target=self._result_consumer.run_forever,
+            name="api-worker-judge-results",
+            daemon=True,
+        )
+        thread.start()
+        self._consumer_thread = thread
+
     def run_forever(self) -> None:
+        self._start_result_consumer()
         self._start_http_server()
         self._record_heartbeat()
         logger.info("api-worker started", extra={"task_count": len(self._tasks)})
@@ -224,6 +334,11 @@ class WorkerRuntime:
             self._shutdown()
 
     def _shutdown(self) -> None:
+        self._stop_event.set()
+        if self._consumer_thread is not None:
+            self._consumer_thread.join(timeout=5.0)
+        if self._consumer_mq_client is not None:
+            self._consumer_mq_client.close()
         if self._http_server is not None:
             self._http_server.shutdown()
             self._http_server.server_close()

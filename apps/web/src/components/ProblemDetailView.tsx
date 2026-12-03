@@ -119,6 +119,13 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
         : null,
     [resolvedProblemCode, resolvedProblemId],
   );
+  const problemSamples = useMemo(() => {
+    if (!problem) {
+      return [];
+    }
+    const stmtWithSamples = problem.statements.find((stmt) => stmt.samples.length > 0);
+    return stmtWithSamples?.samples ?? [];
+  }, [problem]);
 
   useEffect(() => {
     if (resolvedProblemId === null) {
@@ -299,6 +306,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
             file={activeFile}
             reloadToken={fileReloadToken}
             lazyProblem={lazyProblemTarget}
+            problemSamples={problemSamples}
             preferredLanguage={preferredLanguage}
             actingOrgId={isSuperAdmin ? actingOrgId : undefined}
             flushSaveRef={flushSaveRef}

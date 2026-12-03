@@ -10,9 +10,22 @@ import {
   type ReactNode,
 } from "react";
 
+import { CustomRunDrawer, type CustomRunPhase } from "@/components/CustomRunDrawer";
 import { MonacoCodeEditor } from "@/components/MonacoCodeEditor";
-import { ApiClientError } from "@/lib/api-client";
+import { ApiClientError, isAbortError } from "@/lib/api-client";
+import {
+  createCustomRun,
+  customRunEventsUrl,
+  customRunFileStorageKey,
+  customRunProblemStorageKey,
+  fetchCustomRunStatus,
+  isTerminalCustomRunStatus,
+  readCustomRunIO,
+  writeCustomRunIO,
+  type CustomRunResult,
+} from "@/lib/custom-run-api";
 import { isFeatureEnabled } from "@/lib/feature-flags";
+import type { ProblemSample } from "@/lib/types";
 import {
   createWorkspaceFile,
   duplicateWorkspaceFile,
@@ -63,6 +76,7 @@ export interface WorkspaceEditorPaneProps {
   file: WorkspaceFileDetail | null;
   reloadToken?: number;
   lazyProblem?: LazyProblemTarget | null;
+  problemSamples?: ProblemSample[];
   preferredLanguage: WorkspaceLanguage;
   actingOrgId?: number | null;
   headerLeftSlot?: ReactNode;
@@ -77,11 +91,15 @@ export interface WorkspaceEditorPaneProps {
   flushSaveRef?: MutableRefObject<(() => Promise<WorkspaceFileDetail | null>) | null>;
 }
 
+const POLL_FALLBACK_INTERVAL_MS = 500;
+const POLL_FALLBACK_MAX_MS = 90_000;
+
 export function WorkspaceEditorPane({
   userId,
   file,
   reloadToken = 0,
   lazyProblem = null,
+  problemSamples = [],
   preferredLanguage,
   actingOrgId = null,
   headerLeftSlot,
@@ -110,12 +128,34 @@ export function WorkspaceEditorPane({
   );
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [runPhase, setRunPhase] = useState<CustomRunPhase>({ kind: "idle" });
+  const [customStdin, setCustomStdin] = useState<string>("");
+  const [customExpectedOutput, setCustomExpectedOutput] = useState<string>("");
 
   const activeTargetKey = file
     ? `file:${file.node.id}`
     : lazyProblem
       ? `lazy:${lazyProblem.id}`
       : "empty";
+  const boundProblemId = file?.node.problem_id ?? lazyProblem?.id ?? null;
+
+  const customStdinRef = useRef<string>(customStdin);
+  const customExpectedRef = useRef<string>(customExpectedOutput);
+  const runEpochRef = useRef<number>(0);
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runAbortRef = useRef<AbortController | null>(null);
+  const prevRunScopeRef = useRef<{
+    targetKey: string;
+    fileId: number | null;
+    problemId: number | null;
+    userId: number;
+    actingOrgId: number | null;
+  } | null>(null);
+
+  customStdinRef.current = customStdin;
+  customExpectedRef.current = customExpectedOutput;
 
   const fileRef = useRef<WorkspaceFileDetail | null>(file);
   const lazyProblemRef = useRef<LazyProblemTarget | null>(lazyProblem);
@@ -302,7 +342,10 @@ export function WorkspaceEditorPane({
       if (inFlightPromiseRef.current) {
         await inFlightPromiseRef.current;
       }
-      if (dirtyRef.current && !isConflict()) {
+      if (isConflict() || saveStateRef.current.kind === "error") {
+        return null;
+      }
+      if (dirtyRef.current) {
         return flushSaveInternalRef.current();
       }
       return fileRef.current;
@@ -435,7 +478,12 @@ export function WorkspaceEditorPane({
         const sameTarget =
           activeKeyRef.current === snapshotKey ||
           (snapshotKey.startsWith("lazy:") && activeKeyRef.current.startsWith("file:"));
-        if (sameTarget && dirtyRef.current && saveStateRef.current.kind !== "conflict") {
+        if (
+          sameTarget &&
+          dirtyRef.current &&
+          saveStateRef.current.kind !== "conflict" &&
+          saveStateRef.current.kind !== "error"
+        ) {
           if (pendingFollowupRef.current) {
             pendingFollowupRef.current = false;
             void flushSaveInternalRef.current();
@@ -851,6 +899,393 @@ export function WorkspaceEditorPane({
     }
   }, [actingOrgId, flushSave, pendingLanguageSwitch]);
 
+  const cleanupActiveRun = useCallback(() => {
+    runEpochRef.current += 1;
+    if (eventSourceRef.current !== null) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+    if (pollTimerRef.current !== null) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (runAbortRef.current !== null) {
+      runAbortRef.current.abort();
+      runAbortRef.current = null;
+    }
+  }, []);
+
+  const currentRunStorageKey = useCallback((): string | null => {
+    const currentFile = fileRef.current;
+    if (currentFile) {
+      return customRunFileStorageKey(userId, currentFile.node.id);
+    }
+    const lp = lazyProblemRef.current;
+    if (lp) {
+      return customRunProblemStorageKey(userId, lp.id);
+    }
+    return null;
+  }, [userId]);
+
+  useEffect(() => {
+    const currentFileId = file?.node.id ?? null;
+    const prev = prevRunScopeRef.current;
+    const isSameOrg = prev !== null && prev.actingOrgId === actingOrgId && prev.userId === userId;
+    const isLazyMaterialization =
+      isSameOrg &&
+      prev.fileId === null &&
+      prev.problemId !== null &&
+      currentFileId !== null &&
+      boundProblemId === prev.problemId;
+
+    prevRunScopeRef.current = {
+      targetKey: activeTargetKey,
+      fileId: currentFileId,
+      problemId: boundProblemId,
+      userId,
+      actingOrgId,
+    };
+
+    if (isLazyMaterialization && currentFileId !== null) {
+      writeCustomRunIO(customRunFileStorageKey(userId, currentFileId), {
+        stdin: customStdinRef.current,
+        expectedOutput: customExpectedRef.current,
+      });
+      return;
+    }
+
+    if (prev !== null && prev.targetKey === activeTargetKey && isSameOrg) {
+      return;
+    }
+
+    cleanupActiveRun();
+    setRunPhase({ kind: "idle" });
+
+    const key =
+      currentFileId !== null
+        ? customRunFileStorageKey(userId, currentFileId)
+        : boundProblemId !== null
+          ? customRunProblemStorageKey(userId, boundProblemId)
+          : null;
+    if (key) {
+      const stored = readCustomRunIO(key);
+      setCustomStdin(stored.stdin);
+      setCustomExpectedOutput(stored.expectedOutput);
+    } else {
+      setCustomStdin("");
+      setCustomExpectedOutput("");
+    }
+  }, [actingOrgId, activeTargetKey, boundProblemId, cleanupActiveRun, file?.node.id, userId]);
+
+  useEffect(() => {
+    return () => {
+      cleanupActiveRun();
+    };
+  }, [cleanupActiveRun]);
+
+  const handleCustomStdinChange = useCallback(
+    (nextStdin: string) => {
+      setCustomStdin(nextStdin);
+      customStdinRef.current = nextStdin;
+      const key = currentRunStorageKey();
+      if (key) {
+        writeCustomRunIO(key, {
+          stdin: nextStdin,
+          expectedOutput: customExpectedRef.current,
+        });
+      }
+    },
+    [currentRunStorageKey],
+  );
+
+  const handleCustomExpectedChange = useCallback(
+    (nextExpected: string) => {
+      setCustomExpectedOutput(nextExpected);
+      customExpectedRef.current = nextExpected;
+      const key = currentRunStorageKey();
+      if (key) {
+        writeCustomRunIO(key, {
+          stdin: customStdinRef.current,
+          expectedOutput: nextExpected,
+        });
+      }
+    },
+    [currentRunStorageKey],
+  );
+
+  const handleApplySample = useCallback(
+    (sample: ProblemSample) => {
+      setConsoleOpen(true);
+      setCustomStdin(sample.input);
+      setCustomExpectedOutput(sample.output);
+      customStdinRef.current = sample.input;
+      customExpectedRef.current = sample.output;
+      const key = currentRunStorageKey();
+      if (key) {
+        writeCustomRunIO(key, {
+          stdin: sample.input,
+          expectedOutput: sample.output,
+        });
+      }
+    },
+    [currentRunStorageKey],
+  );
+
+  const startPollingFallback = useCallback(
+    (jobId: string, epoch: number, timeLimitMs: number, memoryLimitKb: number) => {
+      if (runEpochRef.current !== epoch) {
+        return;
+      }
+      if (eventSourceRef.current !== null) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
+      setRunPhase((prev) =>
+        prev.kind === "finished"
+          ? prev
+          : {
+              kind: "waiting",
+              jobId,
+              status: prev.kind === "waiting" ? prev.status : "queued",
+              transport: "polling",
+              timeLimitMs,
+              memoryLimitKb,
+            },
+      );
+
+      const startedAt = Date.now();
+      const pollOnce = async () => {
+        if (runEpochRef.current !== epoch) {
+          return;
+        }
+        const controller = new AbortController();
+        runAbortRef.current = controller;
+        try {
+          const snapshot = await fetchCustomRunStatus(jobId, controller.signal);
+          if (runEpochRef.current !== epoch) {
+            return;
+          }
+          if (isTerminalCustomRunStatus(snapshot.status)) {
+            runAbortRef.current = null;
+            setRunPhase({ kind: "finished", result: snapshot, transport: "polling" });
+            return;
+          }
+          setRunPhase({
+            kind: "waiting",
+            jobId,
+            status: snapshot.status === "running" ? "running" : "queued",
+            transport: "polling",
+            timeLimitMs: snapshot.time_limit_ms,
+            memoryLimitKb: snapshot.memory_limit_kb,
+          });
+        } catch (err: unknown) {
+          if (runEpochRef.current !== epoch || isAbortError(err)) {
+            return;
+          }
+          if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
+            setRunPhase({ kind: "error", message: err.message });
+            return;
+          }
+        }
+        if (runEpochRef.current !== epoch) {
+          return;
+        }
+        if (Date.now() - startedAt >= POLL_FALLBACK_MAX_MS) {
+          setRunPhase({
+            kind: "error",
+            message: "Timed out waiting for custom run result. Try running again.",
+          });
+          return;
+        }
+        pollTimerRef.current = setTimeout(() => {
+          pollTimerRef.current = null;
+          void pollOnce();
+        }, POLL_FALLBACK_INTERVAL_MS);
+      };
+
+      void pollOnce();
+    },
+    [],
+  );
+
+  const handleCustomRun = useCallback(async () => {
+    if (!fileRef.current && !lazyProblemRef.current) {
+      return;
+    }
+    setConsoleOpen(true);
+    cleanupActiveRun();
+    const epoch = runEpochRef.current;
+
+    const readSaveState = (): WorkspaceSaveState => saveStateRef.current;
+    const conflictMessage =
+      "Version conflict detected. Resolve the conflict (Load Latest, Force Overwrite, or Save as Copy) before running.";
+
+    const preRunSaveState = readSaveState();
+    if (preRunSaveState.kind === "conflict") {
+      setRunPhase({ kind: "error", message: conflictMessage });
+      return;
+    }
+
+    setRunPhase({ kind: "submitting" });
+
+    const needsPreRunSave =
+      dirtyRef.current ||
+      inFlightPromiseRef.current !== null ||
+      preRunSaveState.kind === "unsaved" ||
+      preRunSaveState.kind === "saving" ||
+      preRunSaveState.kind === "error";
+
+    let savedSnapshot: WorkspaceFileDetail | null = fileRef.current;
+
+    if (needsPreRunSave) {
+      const saved = await flushSaveInternalRef.current();
+      if (runEpochRef.current !== epoch) {
+        return;
+      }
+      const postSaveState = readSaveState();
+      if (postSaveState.kind === "conflict") {
+        setRunPhase({ kind: "error", message: conflictMessage });
+        return;
+      }
+      if (saved === null || postSaveState.kind === "error") {
+        const reason =
+          postSaveState.kind === "error"
+            ? postSaveState.message
+            : "Workspace changes could not be saved.";
+        setRunPhase({
+          kind: "error",
+          message: `Cannot run until changes are saved: ${reason}`,
+        });
+        return;
+      }
+      savedSnapshot = saved;
+    }
+
+    const activeProblemId =
+      savedSnapshot?.node.problem_id ?? fileRef.current?.node.problem_id ?? lazyProblemRef.current?.id ?? null;
+    const runSourceCode = savedSnapshot ? savedSnapshot.content : contentRef.current;
+    const runLanguage = savedSnapshot
+      ? normalizeWorkspaceLanguage(savedSnapshot.node.language)
+      : languageRef.current;
+    const controller = new AbortController();
+    runAbortRef.current = controller;
+
+    try {
+      const created = await createCustomRun(
+        {
+          language: runLanguage,
+          source_code: runSourceCode,
+          stdin: customStdinRef.current,
+          problem_id: activeProblemId,
+        },
+        actingOrgId,
+        controller.signal,
+      );
+      if (runEpochRef.current !== epoch) {
+        return;
+      }
+      runAbortRef.current = null;
+
+      setRunPhase({
+        kind: "waiting",
+        jobId: created.job_id,
+        status: "queued",
+        transport: "sse",
+        timeLimitMs: created.time_limit_ms,
+        memoryLimitKb: created.memory_limit_kb,
+      });
+
+      if (typeof EventSource === "undefined") {
+        startPollingFallback(
+          created.job_id,
+          epoch,
+          created.time_limit_ms,
+          created.memory_limit_kb,
+        );
+        return;
+      }
+
+      const source = new EventSource(customRunEventsUrl(created.job_id), {
+        withCredentials: true,
+      });
+      eventSourceRef.current = source;
+      let terminalSeen = false;
+
+      const handlePayloadEvent = (rawEvent: Event) => {
+        if (runEpochRef.current !== epoch || terminalSeen) {
+          return;
+        }
+        const data = (rawEvent as MessageEvent<string>).data;
+        if (typeof data !== "string" || !data) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse(data) as CustomRunResult;
+          if (isTerminalCustomRunStatus(parsed.status)) {
+            terminalSeen = true;
+            source.close();
+            if (eventSourceRef.current === source) {
+              eventSourceRef.current = null;
+            }
+            setRunPhase({ kind: "finished", result: parsed, transport: "sse" });
+            return;
+          }
+          setRunPhase({
+            kind: "waiting",
+            jobId: created.job_id,
+            status: parsed.status === "running" ? "running" : "queued",
+            transport: "sse",
+            timeLimitMs: parsed.time_limit_ms ?? created.time_limit_ms,
+            memoryLimitKb: parsed.memory_limit_kb ?? created.memory_limit_kb,
+          });
+        } catch {
+          return;
+        }
+      };
+
+      const switchToPolling = () => {
+        if (runEpochRef.current !== epoch || terminalSeen) {
+          return;
+        }
+        source.close();
+        if (eventSourceRef.current === source) {
+          eventSourceRef.current = null;
+        }
+        startPollingFallback(
+          created.job_id,
+          epoch,
+          created.time_limit_ms,
+          created.memory_limit_kb,
+        );
+      };
+
+      source.addEventListener("status", handlePayloadEvent);
+      source.addEventListener("result", handlePayloadEvent);
+      source.addEventListener("timeout", switchToPolling);
+      source.onerror = switchToPolling;
+    } catch (err: unknown) {
+      if (runEpochRef.current !== epoch || isAbortError(err)) {
+        return;
+      }
+      runAbortRef.current = null;
+      if (err instanceof ApiClientError) {
+        const suffix =
+          err.status === 429 && err.retryAfter ? ` (retry after ${err.retryAfter}s)` : "";
+        setRunPhase({
+          kind: "error",
+          message: `${err.message}${suffix}`,
+          retryAfterSeconds: err.retryAfter,
+        });
+      } else {
+        setRunPhase({
+          kind: "error",
+          message: err instanceof Error ? err.message : "Failed to start custom run",
+        });
+      }
+    }
+  }, [actingOrgId, cleanupActiveRun, startPollingFallback]);
+
+  const isCustomRunning = runPhase.kind === "submitting" || runPhase.kind === "waiting";
   const contentBytes = useMemo(() => utf8ByteLength(content), [content]);
   const langSpec = WORKSPACE_LANGUAGES[language];
   const isCpp = familyForLanguage(language) === "cpp";
@@ -966,6 +1401,15 @@ export function WorkspaceEditorPane({
           >
             Save
           </button>
+          <button
+            type="button"
+            className="ws-btn ws-btn-run"
+            data-testid="custom-run-btn"
+            disabled={actionBusy || isCustomRunning || (!file && !lazyProblem)}
+            onClick={() => void handleCustomRun()}
+          >
+            {isCustomRunning ? "Running..." : "Run"}
+          </button>
           {headerRightSlot}
         </div>
       </div>
@@ -1054,6 +1498,20 @@ export function WorkspaceEditorPane({
         liveShareAdapter={liveShareAdapter}
         onLiveShareReady={onLiveShareReady}
         policyHooks={policyHooks}
+      />
+
+      <CustomRunDrawer
+        open={consoleOpen}
+        onToggleOpen={() => setConsoleOpen((v) => !v)}
+        phase={runPhase}
+        samples={problemSamples}
+        stdin={customStdin}
+        expectedOutput={customExpectedOutput}
+        onStdinChange={handleCustomStdinChange}
+        onExpectedOutputChange={handleCustomExpectedChange}
+        onApplySample={handleApplySample}
+        onRun={() => void handleCustomRun()}
+        runDisabled={actionBusy || (!file && !lazyProblem)}
       />
 
       <div className="ws-footer" data-testid="workspace-action-footer">

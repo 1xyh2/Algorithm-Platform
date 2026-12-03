@@ -37,18 +37,21 @@ export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
   readonly payload?: Record<string, unknown>;
+  readonly retryAfter?: number | null;
 
   constructor(
     status: number,
     code: string,
     detail: string,
     payload?: Record<string, unknown>,
+    retryAfter?: number | null,
   ) {
     super(detail);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
     this.payload = payload;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -118,7 +121,12 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     } catch {
       detail = `Request failed (${response.status})`;
     }
-    throw new ApiClientError(response.status, code, detail, payload);
+    const rawRetryAfter = response.headers.get("Retry-After");
+    const parsedRetryAfter =
+      rawRetryAfter && /^\d+$/.test(rawRetryAfter.trim())
+        ? Number.parseInt(rawRetryAfter.trim(), 10)
+        : null;
+    throw new ApiClientError(response.status, code, detail, payload, parsedRetryAfter);
   }
 
   if (response.status === 204) {
