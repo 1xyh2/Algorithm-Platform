@@ -23,7 +23,7 @@ export function writeActingOrgId(orgId: number): void {
   try {
     window.sessionStorage.setItem(ACTING_ORG_STORAGE_KEY, String(orgId));
   } catch {
-    // Ignore storage errors in restricted browsing contexts.
+    return;
   }
 }
 
@@ -34,6 +34,6 @@ export function clearActingOrgId(): void {
   try {
     window.sessionStorage.removeItem(ACTING_ORG_STORAGE_KEY);
   } catch {
-    // Ignore storage errors in restricted browsing contexts.
+    return;
   }
 }

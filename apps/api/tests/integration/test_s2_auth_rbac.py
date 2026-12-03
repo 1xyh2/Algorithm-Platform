@@ -35,8 +35,6 @@ def _nginx_base_url() -> str | None:
 
 
 class _SessionClient:
-    """HTTP client that preserves Secure cookies over internal Docker HTTP links."""
-
     def __init__(self, cookie_name: str, *, follow_redirects: bool = False) -> None:
         self._cookie_name = cookie_name
         self._client = httpx.Client(timeout=5.0, follow_redirects=follow_redirects)

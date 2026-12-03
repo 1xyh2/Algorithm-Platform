@@ -68,7 +68,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
         detail = payload.detail;
       }
     } catch {
-      // Non-JSON error body
+      detail = `Request failed (${response.status})`;
     }
     throw new ApiClientError(response.status, code, detail);
   }
