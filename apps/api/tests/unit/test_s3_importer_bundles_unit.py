@@ -856,6 +856,40 @@ def test_rewrite_markdown_handles_list_fences_and_blockquote_refs() -> None:
     assert "> [qfig]: /api/v1/assets/uuid-diagram.png" in rewritten
 
 
+def test_markdown_asset_rewriter_closes_list_item_fence_when_list_ends() -> None:
+    from app.modules.importer.service import _rewrite_markdown_bundled_assets
+
+    md_inline_list_fence = (
+        "- ```python\n"
+        "  ![inside_code](assets/diagram.png)\n"
+        "![sample](assets/diagram.png)\n"
+    )
+    rewritten_inline = _rewrite_markdown_bundled_assets(
+        md_inline_list_fence,
+        external_id="EXT1",
+        item_assets={"diagram.png": b"fake"},
+        resolve_url=lambda key: f"/api/v1/assets/uuid-{key}",
+    )
+    assert "  ![inside_code](assets/diagram.png)" in rewritten_inline
+    assert "![sample](/api/v1/assets/uuid-diagram.png)" in rewritten_inline
+
+    md_indented_list_fence = (
+        "- Example:\n"
+        "  ```text\n"
+        "  ![still_code](assets/diagram.png)\n"
+        "\n"
+        "![after_list](assets/diagram.png)\n"
+    )
+    rewritten_indented = _rewrite_markdown_bundled_assets(
+        md_indented_list_fence,
+        external_id="EXT1",
+        item_assets={"diagram.png": b"fake"},
+        resolve_url=lambda key: f"/api/v1/assets/uuid-{key}",
+    )
+    assert "  ![still_code](assets/diagram.png)" in rewritten_indented
+    assert "![after_list](/api/v1/assets/uuid-diagram.png)" in rewritten_indented
+
+
 def test_publish_gate_rejects_custom_spj_manifest_missing_spj_sha256(tmp_path: Path) -> None:
     from app.modules.auth.errors import ApiError
     from app.models.problem import Problem, TestBundle

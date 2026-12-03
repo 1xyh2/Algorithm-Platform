@@ -68,8 +68,9 @@ IMPORT_ZIP_LIMITS = ZipLimits(
 _ALLOWED_DIFFICULTIES: frozenset[str] = frozenset({"easy", "medium", "hard"})
 _MD_IMAGE_RE = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<inner>[^)]+)\)")
 _MD_BQ_PREFIX_RE = re.compile(r"^(?:[ ]{0,3}>[ \t]?)*")
+_MD_LIST_ITEM_RE = re.compile(r"^(?P<marker>[ \t]*(?:[-*+]|\d+[.)])[ \t]+)")
 _MD_FENCE_OPEN_RE = re.compile(
-    r"^(?P<bq>(?:[ ]{0,3}>[ \t]?)*)(?:[ \t]*(?:[-*+]|\d+[.)])[ \t]+)?[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>[^\r\n]*)$"
+    r"^(?P<bq>(?:[ ]{0,3}>[ \t]?)*)(?P<list>(?:[ \t]*(?:[-*+]|\d+[.)])[ \t]+)?)(?P<lead>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>[^\r\n]*)$"
 )
 _MD_LINK_DEF_LINE_RE = re.compile(
     r"^(?P<indent>(?:[ ]{0,3}>[ \t]?)*[ ]{0,3})\[(?P<label>(?:[^\[\]\\]|\\.)+)\]:(?P<sep>[ \t]*)(?P<rest>[^\r\n]+?)(?P<eol>\r?\n?)$"
@@ -756,6 +757,28 @@ def _is_valid_markdown_title(title: str) -> bool:
     return not title or bool(_MD_TITLE_RE.match(title))
 
 
+def _visual_width(prefix: str, start_col: int = 0) -> int:
+    col = start_col
+    for ch in prefix:
+        if ch == "\t":
+            col += 4 - (col % 4)
+        else:
+            col += 1
+    return col
+
+
+def _leading_visual_indent(text: str) -> int:
+    col = 0
+    for ch in text:
+        if ch == " ":
+            col += 1
+        elif ch == "\t":
+            col += 4 - (col % 4)
+        else:
+            break
+    return col
+
+
 def _rewrite_markdown_bundled_assets(
     md: str,
     *,
@@ -784,22 +807,35 @@ def _rewrite_markdown_bundled_assets(
 
     lines = md.splitlines(keepends=True)
     out: list[str] = []
-    active_fence: tuple[str, int, int] | None = None
+    # (fence_char, fence_len, fence_bq_depth, fence_min_indent)
+    active_fence: tuple[str, int, int, int] | None = None
+    active_list_indent = 0
+    active_list_bq_depth = 0
     idx = 0
 
     while idx < len(lines):
         line = lines[idx]
         line_no_eol = line.rstrip("\r\n")
+        bq_match = _MD_BQ_PREFIX_RE.match(line_no_eol)
+        bq_prefix = bq_match.group(0) if bq_match is not None else ""
+        bq_depth = bq_prefix.count(">")
+        after_bq = line_no_eol[len(bq_prefix) :]
 
         if active_fence is not None:
-            fence_char, fence_len, fence_bq_depth = active_fence
-            bq_match = _MD_BQ_PREFIX_RE.match(line_no_eol)
-            bq_prefix = bq_match.group(0) if bq_match is not None else ""
-            bq_depth = bq_prefix.count(">")
-            if bq_depth < fence_bq_depth:
+            fence_char, fence_len, fence_bq_depth, fence_min_indent = active_fence
+            if bq_depth < fence_bq_depth or (
+                fence_min_indent > 0
+                and after_bq.strip() != ""
+                and _leading_visual_indent(after_bq) < fence_min_indent
+            ):
                 active_fence = None
+                if bq_depth < active_list_bq_depth or (
+                    after_bq.strip() != ""
+                    and _leading_visual_indent(after_bq) < active_list_indent
+                ):
+                    active_list_indent = 0
             else:
-                remainder = line_no_eol[len(bq_prefix):].lstrip(" \t")
+                remainder = after_bq.lstrip(" \t")
                 if (
                     remainder.startswith(fence_char * fence_len)
                     and remainder.rstrip(" \t").strip(fence_char) == ""
@@ -809,16 +845,43 @@ def _rewrite_markdown_bundled_assets(
                 idx += 1
                 continue
 
+        if active_list_indent > 0 and (
+            bq_depth < active_list_bq_depth
+            or (
+                after_bq.strip() != ""
+                and _leading_visual_indent(after_bq) < active_list_indent
+            )
+        ):
+            active_list_indent = 0
+
         fence_match = _MD_FENCE_OPEN_RE.match(line_no_eol)
         if fence_match is not None:
             fence = fence_match.group("fence")
             info = fence_match.group("info")
             if not (fence[0] == "`" and "`" in info):
-                bq_depth = fence_match.group("bq").count(">")
-                active_fence = (fence[0], len(fence), bq_depth)
+                list_prefix = fence_match.group("list") or ""
+                lead = fence_match.group("lead") or ""
+                if list_prefix:
+                    fence_min_indent = _visual_width(list_prefix)
+                    active_list_indent = fence_min_indent
+                    active_list_bq_depth = bq_depth
+                elif (
+                    active_list_indent > 0
+                    and bq_depth == active_list_bq_depth
+                    and _visual_width(lead) >= active_list_indent
+                ):
+                    fence_min_indent = active_list_indent
+                else:
+                    fence_min_indent = 0
+                active_fence = (fence[0], len(fence), bq_depth, fence_min_indent)
                 out.append(line)
                 idx += 1
                 continue
+
+        list_match = _MD_LIST_ITEM_RE.match(after_bq)
+        if list_match is not None:
+            active_list_indent = _visual_width(list_match.group("marker"))
+            active_list_bq_depth = bq_depth
 
         header_only = _MD_LINK_DEF_HEADER_ONLY_RE.match(line)
         if header_only is not None and idx + 1 < len(lines):
