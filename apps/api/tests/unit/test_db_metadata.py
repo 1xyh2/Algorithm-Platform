@@ -8,6 +8,9 @@ from app.core.config import Settings
 from app.core.db import NAMING_CONVENTION, Base
 from app.main import create_app
 from app.models import (
+    AttendanceAuditLog,
+    AttendanceRecord,
+    AttendanceSession,
     Classroom,
     ClassStudent,
     ClassTeacher,
@@ -19,6 +22,7 @@ from app.models import (
     TestBundle,
     TopicTag,
     User,
+    UserDailyCheckin,
 )
 
 
@@ -200,4 +204,62 @@ def test_problem_bank_models_registered_with_expected_constraints() -> None:
     assert {ix.name for ix in assets.indexes} == {
         "ix_media_assets_status_created_at",
         "ix_media_assets_problem_id",
+    }
+
+
+def test_attendance_models_registered_with_expected_constraints() -> None:
+    expected_tables = {
+        "user_daily_checkins",
+        "attendance_sessions",
+        "attendance_records",
+        "attendance_audit_logs",
+    }
+    assert expected_tables <= set(Base.metadata.tables)
+
+    daily = UserDailyCheckin.__table__
+    sessions = AttendanceSession.__table__
+    records = AttendanceRecord.__table__
+    audit_logs = AttendanceAuditLog.__table__
+
+    assert set(daily.columns.keys()) == {"id", "user_id", "checkin_date", "created_at"}
+    assert daily.primary_key.name == "pk_user_daily_checkins"
+    assert {c.name for c in daily.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_user_daily_checkins_user_id_checkin_date"
+    }
+    assert {fk.name for fk in daily.foreign_key_constraints} == {
+        "fk_user_daily_checkins_user_id_users"
+    }
+
+    assert sessions.primary_key.name == "pk_attendance_sessions"
+    assert sessions.columns["live_session_id"].nullable is True
+    assert not any(
+        "live_session_id" in [c.name for c in fk.columns]
+        for fk in sessions.foreign_key_constraints
+    )
+    assert {c.name for c in sessions.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_attendance_sessions_status_valid"
+    }
+    assert {ix.name for ix in sessions.indexes} == {
+        "ix_attendance_sessions_org_id_class_id_opens_at",
+        "ix_attendance_sessions_live_session_id",
+    }
+
+    assert records.primary_key.name == "pk_attendance_records"
+    assert {c.name for c in records.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_attendance_records_session_id_student_id"
+    }
+    assert {c.name for c in records.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_attendance_records_status_valid"
+    }
+    assert {ix.name for ix in records.indexes} == {
+        "ix_attendance_records_org_id_student_id_status"
+    }
+
+    assert audit_logs.primary_key.name == "pk_attendance_audit_logs"
+    assert {c.name for c in audit_logs.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_attendance_audit_logs_from_status_valid",
+        "ck_attendance_audit_logs_to_status_valid",
+    }
+    assert {ix.name for ix in audit_logs.indexes} == {
+        "ix_attendance_audit_logs_session_id_created_at"
     }

@@ -1,4 +1,10 @@
 from app.core.db import NAMING_CONVENTION, Base
+from app.models.attendance import (
+    AttendanceAuditLog,
+    AttendanceRecord,
+    AttendanceSession,
+    UserDailyCheckin,
+)
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
 from app.models.org_user import Organization, User
 from app.models.problem import (
@@ -11,6 +17,9 @@ from app.models.problem import (
 )
 
 __all__ = [
+    "AttendanceAuditLog",
+    "AttendanceRecord",
+    "AttendanceSession",
     "Base",
     "ClassStudent",
     "ClassTeacher",
@@ -24,4 +33,5 @@ __all__ = [
     "TestBundle",
     "TopicTag",
     "User",
+    "UserDailyCheckin",
 ]
