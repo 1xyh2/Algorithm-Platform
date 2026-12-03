@@ -1135,6 +1135,8 @@ export function WorkspaceEditorPane({
       preRunSaveState.kind === "saving" ||
       preRunSaveState.kind === "error";
 
+    let savedSnapshot: WorkspaceFileDetail | null = fileRef.current;
+
     if (needsPreRunSave) {
       const saved = await flushSaveInternalRef.current();
       if (runEpochRef.current !== epoch) {
@@ -1156,17 +1158,23 @@ export function WorkspaceEditorPane({
         });
         return;
       }
+      savedSnapshot = saved;
     }
 
-    const activeProblemId = fileRef.current?.node.problem_id ?? lazyProblemRef.current?.id ?? null;
+    const activeProblemId =
+      savedSnapshot?.node.problem_id ?? fileRef.current?.node.problem_id ?? lazyProblemRef.current?.id ?? null;
+    const runSourceCode = savedSnapshot ? savedSnapshot.content : contentRef.current;
+    const runLanguage = savedSnapshot
+      ? normalizeWorkspaceLanguage(savedSnapshot.node.language)
+      : languageRef.current;
     const controller = new AbortController();
     runAbortRef.current = controller;
 
     try {
       const created = await createCustomRun(
         {
-          language: languageRef.current,
-          source_code: contentRef.current,
+          language: runLanguage,
+          source_code: runSourceCode,
           stdin: customStdinRef.current,
           problem_id: activeProblemId,
         },

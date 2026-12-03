@@ -446,3 +446,58 @@ def test_worker_runtime_readiness_turns_503_when_consumer_heartbeat_stale_or_dea
         assert "not alive" in body["dependencies"]["judge_result_consumer"]["error"]
     finally:
         runtime._shutdown()
+
+
+def test_xautoclaim_persists_cursor_across_max_pages_ticks() -> None:
+    from app.modules.judge_transport.consumer import JudgeResultConsumer, ResultDispatcher
+
+    seen_cursors: list[str] = []
+    handled_jobs: list[str] = []
+
+    class _FakeRedis:
+        def xautoclaim(self, *, start_id, **kwargs):
+            seen_cursors.append(start_id)
+            if start_id == "0-0":
+                return ("1000-0", [])
+            if start_id == "1000-0":
+                return ("2000-0", [])
+            return (
+                "0-0",
+                [
+                    (
+                        "2001-0",
+                        {
+                            "payload": json.dumps(
+                                {
+                                    "schema_version": "1.0",
+                                    "job_id": "cr_late_tail",
+                                    "event_type": "finished",
+                                    "is_final": True,
+                                    "status": "OK",
+                                }
+                            )
+                        },
+                    )
+                ],
+            )
+
+        def xack(self, *args):
+            return 1
+
+    dispatcher = ResultDispatcher()
+    dispatcher.register("custom_run", lambda ev: handled_jobs.append(ev.job_id))
+    consumer = JudgeResultConsumer(
+        redis_mq=_FakeRedis(),  # type: ignore[arg-type]
+        stream="judge:results:algorithm-platform",
+        group="api-worker",
+        dispatcher=dispatcher,
+        autoclaim_max_pages=2,
+    )
+    assert consumer.recover_idle_pending() == 0
+    assert seen_cursors == ["0-0", "1000-0"]
+    assert consumer.recover_idle_pending() == 1
+    assert seen_cursors == ["0-0", "1000-0", "2000-0"]
+    assert handled_jobs == ["cr_late_tail"]
+    # Next tick starts fresh from 0-0
+    assert consumer.recover_idle_pending() == 0
+    assert seen_cursors[-1] == "1000-0"

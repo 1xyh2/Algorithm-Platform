@@ -98,6 +98,7 @@ class JudgeResultConsumer:
         self._autoclaim_count = autoclaim_count
         self._autoclaim_max_pages = max(1, autoclaim_max_pages)
         self._last_autoclaim_at = 0.0
+        self._autoclaim_cursor = "0-0"
 
     def ensure_group(self) -> None:
         try:
@@ -157,8 +158,9 @@ class JudgeResultConsumer:
 
     def recover_idle_pending(self) -> int:
         processed = 0
-        cursor = "0-0"
+        cursor = self._autoclaim_cursor
         pages = 0
+        completed_scan = False
         while not self._stop_event.is_set() and pages < self._autoclaim_max_pages:
             pages += 1
             raw = self._redis_mq.xautoclaim(
@@ -176,8 +178,10 @@ class JudgeResultConsumer:
                 if self._process_entry(decoded_id, fields):
                     processed += 1
             if next_cursor == "0-0" or next_cursor == cursor:
+                completed_scan = True
                 break
             cursor = next_cursor
+        self._autoclaim_cursor = "0-0" if completed_scan else cursor
         self._last_autoclaim_at = time.monotonic()
         return processed
 
