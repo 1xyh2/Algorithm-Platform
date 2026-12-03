@@ -289,25 +289,36 @@ class _FakeVersionedRedis:
     def get(self, key: str) -> str | None:
         return self.store.get(key)
 
-    def eval(self, script: str, numkeys: int, *args: object) -> int:
+    def eval(self, script: str, numkeys: int, *args: object) -> object:
         keys = [str(a) for a in args[:numkeys]]
         argv = [str(a) for a in args[numkeys:]]
+        if "init_ver" in script:
+            if self.fail_reads:
+                raise RuntimeError("redis down")
+            ver_key, data_key = keys[0], keys[1]
+            init_ver = argv[0]
+            data = self.store.get(data_key)
+            ver = self.store.get(ver_key)
+            if not ver:
+                ver = init_ver
+                self.store[ver_key] = ver
+            return [ver, data]
         if "expected_ver" in script:
             ver_key, data_key = keys[0], keys[1]
             expected_ver, payload = argv[0], argv[1]
-            current_ver = self.store.get(ver_key) or "0"
-            if current_ver != expected_ver:
+            current_ver = self.store.get(ver_key)
+            if not current_ver or current_ver != expected_ver:
                 self.write_attempts.append(False)
                 return 0
             self.store[data_key] = payload
             self.write_attempts.append(True)
             return 1
 
+        new_ver = argv[0]
         total_deleted = 0
         for idx in range(0, len(keys), 2):
             ver_key, data_key = keys[idx], keys[idx + 1]
-            cur = int(self.store.get(ver_key) or "0")
-            self.store[ver_key] = str(cur + 1)
+            self.store[ver_key] = new_ver
             if data_key in self.store:
                 del self.store[data_key]
                 total_deleted += 1
@@ -600,7 +611,8 @@ def test_profile_cache_versioned_cas_prevents_stale_repopulation_and_fails_open(
         # CAS write must have been rejected because the epoch advanced mid-read.
         assert fake_redis.write_attempts == [False]
         assert fake_redis.get(profile_analytics_cache_key(user.id)) is None
-        assert fake_redis.get(profile_analytics_cache_version_key(user.id)) == "1"
+        ver_after_inv = fake_redis.get(profile_analytics_cache_version_key(user.id))
+        assert ver_after_inv is not None and len(ver_after_inv) == 32
 
         # The very next request must miss, read the fresh DB value, and populate v1.
         r2, hit2 = prof_svc.get_profile_analytics(
@@ -638,3 +650,107 @@ def test_profile_cache_versioned_cas_prevents_stale_repopulation_and_fails_open(
         assert hit4 is False
         assert r4.display_name == "After Mutation"
         assert len(fake_redis.write_attempts) == 2
+
+
+def test_profile_cache_rejects_stale_write_after_version_eviction_or_expiry() -> None:
+    from app.modules.profiles.cache import (
+        invalidate_profile_analytics_cache,
+        profile_analytics_cache_key,
+        profile_analytics_cache_version_key,
+        read_profile_analytics_cache,
+        write_profile_analytics_cache_if_version_matches,
+    )
+
+    fake_redis = _FakeVersionedRedis()
+    uid = 42
+    ver_key = profile_analytics_cache_version_key(uid)
+    data_key = profile_analytics_cache_key(uid)
+
+    # Case 1: allkeys-lru evicts version key while a slow reader holds an older token.
+    ver1, raw1 = read_profile_analytics_cache(fake_redis, uid)  # type: ignore[arg-type]
+    assert ver1 is not None and raw1 is None
+    fake_redis.store.pop(ver_key, None)
+    assert (
+        write_profile_analytics_cache_if_version_matches(
+            fake_redis,  # type: ignore[arg-type]
+            uid,
+            expected_version=ver1,
+            payload='{"stale":"evicted"}',
+        )
+        is False
+    )
+    assert fake_redis.get(data_key) is None
+
+    # Case 2: version key expires, then invalidation mints a fresh non-repeating token.
+    ver2, _ = read_profile_analytics_cache(fake_redis, uid)  # type: ignore[arg-type]
+    assert ver2 is not None and ver2 != ver1
+    fake_redis.store.pop(ver_key, None)
+    invalidate_profile_analytics_cache(fake_redis, uid)  # type: ignore[arg-type]
+    ver3 = fake_redis.get(ver_key)
+    assert ver3 is not None and ver3 != ver2
+    assert (
+        write_profile_analytics_cache_if_version_matches(
+            fake_redis,  # type: ignore[arg-type]
+            uid,
+            expected_version=ver2,
+            payload='{"stale":"expired"}',
+        )
+        is False
+    )
+    assert fake_redis.get(data_key) is None
+
+
+def test_class_member_user_ids_includes_former_students_with_attendance_records() -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.models import Base
+    from app.models.attendance import AttendanceRecord, AttendanceSession
+    from app.models.classroom import Classroom, ClassStudent
+    from app.models.org_user import Organization, User
+    from app.modules.orgs.org_router import _class_member_user_ids
+
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    now = dt.datetime(2026, 12, 3, 12, 0, 0)
+
+    with Session(engine) as db:
+        org = Organization(name="Org", slug="org", timezone="Asia/Shanghai", status="active")
+        db.add(org)
+        db.flush()
+        teacher = User(org_id=org.id, username="t1", display_name="T1", password_hash="x", role="teacher", status="active")
+        current_stu = User(org_id=org.id, username="s1", display_name="S1", password_hash="x", role="student", status="active")
+        former_stu = User(org_id=org.id, username="s2", display_name="S2", password_hash="x", role="student", status="active")
+        db.add_all([teacher, current_stu, former_stu])
+        db.flush()
+
+        cls = Classroom(org_id=org.id, name="Old Name", status="active")
+        db.add(cls)
+        db.flush()
+        db.add(ClassStudent(class_id=cls.id, student_id=current_stu.id, org_id=org.id))
+        sess = AttendanceSession(
+            org_id=org.id,
+            class_id=cls.id,
+            created_by=teacher.id,
+            title="Lesson 1",
+            checkin_code="123456",
+            status="closed",
+            opens_at=now,
+            closes_at=now,
+            late_until=now,
+        )
+        db.add(sess)
+        db.flush()
+        db.add(
+            AttendanceRecord(
+                org_id=org.id,
+                session_id=sess.id,
+                student_id=former_stu.id,
+                status="present",
+            )
+        )
+        db.commit()
+
+        affected = _class_member_user_ids(db, cls.id, org.id)
+        assert current_stu.id in affected
+        assert former_stu.id in affected

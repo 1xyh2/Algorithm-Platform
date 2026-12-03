@@ -39,6 +39,7 @@ from app.modules.importer.bundles import (
     create_test_bundle_for_problem,
 )
 from app.modules.profiles.cache import (
+    invalidate_profile_analytics_cache,
     profile_analytics_cache_key,
     profile_analytics_cache_version_key,
     read_profile_analytics_cache,
@@ -1063,3 +1064,124 @@ def test_profile_cache_race_and_superadmin_org_admin_invalidation(
         assert oa_after_org.status_code == 200
         assert oa_after_org.headers.get("x-profile-cache") == "MISS"
         assert oa_after_org.json()["org_name"] == new_org_name
+
+        # 4. Real-Redis version key eviction and expiry+invalidation must reject stale writes.
+        redis_cache.delete(stu_cache_key)
+        ver_evict, _ = read_profile_analytics_cache(redis_cache, stu_b1_id)
+        assert ver_evict is not None
+        redis_cache.delete(stu_ver_key)
+        assert (
+            write_profile_analytics_cache_if_version_matches(
+                redis_cache,
+                stu_b1_id,
+                expected_version=ver_evict,
+                payload='{"stale":"evicted"}',
+            )
+            is False
+        )
+        assert redis_cache.get(stu_cache_key) is None
+
+        ver_exp, _ = read_profile_analytics_cache(redis_cache, stu_b1_id)
+        assert ver_exp is not None
+        redis_cache.delete(stu_ver_key)
+        invalidate_profile_analytics_cache(redis_cache, stu_b1_id)
+        assert (
+            write_profile_analytics_cache_if_version_matches(
+                redis_cache,
+                stu_b1_id,
+                expected_version=ver_exp,
+                payload='{"stale":"expired"}',
+            )
+            is False
+        )
+        assert redis_cache.get(stu_cache_key) is None
+
+        # 5. Renaming a class must also invalidate profile cache for former students
+        #    who still have historical attendance records in that class.
+        _, t_b1_uname = profile_env["teacher_b1"]
+        t_b1_id = profile_env["teacher_b1"][0]
+        with _SessionClient(cookie_name) as c_tb1:
+            assert c_tb1.login(t_b1_uname, pw).status_code == 200
+            old_cls_name = f"Former Att Class {tag}"
+            renamed_cls_name = f"Former Att Class Renamed {tag}"
+            cls_resp = c_oa_b.request("POST", "/api/v1/org/classes", json={"name": old_cls_name})
+            assert cls_resp.status_code == 201, cls_resp.text
+            temp_cls_id = int(cls_resp.json()["id"])
+            assert (
+                c_oa_b.request(
+                    "POST",
+                    f"/api/v1/org/classes/{temp_cls_id}/teachers",
+                    json={"teacher_id": t_b1_id, "is_lead": True},
+                ).status_code
+                == 200
+            )
+            assert (
+                c_oa_b.request(
+                    "POST",
+                    f"/api/v1/org/classes/{temp_cls_id}/students",
+                    json={"student_id": stu_b1_id},
+                ).status_code
+                == 200
+            )
+            sess_resp = c_tb1.request(
+                "POST",
+                f"/api/v1/teach/classes/{temp_cls_id}/attendance-sessions",
+                json={"title": f"Former Checkin {tag}", "duration_minutes": 10},
+            )
+            assert sess_resp.status_code == 201, sess_resp.text
+            sess_body = sess_resp.json()
+            assert (
+                c_sb1.request(
+                    "POST",
+                    f"/api/v1/attendance-sessions/{sess_body['id']}/check-in",
+                    json={"code": sess_body["checkin_code"]},
+                ).status_code
+                == 200
+            )
+            # Remove student from the class; historical attendance record stays.
+            assert (
+                c_oa_b.request(
+                    "DELETE",
+                    f"/api/v1/org/classes/{temp_cls_id}/students/{stu_b1_id}",
+                ).status_code
+                == 200
+            )
+
+            # Warm student profile cache and verify HIT shows old class name.
+            p_miss = c_sb1.request("GET", f"/api/v1/profiles/{stu_b1_uname}/analytics")
+            assert p_miss.status_code == 200
+            assert p_miss.headers.get("x-profile-cache") == "MISS"
+            p_hit = c_sb1.request("GET", f"/api/v1/profiles/{stu_b1_uname}/analytics")
+            assert p_hit.status_code == 200
+            assert p_hit.headers.get("x-profile-cache") == "HIT"
+            assert any(
+                rec["class_name"] == old_cls_name
+                for rec in p_hit.json()["attendance"]["calendar"]
+            )
+            assert any(
+                rec["class_name"] == old_cls_name
+                for rec in p_hit.json()["attendance"]["by_class"]
+            )
+
+            # Rename the class; former student's cache must be invalidated immediately.
+            ren_resp = c_oa_b.request(
+                "PATCH",
+                f"/api/v1/org/classes/{temp_cls_id}",
+                json={"name": renamed_cls_name},
+            )
+            assert ren_resp.status_code == 200, ren_resp.text
+            p_after = c_sb1.request("GET", f"/api/v1/profiles/{stu_b1_uname}/analytics")
+            assert p_after.status_code == 200
+            assert p_after.headers.get("x-profile-cache") == "MISS"
+            assert any(
+                rec["class_name"] == renamed_cls_name
+                for rec in p_after.json()["attendance"]["calendar"]
+            )
+            assert any(
+                rec["class_name"] == renamed_cls_name
+                for rec in p_after.json()["attendance"]["by_class"]
+            )
+            assert not any(
+                rec["class_name"] == old_cls_name
+                for rec in p_after.json()["attendance"]["calendar"]
+            )

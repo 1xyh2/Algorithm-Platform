@@ -259,6 +259,12 @@ def can_edit_problem(
             return False
 
     if ctx.is_super_admin:
+        if (
+            ctx.is_acting_org
+            and problem.visibility != "platform_public"
+            and problem.origin_org_id != ctx.effective_org_id
+        ):
+            return False
         return True
 
     role = ctx.actor_user.role

@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
+from app.models.attendance import AttendanceRecord, AttendanceSession
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
 from app.models.org_user import User
 from app.modules.auth.audit import AuditRecorder
@@ -81,7 +82,23 @@ def _class_member_user_ids(db: Session, class_id: int, org_id: int) -> list[int]
         .scalars()
         .all()
     )
-    return list(dict.fromkeys([*student_ids, *teacher_ids]))
+    attendance_student_ids = (
+        db.execute(
+            select(AttendanceRecord.student_id)
+            .join(
+                AttendanceSession,
+                AttendanceSession.id == AttendanceRecord.session_id,
+            )
+            .where(
+                AttendanceSession.class_id == class_id,
+                AttendanceSession.org_id == org_id,
+            )
+            .distinct()
+        )
+        .scalars()
+        .all()
+    )
+    return list(dict.fromkeys([*student_ids, *teacher_ids, *attendance_student_ids]))
 
 
 def _assert_can_manage_org_user(scoped: OrgScopedAuthContext, target: User) -> None:
