@@ -4,7 +4,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, case, func, select, update
+from sqlalchemy import and_, case, func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.models.org_user import Organization
@@ -41,6 +41,20 @@ def reconcile_platform_counters(db: Session) -> ReconciliationReport:
     problems_updated = 0
     for problem_id in problem_ids:
         db.rollback()
+        if is_mysql:
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+
+        prob_stmt = select(
+            Problem.submission_count,
+            Problem.accepted_count,
+        ).where(Problem.id == problem_id)
+        if is_mysql:
+            prob_stmt = prob_stmt.with_for_update()
+        prob_row = db.execute(prob_stmt).one_or_none()
+        if prob_row is None:
+            db.rollback()
+            continue
+
         counts_stmt = select(
             func.coalesce(
                 func.sum(case((Submission.is_terminal.is_(True), 1), else_=0)),
@@ -61,23 +75,13 @@ def reconcile_platform_counters(db: Session) -> ReconciliationReport:
                 ),
                 0,
             ),
-        ).where(Submission.problem_id == problem_id)
-        if is_mysql:
-            counts_stmt = counts_stmt.with_for_update(read=True)
+        ).where(
+            Submission.problem_id == problem_id,
+            Submission.is_terminal.is_(True),
+        )
         total_cnt, ac_cnt = db.execute(counts_stmt).one()
         exp_sub_cnt = int(total_cnt)
         exp_ac_cnt = int(ac_cnt)
-
-        prob_stmt = select(
-            Problem.submission_count,
-            Problem.accepted_count,
-        ).where(Problem.id == problem_id)
-        if is_mysql:
-            prob_stmt = prob_stmt.with_for_update()
-        prob_row = db.execute(prob_stmt).one_or_none()
-        if prob_row is None:
-            db.rollback()
-            continue
 
         cur_sub_cnt, cur_ac_cnt = int(prob_row[0]), int(prob_row[1])
         if cur_sub_cnt != exp_sub_cnt or cur_ac_cnt != exp_ac_cnt:
@@ -104,20 +108,8 @@ def reconcile_platform_counters(db: Session) -> ReconciliationReport:
     organizations_updated = 0
     for org_id in org_ids:
         db.rollback()
-        storage_stmt = select(
-            func.coalesce(
-                func.sum(
-                    case(
-                        (MediaAsset.status == "attached", MediaAsset.size_bytes),
-                        else_=0,
-                    )
-                ),
-                0,
-            )
-        ).where(MediaAsset.org_id == org_id)
         if is_mysql:
-            storage_stmt = storage_stmt.with_for_update(read=True)
-        exp_storage = int(db.execute(storage_stmt).scalar_one())
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
 
         org_stmt = select(Organization.storage_used_bytes).where(Organization.id == org_id)
         if is_mysql:
@@ -126,6 +118,17 @@ def reconcile_platform_counters(db: Session) -> ReconciliationReport:
         if org_row is None:
             db.rollback()
             continue
+
+        storage_stmt = select(
+            func.coalesce(
+                func.sum(MediaAsset.size_bytes),
+                0,
+            )
+        ).where(
+            MediaAsset.org_id == org_id,
+            MediaAsset.status == "attached",
+        )
+        exp_storage = int(db.execute(storage_stmt).scalar_one())
 
         cur_storage = int(org_row[0])
         if cur_storage != exp_storage:
