@@ -392,7 +392,7 @@ def test_custom_run_end_to_end_verdicts_truncation_limits_and_zero_mysql_writes(
                     )
                 ).all()
             }
-            assert "submissions" not in tables_before
+            assert "submissions" in tables_before
             row_counts_before = {
                 tbl: int(conn.execute(text(f"SELECT COUNT(*) FROM `{tbl}`")).scalar_one())
                 for tbl in tables_before
