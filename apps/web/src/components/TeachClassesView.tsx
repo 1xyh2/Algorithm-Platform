@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
@@ -553,8 +554,22 @@ export function TeachClassesView() {
                               key={student.user_id}
                               data-testid={`teach-roster-row-${student.username}`}
                             >
-                              <td className="mono">{student.username}</td>
-                              <td>{student.display_name}</td>
+                              <td className="mono">
+                                <Link
+                                  href={`/profile/${encodeURIComponent(student.username)}`}
+                                  className="text-link"
+                                >
+                                  {student.username}
+                                </Link>
+                              </td>
+                              <td>
+                                <Link
+                                  href={`/profile/${encodeURIComponent(student.username)}`}
+                                  className="text-link"
+                                >
+                                  {student.display_name}
+                                </Link>
+                              </td>
                               <td>
                                 <span
                                   className={`badge ${student.status === "active" ? "badge-success" : "badge-danger"}`}

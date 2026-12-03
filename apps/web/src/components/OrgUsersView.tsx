@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
@@ -474,7 +475,14 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
                       const isEditing = editingUserId === member.id;
                       return (
                         <tr key={member.id} data-testid={`org-user-row-${member.username}`}>
-                          <td className="mono">{member.username}</td>
+                          <td className="mono">
+                            <Link
+                              href={`/profile/${encodeURIComponent(member.username)}`}
+                              className="text-link"
+                            >
+                              {member.username}
+                            </Link>
+                          </td>
                           <td>
                             {isEditing ? (
                               <input

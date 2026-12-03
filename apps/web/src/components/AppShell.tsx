@@ -387,9 +387,20 @@ export function AppShell({ user, children, fullBleed = false }: AppShellProps) {
 
             <div className="va-right">
               {user.org_name ? <span className="badge">{user.org_name}</span> : null}
-              <span className="badge badge-accent" data-testid="user-role-badge">
+              <Link
+                href={`/profile/${encodeURIComponent(user.username)}`}
+                className="badge badge-accent"
+                data-testid="user-role-badge"
+              >
                 {ROLE_LABELS[user.role]} · {user.display_name}
-              </span>
+              </Link>
+              <Link
+                href={`/profile/${encodeURIComponent(user.username)}`}
+                className="btn btn-sm btn-ghost"
+                data-testid="nav-my-profile-link"
+              >
+                Profile
+              </Link>
               <Link href="/change-password" className="btn btn-sm btn-ghost">
                 Password
               </Link>
