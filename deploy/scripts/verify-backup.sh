@@ -179,11 +179,13 @@ DRILL_MYSQL="${DRILL_ID}-mysql"
 cleanup() {
   local rc=$?
   set +e
-  docker rm -f "$DRILL_MYSQL" >/dev/null 2>&1 || true
+  docker rm -fv "$DRILL_MYSQL" >/dev/null 2>&1 || true
   docker network rm "$DRILL_NET" >/dev/null 2>&1 || true
   rm -rf "$TMP_ROOT" >/dev/null 2>&1 || true
   exit "$rc"
 }
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap cleanup EXIT
 
 docker_build_with_proxy() {
@@ -244,10 +246,11 @@ run_restic_ro() {
 }
 
 echo "=== 1. Inspect latest restic snapshot (read-only) ==="
-snapshots_json="$(run_restic_ro snapshots --latest 1 --json)"
-LATEST_SNAPSHOT_ID="$(python3 - "$snapshots_json" <<'PY'
-import json, sys
-items = json.loads(sys.argv[1]) or []
+SNAPSHOTS_JSON_FILE="${TMP_ROOT}/snapshots.json"
+run_restic_ro snapshots --latest 1 --json > "$SNAPSHOTS_JSON_FILE"
+LATEST_SNAPSHOT_ID="$(python3 - "$SNAPSHOTS_JSON_FILE" <<'PY'
+import json, pathlib, sys
+items = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")) or []
 if not items:
     sys.exit(1)
 snap = items[-1]
@@ -258,14 +261,16 @@ PY
 pass "Resolved latest restic snapshot: $LATEST_SNAPSHOT_ID"
 
 echo "=== 2. Verify ephemeral /data/staging and /data/exports are absent from snapshot ==="
-snapshot_paths="$(run_restic_ro ls "$LATEST_SNAPSHOT_ID")"
-python3 - "$snapshot_paths" <<'PY'
-import sys
+SNAPSHOT_PATHS_FILE="${TMP_ROOT}/snapshot-paths.txt"
+run_restic_ro ls "$LATEST_SNAPSHOT_ID" > "$SNAPSHOT_PATHS_FILE"
+python3 - "$SNAPSHOT_PATHS_FILE" <<'PY'
+import pathlib, sys
 forbidden = []
-for raw in sys.argv[1].splitlines():
-    p = raw.strip()
-    if p == "/data/staging" or p.startswith("/data/staging/") or p == "/data/exports" or p.startswith("/data/exports/"):
-        forbidden.append(p)
+with pathlib.Path(sys.argv[1]).open("r", encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        p = raw.strip()
+        if p == "/data/staging" or p.startswith("/data/staging/") or p == "/data/exports" or p.startswith("/data/exports/"):
+            forbidden.append(p)
 if forbidden:
     raise SystemExit(f"Found forbidden ephemeral paths in restic snapshot: {forbidden[:10]}")
 PY
@@ -361,24 +366,26 @@ if [[ "$SAMPLE_BUNDLES" -gt 0 ]]; then
   bundle_limit_sql="LIMIT ${SAMPLE_BUNDLES}"
 fi
 
-bundles_tsv="$(docker exec -e "MYSQL_PWD=${EPHEMERAL_ROOT_PW}" "$DRILL_MYSQL" \
+BUNDLES_TSV_FILE="${TMP_ROOT}/bundles.tsv"
+docker exec -e "MYSQL_PWD=${EPHEMERAL_ROOT_PW}" "$DRILL_MYSQL" \
   mysql -N -B -u root "$MYSQL_DATABASE" -e "
     SELECT id, bundle_id, version, checker_type, testcase_count, manifest_sha256, storage_path
     FROM test_bundles
     ORDER BY id ASC
     ${bundle_limit_sql};
-  ")"
+  " > "$BUNDLES_TSV_FILE"
 
-assets_tsv="$(docker exec -e "MYSQL_PWD=${EPHEMERAL_ROOT_PW}" "$DRILL_MYSQL" \
+ASSETS_TSV_FILE="${TMP_ROOT}/assets.tsv"
+docker exec -e "MYSQL_PWD=${EPHEMERAL_ROOT_PW}" "$DRILL_MYSQL" \
   mysql -N -B -u root "$MYSQL_DATABASE" -e "
     SELECT id, public_id, sha256, storage_rel_path
     FROM media_assets
     WHERE status = 'attached'
     ORDER BY id ASC
     LIMIT 50;
-  ")"
+  " > "$ASSETS_TSV_FILE"
 
-python3 - "$RESTORE_DIR" "$bundles_tsv" "$assets_tsv" <<'PY'
+python3 - "$RESTORE_DIR" "$BUNDLES_TSV_FILE" "$ASSETS_TSV_FILE" <<'PY'
 import hashlib
 import json
 import pathlib
@@ -387,8 +394,8 @@ import sys
 restore_root = pathlib.Path(sys.argv[1]).resolve()
 testcases_root = (restore_root / "data" / "testcases").resolve()
 assets_root = (restore_root / "data" / "assets").resolve()
-bundles_raw = sys.argv[2]
-assets_raw = sys.argv[3]
+bundles_raw = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+assets_raw = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
 
 def sha256_file(path: pathlib.Path) -> str:
     h = hashlib.sha256()

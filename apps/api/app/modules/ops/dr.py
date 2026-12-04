@@ -286,6 +286,7 @@ def reconcile_after_restore(
                     submissions_skipped_already_requeued += 1
                     continue
 
+                enqueued = False
                 try:
                     limits = compute_effective_limits(
                         time_limit_ms=problem.time_limit_ms,
@@ -318,17 +319,20 @@ def reconcile_after_restore(
                     detail.case_results_json = None
                     detail.error_message = None
 
-                    db.commit()
+                    db.flush()
                     enqueue_judge_job(redis_mq, STREAM_JOBS_NORMAL, envelope)
+                    enqueued = True
+                    db.commit()
                 except Exception:
                     db.rollback()
-                    try:
-                        redis_mq.delete(dedup_key)
-                    except Exception:
-                        logger.warning(
-                            "failed to clear dr requeue dedup key after error",
-                            extra={"submission_id": submission.id},
-                        )
+                    if not enqueued:
+                        try:
+                            redis_mq.delete(dedup_key)
+                        except Exception:
+                            logger.warning(
+                                "failed to clear dr requeue dedup key after error",
+                                extra={"submission_id": submission.id},
+                            )
                     raise
 
                 submissions_requeued += 1

@@ -3,8 +3,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 from pathlib import Path
+from typing import cast
 
 import pytest
+from redis import Redis
+from redis.exceptions import ResponseError
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -43,6 +46,7 @@ from app.modules.ops.domain import (
 from app.modules.ops.dr import (
     DR_JOB_INTERRUPTED_CODE,
     DR_JOB_INTERRUPTED_MESSAGE,
+    DR_REQUEUE_DEDUP_KEY_PREFIX,
     DR_SUBMISSION_BUNDLE_UNAVAILABLE_ERROR,
     DR_SUBMISSION_INTERRUPTED_ERROR,
     reconcile_after_restore,
@@ -50,10 +54,11 @@ from app.modules.ops.dr import (
 
 
 class FakeRedisMq:
-    def __init__(self) -> None:
+    def __init__(self, *, xadd_error: Exception | None = None) -> None:
         self.kv: dict[str, tuple[str, int | None]] = {}
         self.streams: dict[str, list[tuple[str, dict[str, str]]]] = {}
         self._seq = 0
+        self.xadd_error = xadd_error
 
     def set(
         self,
@@ -85,6 +90,8 @@ class FakeRedisMq:
         approximate: bool = True,
     ) -> str:
         _ = (maxlen, approximate)
+        if self.xadd_error is not None:
+            raise self.xadd_error
         self._seq += 1
         entry_id = f"1700000000000-{self._seq}"
         self.streams.setdefault(stream, []).append((entry_id, dict(fields)))
@@ -404,7 +411,7 @@ def test_reconcile_requeue_enqueues_valid_v1_envelope_and_is_idempotent(
             settings,
             stale_minutes=5,
             mode="requeue",
-            redis_mq=fake_mq,  # type: ignore[arg-type]
+            redis_mq=cast(Redis, fake_mq),
             now=now,
         )
         assert first.submissions_scanned == 1
@@ -441,7 +448,7 @@ def test_reconcile_requeue_enqueues_valid_v1_envelope_and_is_idempotent(
             settings,
             stale_minutes=5,
             mode="requeue",
-            redis_mq=fake_mq,  # type: ignore[arg-type]
+            redis_mq=cast(Redis, fake_mq),
             now=now,
         )
         assert second.submissions_scanned == 1
@@ -488,7 +495,7 @@ def test_reconcile_requeue_marks_se_when_bundle_missing(
             settings,
             stale_minutes=5,
             mode="requeue",
-            redis_mq=fake_mq,  # type: ignore[arg-type]
+            redis_mq=cast(Redis, fake_mq),
             now=now,
         )
         assert report.submissions_requeued == 0
@@ -506,6 +513,111 @@ def test_reconcile_requeue_marks_se_when_bundle_missing(
             assert detail.error_message == DR_SUBMISSION_BUNDLE_UNAVAILABLE_ERROR
             problem = db.get(Problem, ids["problem_id"])
             assert problem is not None and problem.submission_count == 2
+    finally:
+        engine.dispose()
+
+
+def test_reconcile_requeue_rolls_back_db_and_clears_dedup_on_xadd_failure(
+    sample_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    testcases_dir = tmp_path / "testcases"
+    testcases_dir.mkdir(parents=True, exist_ok=True)
+    settings = sample_settings.model_copy(update={"testcases_dir": str(testcases_dir)})
+
+    engine = _make_sqlite_engine()
+    try:
+        ids = _seed_base_problem_and_users(engine, testcases_dir=testcases_dir)
+        now = dt.datetime(2026, 12, 4, 10, 0, 0, tzinfo=dt.timezone.utc)
+        old_12m = now.replace(tzinfo=None) - dt.timedelta(minutes=12)
+
+        with Session(engine) as db:
+            bundle = db.get(TestBundle, ids["bundle_pk"])
+            assert bundle is not None
+            stale = Submission(
+                org_id=ids["org_id"],
+                user_id=ids["student_a_id"],
+                problem_id=ids["problem_id"],
+                judge_job_id="sub_dr_xadd_wrongtype",
+                language="cpp17",
+                bundle_id=bundle.bundle_id,
+                bundle_version=bundle.version,
+                status="judging",
+                passed_cases=1,
+                total_cases=2,
+                is_terminal=False,
+                created_at=old_12m,
+            )
+            db.add(stale)
+            db.flush()
+            db.add(
+                SubmissionDetail(
+                    submission_id=stale.id,
+                    source_code="#include <iostream>\nint main(){return 0;}\n",
+                    compile_output="prior compile warning",
+                    case_results_json=[{"case_id": "1", "verdict": "AC"}],
+                    error_message="prior transient detail",
+                )
+            )
+            db.commit()
+            stale_id = stale.id
+
+        fake_mq = FakeRedisMq(
+            xadd_error=ResponseError(
+                "WRONGTYPE Operation against a key holding the wrong kind of value"
+            )
+        )
+        with pytest.raises(ResponseError, match="WRONGTYPE"):
+            reconcile_after_restore(
+                engine,
+                settings,
+                stale_minutes=5,
+                mode="requeue",
+                redis_mq=cast(Redis, fake_mq),
+                now=now,
+            )
+
+        dedup_key = f"{DR_REQUEUE_DEDUP_KEY_PREFIX}{stale_id}"
+        assert dedup_key not in fake_mq.kv
+        assert fake_mq.streams.get(STREAM_JOBS_NORMAL, []) == []
+
+        with Session(engine) as db:
+            sub = db.get(Submission, stale_id)
+            detail = db.get(SubmissionDetail, stale_id)
+            assert sub is not None and detail is not None
+            assert sub.status == "judging"
+            assert sub.judge_job_id == "sub_dr_xadd_wrongtype"
+            assert sub.passed_cases == 1
+            assert sub.total_cases == 2
+            assert sub.verdict is None
+            assert sub.is_terminal is False
+            assert sub.finished_at is None
+            assert detail.compile_output == "prior compile warning"
+            assert detail.case_results_json == [{"case_id": "1", "verdict": "AC"}]
+            assert detail.error_message == "prior transient detail"
+
+        fake_mq.xadd_error = None
+        retry = reconcile_after_restore(
+            engine,
+            settings,
+            stale_minutes=5,
+            mode="requeue",
+            redis_mq=cast(Redis, fake_mq),
+            now=now,
+        )
+        assert retry.submissions_requeued == 1
+        assert dedup_key in fake_mq.kv
+        assert len(fake_mq.streams.get(STREAM_JOBS_NORMAL, [])) == 1
+
+        with Session(engine) as db:
+            sub = db.get(Submission, stale_id)
+            detail = db.get(SubmissionDetail, stale_id)
+            assert sub is not None and detail is not None
+            assert sub.status == "pending"
+            assert sub.passed_cases == 0
+            assert detail.compile_output is None
+            assert detail.case_results_json is None
+            assert detail.error_message is None
     finally:
         engine.dispose()
 

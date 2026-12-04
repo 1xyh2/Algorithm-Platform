@@ -32,7 +32,11 @@ cleanup_stack() {
 cleanup() {
   local rc=$?
   set +e
-  docker rm -f "${COMPOSE_PROJECT}-pytest" "${COMPOSE_PROJECT}-backup-once" >/dev/null 2>&1 || true
+  docker rm -fv \
+    "${COMPOSE_PROJECT}-pytest" \
+    "${COMPOSE_PROJECT}-backup-once" \
+    "${COMPOSE_PROJECT}-sigterm-test" \
+    "${COMPOSE_PROJECT}-lock-test" >/dev/null 2>&1 || true
   cleanup_stack
   docker image rm -f "$API_RUNTIME_IMAGE" "$API_TEST_IMAGE" "$BACKUP_IMAGE" "$ENGINE_IMAGE" >/dev/null 2>&1 || true
   rm -rf "$TMP_ROOT" >/dev/null 2>&1 || true
@@ -345,6 +349,11 @@ asset_abs = pathlib.Path(settings.assets_dir) / asset_rel
 asset_abs.parent.mkdir(parents=True, exist_ok=True)
 asset_abs.write_bytes(png_bytes)
 
+argmax_dir = pathlib.Path(settings.assets_dir) / "s6-argmax-regression-padding-directory"
+argmax_dir.mkdir(parents=True, exist_ok=True)
+for idx in range(2100):
+    (argmax_dir / f"file-{idx:04d}-padding-for-linux-max-arg-strlen-check.txt").write_bytes(b"x")
+
 sf = create_session_factory(eng)
 pw_hash = hash_password("BackupSeedPass#2026")
 with sf() as db:
@@ -562,7 +571,303 @@ while time.monotonic() < deadline:
 raise SystemExit(f"Expected backup_stale alert to clear after backup --once, last={last!r}")
 PY
 
-echo "=== 7. Run verify-backup.sh restore drill end to end (primary volume + remote copy) ==="
+echo "=== 6b. Verify backup sidecar regression invariants (host/prune, status failure, DST, SIGTERM, concurrent lock) ==="
+docker run --rm --entrypoint restic \
+  -e "RESTIC_REPOSITORY=/backups/restic-repo" \
+  -e "RESTIC_PASSWORD=$(grep -E '^RESTIC_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)" \
+  -v "${COMPOSE_PROJECT}_backups_data:/backups:ro" \
+  "$BACKUP_IMAGE" --no-lock --no-cache snapshots --latest 1 --json > "$TMP_ROOT/primary-snap.json"
+python3 - "$TMP_ROOT/primary-snap.json" <<'PY'
+import json, pathlib, sys
+snaps = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert snaps, "expected at least one snapshot in primary repo"
+assert snaps[-1].get("hostname") == "algorithm-platform-backup", snaps[-1]
+print(f"[PASS] Verified primary backup snapshot uses stable hostname={snaps[-1]['hostname']}")
+PY
+
+docker run --rm --entrypoint restic \
+  -e "RESTIC_REPOSITORY=/backups/restic-repo" \
+  -e "RESTIC_PASSWORD=$(grep -E '^RESTIC_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)" \
+  -v "${COMPOSE_PROJECT}_backups_data:/backups:ro" \
+  "$BACKUP_IMAGE" --no-lock --no-cache ls latest > "$TMP_ROOT/primary-ls.txt"
+python3 - "$TMP_ROOT/primary-ls.txt" <<'PY'
+import pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+lines = [l for l in raw.splitlines() if l.strip()]
+assert len(lines) >= 2100, f"expected >= 2100 paths for ARG_MAX check, got {len(lines)}"
+assert len(raw) > 131072, f"expected restic ls output > 131072 bytes (Linux MAX_ARG_STRLEN), got {len(raw)}"
+print(f"[PASS] Primary snapshot contains {len(lines)} paths ({len(raw)} bytes > 131072 MAX_ARG_STRLEN)")
+PY
+
+STUB_OK_BIN="$TMP_ROOT/stub-ok-bin"
+mkdir -p "$STUB_OK_BIN"
+cat > "$STUB_OK_BIN/mysqldump" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+for arg in "$@"; do
+  case "$arg" in
+    --result-file=*) out="${arg#--result-file=}" ;;
+  esac
+done
+printf 'SELECT 1;\n' > "$out"
+EOF
+chmod 0755 "$STUB_OK_BIN/mysqldump"
+
+DUMMY_TC_DIR="$TMP_ROOT/reg-testcases"
+DUMMY_ASSETS_DIR="$TMP_ROOT/reg-assets"
+mkdir -p "$DUMMY_TC_DIR" "$DUMMY_ASSETS_DIR"
+printf 'ok\n' > "$DUMMY_TC_DIR/sample.txt"
+printf 'ok\n' > "$DUMMY_ASSETS_DIR/sample.txt"
+chmod -R a+rX "$DUMMY_TC_DIR" "$DUMMY_ASSETS_DIR"
+
+RETENTION_BACKUPS="$TMP_ROOT/reg-retention-backups"
+mkdir -p "$RETENTION_BACKUPS"
+chmod 0777 "$RETENTION_BACKUPS"
+docker run --rm --entrypoint bash \
+  -e "RESTIC_REPOSITORY=/backups/restic-repo" \
+  -e "RESTIC_PASSWORD=retention-test-pw" \
+  -e "RESTIC_CACHE_DIR=/tmp/restic-cache" \
+  -v "${RETENTION_BACKUPS}:/backups:rw" \
+  -v "${DUMMY_TC_DIR}:/data/testcases:ro" \
+  -v "${DUMMY_ASSETS_DIR}:/data/assets:ro" \
+  "$BACKUP_IMAGE" -euo pipefail -c '
+    restic init >/dev/null
+    for i in $(seq 1 12); do
+      day=$(printf "2020-01-%02d" $(( i + 5 )))
+      d="/tmp/alg-backup-seed-${i}"
+      mkdir -p "$d"
+      printf "SELECT %d;\n" "$i" > "${d}/algorithm_platform.sql"
+      restic backup --host "ephemeral-host-${i}" --time "${day} 03:30:00" --tag mysql-first \
+        "${d}/algorithm_platform.sql" /data/testcases /data/assets >/dev/null
+      rm -rf "$d"
+    done
+    before_count="$(restic snapshots --json | jq length)"
+    [[ "$before_count" -eq 12 ]] || { echo "expected 12 seeded snapshots, got $before_count" >&2; exit 1; }
+  '
+
+RETENTION_LOG="$TMP_ROOT/reg-retention.log"
+docker run --rm \
+  -e "PATH=/stub-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+  -e "MYSQL_HOST=mysql" \
+  -e "MYSQL_DATABASE=algorithm_platform" \
+  -e "MYSQL_USER=algo_app" \
+  -e "MYSQL_PASSWORD=retention-db-pw" \
+  -e "RESTIC_REPOSITORY=/backups/restic-repo" \
+  -e "RESTIC_PASSWORD=retention-test-pw" \
+  -e "BACKUP_KEEP_DAILY=7" \
+  -e "BACKUP_KEEP_WEEKLY=4" \
+  -v "${STUB_OK_BIN}:/stub-bin:ro" \
+  -v "${RETENTION_BACKUPS}:/backups:rw" \
+  -v "${DUMMY_TC_DIR}:/data/testcases:ro" \
+  -v "${DUMMY_ASSETS_DIR}:/data/assets:ro" \
+  "$BACKUP_IMAGE" --once >"$RETENTION_LOG" 2>&1
+audit_backup_json_logs "retention-prune" "$RETENTION_LOG"
+
+docker run --rm --entrypoint restic \
+  -e "RESTIC_REPOSITORY=/backups/restic-repo" \
+  -e "RESTIC_PASSWORD=retention-test-pw" \
+  -v "${RETENTION_BACKUPS}:/backups:ro" \
+  "$BACKUP_IMAGE" --no-lock --no-cache snapshots --json > "$TMP_ROOT/retention-after.json"
+python3 - "$TMP_ROOT/retention-after.json" <<'PY'
+import json, pathlib, sys
+snaps = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert len(snaps) == 7, f"expected 7 snapshots after cross-host prune (keep-daily=7, keep-weekly=4), got {len(snaps)}"
+assert snaps[-1]["hostname"] == "algorithm-platform-backup", snaps[-1]
+print(f"[PASS] Cross-hostname restic forget --group-by '' pruned 13 snapshots across 13 hosts/paths down to {len(snaps)}")
+PY
+
+STATUS_FAIL_BACKUPS="$TMP_ROOT/reg-status-fail-backups"
+mkdir -p "$STATUS_FAIL_BACKUPS/last_success.json"
+chmod 0777 "$STATUS_FAIL_BACKUPS"
+chmod 0755 "$STATUS_FAIL_BACKUPS/last_success.json"
+STATUS_FAIL_LOG="$TMP_ROOT/reg-status-fail.log"
+status_fail_rc=0
+docker run --rm \
+  -e "PATH=/stub-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+  -e "MYSQL_HOST=mysql" \
+  -e "MYSQL_DATABASE=algorithm_platform" \
+  -e "MYSQL_USER=algo_app" \
+  -e "MYSQL_PASSWORD=status-fail-db-pw" \
+  -e "RESTIC_REPOSITORY=/backups/restic-repo" \
+  -e "RESTIC_PASSWORD=status-fail-pw" \
+  -v "${STUB_OK_BIN}:/stub-bin:ro" \
+  -v "${STATUS_FAIL_BACKUPS}:/backups:rw" \
+  -v "${DUMMY_TC_DIR}:/data/testcases:ro" \
+  -v "${DUMMY_ASSETS_DIR}:/data/assets:ro" \
+  "$BACKUP_IMAGE" --once >"$STATUS_FAIL_LOG" 2>&1 || status_fail_rc=$?
+[[ "$status_fail_rc" -ne 0 ]] || fail "backup --once exited 0 despite last_success.json publish failure"
+audit_backup_json_logs "status-publish-fail" "$STATUS_FAIL_LOG"
+python3 - "$STATUS_FAIL_LOG" "$STATUS_FAIL_BACKUPS" <<'PY'
+import json, pathlib, sys
+records = [json.loads(l) for l in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if l.strip()]
+msgs = [r.get("msg") for r in records]
+assert "backup cycle completed" not in msgs, f"logged completed despite status publish failure: {msgs}"
+assert any(r.get("level") == "error" and "backup status file" in str(r.get("msg")) for r in records), records
+leftover_tmps = list(pathlib.Path(sys.argv[2]).glob(".last_success.json.tmp.*"))
+assert not leftover_tmps, f"leftover temp status files: {leftover_tmps}"
+print("[PASS] Verified backup --once fails non-zero and never logs completed when publishing last_success.json fails")
+PY
+
+docker run --rm --entrypoint bash "$BACKUP_IMAGE" -euo pipefail -c '
+  source /usr/local/bin/run-backup.sh
+  check_case() {
+    local tz="$1" sched="$2" now_local="$3" exp_local="$4" exp_delay="$5"
+    export TZ="$tz"
+    BACKUP_SCHEDULE_TIME="$sched"
+    local now_ep target_ep delay actual_local
+    now_ep="$(date -d "$now_local" +%s)"
+    target_ep="$(next_target_epoch "$now_ep")"
+    delay="$(seconds_until_next_run "$now_ep")"
+    actual_local="$(date -d "@${target_ep}" "+%Y-%m-%d %H:%M:%S %Z")"
+    [[ "$delay" -eq "$exp_delay" ]] || { echo "FAIL $tz $now_local: expected delay $exp_delay got $delay (target=$actual_local)" >&2; exit 1; }
+    [[ "$actual_local" == "$exp_local"* ]] || { echo "FAIL $tz $now_local: expected target $exp_local got $actual_local" >&2; exit 1; }
+  }
+  check_case "Europe/Helsinki" "03:30" "2026-03-28 04:00:00" "2026-03-29 04:00:00" 82800
+  check_case "Europe/Helsinki" "03:30" "2026-03-29 02:59:00" "2026-03-29 04:00:00" 60
+  check_case "Europe/Helsinki" "03:30" "2026-03-29 04:00:00" "2026-03-30 03:30:00" 84600
+  check_case "Europe/Helsinki" "03:30" "2026-10-24 04:00:00" "2026-10-25 03:30:00" 88200
+  check_case "America/New_York" "02:30" "2026-03-07 03:00:00" "2026-03-08 03:00:00" 82800
+  check_case "America/Havana" "00:30" "2026-03-07 01:00:00" "2026-03-08 01:00:00" 82800
+  check_case "Australia/Lord_Howe" "02:15" "2026-10-03 03:00:00" "2026-10-04 02:30:00" 82800
+'
+pass "Verified DST spring-forward and fall-back scheduling inside backup image (Europe/Helsinki 03:30 -> 82800s)"
+
+SIGTERM_BIN="$TMP_ROOT/stub-sigterm-bin"
+SIGTERM_BACKUPS="$TMP_ROOT/reg-sigterm-backups"
+SIGTERM_TMP="$TMP_ROOT/reg-sigterm-tmp"
+mkdir -p "$SIGTERM_BIN" "$SIGTERM_BACKUPS" "$SIGTERM_TMP"
+chmod 0777 "$SIGTERM_BACKUPS" "$SIGTERM_TMP"
+cat > "$SIGTERM_BIN/mysqldump" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+for arg in "$@"; do
+  case "$arg" in
+    --result-file=*) out="${arg#--result-file=}" ;;
+  esac
+done
+printf 'SELECT 1;\n' > "$out"
+touch /backups/mysqldump-started
+exec sleep 60
+EOF
+chmod 0755 "$SIGTERM_BIN/mysqldump"
+
+docker run -d --name "${COMPOSE_PROJECT}-sigterm-test" \
+  -e "PATH=/stub-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+  -e "TMPDIR=/work-tmp" \
+  -e "MYSQL_HOST=mysql" \
+  -e "MYSQL_DATABASE=algorithm_platform" \
+  -e "MYSQL_USER=algo_app" \
+  -e "MYSQL_PASSWORD=sigterm-db-pw" \
+  -e "RESTIC_REPOSITORY=/backups/restic-repo" \
+  -e "RESTIC_PASSWORD=sigterm-restic-pw" \
+  -v "${SIGTERM_BIN}:/stub-bin:ro" \
+  -v "${SIGTERM_BACKUPS}:/backups:rw" \
+  -v "${SIGTERM_TMP}:/work-tmp:rw" \
+  -v "${DUMMY_TC_DIR}:/data/testcases:ro" \
+  -v "${DUMMY_ASSETS_DIR}:/data/assets:ro" \
+  "$BACKUP_IMAGE" --once >/dev/null
+
+sig_wait=0
+while [[ ! -f "${SIGTERM_BACKUPS}/mysqldump-started" && "$sig_wait" -lt 100 ]]; do
+  sleep 0.1
+  sig_wait=$(( sig_wait + 1 ))
+done
+[[ -f "${SIGTERM_BACKUPS}/mysqldump-started" ]] || fail "mysqldump stub did not start for SIGTERM test"
+
+sig_t0="$(date +%s)"
+docker stop -t 10 "${COMPOSE_PROJECT}-sigterm-test" >/dev/null
+sig_t1="$(date +%s)"
+sig_elapsed=$(( sig_t1 - sig_t0 ))
+sig_exit="$(docker inspect --format '{{.State.ExitCode}}' "${COMPOSE_PROJECT}-sigterm-test")"
+SIGTERM_LOG="$TMP_ROOT/reg-sigterm.log"
+docker logs "${COMPOSE_PROJECT}-sigterm-test" >"$SIGTERM_LOG" 2>&1
+docker rm -fv "${COMPOSE_PROJECT}-sigterm-test" >/dev/null
+[[ "$sig_exit" == "143" ]] || { cat "$SIGTERM_LOG" >&2; fail "expected exit 143 on SIGTERM during mysqldump, got $sig_exit"; }
+(( sig_elapsed < 5 )) || fail "expected prompt SIGTERM exit (<5s), took ${sig_elapsed}s"
+audit_backup_json_logs "sigterm-mysqldump" "$SIGTERM_LOG"
+grep -q "backup interrupted by signal during mysqldump" "$SIGTERM_LOG" || fail "missing SIGTERM interruption log"
+[[ -z "$(find "$SIGTERM_TMP" -mindepth 1 -maxdepth 1)" ]] || fail "SIGTERM test left temp files behind in TMPDIR"
+pass "Verified prompt SIGTERM handling during active mysqldump (exit=143 in ${sig_elapsed}s, temp dir cleaned)"
+
+LOCK_BIN="$TMP_ROOT/stub-lock-bin"
+LOCK_BACKUPS="$TMP_ROOT/reg-lock-backups"
+LOCK_TMP="$TMP_ROOT/reg-lock-tmp"
+mkdir -p "$LOCK_BIN" "$LOCK_BACKUPS" "$LOCK_TMP"
+chmod 0777 "$LOCK_BACKUPS" "$LOCK_TMP"
+cat > "$LOCK_BIN/mysqldump" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+for arg in "$@"; do
+  case "$arg" in
+    --result-file=*) out="${arg#--result-file=}" ;;
+  esac
+done
+printf 'SELECT 42;\n' > "$out"
+printf '%s' "$out" > /backups/run1-dump-path
+touch /backups/run1-holding
+ticks=0
+while [[ ! -f /backups/run2-finished && "$ticks" -lt 200 ]]; do
+  sleep 0.1
+  ticks=$(( ticks + 1 ))
+done
+EOF
+chmod 0755 "$LOCK_BIN/mysqldump"
+
+docker run -d --name "${COMPOSE_PROJECT}-lock-test" \
+  -e "PATH=/stub-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+  -e "TMPDIR=/work-tmp" \
+  -e "MYSQL_HOST=mysql" \
+  -e "MYSQL_DATABASE=algorithm_platform" \
+  -e "MYSQL_USER=algo_app" \
+  -e "MYSQL_PASSWORD=lock-db-pw" \
+  -e "RESTIC_REPOSITORY=/backups/restic-repo" \
+  -e "RESTIC_PASSWORD=lock-restic-pw" \
+  -v "${LOCK_BIN}:/stub-bin:ro" \
+  -v "${LOCK_BACKUPS}:/backups:rw" \
+  -v "${LOCK_TMP}:/work-tmp:rw" \
+  -v "${DUMMY_TC_DIR}:/data/testcases:ro" \
+  -v "${DUMMY_ASSETS_DIR}:/data/assets:ro" \
+  "$BACKUP_IMAGE" --once >/dev/null
+
+lock_wait=0
+while [[ ! -f "${LOCK_BACKUPS}/run1-holding" && "$lock_wait" -lt 100 ]]; do
+  sleep 0.1
+  lock_wait=$(( lock_wait + 1 ))
+done
+[[ -f "${LOCK_BACKUPS}/run1-holding" ]] || fail "Run 1 did not reach holding point for concurrent --once test"
+
+run1_container_dump="$(cat "${LOCK_BACKUPS}/run1-dump-path")"
+run1_host_dump="${LOCK_TMP}/${run1_container_dump#/work-tmp/}"
+[[ -f "$run1_host_dump" ]] || fail "Run 1 SQL dump missing before concurrent Run 2: $run1_host_dump"
+
+LOCK_RUN2_LOG="$TMP_ROOT/reg-lock-run2.log"
+run2_rc=0
+docker exec "${COMPOSE_PROJECT}-lock-test" /usr/local/bin/run-backup.sh --once >"$LOCK_RUN2_LOG" 2>&1 || run2_rc=$?
+[[ "$run2_rc" -ne 0 ]] || fail "Concurrent Run 2 unexpectedly exited 0 while Run 1 held flock"
+audit_backup_json_logs "concurrent-once-run2" "$LOCK_RUN2_LOG"
+grep -q "another backup cycle is already running" "$LOCK_RUN2_LOG" || fail "Run 2 missing flock contention log"
+[[ -f "$run1_host_dump" ]] || fail "Concurrent Run 2 deleted Run 1 active SQL dump file: $run1_host_dump"
+
+touch "${LOCK_BACKUPS}/run2-finished"
+run1_exit="$(docker wait "${COMPOSE_PROJECT}-lock-test")"
+LOCK_RUN1_LOG="$TMP_ROOT/reg-lock-run1.log"
+docker logs "${COMPOSE_PROJECT}-lock-test" >"$LOCK_RUN1_LOG" 2>&1
+docker rm -fv "${COMPOSE_PROJECT}-lock-test" >/dev/null
+[[ "$run1_exit" == "0" ]] || { cat "$LOCK_RUN1_LOG" >&2; fail "Run 1 failed after concurrent Run 2 exited (rc=$run1_exit)"; }
+audit_backup_json_logs "concurrent-once-run1" "$LOCK_RUN1_LOG"
+grep -q "backup cycle completed" "$LOCK_RUN1_LOG" || fail "Run 1 missing completion log"
+[[ -z "$(find "$LOCK_TMP" -mindepth 1 -maxdepth 1)" ]] || fail "Run 1 left temp dir behind in TMPDIR"
+pass "Verified concurrent --once fails flock without deleting Run 1 temp SQL dump and Run 1 completes cleanly"
+
+echo "=== 7. Run verify-backup.sh restore drill end to end (primary volume, remote copy, and failing volume cleanup) ==="
+vols_before_drill="$TMP_ROOT/vols-before-drill.txt"
+vols_after_pass="$TMP_ROOT/vols-after-pass.txt"
+vols_after_fail="$TMP_ROOT/vols-after-fail.txt"
+docker volume ls -q | sort > "$vols_before_drill"
+
 "$REPO_ROOT/deploy/scripts/verify-backup.sh" \
   --repo-volume "${COMPOSE_PROJECT}_backups_data" \
   --env-file "$ENV_FILE" \
@@ -573,11 +878,25 @@ echo "=== 7. Run verify-backup.sh restore drill end to end (primary volume + rem
   --restic-password "$REMOTE_RESTIC_PW" \
   --backup-image "$BACKUP_IMAGE"
 
+docker volume ls -q | sort > "$vols_after_pass"
+diff -u "$vols_before_drill" "$vols_after_pass" || fail "verify-backup.sh leaked Docker volume(s) after passing run"
+
+fail_drill_rc=0
+"$REPO_ROOT/deploy/scripts/verify-backup.sh" \
+  --repo-dir "$REMOTE_REPO_DIR" \
+  --restic-password "$REMOTE_RESTIC_PW" \
+  --backup-image "$BACKUP_IMAGE" \
+  --mysql-database nonexistent_drill_db_fail >"$TMP_ROOT/verify-fail.log" 2>&1 || fail_drill_rc=$?
+[[ "$fail_drill_rc" -ne 0 ]] || fail "verify-backup.sh unexpectedly succeeded with nonexistent --mysql-database"
+
+docker volume ls -q | sort > "$vols_after_fail"
+diff -u "$vols_before_drill" "$vols_after_fail" || fail "verify-backup.sh leaked Docker volume(s) after failing run"
+
 leftover_drill="$(docker ps -aq --filter 'name=verify-backup-')"
 [[ -z "$leftover_drill" ]] || fail "verify-backup.sh left ephemeral containers behind: $leftover_drill"
 leftover_drill_net="$(docker network ls -q --filter 'name=verify-backup-')"
 [[ -z "$leftover_drill_net" ]] || fail "verify-backup.sh left ephemeral networks behind: $leftover_drill_net"
-pass "verify-backup.sh passed on both primary volume and remote copy with zero leftover ephemeral resources"
+pass "verify-backup.sh passed on primary (>=2100 paths) and remote copy with zero leaked containers, networks, or anonymous volumes on pass and fail"
 
 echo "=== 8. Simulate empty-Redis DR restore: deterministic requeue dedup + live AC grading ==="
 docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/docker-compose.yml" -f "$COMPOSE_OVERRIDE" \
@@ -637,6 +956,38 @@ PY
 )"
 DR_REQUEUE_SUB_ID="$(printf '%s' "$DR_REQUEUE_SUB_ID" | tail -n 1 | tr -d '\r\n')"
 [[ "$DR_REQUEUE_SUB_ID" =~ ^[0-9]+$ ]] || fail "Failed to seed stale submission for empty-Redis DR requeue: '$DR_REQUEUE_SUB_ID'"
+
+docker exec "$rmq_cid" redis-cli --no-auth-warning -a "$REDIS_MQ_PW" SET judge:jobs:normal wrongtype_canary >/dev/null
+wrongtype_rc=0
+docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/docker-compose.yml" -f "$COMPOSE_OVERRIDE" \
+  run --rm --no-deps api python -m app.cli reconcile-after-restore --stale-minutes 5 --mode requeue >"$TMP_ROOT/requeue-wrongtype.log" 2>&1 || wrongtype_rc=$?
+[[ "$wrongtype_rc" -ne 0 ]] || fail "Expected reconcile-after-restore --mode requeue to fail on Redis WRONGTYPE"
+
+dedup_after_fail="$(docker exec "$rmq_cid" redis-cli --no-auth-warning -a "$REDIS_MQ_PW" EXISTS "dr:requeue:submission:${DR_REQUEUE_SUB_ID}" | tr -d '\r\n')"
+[[ "$dedup_after_fail" == "0" ]] || fail "Expected dr:requeue dedup key to be cleared after WRONGTYPE, got EXISTS=$dedup_after_fail"
+
+docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/docker-compose.yml" -f "$COMPOSE_OVERRIDE" \
+  run --rm --no-deps api python - "$DR_REQUEUE_SUB_ID" <<'PY'
+import sys
+from app.core.config import Settings
+from app.core.db import create_db_engine, create_session_factory
+from app.models.submission import Submission, SubmissionDetail
+
+sub_id = int(sys.argv[1])
+eng = create_db_engine(Settings())
+sf = create_session_factory(eng)
+with sf() as db:
+    sub = db.get(Submission, sub_id)
+    detail = db.get(SubmissionDetail, sub_id)
+    assert sub is not None and detail is not None
+    assert sub.status == "judging", sub.status
+    assert sub.passed_cases == 1 and sub.total_cases == 2, (sub.passed_cases, sub.total_cases)
+    assert sub.verdict is None and sub.is_terminal is False, (sub.verdict, sub.is_terminal)
+    assert detail.case_results_json == [{"case_id": "1", "verdict": "WA"}], detail.case_results_json
+print(f"[PASS] Verified live MySQL rollback and dedup key cleanup on real Redis WRONGTYPE XADD failure (sub_id={sub_id})")
+PY
+
+docker exec "$rmq_cid" redis-cli --no-auth-warning -a "$REDIS_MQ_PW" DEL judge:jobs:normal >/dev/null
 
 requeue_out_1="$(docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/docker-compose.yml" -f "$COMPOSE_OVERRIDE" \
   run --rm --no-deps api python -m app.cli reconcile-after-restore --stale-minutes 5 --mode requeue)"

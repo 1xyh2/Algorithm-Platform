@@ -7,20 +7,23 @@ BACKUP_KEEP_WEEKLY="${BACKUP_KEEP_WEEKLY:-4}"
 BACKUPS_DIR="${BACKUPS_DIR:-/backups}"
 RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-${BACKUPS_DIR}/restic-repo}"
 RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/tmp/restic-cache}"
+RESTIC_HOST="${RESTIC_HOST:-algorithm-platform-backup}"
 MYSQL_HOST="${MYSQL_HOST:-mysql}"
 MYSQL_PORT="${MYSQL_PORT:-3306}"
 MYSQL_DATABASE="${MYSQL_DATABASE:-algorithm_platform}"
 MYSQL_USER="${MYSQL_USER:-algo_app}"
 TESTCASES_DIR="${TESTCASES_DIR:-/data/testcases}"
 ASSETS_DIR="${ASSETS_DIR:-/data/assets}"
-DUMP_WORK_DIR="/tmp/backup-mysql"
 LOCK_FILE="${BACKUPS_DIR}/.backup.lock"
 
 export RESTIC_REPOSITORY
 export RESTIC_CACHE_DIR
 
 STOP_REQUESTED=0
+STOP_SIGNAL_CODE=143
 SLEEP_PID=""
+ACTIVE_CHILD_PID=""
+WORK_DIR=""
 
 redact_text() {
   local text="${1:-}"
@@ -53,8 +56,58 @@ log_json() {
     '$ARGS.named'
 }
 
-cleanup_dump_dir() {
-  rm -rf "$DUMP_WORK_DIR"
+cleanup_work_dir() {
+  if [[ -n "${WORK_DIR:-}" && -d "$WORK_DIR" ]]; then
+    rm -rf "$WORK_DIR"
+  fi
+  WORK_DIR=""
+}
+
+terminate_active_child() {
+  local pid="$1"
+  [[ -n "$pid" ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  local i=0
+  while kill -0 "$pid" 2>/dev/null && (( i < 50 )); do
+    sleep 0.1
+    i=$(( i + 1 ))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
+}
+
+run_interruptible() {
+  if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+    return "$STOP_SIGNAL_CODE"
+  fi
+  "$@" &
+  ACTIVE_CHILD_PID=$!
+  if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+    terminate_active_child "$ACTIVE_CHILD_PID"
+    ACTIVE_CHILD_PID=""
+    return "$STOP_SIGNAL_CODE"
+  fi
+  local rc=0
+  while true; do
+    if wait "$ACTIVE_CHILD_PID"; then
+      rc=0
+      break
+    else
+      rc=$?
+    fi
+    if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+      terminate_active_child "$ACTIVE_CHILD_PID"
+      ACTIVE_CHILD_PID=""
+      return "$STOP_SIGNAL_CODE"
+    fi
+    if ! kill -0 "$ACTIVE_CHILD_PID" 2>/dev/null; then
+      break
+    fi
+  done
+  ACTIVE_CHILD_PID=""
+  return "$rc"
 }
 
 validate_required_env() {
@@ -81,20 +134,30 @@ validate_schedule_time() {
 }
 
 ensure_restic_repo() {
-  local err_file
-  err_file="$(mktemp /tmp/restic-init-err.XXXXXX)"
-  if restic cat config >/dev/null 2>"$err_file"; then
+  local err_file err_out
+  err_file="$(mktemp "${WORK_DIR}/restic-init-err.XXXXXX")" || {
+    log_json "error" "failed to create temp file for restic repo check"
+    return 1
+  }
+  if run_interruptible restic cat config >/dev/null 2>"$err_file"; then
     rm -f "$err_file"
     return 0
   fi
+  if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+    rm -f "$err_file"
+    return "$STOP_SIGNAL_CODE"
+  fi
 
-  local err_out
-  err_out="$(cat "$err_file" || true)"
+  err_out="$(cat "$err_file" 2>/dev/null || true)"
   rm -f "$err_file"
 
   local should_init=0
   if [[ "$RESTIC_REPOSITORY" == /* && ! -f "${RESTIC_REPOSITORY}/config" ]]; then
-    mkdir -p "$RESTIC_REPOSITORY"
+    if ! mkdir -p "$RESTIC_REPOSITORY" 2>/dev/null; then
+      log_json "error" "failed to create restic repository directory" \
+        --arg repository "$(redact_text "$RESTIC_REPOSITORY")"
+      return 1
+    fi
     should_init=1
   elif grep -qiE 'Is there a repository|does not exist|no such file|unable to open config file' <<<"$err_out"; then
     should_init=1
@@ -106,9 +169,16 @@ ensure_restic_repo() {
     return 1
   fi
 
-  err_file="$(mktemp /tmp/restic-init-err.XXXXXX)"
-  if ! restic init >/dev/null 2>"$err_file"; then
-    err_out="$(cat "$err_file" || true)"
+  err_file="$(mktemp "${WORK_DIR}/restic-init-err.XXXXXX")" || {
+    log_json "error" "failed to create temp file for restic init"
+    return 1
+  }
+  if ! run_interruptible restic init >/dev/null 2>"$err_file"; then
+    if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+      rm -f "$err_file"
+      return "$STOP_SIGNAL_CODE"
+    fi
+    err_out="$(cat "$err_file" 2>/dev/null || true)"
     rm -f "$err_file"
     log_json "error" "restic init failed" \
       --arg detail "$(redact_text "$err_out")"
@@ -130,22 +200,41 @@ sync_remote_repository() {
   local src_pw="$RESTIC_PASSWORD"
   local remote_pw="${RESTIC_REMOTE_PASSWORD:-$src_pw}"
   local err_file err_out
-  err_file="$(mktemp /tmp/restic-remote-err.XXXXXX)"
+  err_file="$(mktemp "${WORK_DIR}/restic-remote-err.XXXXXX")" || {
+    log_json "error" "failed to create temp file for remote restic sync"
+    return 1
+  }
 
-  if ! RESTIC_REPOSITORY="$remote_repo" RESTIC_PASSWORD="$remote_pw" \
+  if ! run_interruptible env \
+    RESTIC_REPOSITORY="$remote_repo" \
+    RESTIC_PASSWORD="$remote_pw" \
     restic cat config >/dev/null 2>"$err_file"; then
-    err_out="$(cat "$err_file" || true)"
+    if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+      rm -f "$err_file"
+      return "$STOP_SIGNAL_CODE"
+    fi
+    err_out="$(cat "$err_file" 2>/dev/null || true)"
     if [[ "$remote_repo" == /* && ! -f "${remote_repo}/config" ]] || \
       grep -qiE 'Is there a repository|does not exist|no such file|unable to open config file' <<<"$err_out"; then
       if [[ "$remote_repo" == /* ]]; then
-        mkdir -p "$remote_repo"
+        if ! mkdir -p "$remote_repo" 2>/dev/null; then
+          rm -f "$err_file"
+          log_json "error" "failed to create remote restic repository directory" \
+            --arg remote_repository "$(redact_text "$remote_repo")"
+          return 1
+        fi
       fi
-      if ! RESTIC_REPOSITORY="$remote_repo" \
+      if ! run_interruptible env \
+        RESTIC_REPOSITORY="$remote_repo" \
         RESTIC_PASSWORD="$remote_pw" \
         RESTIC_FROM_REPOSITORY="$src_repo" \
         RESTIC_FROM_PASSWORD="$src_pw" \
         restic init --from-repo "$src_repo" --copy-chunker-params >/dev/null 2>"$err_file"; then
-        err_out="$(cat "$err_file" || true)"
+        if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+          rm -f "$err_file"
+          return "$STOP_SIGNAL_CODE"
+        fi
+        err_out="$(cat "$err_file" 2>/dev/null || true)"
         rm -f "$err_file"
         log_json "error" "remote restic init failed" \
           --arg remote_repository "$(redact_text "$remote_repo")" \
@@ -163,12 +252,17 @@ sync_remote_repository() {
     fi
   fi
 
-  if ! RESTIC_REPOSITORY="$remote_repo" \
+  if ! run_interruptible env \
+    RESTIC_REPOSITORY="$remote_repo" \
     RESTIC_PASSWORD="$remote_pw" \
     RESTIC_FROM_REPOSITORY="$src_repo" \
     RESTIC_FROM_PASSWORD="$src_pw" \
     restic copy --from-repo "$src_repo" "$snapshot_id" >/dev/null 2>"$err_file"; then
-    err_out="$(cat "$err_file" || true)"
+    if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+      rm -f "$err_file"
+      return "$STOP_SIGNAL_CODE"
+    fi
+    err_out="$(cat "$err_file" 2>/dev/null || true)"
     rm -f "$err_file"
     log_json "error" "remote restic copy failed" \
       --arg snapshot_id "$snapshot_id" \
@@ -182,12 +276,89 @@ sync_remote_repository() {
     --arg remote_repository "$(redact_text "$remote_repo")"
 }
 
+write_last_success_json() {
+  local timestamp_utc="$1"
+  local snapshot_id="$2"
+  local mysql_dump_bytes="$3"
+  local duration_seconds="$4"
+  local status_path="${BACKUPS_DIR}/last_success.json"
+  local tmp_status err_file err_out
+
+  err_file="$(mktemp "${WORK_DIR}/status-err.XXXXXX")" || {
+    log_json "error" "failed to create temp error file while publishing backup status" \
+      --arg status_path "$status_path"
+    return 1
+  }
+
+  if ! tmp_status="$(mktemp "${BACKUPS_DIR}/.last_success.json.tmp.XXXXXX" 2>"$err_file")"; then
+    err_out="$(cat "$err_file" 2>/dev/null || true)"
+    rm -f "$err_file"
+    log_json "error" "failed to create temporary backup status file" \
+      --arg status_path "$status_path" \
+      --arg detail "$(redact_text "$err_out")"
+    return 1
+  fi
+
+  if ! jq -n \
+    --arg timestamp_utc "$timestamp_utc" \
+    --arg completed_at "$timestamp_utc" \
+    --arg snapshot_id "$snapshot_id" \
+    --argjson mysql_dump_bytes "$mysql_dump_bytes" \
+    --argjson duration_seconds "$duration_seconds" \
+    --arg status "ok" \
+    '{
+      timestamp_utc: $timestamp_utc,
+      completed_at: $completed_at,
+      snapshot_id: $snapshot_id,
+      mysql_dump_bytes: $mysql_dump_bytes,
+      duration_seconds: $duration_seconds,
+      status: $status
+    }' > "$tmp_status" 2>"$err_file"; then
+    err_out="$(cat "$err_file" 2>/dev/null || true)"
+    rm -f "$tmp_status" "$err_file"
+    log_json "error" "failed to write backup status file" \
+      --arg status_path "$status_path" \
+      --arg detail "$(redact_text "$err_out")"
+    return 1
+  fi
+
+  if ! chmod 0644 "$tmp_status" 2>"$err_file"; then
+    err_out="$(cat "$err_file" 2>/dev/null || true)"
+    rm -f "$tmp_status" "$err_file"
+    log_json "error" "failed to set permissions on backup status file" \
+      --arg status_path "$status_path" \
+      --arg detail "$(redact_text "$err_out")"
+    return 1
+  fi
+
+  if ! mv -fT "$tmp_status" "$status_path" 2>"$err_file"; then
+    err_out="$(cat "$err_file" 2>/dev/null || true)"
+    rm -f "$tmp_status" "$err_file"
+    log_json "error" "failed to publish backup status file" \
+      --arg status_path "$status_path" \
+      --arg detail "$(redact_text "$err_out")"
+    return 1
+  fi
+
+  rm -f "$err_file"
+  return 0
+}
+
 run_backup_once() {
   validate_required_env || return 1
 
-  mkdir -p "$BACKUPS_DIR" "$RESTIC_CACHE_DIR"
+  if ! mkdir -p "$BACKUPS_DIR" "$RESTIC_CACHE_DIR" 2>/dev/null; then
+    log_json "error" "failed to prepare backup directories" \
+      --arg backups_dir "$BACKUPS_DIR" \
+      --arg cache_dir "$RESTIC_CACHE_DIR"
+    return 1
+  fi
 
-  exec 9>"$LOCK_FILE"
+  if ! exec 9>"$LOCK_FILE" 2>/dev/null; then
+    log_json "error" "failed to open backup lock file" \
+      --arg lock_file "$LOCK_FILE"
+    return 1
+  fi
   if ! flock -n 9; then
     log_json "warn" "another backup cycle is already running; skipping"
     exec 9>&-
@@ -209,18 +380,34 @@ _run_backup_locked() {
     --arg mysql_host "$MYSQL_HOST" \
     --arg mysql_database "$MYSQL_DATABASE"
 
-  ensure_restic_repo || return 1
+  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/alg-backup-XXXXXX")" || {
+    log_json "error" "failed to create backup working directory"
+    return 1
+  }
+  if ! chmod 700 "$WORK_DIR"; then
+    cleanup_work_dir
+    log_json "error" "failed to secure backup working directory"
+    return 1
+  fi
 
-  cleanup_dump_dir
-  mkdir -p "$DUMP_WORK_DIR"
-  chmod 700 "$DUMP_WORK_DIR"
+  if ! ensure_restic_repo; then
+    cleanup_work_dir
+    if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+      log_json "warn" "backup interrupted by signal"
+      return "$STOP_SIGNAL_CODE"
+    fi
+    return 1
+  fi
 
-  local dump_file="${DUMP_WORK_DIR}/${MYSQL_DATABASE}.sql"
+  local dump_file="${WORK_DIR}/${MYSQL_DATABASE}.sql"
   local err_file err_out
-  err_file="$(mktemp /tmp/backup-step-err.XXXXXX)"
+  err_file="$(mktemp "${WORK_DIR}/backup-step-err.XXXXXX")" || {
+    cleanup_work_dir
+    log_json "error" "failed to create temp error file"
+    return 1
+  }
 
-  local dump_ok=1
-  if ! MYSQL_PWD="$MYSQL_PASSWORD" mysqldump \
+  if ! run_interruptible env MYSQL_PWD="$MYSQL_PASSWORD" mysqldump \
     --single-transaction \
     --routines \
     --triggers \
@@ -234,13 +421,13 @@ _run_backup_locked() {
     --user="$MYSQL_USER" \
     --databases "$MYSQL_DATABASE" \
     --result-file="$dump_file" 2>"$err_file"; then
-    dump_ok=0
-  fi
-
-  if [[ "$dump_ok" -eq 0 ]]; then
-    err_out="$(cat "$err_file" || true)"
-    rm -f "$err_file"
-    cleanup_dump_dir
+    if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+      cleanup_work_dir
+      log_json "warn" "backup interrupted by signal during mysqldump"
+      return "$STOP_SIGNAL_CODE"
+    fi
+    err_out="$(cat "$err_file" 2>/dev/null || true)"
+    cleanup_work_dir
     log_json "error" "mysqldump failed" \
       --arg mysql_host "$MYSQL_HOST" \
       --arg mysql_database "$MYSQL_DATABASE" \
@@ -251,8 +438,7 @@ _run_backup_locked() {
   local mysql_dump_bytes
   mysql_dump_bytes="$(wc -c < "$dump_file" | tr -d ' ')"
   if [[ -z "$mysql_dump_bytes" || "$mysql_dump_bytes" -le 0 ]]; then
-    rm -f "$err_file"
-    cleanup_dump_dir
+    cleanup_work_dir
     log_json "error" "mysqldump produced an empty dump file" \
       --arg mysql_database "$MYSQL_DATABASE"
     return 1
@@ -266,32 +452,39 @@ _run_backup_locked() {
   if [[ -d "$TESTCASES_DIR" ]]; then
     backup_paths+=("$TESTCASES_DIR")
   else
-    rm -f "$err_file"
-    cleanup_dump_dir
+    cleanup_work_dir
     log_json "error" "testcases directory not found" --arg path "$TESTCASES_DIR"
     return 1
   fi
   if [[ -d "$ASSETS_DIR" ]]; then
     backup_paths+=("$ASSETS_DIR")
   else
-    rm -f "$err_file"
-    cleanup_dump_dir
+    cleanup_work_dir
     log_json "error" "assets directory not found" --arg path "$ASSETS_DIR"
     return 1
   fi
 
   local backup_out_file
-  backup_out_file="$(mktemp /tmp/restic-backup-out.XXXXXX)"
-  if ! restic backup \
+  backup_out_file="$(mktemp "${WORK_DIR}/restic-backup-out.XXXXXX")" || {
+    cleanup_work_dir
+    log_json "error" "failed to create temp file for restic backup output"
+    return 1
+  }
+  if ! run_interruptible restic backup \
     --json \
+    --host "$RESTIC_HOST" \
     --tag mysql-first \
     --exclude /data/staging \
     --exclude /data/exports \
     --exclude '*/.tmp-*' \
     "${backup_paths[@]}" >"$backup_out_file" 2>"$err_file"; then
-    err_out="$(cat "$err_file" || true)"
-    rm -f "$err_file" "$backup_out_file"
-    cleanup_dump_dir
+    if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+      cleanup_work_dir
+      log_json "warn" "backup interrupted by signal during restic backup"
+      return "$STOP_SIGNAL_CODE"
+    fi
+    err_out="$(cat "$err_file" 2>/dev/null || true)"
+    cleanup_work_dir
     log_json "error" "restic backup failed" \
       --arg detail "$(redact_text "$err_out")"
     return 1
@@ -299,11 +492,10 @@ _run_backup_locked() {
 
   local snapshot_id
   snapshot_id="$(jq -r 'select(.message_type == "summary") | .snapshot_id // empty' "$backup_out_file" | tail -n 1)"
-  rm -f "$backup_out_file"
-  cleanup_dump_dir
+  rm -f "$backup_out_file" "$dump_file"
 
   if [[ -z "$snapshot_id" ]]; then
-    rm -f "$err_file"
+    cleanup_work_dir
     log_json "error" "restic backup did not return a snapshot_id"
     return 1
   fi
@@ -312,12 +504,18 @@ _run_backup_locked() {
     --arg snapshot_id "$snapshot_id" \
     --argjson mysql_dump_bytes "$mysql_dump_bytes"
 
-  if ! restic forget \
+  if ! run_interruptible restic forget \
+    --group-by "" \
     --keep-daily "$BACKUP_KEEP_DAILY" \
     --keep-weekly "$BACKUP_KEEP_WEEKLY" \
     --prune >/dev/null 2>"$err_file"; then
-    err_out="$(cat "$err_file" || true)"
-    rm -f "$err_file"
+    if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+      cleanup_work_dir
+      log_json "warn" "backup interrupted by signal during restic forget"
+      return "$STOP_SIGNAL_CODE"
+    fi
+    err_out="$(cat "$err_file" 2>/dev/null || true)"
+    cleanup_work_dir
     log_json "error" "restic forget/prune failed" \
       --arg snapshot_id "$snapshot_id" \
       --arg detail "$(redact_text "$err_out")"
@@ -329,7 +527,14 @@ _run_backup_locked() {
     --argjson keep_daily "$BACKUP_KEEP_DAILY" \
     --argjson keep_weekly "$BACKUP_KEEP_WEEKLY"
 
-  sync_remote_repository "$snapshot_id" || return 1
+  if ! sync_remote_repository "$snapshot_id"; then
+    cleanup_work_dir
+    if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+      log_json "warn" "backup interrupted by signal during remote sync"
+      return "$STOP_SIGNAL_CODE"
+    fi
+    return 1
+  fi
 
   end_epoch="$(date +%s)"
   duration_seconds=$(( end_epoch - start_epoch ))
@@ -338,25 +543,12 @@ _run_backup_locked() {
   fi
   timestamp_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-  local tmp_status="${BACKUPS_DIR}/.last_success.json.tmp.$$"
-  jq -n \
-    --arg timestamp_utc "$timestamp_utc" \
-    --arg completed_at "$timestamp_utc" \
-    --arg snapshot_id "$snapshot_id" \
-    --argjson mysql_dump_bytes "$mysql_dump_bytes" \
-    --argjson duration_seconds "$duration_seconds" \
-    --arg status "ok" \
-    '{
-      timestamp_utc: $timestamp_utc,
-      completed_at: $completed_at,
-      snapshot_id: $snapshot_id,
-      mysql_dump_bytes: $mysql_dump_bytes,
-      duration_seconds: $duration_seconds,
-      status: $status
-    }' > "$tmp_status"
-  chmod 0644 "$tmp_status"
-  mv -f "$tmp_status" "${BACKUPS_DIR}/last_success.json"
+  if ! write_last_success_json "$timestamp_utc" "$snapshot_id" "$mysql_dump_bytes" "$duration_seconds"; then
+    cleanup_work_dir
+    return 1
+  fi
 
+  cleanup_work_dir
   log_json "info" "backup cycle completed" \
     --arg timestamp_utc "$timestamp_utc" \
     --arg snapshot_id "$snapshot_id" \
@@ -365,34 +557,80 @@ _run_backup_locked() {
     --arg status "ok"
 }
 
+resolve_local_schedule_epoch() {
+  local target_date="$1"
+  local schedule_hhmm="$2"
+  local target_key="${target_date} ${schedule_hhmm}:00"
+  local candidate roundtrip utc_ref lo hi mid mid_local
+
+  if candidate="$(date -d "$target_key" +%s 2>/dev/null)" && [[ -n "$candidate" ]]; then
+    roundtrip="$(date -d "@${candidate}" '+%Y-%m-%d %H:%M')"
+    if [[ "$roundtrip" == "${target_date} ${schedule_hhmm}" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  fi
+
+  utc_ref="$(date -u -d "$target_key" +%s)"
+  lo=$(( utc_ref - 57600 ))
+  hi=$(( utc_ref + 115200 ))
+  while (( lo < hi )); do
+    mid=$(( (lo + hi) / 2 ))
+    mid_local="$(date -d "@${mid}" '+%Y-%m-%d %H:%M:%S')"
+    if [[ "$mid_local" < "$target_key" ]]; then
+      lo=$(( mid + 1 ))
+    else
+      hi=$mid
+    fi
+  done
+  printf '%s' "$lo"
+}
+
+next_target_epoch() {
+  local now_epoch="${1:-$(date +%s)}"
+  local today_str today_noon_utc candidate_date target_epoch day_offset
+  today_str="$(date -d "@${now_epoch}" +%Y-%m-%d)"
+  today_noon_utc="$(date -u -d "${today_str} 12:00:00" +%s)"
+  for day_offset in 0 1 2; do
+    candidate_date="$(date -u -d "@$(( today_noon_utc + day_offset * 86400 ))" +%Y-%m-%d)"
+    target_epoch="$(resolve_local_schedule_epoch "$candidate_date" "$BACKUP_SCHEDULE_TIME")"
+    if (( target_epoch > now_epoch )); then
+      printf '%s' "$target_epoch"
+      return 0
+    fi
+  done
+  return 1
+}
+
 seconds_until_next_run() {
-  local now_epoch today_str target_epoch tomorrow_str delta
-  now_epoch="$(date +%s)"
-  today_str="$(date +%Y-%m-%d)"
-  target_epoch="$(date -d "${today_str} ${BACKUP_SCHEDULE_TIME}:00" +%s)"
-  if [[ "$target_epoch" -le "$now_epoch" ]]; then
-    tomorrow_str="$(date -d "${today_str} +1 day" +%Y-%m-%d)"
-    target_epoch="$(date -d "${tomorrow_str} ${BACKUP_SCHEDULE_TIME}:00" +%s)"
-  fi
-  delta=$(( target_epoch - now_epoch ))
-  if [[ "$delta" -lt 1 ]]; then
-    delta=1
-  fi
-  printf '%s' "$delta"
+  local now_epoch="${1:-$(date +%s)}"
+  local target_epoch
+  target_epoch="$(next_target_epoch "$now_epoch")"
+  printf '%s' "$(( target_epoch - now_epoch ))"
 }
 
 handle_signal() {
+  local sig="${1:-TERM}"
   STOP_REQUESTED=1
+  if [[ "$sig" == "INT" ]]; then
+    STOP_SIGNAL_CODE=130
+  else
+    STOP_SIGNAL_CODE=143
+  fi
   if [[ -n "$SLEEP_PID" ]]; then
-    kill "$SLEEP_PID" 2>/dev/null || true
+    kill -TERM "$SLEEP_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$ACTIVE_CHILD_PID" ]]; then
+    kill -TERM "$ACTIVE_CHILD_PID" 2>/dev/null || true
   fi
 }
 
 run_daemon() {
   validate_required_env || exit 1
   validate_schedule_time || exit 1
-  trap handle_signal TERM INT
-  trap cleanup_dump_dir EXIT
+  trap 'handle_signal TERM' TERM
+  trap 'handle_signal INT' INT
+  trap cleanup_work_dir EXIT
 
   log_json "info" "backup sidecar daemon started" \
     --arg schedule_time "$BACKUP_SCHEDULE_TIME" \
@@ -400,15 +638,20 @@ run_daemon() {
     --arg repository "$(redact_text "$RESTIC_REPOSITORY")"
 
   while [[ "$STOP_REQUESTED" -eq 0 ]]; do
-    local sleep_secs next_run_iso
-    sleep_secs="$(seconds_until_next_run)"
-    next_run_iso="$(date -u -d "@$(( $(date +%s) + sleep_secs ))" +%Y-%m-%dT%H:%M:%SZ)"
+    local now_epoch target_epoch sleep_secs next_run_iso
+    now_epoch="$(date +%s)"
+    target_epoch="$(next_target_epoch "$now_epoch")"
+    sleep_secs=$(( target_epoch - now_epoch ))
+    next_run_iso="$(date -u -d "@${target_epoch}" +%Y-%m-%dT%H:%M:%SZ)"
     log_json "info" "scheduled next backup run" \
       --arg next_run_utc "$next_run_iso" \
       --argjson sleep_seconds "$sleep_secs"
 
     sleep "$sleep_secs" &
     SLEEP_PID=$!
+    if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+      kill -TERM "$SLEEP_PID" 2>/dev/null || true
+    fi
     wait "$SLEEP_PID" || true
     SLEEP_PID=""
 
@@ -417,6 +660,9 @@ run_daemon() {
     fi
 
     if ! run_backup_once; then
+      if [[ "$STOP_REQUESTED" -ne 0 ]]; then
+        break
+      fi
       log_json "error" "scheduled backup cycle failed; waiting for next scheduled window"
     fi
   done
@@ -450,12 +696,17 @@ EOF
   done
 
   if [[ "$mode" == "once" ]]; then
-    trap cleanup_dump_dir EXIT
-    run_backup_once
-    exit $?
+    trap 'handle_signal TERM' TERM
+    trap 'handle_signal INT' INT
+    trap cleanup_work_dir EXIT
+    local rc=0
+    run_backup_once || rc=$?
+    exit "$rc"
   fi
 
   run_daemon
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
