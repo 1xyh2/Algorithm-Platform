@@ -28,6 +28,7 @@ _SENSITIVE_KEY_TOKENS = (
     "source_code",
     "private_key",
     "credential",
+    "webhook",
 )
 
 _INLINE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -270,6 +271,12 @@ def configure_logging(
         sub.propagate = True
         sub.setLevel(py_level)
 
+    for noisy_logger in ("httpx", "httpcore"):
+        sub = logging.getLogger(noisy_logger)
+        sub.handlers.clear()
+        sub.propagate = True
+        sub.setLevel(max(py_level, logging.WARNING))
+
     return redactor
 
 
@@ -304,5 +311,7 @@ def build_uvicorn_log_config(
             "uvicorn": {"handlers": ["stdout"], "level": py_level_name, "propagate": False},
             "uvicorn.error": {"handlers": ["stdout"], "level": py_level_name, "propagate": False},
             "uvicorn.access": {"handlers": ["stdout"], "level": py_level_name, "propagate": False},
+            "httpx": {"handlers": ["stdout"], "level": "WARNING", "propagate": False},
+            "httpcore": {"handlers": ["stdout"], "level": "WARNING", "propagate": False},
         },
     }

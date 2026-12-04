@@ -36,12 +36,14 @@ import type {
   ProblemVisibility,
   ProvisionedUserResponse,
   SourcePlatform,
+  SystemHealthResponse,
   TeachContextResponse,
   TestBundleDetail,
   TestBundleListResponse,
   TestBundleSummary,
   TestcaseGenJobDetail,
   TestcaseGenJobListResponse,
+  TestWebhookResponse,
   TopicTagSummary,
   TranslationStatusResponse,
   TriggerTestcaseGenPayload,
@@ -1535,4 +1537,19 @@ export function downloadAdminOrgExportZip(
     null,
     signal,
   );
+}
+
+export function fetchAdminSystemHealth(signal?: AbortSignal): Promise<SystemHealthResponse> {
+  return apiFetch<SystemHealthResponse>("/api/v1/admin/system/health", {
+    includeStoredActingOrg: false,
+    signal,
+  });
+}
+
+export function sendAdminTestWebhook(signal?: AbortSignal): Promise<TestWebhookResponse> {
+  return apiFetch<TestWebhookResponse>("/api/v1/admin/system/alerts/test-webhook", {
+    method: "POST",
+    includeStoredActingOrg: false,
+    signal,
+  });
 }

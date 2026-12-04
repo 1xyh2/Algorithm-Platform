@@ -14,6 +14,7 @@ from app.models.problem import Problem
 from app.models.submission import Submission, SubmissionDetail, UserProblemStatus
 from app.modules.judge_transport.consumer import ResultHandler
 from app.modules.judge_transport.contract import JudgeResultEvent
+from app.modules.ops.metrics import record_judge_verdict_metric
 from app.modules.orgs.quotas import release_org_judge_slot
 from app.modules.submissions.domain import (
     compute_next_user_problem_status,
@@ -367,6 +368,7 @@ def _apply_terminal_event(
         )
 
     _release_org_slot_safely(redis_cache, job_id=event.job_id, org_id=post_commit_org_id)
+    record_judge_verdict_metric(redis_cache, verdict)
 
     if post_commit_user_id is not None:
         try:

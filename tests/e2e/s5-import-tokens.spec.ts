@@ -236,7 +236,6 @@ test("Super Admin clears one-time Import API Token modal when switching X-Acting
     "/templates",
     "/discussions",
     "/admin/governance",
-    "/admin/system",
   ]) {
     await expect(page.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
   }

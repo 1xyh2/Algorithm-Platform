@@ -32,6 +32,11 @@ from app.modules.judge_transport.consumer import (
     ResultDispatcher,
     ResultHandler,
 )
+from app.modules.ops.metrics import PROMETHEUS_CONTENT_TYPE, render_prometheus_metrics
+from app.modules.ops.service import (
+    record_worker_heartbeat_in_redis,
+    run_system_alert_evaluation_once,
+)
 from app.modules.org_exports.service import (
     OrgExportWorkerPool,
     purge_expired_org_exports,
@@ -164,6 +169,11 @@ def build_default_worker_tasks(
             name="org_exports_gc",
             interval_seconds=settings.org_export_gc_interval_seconds,
             run_once=run_org_exports_gc_once,
+        ),
+        WorkerTask(
+            name="system_alert_evaluator",
+            interval_seconds=settings.alert_eval_interval_seconds,
+            run_once=run_system_alert_evaluation_once,
         ),
     ]
 
@@ -305,6 +315,25 @@ class WorkerRuntime:
     def _record_heartbeat(self) -> None:
         with self._heartbeat_lock:
             self._last_heartbeat = time.monotonic()
+        record_worker_heartbeat_in_redis(
+            self._redis_clients.cache,
+            service_name=self._service_name,
+        )
+
+    def _current_heartbeat_age_seconds(self) -> float | None:
+        with self._heartbeat_lock:
+            hb = self._last_heartbeat
+        if hb is None:
+            return None
+        return max(0.0, time.monotonic() - hb)
+
+    def render_metrics(self) -> str:
+        return render_prometheus_metrics(
+            service_name=self._service_name,
+            db_engine=self._db_engine,
+            redis_cache=self._redis_clients.cache,
+            worker_heartbeat_age_seconds=self._current_heartbeat_age_seconds(),
+        )
 
     def _record_consumer_heartbeat(self) -> None:
         with self._heartbeat_lock:
@@ -388,6 +417,14 @@ class WorkerRuntime:
                 if path == "/readyz":
                     code, payload = runtime.evaluate_ready()
                     self._send_json(code, payload)
+                    return
+                if path == "/metrics":
+                    body = runtime.render_metrics().encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", PROMETHEUS_CONTENT_TYPE)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"detail": "not found"})
 

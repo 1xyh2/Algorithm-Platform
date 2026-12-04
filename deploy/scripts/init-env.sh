@@ -146,7 +146,7 @@ ensure_host_data_dir() {
 }
 
 while IFS= read -r line || [[ -n "$line" ]]; do
-  if [[ "$line" =~ ^(JUDGE_TESTCASES_DIR|PLATFORM_ASSETS_DIR|JUDGE_STAGING_VOLUME|PLATFORM_EXPORTS_DIR)=(.*)$ ]]; then
+  if [[ "$line" =~ ^(JUDGE_TESTCASES_DIR|PLATFORM_ASSETS_DIR|JUDGE_STAGING_VOLUME|PLATFORM_EXPORTS_DIR|BACKUPS_VOLUME)=(.*)$ ]]; then
     ensure_host_data_dir "${BASH_REMATCH[2]}"
   fi
 done < "$ENV_FILE"

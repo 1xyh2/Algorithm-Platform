@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: Algorithm Platform
+    orgId: 1
+    folder: Algorithm Platform
+    type: file
+    disableDeletion: true
+    editable: false
+    options:
+      path: /var/lib/grafana/dashboards

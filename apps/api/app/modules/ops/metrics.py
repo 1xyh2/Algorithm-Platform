@@ -1,0 +1,462 @@
+from __future__ import annotations
+
+import json
+import math
+import threading
+import time
+from collections.abc import Mapping
+
+from redis import Redis
+from sqlalchemy.engine import Engine
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import Request
+from starlette.responses import Response
+
+from app.modules.ops.domain import (
+    ALERT_RULE_SPECS,
+    KNOWN_TESTGEN_STATUSES,
+    KNOWN_TRANSLATION_STATUSES,
+    KNOWN_VERDICTS,
+    OPS_ALERT_SNAPSHOT_KEY,
+    OPS_METRICS_AI_TESTGEN_KEY,
+    OPS_METRICS_AI_TRANSLATIONS_KEY,
+    OPS_METRICS_ALERT_EVAL_KEY,
+    OPS_METRICS_ALERT_WEBHOOK_KEY,
+    OPS_METRICS_JUDGE_INFLIGHT_KEY,
+    OPS_METRICS_JUDGE_VERDICTS_KEY,
+    OPS_METRICS_WS_4408_KEY,
+    OPS_WORKER_HEARTBEAT_KEY,
+)
+
+PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+
+HTTP_DURATION_BUCKETS: tuple[float, ...] = (
+    0.005,
+    0.01,
+    0.025,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    1.0,
+    2.5,
+    5.0,
+    10.0,
+)
+
+
+def _escape_label_value(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
+def _format_labels(labels: Mapping[str, str] | None) -> str:
+    if not labels:
+        return ""
+    parts = [f'{k}="{_escape_label_value(str(v))}"' for k, v in labels.items()]
+    return "{" + ",".join(parts) + "}"
+
+
+def _format_number(value: int | float) -> str:
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(value)
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "+Inf" if value > 0 else "-Inf"
+    if value == int(value) and abs(value) < 1e15:
+        return str(int(value))
+    return f"{value:.6f}".rstrip("0").rstrip(".")
+
+
+class ApiMetricsCollector:
+    def __init__(self, buckets: tuple[float, ...] = HTTP_DURATION_BUCKETS) -> None:
+        self._buckets = buckets
+        self._lock = threading.Lock()
+        self._http_requests: dict[tuple[str, str, str], int] = {}
+        self._http_duration_buckets: dict[tuple[str, str], list[int]] = {}
+        self._http_duration_sum: dict[tuple[str, str], float] = {}
+        self._http_duration_count: dict[tuple[str, str], int] = {}
+
+    def observe_http_request(
+        self,
+        *,
+        method: str,
+        path: str,
+        status_code: int,
+        duration_seconds: float,
+    ) -> None:
+        norm_method = method.upper()
+        norm_path = path or "/"
+        norm_status = str(status_code)
+        elapsed = max(0.0, duration_seconds)
+        with self._lock:
+            req_key = (norm_method, norm_path, norm_status)
+            self._http_requests[req_key] = self._http_requests.get(req_key, 0) + 1
+
+            dur_key = (norm_method, norm_path)
+            bucket_counts = self._http_duration_buckets.get(dur_key)
+            if bucket_counts is None:
+                bucket_counts = [0] * (len(self._buckets) + 1)
+                self._http_duration_buckets[dur_key] = bucket_counts
+            for idx, bound in enumerate(self._buckets):
+                if elapsed <= bound:
+                    bucket_counts[idx] += 1
+            bucket_counts[-1] += 1
+            self._http_duration_sum[dur_key] = self._http_duration_sum.get(dur_key, 0.0) + elapsed
+            self._http_duration_count[dur_key] = self._http_duration_count.get(dur_key, 0) + 1
+
+    def render_lines(self) -> list[str]:
+        with self._lock:
+            requests_snap = sorted(self._http_requests.items())
+            duration_keys = sorted(self._http_duration_count.keys())
+            buckets_snap = {k: list(self._http_duration_buckets[k]) for k in duration_keys}
+            sums_snap = {k: self._http_duration_sum[k] for k in duration_keys}
+            counts_snap = {k: self._http_duration_count[k] for k in duration_keys}
+
+        lines: list[str] = [
+            "# HELP platform_http_requests_total Total HTTP requests handled by the API.",
+            "# TYPE platform_http_requests_total counter",
+        ]
+        for (method, path, status), count in requests_snap:
+            labels = _format_labels({"method": method, "path": path, "status": status})
+            lines.append(f"platform_http_requests_total{labels} {count}")
+
+        lines.extend(
+            [
+                "# HELP platform_http_request_duration_seconds HTTP request latency histogram in seconds.",
+                "# TYPE platform_http_request_duration_seconds histogram",
+            ]
+        )
+        for key in duration_keys:
+            method, path = key
+            counts = buckets_snap[key]
+            for idx, bound in enumerate(self._buckets):
+                labels = _format_labels({"method": method, "path": path, "le": _format_number(bound)})
+                lines.append(f"platform_http_request_duration_seconds_bucket{labels} {counts[idx]}")
+            inf_labels = _format_labels({"method": method, "path": path, "le": "+Inf"})
+            lines.append(f"platform_http_request_duration_seconds_bucket{inf_labels} {counts[-1]}")
+            base_labels = _format_labels({"method": method, "path": path})
+            lines.append(
+                f"platform_http_request_duration_seconds_sum{base_labels} {_format_number(sums_snap[key])}"
+            )
+            lines.append(
+                f"platform_http_request_duration_seconds_count{base_labels} {counts_snap[key]}"
+            )
+
+        return lines
+
+
+class MetricsMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        collector: ApiMetricsCollector | None = getattr(
+            request.app.state, "metrics_collector", None
+        )
+        if collector is None or request.url.path == "/metrics":
+            return await call_next(request)
+
+        started = time.monotonic()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        finally:
+            route = request.scope.get("route")
+            route_path = getattr(route, "path", None)
+            label_path = str(route_path) if isinstance(route_path, str) else "/__unmatched__"
+            collector.observe_http_request(
+                method=request.method,
+                path=label_path,
+                status_code=status_code,
+                duration_seconds=time.monotonic() - started,
+            )
+
+
+def _safe_hincrby(redis_cache: Redis | None, key: str, field: str, amount: int = 1) -> None:
+    if redis_cache is None:
+        return
+    try:
+        redis_cache.hincrby(key, field, amount)
+    except Exception:
+        return
+
+
+def record_judge_verdict_metric(redis_cache: Redis | None, verdict: str) -> None:
+    label = (verdict or "unknown").strip().upper() or "unknown"
+    _safe_hincrby(redis_cache, OPS_METRICS_JUDGE_VERDICTS_KEY, label, 1)
+
+
+def record_ai_testgen_metric(redis_cache: Redis | None, status: str) -> None:
+    label = (status or "unknown").strip().lower() or "unknown"
+    _safe_hincrby(redis_cache, OPS_METRICS_AI_TESTGEN_KEY, label, 1)
+
+
+def record_ai_translation_metric(redis_cache: Redis | None, status: str) -> None:
+    label = (status or "unknown").strip().lower() or "unknown"
+    _safe_hincrby(redis_cache, OPS_METRICS_AI_TRANSLATIONS_KEY, label, 1)
+
+
+def record_ws_close_4408_metric(redis_cache: Redis | None, amount: int = 1) -> None:
+    if redis_cache is None or amount <= 0:
+        return
+    try:
+        redis_cache.incrby(OPS_METRICS_WS_4408_KEY, amount)
+    except Exception:
+        return
+
+
+def record_alert_eval_metric(redis_cache: Redis | None, outcome: str) -> None:
+    _safe_hincrby(redis_cache, OPS_METRICS_ALERT_EVAL_KEY, outcome, 1)
+
+
+def record_alert_webhook_metric(
+    redis_cache: Redis | None,
+    webhook_format: str,
+    outcome: str,
+) -> None:
+    _safe_hincrby(redis_cache, OPS_METRICS_ALERT_WEBHOOK_KEY, f"{webhook_format}:{outcome}", 1)
+
+
+def _read_db_pool_metrics(db_engine: Engine | None) -> dict[str, int]:
+    if db_engine is None:
+        return {}
+    pool = getattr(db_engine, "pool", None)
+    if pool is None:
+        return {}
+    metrics: dict[str, int] = {}
+    for metric_name, attr in (
+        ("size", "size"),
+        ("checkedout", "checkedout"),
+        ("overflow", "overflow"),
+        ("checkedin", "checkedin"),
+    ):
+        getter = getattr(pool, attr, None)
+        if callable(getter):
+            try:
+                metrics[metric_name] = int(getter())
+            except Exception:
+                continue
+    return metrics
+
+
+def _safe_hgetall_ints(redis_cache: Redis | None, key: str) -> dict[str, int]:
+    if redis_cache is None:
+        return {}
+    try:
+        raw = redis_cache.hgetall(key)
+    except Exception:
+        return {}
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, int] = {}
+    for k, v in raw.items():
+        try:
+            out[str(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _safe_get_int(redis_cache: Redis | None, key: str, default: int = 0) -> int:
+    if redis_cache is None:
+        return default
+    try:
+        raw = redis_cache.get(key)
+        return int(raw) if raw is not None else default
+    except Exception:
+        return default
+
+
+def _read_worker_heartbeat_age_from_redis(redis_cache: Redis | None) -> float | None:
+    if redis_cache is None:
+        return None
+    try:
+        raw = redis_cache.get(OPS_WORKER_HEARTBEAT_KEY)
+        if not raw:
+            return None
+        parsed = json.loads(raw)
+        ts = float(parsed["ts"])
+        return max(0.0, time.time() - ts)
+    except Exception:
+        return None
+
+
+def _read_alert_states_from_redis(redis_cache: Redis | None) -> dict[str, tuple[str, int]]:
+    states: dict[str, tuple[str, int]] = {
+        spec.rule: (spec.severity, 0) for spec in ALERT_RULE_SPECS
+    }
+    if redis_cache is None:
+        return states
+    try:
+        raw = redis_cache.get(OPS_ALERT_SNAPSHOT_KEY)
+        if not raw:
+            return states
+        parsed = json.loads(raw)
+        for item in parsed.get("alerts", []):
+            if not isinstance(item, Mapping):
+                continue
+            rule = str(item.get("rule") or "")
+            if rule in states:
+                sev = str(item.get("severity") or states[rule][0])
+                firing = 1 if item.get("status") == "firing" else 0
+                states[rule] = (sev, firing)
+    except Exception:
+        return states
+    return states
+
+
+def render_prometheus_metrics(
+    *,
+    service_name: str,
+    db_engine: Engine | None = None,
+    redis_cache: Redis | None = None,
+    http_collector: ApiMetricsCollector | None = None,
+    worker_heartbeat_age_seconds: float | None = None,
+) -> str:
+    lines: list[str] = [
+        "# HELP platform_service_up Service process availability indicator.",
+        "# TYPE platform_service_up gauge",
+        f"platform_service_up{_format_labels({'service': service_name})} 1",
+    ]
+
+    if http_collector is not None:
+        lines.extend(http_collector.render_lines())
+
+    pool_stats = _read_db_pool_metrics(db_engine)
+    if pool_stats:
+        for key, help_text in (
+            ("size", "Configured SQLAlchemy DB connection pool size."),
+            ("checkedout", "Current checked-out SQLAlchemy DB connections."),
+            ("overflow", "Current overflow SQLAlchemy DB connections."),
+            ("checkedin", "Current idle checked-in SQLAlchemy DB connections."),
+        ):
+            if key in pool_stats:
+                lines.append(f"# HELP platform_db_pool_{key} {help_text}")
+                lines.append(f"# TYPE platform_db_pool_{key} gauge")
+                lines.append(
+                    f"platform_db_pool_{key}{_format_labels({'service': service_name})} {pool_stats[key]}"
+                )
+
+    inflight_jobs = _safe_get_int(redis_cache, OPS_METRICS_JUDGE_INFLIGHT_KEY, default=0)
+    lines.extend(
+        [
+            "# HELP platform_judge_inflight_jobs Current in-flight judge jobs across Redis MQ lanes.",
+            "# TYPE platform_judge_inflight_jobs gauge",
+            f"platform_judge_inflight_jobs {max(0, inflight_jobs)}",
+        ]
+    )
+
+    verdict_counts = {v: 0 for v in KNOWN_VERDICTS}
+    verdict_counts.update(_safe_hgetall_ints(redis_cache, OPS_METRICS_JUDGE_VERDICTS_KEY))
+    lines.extend(
+        [
+            "# HELP platform_judge_verdicts_total Total finalized submission verdicts.",
+            "# TYPE platform_judge_verdicts_total counter",
+        ]
+    )
+    for verdict, count in sorted(verdict_counts.items()):
+        lines.append(
+            f"platform_judge_verdicts_total{_format_labels({'verdict': verdict})} {max(0, count)}"
+        )
+
+    testgen_counts = {s: 0 for s in KNOWN_TESTGEN_STATUSES}
+    testgen_counts.update(_safe_hgetall_ints(redis_cache, OPS_METRICS_AI_TESTGEN_KEY))
+    lines.extend(
+        [
+            "# HELP platform_ai_testgen_jobs_total Total AI test case generator jobs by terminal status.",
+            "# TYPE platform_ai_testgen_jobs_total counter",
+        ]
+    )
+    for status, count in sorted(testgen_counts.items()):
+        lines.append(
+            f"platform_ai_testgen_jobs_total{_format_labels({'status': status})} {max(0, count)}"
+        )
+
+    translation_counts = {s: 0 for s in KNOWN_TRANSLATION_STATUSES}
+    translation_counts.update(_safe_hgetall_ints(redis_cache, OPS_METRICS_AI_TRANSLATIONS_KEY))
+    lines.extend(
+        [
+            "# HELP platform_ai_translations_total Total AI bilingual translations by outcome status.",
+            "# TYPE platform_ai_translations_total counter",
+        ]
+    )
+    for status, count in sorted(translation_counts.items()):
+        lines.append(
+            f"platform_ai_translations_total{_format_labels({'status': status})} {max(0, count)}"
+        )
+
+    alert_states = _read_alert_states_from_redis(redis_cache)
+    firing_by_severity = {"critical": 0, "warn": 0}
+    lines.extend(
+        [
+            "# HELP platform_alert_active Whether an ADR-0014 system alert rule is currently firing (1=firing, 0=ok).",
+            "# TYPE platform_alert_active gauge",
+        ]
+    )
+    for rule, (severity, active_val) in alert_states.items():
+        if active_val:
+            firing_by_severity[severity] = firing_by_severity.get(severity, 0) + 1
+        lines.append(
+            f"platform_alert_active{_format_labels({'rule': rule, 'severity': severity})} {active_val}"
+        )
+
+    lines.extend(
+        [
+            "# HELP platform_alerts_firing_total Current number of firing system alerts by severity.",
+            "# TYPE platform_alerts_firing_total gauge",
+        ]
+    )
+    for severity in ("critical", "warn"):
+        lines.append(
+            f"platform_alerts_firing_total{_format_labels({'severity': severity})} {firing_by_severity[severity]}"
+        )
+
+    eval_counts = {"ok": 0, "error": 0}
+    eval_counts.update(_safe_hgetall_ints(redis_cache, OPS_METRICS_ALERT_EVAL_KEY))
+    lines.extend(
+        [
+            "# HELP platform_alert_eval_runs_total Total alert evaluator runs by outcome.",
+            "# TYPE platform_alert_eval_runs_total counter",
+        ]
+    )
+    for outcome, count in sorted(eval_counts.items()):
+        lines.append(
+            f"platform_alert_eval_runs_total{_format_labels({'outcome': outcome})} {max(0, count)}"
+        )
+
+    webhook_counts = _safe_hgetall_ints(redis_cache, OPS_METRICS_ALERT_WEBHOOK_KEY)
+    lines.extend(
+        [
+            "# HELP platform_alert_webhooks_total Total alert webhook delivery attempts by format and outcome.",
+            "# TYPE platform_alert_webhooks_total counter",
+        ]
+    )
+    for raw_key, count in sorted(webhook_counts.items()):
+        fmt, outcome = raw_key.split(":", 1) if ":" in raw_key else (raw_key, "unknown")
+        lines.append(
+            f"platform_alert_webhooks_total{_format_labels({'format': fmt, 'outcome': outcome})} {max(0, count)}"
+        )
+
+    hb_age = worker_heartbeat_age_seconds
+    if hb_age is None:
+        hb_age = _read_worker_heartbeat_age_from_redis(redis_cache)
+    lines.extend(
+        [
+            "# HELP platform_worker_heartbeat_age_seconds Age in seconds since the last api-worker heartbeat.",
+            "# TYPE platform_worker_heartbeat_age_seconds gauge",
+            f"platform_worker_heartbeat_age_seconds {_format_number(hb_age if hb_age is not None else -1.0)}",
+        ]
+    )
+
+    ws_4408_total = _safe_get_int(redis_cache, OPS_METRICS_WS_4408_KEY, default=0)
+    lines.extend(
+        [
+            "# HELP platform_ws_close_4408_total Total Phase 3 WebSocket 4408 slow-consumer disconnects.",
+            "# TYPE platform_ws_close_4408_total counter",
+            f"platform_ws_close_4408_total {max(0, ws_4408_total)}",
+        ]
+    )
+
+    return "\n".join(lines) + "\n"
