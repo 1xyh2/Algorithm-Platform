@@ -661,8 +661,9 @@ def apply_import_statement_update(
             )
         )
     else:
+        previous_orig_lang = orig_stmt.lang
         existing_non_orig = [row for row in existing_rows if row.id != orig_stmt.id]
-        if incoming_orig.lang != orig_stmt.lang and any(
+        if incoming_orig.lang != previous_orig_lang and any(
             row.lang == incoming_orig.lang for row in existing_non_orig
         ):
             raise ApiError(
@@ -686,7 +687,7 @@ def apply_import_statement_update(
                 translation_stale = True
 
         existing_langs = {orig_stmt.lang, *(row.lang for row in existing_non_orig)}
-        if orig_stmt.lang == "zh" and not existing_non_orig:
+        if previous_orig_lang == "zh" and not existing_non_orig:
             for extra in statements:
                 if extra is incoming_orig or extra.lang in existing_langs:
                     continue

@@ -609,3 +609,123 @@ def test_verify_test_bundle_records_metadata_idempotently(tmp_path: Path) -> Non
             assert missing_exc.value.status_code == 404
     finally:
         engine.dispose()
+
+
+def test_update_statement_from_zh_only_to_bilingual_en_zh_preserves_incoming_zh(
+    tmp_path: Path,
+) -> None:
+    engine = create_engine("sqlite:///:memory:")
+    storage = AssetStorage(tmp_path / "assets")
+    testcases_dir = tmp_path / "testcases"
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            org = Organization(name="Org Bilingual", slug="org-bilingual", status="active")
+            db.add(org)
+            db.flush()
+            teacher = User(
+                org_id=org.id,
+                username="bilingual_teacher",
+                display_name="Bilingual Teacher",
+                password_hash=hash_password("Pass#123456"),
+                role="teacher",
+                status="active",
+            )
+            db.add(teacher)
+            db.commit()
+
+            ctx = _make_auth_ctx(teacher, org.name)
+
+            initial_payload = {
+                "schema_version": "1.0",
+                "source_platform": "codeforces",
+                "external_id": "1900A",
+                "title": "旧中文标题",
+                "time_limit_ms": 1000,
+                "memory_limit_kb": 262144,
+                "difficulty": "easy",
+                "statement": {
+                    "description": "旧中文描述。",
+                    "input_format": "输入整数 n。",
+                    "output_format": "输出答案。",
+                    "constraints_and_hints": "1 <= n <= 100。",
+                },
+                "samples": [{"input": "1\n", "output": "1\n"}],
+            }
+            rep1 = execute_problem_import(
+                db,
+                ctx=ctx,
+                package=parse_import_json_bytes(json.dumps(initial_payload).encode("utf-8")),
+                visibility="org_only",
+                origin_org_id=org.id,
+                on_conflict="skip",
+                asset_storage=storage,
+                testcases_dir=testcases_dir,
+                max_asset_bytes=5 * 1024 * 1024,
+                require_org_id=org.id,
+            )
+            assert rep1.created == 1
+            prob_id = rep1.items[0].problem_id
+            assert prob_id is not None
+
+            bilingual_update_payload = {
+                "schema_version": "1.0",
+                "source_platform": "codeforces",
+                "external_id": "1900A",
+                "statement_language": "en",
+                "time_limit_ms": 1000,
+                "memory_limit_kb": 262144,
+                "difficulty": "easy",
+                "statements": [
+                    {
+                        "lang": "en",
+                        "is_original": True,
+                        "title": "English Title",
+                        "description": "Original English statement.",
+                        "input_format": "One integer n.",
+                        "output_format": "One integer.",
+                        "constraints_and_hints": "1 <= n <= 100.",
+                        "samples": [{"input": "1\n", "output": "1\n"}],
+                    },
+                    {
+                        "lang": "zh",
+                        "title": "中文标题 v2",
+                        "description": "随包提供的中文题面。",
+                        "input_format": "输入整数 n。",
+                        "output_format": "输出答案。",
+                        "constraints_and_hints": "1 <= n <= 100。",
+                        "samples": [{"input": "1\n", "output": "1\n"}],
+                    },
+                ],
+            }
+            rep2 = execute_problem_import(
+                db,
+                ctx=ctx,
+                package=parse_import_json_bytes(
+                    json.dumps(bilingual_update_payload).encode("utf-8")
+                ),
+                visibility="org_only",
+                origin_org_id=org.id,
+                on_conflict="update_statement",
+                asset_storage=storage,
+                testcases_dir=testcases_dir,
+                max_asset_bytes=5 * 1024 * 1024,
+                require_org_id=org.id,
+            )
+            assert rep2.updated == 1
+            assert rep2.items[0].translation_stale is False
+
+            stmts = {
+                s.lang: s
+                for s in db.execute(
+                    select(ProblemStatement).where(ProblemStatement.problem_id == prob_id)
+                ).scalars().all()
+            }
+            assert set(stmts.keys()) == {"en", "zh"}
+            assert stmts["en"].is_original is True
+            assert stmts["en"].title == "English Title"
+            assert stmts["zh"].is_original is False
+            assert stmts["zh"].title == "中文标题 v2"
+            assert stmts["zh"].is_stale is False
+    finally:
+        engine.dispose()
