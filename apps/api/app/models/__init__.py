@@ -17,6 +17,7 @@ from app.models.problem import (
     TopicTag,
 )
 from app.models.submission import Submission, SubmissionDetail, UserProblemStatus
+from app.models.testcase_gen import TestcaseGenJob
 from app.models.workspace import WorkspaceFileContent, WorkspaceNode
 
 __all__ = [
@@ -37,6 +38,7 @@ __all__ = [
     "Submission",
     "SubmissionDetail",
     "TestBundle",
+    "TestcaseGenJob",
     "TopicTag",
     "User",
     "UserDailyCheckin",

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
@@ -14,6 +15,7 @@ import {
   verifyAdminProblemBundle,
   verifyTeachProblemBundle,
 } from "@/lib/api-client";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 import type {
   CheckerMode,
   ProblemStatus,
@@ -29,7 +31,9 @@ interface TestBundlePanelProps {
   actingOrgId?: number | null;
   scopeKey: string;
   switchingOrg?: boolean;
-  onClose: () => void;
+  hideClose?: boolean;
+  hideTestdataStudioLink?: boolean;
+  onClose?: () => void;
   onProblemMutated: () => Promise<void>;
 }
 
@@ -52,6 +56,8 @@ export function TestBundlePanel({
   actingOrgId,
   scopeKey,
   switchingOrg = false,
+  hideClose = false,
+  hideTestdataStudioLink = false,
   onClose,
   onProblemMutated,
 }: TestBundlePanelProps) {
@@ -365,9 +371,24 @@ export function TestBundlePanel({
               {publishing ? "Publishing..." : "Publish Problem"}
             </button>
           ) : null}
-          <button type="button" className="btn btn-sm" onClick={onClose}>
-            Close
-          </button>
+          {!hideTestdataStudioLink && isFeatureEnabled("aiTestcaseGenerator") ? (
+            <Link
+              href={
+                mode === "admin"
+                  ? `/admin/problems/${problemCode}/testdata`
+                  : `/teach/problems/${problemCode}/testdata`
+              }
+              className="btn btn-sm"
+              data-testid="open-testdata-studio-link"
+            >
+              AI Test Data Studio
+            </Link>
+          ) : null}
+          {!hideClose && onClose ? (
+            <button type="button" className="btn btn-sm" onClick={onClose}>
+              Close
+            </button>
+          ) : null}
         </div>
       </div>
 

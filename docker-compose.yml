@@ -108,6 +108,15 @@ services:
       TESTCASES_DIR: /data/testcases
       ASSETS_DIR: /data/assets
       STAGING_DIR: /data/staging
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_TESTGEN_MODEL: ${LLM_TESTGEN_MODEL:-deepseek-chat}
+      LLM_TRANSLATE_MODEL: ${LLM_TRANSLATE_MODEL:-deepseek-chat}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      TESTGEN_MAX_CONCURRENCY: ${TESTGEN_MAX_CONCURRENCY:-2}
+      TESTGEN_STAGING_DIR: ${TESTGEN_STAGING_DIR:-/data/staging}
+      TESTGEN_STAGING_TTL_HOURS: ${TESTGEN_STAGING_TTL_HOURS:-24}
+      TESTGEN_DEFAULT_ORG_MAX_LOW_INFLIGHT: ${TESTGEN_DEFAULT_ORG_MAX_LOW_INFLIGHT:-2}
     volumes:
       - ${JUDGE_TESTCASES_DIR:-judge_testcases_data}:/data/testcases:rw
       - ${PLATFORM_ASSETS_DIR:-platform_assets_data}:/data/assets:rw
@@ -175,8 +184,17 @@ services:
       TESTCASES_DIR: /data/testcases
       ASSETS_DIR: /data/assets
       STAGING_DIR: /data/staging
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_TESTGEN_MODEL: ${LLM_TESTGEN_MODEL:-deepseek-chat}
+      LLM_TRANSLATE_MODEL: ${LLM_TRANSLATE_MODEL:-deepseek-chat}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      TESTGEN_MAX_CONCURRENCY: ${TESTGEN_MAX_CONCURRENCY:-2}
+      TESTGEN_STAGING_DIR: ${TESTGEN_STAGING_DIR:-/data/staging}
+      TESTGEN_STAGING_TTL_HOURS: ${TESTGEN_STAGING_TTL_HOURS:-24}
+      TESTGEN_DEFAULT_ORG_MAX_LOW_INFLIGHT: ${TESTGEN_DEFAULT_ORG_MAX_LOW_INFLIGHT:-2}
     volumes:
-      - ${JUDGE_TESTCASES_DIR:-judge_testcases_data}:/data/testcases:ro
+      - ${JUDGE_TESTCASES_DIR:-judge_testcases_data}:/data/testcases:rw
       - ${PLATFORM_ASSETS_DIR:-platform_assets_data}:/data/assets:rw
       - ${JUDGE_STAGING_VOLUME:-judge_staging_data}:/data/staging:rw
     networks:

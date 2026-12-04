@@ -4,9 +4,9 @@ import test from "node:test";
 import { PLATFORM_FEATURE_FLAGS } from "../src/lib/feature-flags.ts";
 import { getVisibleSubNavItems, getVisibleTopNavItems } from "../src/lib/navigation.ts";
 
-test("only importApiTokens feature flag is enabled in Ticket #60", () => {
+test("only importApiTokens and aiTestcaseGenerator feature flags are enabled in Ticket #62", () => {
   assert.equal(PLATFORM_FEATURE_FLAGS.importApiTokens, true);
-  assert.equal(PLATFORM_FEATURE_FLAGS.aiTestcaseGenerator, false);
+  assert.equal(PLATFORM_FEATURE_FLAGS.aiTestcaseGenerator, true);
   assert.equal(PLATFORM_FEATURE_FLAGS.aiBilingualTranslation, false);
   assert.equal(PLATFORM_FEATURE_FLAGS.problemGovernance, false);
   assert.equal(PLATFORM_FEATURE_FLAGS.orgLifecycleExports, false);

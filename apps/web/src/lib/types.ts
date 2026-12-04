@@ -347,6 +347,76 @@ export interface ImportApiTokenListResponse {
   items: ImportApiTokenSummary[];
 }
 
+export type TestcaseGenMode = "ai_auto" | "manual_generator" | "manual_inputs";
+
+export type TestcaseGenStatus =
+  | "queued"
+  | "analyzing"
+  | "generating_solution"
+  | "verifying_samples"
+  | "generating_inputs"
+  | "cross_checking"
+  | "generating_outputs"
+  | "materializing"
+  | "succeeded"
+  | "halted_spj_required"
+  | "failed"
+  | "cancelled";
+
+export interface ManualInputItem {
+  case_id: string;
+  content: string;
+}
+
+export interface TriggerTestcaseGenPayload {
+  mode: TestcaseGenMode;
+  target_case_count?: number;
+  generator_code?: string;
+  generator_lang?: string;
+  solution_code?: string;
+  solution_lang?: string;
+  manual_inputs?: ManualInputItem[];
+}
+
+export interface TestcaseGenJobDetail {
+  id: number;
+  job_uuid: string;
+  problem_id: number;
+  problem_code: string;
+  problem_status: ProblemStatus;
+  org_id: number | null;
+  triggered_by: number;
+  triggered_by_username: string | null;
+  mode: TestcaseGenMode;
+  status: TestcaseGenStatus;
+  target_case_count: number;
+  repair_attempts: number;
+  judge_batch_job_id: string | null;
+  result_bundle_id: number | null;
+  generator_code: string | null;
+  generator_lang: string | null;
+  solution_code: string | null;
+  solution_lang: string | null;
+  brute_force_code: string | null;
+  brute_force_lang: string | null;
+  staging_rel_path: string | null;
+  diagnostic_log: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TestcaseGenJobListResponse {
+  problem_id: number;
+  problem_code: string;
+  problem_status: ProblemStatus;
+  llm_configured: boolean;
+  items: TestcaseGenJobDetail[];
+}
+
 export interface ProblemListItem {
   id: number;
   problem_code: string;
