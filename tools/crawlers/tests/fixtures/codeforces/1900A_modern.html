@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Problem - 1900A - Codeforces</title></head>
+<body>
+<div class="problem-statement">
+  <div class="header">
+    <div class="title">A. Cover in Water</div>
+    <div class="time-limit"><div class="property-title">time limit per test</div>1 second</div>
+    <div class="memory-limit"><div class="property-title">memory limit per test</div>256 megabytes</div>
+    <div class="input-file"><div class="property-title">input</div>standard input</div>
+    <div class="output-file"><div class="property-title">output</div>standard output</div>
+  </div>
+  <div>
+    <p>Filip has a row of cells, some of which are blocked (<span class="tex-font-style-tt">#</span>) and some are empty (<span class="tex-font-style-tt">.</span>). He wants all empty cells to have water in them.</p>
+    <p>Find the <span class="tex-font-style-bf">minimum</span> number of type-1 actions needed so that $$$a_i \le b_i$$$ holds with <span class="tex-font-style-it">optimal</span> choices and <span class="tex-font-style-underline">no wasted moves</span>.</p>
+    <p>$$$$$$\sum_{i=1}^{n} x_i < 10^9$$$$$$</p>
+    <p><img src="https://espresso.codeforces.com/sample.png" alt="Cells diagram" /></p>
+  </div>
+  <div class="input-specification">
+    <div class="section-title">Input</div>
+    <p>Each test contains multiple test cases. The first line contains $$$t$$$ ($$$1 \le t \le 100$$$).</p>
+    <p>The first line of each test case contains $$$n$$$ ($$$1 \le n \le 100$$$).</p>
+  </div>
+  <div class="output-specification">
+    <div class="section-title">Output</div>
+    <p>For each test case, print a single integer.</p>
+  </div>
+  <div class="sample-tests">
+    <div class="section-title">Example</div>
+    <div class="sample-test">
+      <div class="input">
+        <div class="title">Input</div>
+        <pre><div class="test-example-line test-example-line-even test-example-line-0">2</div><div class="test-example-line test-example-line-odd test-example-line-1">3</div><div class="test-example-line test-example-line-odd test-example-line-1">...</div><div class="test-example-line test-example-line-even test-example-line-2">4</div><div class="test-example-line test-example-line-even test-example-line-2">.##.</div></pre>
+      </div>
+      <div class="output">
+        <div class="title">Output</div>
+        <pre>2
+2
+</pre>
+      </div>
+    </div>
+  </div>
+  <div class="note">
+    <div class="section-title">Note</div>
+    <p>In the first test case, placing water at cells $$$1$$$ and $$$3$$$ fills cell $$$2$$$.</p>
+  </div>
+</div>
+<div class="roundbox sidebox">
+  <span class="tag-box" title="Difficulty">*800</span>
+  <span class="tag-box">greedy</span>
+  <span class="tag-box">implementation</span>
+</div>
+</body>
+</html>

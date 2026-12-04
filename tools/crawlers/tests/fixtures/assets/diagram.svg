@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90" viewBox="0 0 160 90">
+  <script>alert('xss')</script>
+  <rect x="0" y="0" width="160" height="90" fill="#f8fafc" stroke="#334155" stroke-width="2" />
+  <circle cx="45" cy="45" r="20" fill="#2563eb" onclick="evil()" />
+  <circle cx="115" cy="45" r="20" fill="#16a34a" />
+  <line x1="65" y1="45" x2="95" y2="45" stroke="#0f172a" stroke-width="3" />
+</svg>

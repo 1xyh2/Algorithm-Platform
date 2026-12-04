@@ -1,0 +1,332 @@
+version: 1
+
+luogu:
+  native_prefixes:
+    - P
+    - B
+  difficulty_levels:
+    0:
+      difficulty: medium
+      label: 暂无评定
+    1:
+      difficulty: easy
+      label: 入门
+    2:
+      difficulty: easy
+      label: 普及-
+    3:
+      difficulty: medium
+      label: 普及/提高-
+    4:
+      difficulty: medium
+      label: 普及+/提高
+    5:
+      difficulty: hard
+      label: 提高+/省选-
+    6:
+      difficulty: hard
+      label: 省选/NOI-
+    7:
+      difficulty: hard
+      label: NOI/NOI+/CTSC
+
+codeforces:
+  rating_thresholds:
+    easy_max: 1300
+    medium_max: 1900
+    default: medium
+
+atcoder:
+  series_letter_difficulty:
+    abc:
+      A: easy
+      B: easy
+      C: easy
+      D: medium
+      E: medium
+      F: hard
+      G: hard
+      H: hard
+      EX: hard
+    arc:
+      A: medium
+      B: medium
+      C: hard
+      D: hard
+      E: hard
+      F: hard
+    agc:
+      A: hard
+      B: hard
+      C: hard
+      D: hard
+      E: hard
+      F: hard
+    default:
+      A: easy
+      B: easy
+      C: medium
+      D: medium
+      E: hard
+      F: hard
+
+tags:
+  luogu_ids:
+    1: 模拟
+    2: 字符串
+    3: 动态规划
+    4: 搜索
+    5: 数学
+    6: 图论
+    7: 贪心
+    8: 剪枝与回溯
+    9: 递归
+    11: 二分
+    12: 递归
+    13: 分治
+    42: 线段树
+    43: 动态规划
+    44: 树形 DP
+    45: 区间 DP
+    46: 状压 DP
+    47: 并查集
+    49: 最短路
+    50: 最小生成树
+    53: 树状数组
+    55: 深度优先搜索
+    56: 广度优先搜索
+    62: 字典树
+    63: KMP
+    64: AC 自动机
+    72: 数论
+    78: 组合数学
+    111: 拓扑排序
+    126: 深度优先搜索
+    127: 广度优先搜索
+    139: 背包 DP
+    144: 线性 DP
+    146: 数位 DP
+    152: 树论
+    160: 强连通分量与割点
+    166: 网络流与二分图
+    244: 前缀和与差分
+    254: 双指针
+    286: 单调栈与单调队列
+    287: 堆与优先队列
+    291: ST 表
+    318: 字符串哈希
+    327: 位运算
+    330: 概率与期望
+    342: 矩阵快速幂
+    364: 折半搜索
+  aliases:
+    implementation: 模拟
+    simulation: 模拟
+    模拟: 模拟
+    greedy: 贪心
+    贪心: 贪心
+    binary search: 二分
+    binary-search: 二分
+    二分: 二分
+    二分答案: 二分
+    two pointers: 双指针
+    two-pointers: 双指针
+    双指针: 双指针
+    prefix sum: 前缀和与差分
+    prefix-sum: 前缀和与差分
+    difference array: 前缀和与差分
+    前缀和: 前缀和与差分
+    差分: 前缀和与差分
+    前缀和与差分: 前缀和与差分
+    divide and conquer: 分治
+    divide-and-conquer: 分治
+    分治: 分治
+    sortings: 基础算法
+    constructive algorithms: 基础算法
+    brute force: 搜索
+    search: 搜索
+    搜索: 搜索
+    dfs: 深度优先搜索
+    dfs and similar: 深度优先搜索
+    深度优先搜索: 深度优先搜索
+    bfs: 广度优先搜索
+    广度优先搜索: 广度优先搜索
+    backtracking: 剪枝与回溯
+    pruning: 剪枝与回溯
+    剪枝与回溯: 剪枝与回溯
+    meet-in-the-middle: 折半搜索
+    meet in the middle: 折半搜索
+    折半搜索: 折半搜索
+    dp: 动态规划
+    dynamic programming: 动态规划
+    dynamic-programming: 动态规划
+    动态规划: 动态规划
+    linear dp: 线性 DP
+    线性 dp: 线性 DP
+    knapsack: 背包 DP
+    knapsack dp: 背包 DP
+    01背包: 背包 DP
+    背包 dp: 背包 DP
+    interval dp: 区间 DP
+    区间 dp: 区间 DP
+    tree dp: 树形 DP
+    树形 dp: 树形 DP
+    bitmask dp: 状压 DP
+    状压 dp: 状压 DP
+    digit dp: 数位 DP
+    数位 dp: 数位 DP
+    graphs: 图论
+    graph theory: 图论
+    graph-theory: 图论
+    图论: 图论
+    shortest paths: 最短路
+    shortest path: 最短路
+    dijkstra: 最短路
+    spfa: 最短路
+    floyd: 最短路
+    最短路: 最短路
+    mst: 最小生成树
+    minimum spanning tree: 最小生成树
+    kruskal: 最小生成树
+    prim: 最小生成树
+    最小生成树: 最小生成树
+    topological sort: 拓扑排序
+    topological-sort: 拓扑排序
+    dag: 拓扑排序
+    拓扑排序: 拓扑排序
+    trees: 树论
+    tree algorithms: 树论
+    lca: 树论
+    树论: 树论
+    tarjan: 强连通分量与割点
+    scc: 强连通分量与割点
+    bridges: 强连通分量与割点
+    强连通分量与割点: 强连通分量与割点
+    flows: 网络流与二分图
+    network flow: 网络流与二分图
+    graph matchings: 网络流与二分图
+    bipartite matching: 网络流与二分图
+    网络流与二分图: 网络流与二分图
+    data structures: 数据结构
+    data-structures: 数据结构
+    ds: 数据结构
+    数据结构: 数据结构
+    dsu: 并查集
+    union find: 并查集
+    disjoint set union: 并查集
+    并查集: 并查集
+    bit: 树状数组
+    fenwick tree: 树状数组
+    binary indexed tree: 树状数组
+    树状数组: 树状数组
+    segment tree: 线段树
+    segment-tree: 线段树
+    线段树: 线段树
+    monotonic stack: 单调栈与单调队列
+    monotonic queue: 单调栈与单调队列
+    单调栈与单调队列: 单调栈与单调队列
+    heap: 堆与优先队列
+    priority queue: 堆与优先队列
+    堆与优先队列: 堆与优先队列
+    sparse table: ST 表
+    rmq: ST 表
+    st 表: ST 表
+    strings: 字符串
+    string: 字符串
+    字符串: 字符串
+    kmp: KMP
+    prefix function: KMP
+    trie: 字典树
+    字典树: 字典树
+    string hashing: 字符串哈希
+    hashing: 字符串哈希
+    rolling hash: 字符串哈希
+    字符串哈希: 字符串哈希
+    aho-corasick: AC 自动机
+    ac-automaton: AC 自动机
+    ac 自动机: AC 自动机
+    math: 数学
+    mathematics: 数学
+    数学: 数学
+    number theory: 数论
+    number-theory: 数论
+    gcd: 数论
+    primes: 数论
+    数论: 数论
+    combinatorics: 组合数学
+    组合数学: 组合数学
+    bitmasks: 位运算
+    bit manipulation: 位运算
+    bitwise: 位运算
+    位运算: 位运算
+    probabilities: 概率与期望
+    probability: 概率与期望
+    expectation: 概率与期望
+    概率与期望: 概率与期望
+    matrices: 矩阵快速幂
+    matrix exponentiation: 矩阵快速幂
+    矩阵快速幂: 矩阵快速幂
+
+contest_series:
+  patterns:
+    - pattern: '(?i)(?<![a-z])NOIP(?![a-z])'
+      series: NOIP
+    - pattern: '(?i)(?<![a-z])CSP-?S(?![a-z])'
+      series: CSP-S
+    - pattern: '(?i)(?<![a-z])CSP-?J(?![a-z])'
+      series: CSP-J
+    - pattern: '(?i)(?<![a-z])NOI(?![a-z])'
+      series: NOI
+    - pattern: '(?i)(?<![a-z])USACO(?![a-z])'
+      series: USACO
+    - pattern: '(?i)(?<![a-z])ICPC(?![a-z])'
+      series: ICPC
+    - pattern: '(?i)Educational Codeforces Round'
+      series: Educational Codeforces Round
+    - pattern: '(?i)Codeforces Global Round'
+      series: Codeforces Global Round
+    - pattern: '(?i)Codeforces Round'
+      series: Codeforces Round
+    - pattern: '(?i)^abc\d+'
+      series: AtCoder ABC
+    - pattern: '(?i)^arc\d+'
+      series: AtCoder ARC
+    - pattern: '(?i)^agc\d+'
+      series: AtCoder AGC
+    - pattern: '(?i)AtCoder Beginner Contest'
+      series: AtCoder ABC
+    - pattern: '(?i)AtCoder Regular Contest'
+      series: AtCoder ARC
+    - pattern: '(?i)AtCoder Grand Contest'
+      series: AtCoder AGC
+
+checker:
+  float_tolerance_patterns:
+    - '(?i)(?:absolute|relative)\s+(?:or\s+(?:relative|absolute)\s+)?error[^.\n]{0,120}?(?:10\^\{?(-?\d+)\}?|1e(-?\d+)|0\.0*1)'
+    - '(?i)within\s+(?:10\^\{?(-?\d+)\}?|1e(-?\d+))'
+    - '(?:绝对误差|相对误差)[^。\n]{0,80}?(?:10\^\{?(-?\d+)\}?|1e(-?\d+))'
+  custom_spj_patterns:
+    - '(?i)\b(?:print|output)\s+any(?:\s+of\s+them|\s+valid|\s+such)?\b'
+    - '(?i)\bif\s+there\s+are\s+multiple\s+(?:solutions|answers|valid)\b'
+    - '(?i)\bspecial\s+judge\b'
+    - '(?:输出任意|任意一组|任意一个合法|本题使用\s*SPJ|Special\s*Judge)'
+    - '(?:複数ある場合|どれを出力しても)'
+
+unsupported:
+  interactive_tags:
+    - interactive
+    - 交互题
+    - 交互
+  interactive_patterns:
+    - '(?i)this\s+is\s+an\s+interactive\s+(?:problem|task)'
+    - '(?i)\bflush\s+(?:the\s+)?(?:output|stdout)\b'
+    - '(?:这是一道交互题|本题为交互题|交互方式)'
+    - '(?:インタラクティブ問題|インタラクティブな問題|標準出力をフラッシュ)'
+  submit_answer_tags:
+    - submit-answer
+    - output-only
+    - 提交答案
+  submit_answer_patterns:
+    - '(?i)\bsubmit-?answer\s+problem\b'
+    - '(?i)\boutput-?only\s+(?:problem|task)\b'
+    - '(?:提交答案题|本题为提交答案)'
