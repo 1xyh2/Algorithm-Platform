@@ -192,12 +192,40 @@ export interface DashboardRecentSubmissionItem {
   created_at: string;
 }
 
+export interface DashboardAssignmentItem {
+  assignment_id: number;
+  title: string;
+  due_at: string | null;
+  hard_deadline: boolean;
+  is_overdue: boolean;
+  completed_on_time: number;
+  completed_late: number;
+  total_problems: number;
+  completion_rate: number;
+}
+
+export interface DashboardContestItem {
+  contest_id: number;
+  title: string;
+  scoring_mode: string;
+  effective_phase: "scheduled" | "running" | string;
+  start_at: string;
+  end_at: string;
+  is_exam_mode: boolean;
+  is_enrolled: boolean;
+  single_device_lock: boolean;
+  lock_workspace_tree: boolean;
+}
+
 export interface DashboardHomeResponse {
   daily_checkin: DailyCheckinStatus;
   active_attendance_sessions: ActiveAttendanceSession[];
   recent_problems: HomeProblemSummaryItem[];
   practice_summary?: DashboardPracticeSummary;
   recent_submissions?: DashboardRecentSubmissionItem[];
+  upcoming_assignments?: DashboardAssignmentItem[];
+  upcoming_contests?: DashboardContestItem[];
+  server_time_utc?: string | null;
 }
 
 export interface TeachClassOption {
@@ -241,6 +269,28 @@ export interface TeachProblemQueueSummary {
   items: HomeProblemSummaryItem[];
 }
 
+export interface TeachHomeAssignmentItem {
+  assignment_id: number;
+  title: string;
+  due_at: string | null;
+  hard_deadline: boolean;
+  problem_count: number;
+  target_student_count: number;
+  avg_completion_rate: number;
+}
+
+export interface TeachHomeContestItem {
+  contest_id: number;
+  title: string;
+  scoring_mode: string;
+  effective_phase: "scheduled" | "running" | string;
+  start_at: string;
+  end_at: string;
+  is_exam_mode: boolean;
+  participant_count: number;
+  unacknowledged_alert_count: number;
+}
+
 export interface StudentNeedingAttentionItem {
   student_id: number;
   username: string;
@@ -250,6 +300,7 @@ export interface StudentNeedingAttentionItem {
   recent_submissions_7d: number;
   absent_latest_closed_session: boolean;
   latest_closed_session_id: number | null;
+  overdue_assignment_count?: number;
   reasons: string[];
 }
 
@@ -264,6 +315,9 @@ export interface TeachHomeResponse {
   today_attendance: TeachTodayAttendanceSummary;
   problem_queue: TeachProblemQueueSummary;
   students_needing_attention: StudentNeedingAttentionItem[];
+  ongoing_assignments?: TeachHomeAssignmentItem[];
+  active_contests?: TeachHomeContestItem[];
+  server_time_utc?: string | null;
 }
 
 export interface OrgAttendanceSummary {
@@ -291,6 +345,10 @@ export interface OrgHomeResponse {
   active_student_count: number;
   total_student_count: number;
   attendance_summary: OrgAttendanceSummary;
+  active_assignments_count?: number;
+  active_contests_count?: number;
+  running_contests_count?: number;
+  finalized_contests_count?: number;
 }
 
 export interface JudgeLanguageSummary {

@@ -14,6 +14,7 @@ import {
   formatUtcTimestamp,
   type OrgHomeResponse,
 } from "@/lib/attendance-types";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 import { ROLE_LABELS, type UserSummary } from "@/lib/types";
 import "./attendance-home.css";
 
@@ -198,6 +199,50 @@ export function OrgHomeView() {
               </div>
             </section>
           </div>
+
+          {isFeatureEnabled("assignmentsAndContests") ? (
+            <section className="card" data-testid="org-phase2-summary-card">
+              <div className="card-header-row">
+                <div>
+                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                    Assignments &amp; Contests Summary
+                  </h2>
+                  <p className="muted-note">
+                    Organization-wide published assignments and contest lifecycle counters.
+                  </p>
+                </div>
+                <Link href="/teach/assignments" className="btn btn-sm">
+                  Open Assignments &amp; Contests
+                </Link>
+              </div>
+              <div className="card-grid" style={{ marginBottom: 0 }}>
+                <div className="limit-chip">
+                  <span className="stat-label">Published Assignments</span>
+                  <strong data-testid="org-active-assignments-count">
+                    {currentData.home.active_assignments_count ?? 0}
+                  </strong>
+                </div>
+                <div className="limit-chip">
+                  <span className="stat-label">Active / Upcoming Contests</span>
+                  <strong data-testid="org-active-contests-count">
+                    {currentData.home.active_contests_count ?? 0}
+                  </strong>
+                </div>
+                <div className="limit-chip">
+                  <span className="stat-label">Running Contests</span>
+                  <strong data-testid="org-running-contests-count">
+                    {currentData.home.running_contests_count ?? 0}
+                  </strong>
+                </div>
+                <div className="limit-chip">
+                  <span className="stat-label">Finalized Contests</span>
+                  <strong data-testid="org-finalized-contests-count">
+                    {currentData.home.finalized_contests_count ?? 0}
+                  </strong>
+                </div>
+              </div>
+            </section>
+          ) : null}
 
           <section className="card" data-testid="org-recent-attendance-card">
             <div className="card-header-row">

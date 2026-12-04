@@ -266,3 +266,42 @@
   outline: 2px solid var(--accent-soft);
   border-color: var(--accent);
 }
+
+.profile-trend-box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  padding: 12px 14px;
+  margin-bottom: 16px;
+}
+
+.profile-trend-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.profile-assignment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 12px;
+}
+
+.profile-assignment-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.profile-proctor-alert-box {
+  border: 1px solid var(--danger-border, #fecaca);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft, #fef2f2);
+  padding: 12px 14px;
+  margin-top: 16px;
+}

@@ -14,8 +14,13 @@ import {
   formatUtcTimestamp,
   type TeachHomeResponse,
 } from "@/lib/attendance-types";
+import { formatAssignmentTimestamp, formatCompletionPercent } from "@/lib/assignment-domain";
+import { SCORING_MODE_META, type ContestScoringMode } from "@/lib/contest-domain";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import { computeProgressBarPercent } from "@/lib/profile-domain";
 import { ROLE_LABELS } from "@/lib/types";
 import "./attendance-home.css";
+import "./profile.css";
 
 interface LoadedTeachHomeState {
   scopeKey: string;
@@ -176,6 +181,24 @@ export function TeachHomeView() {
             <Link href="/teach/attendance" className="btn btn-primary btn-sm">
               Start Attendance
             </Link>
+            {isFeatureEnabled("assignmentsAndContests") ? (
+              <>
+                <Link
+                  href="/teach/assignments"
+                  className="btn btn-sm"
+                  data-testid="teach-quick-create-assignment"
+                >
+                  Create Assignment
+                </Link>
+                <Link
+                  href="/teach/assignments?tab=contests"
+                  className="btn btn-sm"
+                  data-testid="teach-quick-create-contest"
+                >
+                  Create Contest
+                </Link>
+              </>
+            ) : null}
             <Link href="/teach/classes" className="btn btn-sm">
               Classes
             </Link>
@@ -235,10 +258,187 @@ export function TeachHomeView() {
               <div className="stat-label">Students Needing Attention</div>
               <div className="stat-value">{current.students_needing_attention.length}</div>
               <div className="stat-meta">
-                0 submissions in 7 local days or absent on latest closed session
+                0 submissions (7d), absent latest session, or overdue incomplete assignments
               </div>
             </section>
           </div>
+
+          {isFeatureEnabled("assignmentsAndContests") ? (
+            <div className="home-two-col">
+              <section className="card" data-testid="teach-ongoing-assignments-card">
+                <div className="card-header-row">
+                  <div>
+                    <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                      Ongoing Assignments
+                    </h2>
+                    <p className="muted-note">
+                      Published assignment completion rates in the selected class scope.
+                    </p>
+                  </div>
+                  <Link href="/teach/assignments" className="btn btn-sm">
+                    Manage Assignments
+                  </Link>
+                </div>
+
+                {(current.ongoing_assignments ?? []).length === 0 ? (
+                  <p className="muted-note">No published assignments in this scope yet.</p>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Assignment</th>
+                          <th>Due</th>
+                          <th>Students</th>
+                          <th>Avg Completion</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(current.ongoing_assignments ?? []).map((asgn) => (
+                          <tr
+                            key={asgn.assignment_id}
+                            data-testid={`teach-assignment-row-${asgn.assignment_id}`}
+                          >
+                            <td>
+                              <Link
+                                href="/teach/assignments"
+                                className="text-link"
+                                style={{ fontWeight: 600 }}
+                              >
+                                {asgn.title}
+                              </Link>
+                              <div className="pill-list" style={{ marginTop: 4 }}>
+                                <span className="badge mono">{asgn.problem_count} probs</span>
+                                <span
+                                  className={`badge ${asgn.hard_deadline ? "badge-danger" : "badge-accent"}`}
+                                >
+                                  {asgn.hard_deadline ? "Hard" : "Soft"}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="mono" style={{ fontSize: 12 }}>
+                              {formatAssignmentTimestamp(asgn.due_at, current.organization.timezone)}
+                            </td>
+                            <td className="mono">{asgn.target_student_count}</td>
+                            <td style={{ minWidth: 120 }}>
+                              <div className="profile-bar-row">
+                                <div className="profile-bar-head">
+                                  <span className="mono">
+                                    {formatCompletionPercent(asgn.avg_completion_rate)}
+                                  </span>
+                                </div>
+                                <div className="profile-bar-track">
+                                  <div
+                                    className="profile-bar-fill easy"
+                                    style={{
+                                      width: `${computeProgressBarPercent(asgn.avg_completion_rate)}%`,
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <section className="card" data-testid="teach-active-contests-card">
+                <div className="card-header-row">
+                  <div>
+                    <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                      Active &amp; Upcoming Contests
+                    </h2>
+                    <p className="muted-note">
+                      Live status, participant counts, and Exam Mode proctor alerts.
+                    </p>
+                  </div>
+                  <Link href="/teach/assignments?tab=contests" className="btn btn-sm">
+                    Manage Contests
+                  </Link>
+                </div>
+
+                {(current.active_contests ?? []).length === 0 ? (
+                  <p className="muted-note">No active or upcoming contests in this scope.</p>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Contest</th>
+                          <th>Phase</th>
+                          <th>Participants</th>
+                          <th>Alerts</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(current.active_contests ?? []).map((contest) => {
+                          const isRunning = contest.effective_phase === "running";
+                          const modeMeta =
+                            SCORING_MODE_META[contest.scoring_mode as ContestScoringMode] ?? null;
+                          return (
+                            <tr
+                              key={contest.contest_id}
+                              data-testid={`teach-contest-row-${contest.contest_id}`}
+                            >
+                              <td>
+                                <Link
+                                  href="/teach/assignments?tab=contests"
+                                  className="text-link"
+                                  style={{ fontWeight: 600 }}
+                                >
+                                  {contest.title}
+                                </Link>
+                                <div className="pill-list" style={{ marginTop: 4 }}>
+                                  <span className="badge mono">
+                                    {modeMeta
+                                      ? modeMeta.shortLabel
+                                      : contest.scoring_mode.toUpperCase()}
+                                  </span>
+                                  {contest.is_exam_mode ? (
+                                    <span className="badge badge-danger">Exam Mode</span>
+                                  ) : null}
+                                </div>
+                              </td>
+                              <td>
+                                <span
+                                  className={`badge ${isRunning ? "badge-success" : "badge-accent"}`}
+                                >
+                                  {isRunning ? "Running" : "Upcoming"}
+                                </span>
+                                <div className="muted-note mono" style={{ fontSize: 11, marginTop: 2 }}>
+                                  {formatUtcTimestamp(
+                                    contest.start_at,
+                                    current.organization.timezone,
+                                  )}
+                                </div>
+                              </td>
+                              <td className="mono">{contest.participant_count}</td>
+                              <td className="mono">
+                                {contest.unacknowledged_alert_count > 0 ? (
+                                  <span
+                                    className="badge badge-danger"
+                                    data-testid={`teach-contest-alerts-badge-${contest.contest_id}`}
+                                  >
+                                    {contest.unacknowledged_alert_count} alert
+                                    {contest.unacknowledged_alert_count === 1 ? "" : "s"}
+                                  </span>
+                                ) : (
+                                  <span className="muted-note">0</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </div>
+          ) : null}
 
           <div className="home-two-col">
             <section className="card" data-testid="teach-attention-card">
@@ -248,8 +448,8 @@ export function TeachHomeView() {
                     Students Needing Attention
                   </h2>
                   <p className="muted-note">
-                    Flagged for 0 valid submissions in the last 7 local days or absent on the most
-                    recent closed attendance session.
+                    Flagged for 0 valid submissions in the last 7 local days, absent on the most
+                    recent closed attendance session, or overdue incomplete published assignments.
                   </p>
                 </div>
                 {loading ? <span className="badge">Refreshing...</span> : null}
@@ -289,6 +489,15 @@ export function TeachHomeView() {
                             <div className="pill-list">
                               {student.absent_latest_closed_session ? (
                                 <span className="badge badge-danger">Absent Latest Session</span>
+                              ) : null}
+                              {student.reasons.includes("overdue_incomplete_assignment") ||
+                              (student.overdue_assignment_count ?? 0) > 0 ? (
+                                <span
+                                  className="badge badge-danger"
+                                  data-testid={`attention-overdue-badge-${student.username}`}
+                                >
+                                  Overdue Assignments ({student.overdue_assignment_count ?? 1})
+                                </span>
                               ) : null}
                               {student.recent_submissions_7d === 0 ? (
                                 <span className="badge badge-warning">0 Submissions (7d)</span>

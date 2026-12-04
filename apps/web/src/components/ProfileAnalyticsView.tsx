@@ -24,9 +24,12 @@ import {
   PROFILE_BIO_MAX_LENGTH,
   buildAvatarInitials,
   buildHeatmapWeeks,
+  buildPercentileTrendChartModel,
   computeDifficultySharePercent,
+  computeProgressBarPercent,
   downloadStudentProfileReportCsv,
   fetchProfileAnalytics,
+  formatContestPercentile,
   updateMyProfile,
   validateClientAvatarUrl,
   validateClientBio,
@@ -34,6 +37,8 @@ import {
   type ProfileRecentSubmissionItem,
   type SelfProfileUpdatePayload,
 } from "@/lib/profile-api";
+import { formatAssignmentTimestamp, formatCompletionPercent } from "@/lib/assignment-domain";
+import { SCORING_MODE_META, type ContestScoringMode } from "@/lib/contest-domain";
 import {
   fetchSubmissionDetail,
   formatSubmissionMemoryKb,
@@ -242,6 +247,13 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
       return 1;
     }
     return Math.max(1, ...profile.practice.topic_tag_mastery.map((item) => item.solved_count));
+  }, [profile]);
+
+  const trendChart = useMemo(() => {
+    if (!profile || profile.percentile_trend.length === 0) {
+      return null;
+    }
+    return buildPercentileTrendChartModel(profile.percentile_trend);
   }, [profile]);
 
   useEffect(() => {
@@ -1234,7 +1246,341 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
 
       {isFeatureEnabled("assignmentsAndContests") ? (
         <section className="card" data-testid="profile-contest-history-section">
-          <h2 className="section-heading">Contest &amp; Assignment History</h2>
+          <div className="card-header-row">
+            <div>
+              <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                Contest &amp; Assignment History
+              </h2>
+              <p className="muted-note">
+                Finalized contest results (excluding absent participations), percentile trend, and
+                published assignment completion progress.
+              </p>
+            </div>
+            <div className="row-actions">
+              <span className="badge badge-accent" data-testid="profile-contest-count-badge">
+                {profile.contest_history.length} finalized contests
+              </span>
+              <span className="badge" data-testid="profile-assignment-count-badge">
+                {profile.assignment_progress.length} assignments
+              </span>
+            </div>
+          </div>
+
+          <div className="profile-trend-box" data-testid="profile-percentile-trend-chart">
+            <div className="card-header-row" style={{ marginBottom: 8 }}>
+              <h3 className="section-heading" style={{ fontSize: 14, marginBottom: 0 }}>
+                Top X% Percentile Trend
+              </h3>
+              <span className="muted-note">Lower Top % is better (Top 0% = rank #1)</span>
+            </div>
+            {trendChart ? (
+              <svg
+                className="profile-trend-svg"
+                viewBox={`0 0 ${trendChart.width} ${trendChart.height}`}
+                role="img"
+                aria-label="Contest percentile trend chart"
+              >
+                {trendChart.gridLines.map((line) => (
+                  <g key={line.value}>
+                    <line
+                      x1={trendChart.padLeft}
+                      y1={line.y}
+                      x2={trendChart.width - trendChart.padRight}
+                      y2={line.y}
+                      stroke="var(--border)"
+                      strokeDasharray={line.value === 0 || line.value === 100 ? undefined : "3 3"}
+                    />
+                    <text
+                      x={trendChart.padLeft - 8}
+                      y={line.y + 4}
+                      textAnchor="end"
+                      fontSize="10"
+                      fill="var(--text-muted)"
+                    >
+                      {line.label}
+                    </text>
+                  </g>
+                ))}
+                {trendChart.dots.length >= 2 ? (
+                  <polyline
+                    fill="none"
+                    stroke="var(--accent)"
+                    strokeWidth="2.5"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                    points={trendChart.polylinePoints}
+                  />
+                ) : null}
+                {trendChart.dots.map((dot) => (
+                  <g key={dot.contest_id}>
+                    <circle
+                      cx={dot.x}
+                      cy={dot.y}
+                      r={5}
+                      fill="var(--accent)"
+                      stroke="var(--bg-surface)"
+                      strokeWidth="2"
+                      data-testid={`profile-trend-point-${dot.contest_id}`}
+                      data-percentile={dot.percentile.toFixed(1)}
+                    >
+                      <title>
+                        {`${dot.title}: #${dot.final_rank}/${dot.total_participants} (Top ${dot.percentile.toFixed(1)}%)`}
+                      </title>
+                    </circle>
+                    <text
+                      x={dot.x}
+                      y={trendChart.height - 8}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fill="var(--text-muted)"
+                    >
+                      {dot.title.length > 14 ? `${dot.title.slice(0, 13)}…` : dot.title}
+                    </text>
+                  </g>
+                ))}
+              </svg>
+            ) : (
+              <p className="muted-note" style={{ margin: 0 }} data-testid="profile-trend-empty">
+                {profile.contest_history.some((c) => c.rank_hidden)
+                  ? "No disclosed contest rankings available for the percentile trend yet (undisclosed Exam Mode contests are excluded)."
+                  : "No finalized contest participations recorded yet."}
+              </p>
+            )}
+          </div>
+
+          <h3 className="section-heading" style={{ fontSize: 14 }}>
+            Finalized Contest History ({profile.contest_history.length})
+          </h3>
+          {profile.contest_history.length === 0 ? (
+            <p className="muted-note" style={{ marginBottom: 16 }}>
+              No finalized contest participations yet.
+            </p>
+          ) : (
+            <div className="table-wrap" style={{ marginBottom: 16 }}>
+              <table className="data-table" data-testid="profile-contest-history-table">
+                <thead>
+                  <tr>
+                    <th>Contest</th>
+                    <th>Mode</th>
+                    <th>Start</th>
+                    <th>Score / Solved</th>
+                    <th>Rank</th>
+                    <th>Percentile</th>
+                    {profile.exam_proctor_alerts !== undefined &&
+                    profile.exam_proctor_alerts !== null ? (
+                      <th>Proctor Alerts</th>
+                    ) : null}
+                  </tr>
+                </thead>
+                <tbody>
+                  {profile.contest_history.map((row) => {
+                    const modeMeta =
+                      SCORING_MODE_META[row.scoring_mode as ContestScoringMode] ?? null;
+                    const showProctorCol =
+                      profile.exam_proctor_alerts !== undefined &&
+                      profile.exam_proctor_alerts !== null;
+                    return (
+                      <tr
+                        key={row.contest_id}
+                        data-testid={`profile-contest-row-${row.contest_id}`}
+                      >
+                        <td>
+                          <Link
+                            href={`/contests/${row.contest_id}`}
+                            className="text-link"
+                            style={{ fontWeight: 600 }}
+                          >
+                            {row.title}
+                          </Link>{" "}
+                          {row.is_exam_mode ? (
+                            <span
+                              className="badge badge-warning"
+                              data-testid={`profile-contest-exam-badge-${row.contest_id}`}
+                            >
+                              Exam Mode
+                            </span>
+                          ) : null}
+                        </td>
+                        <td>
+                          <span className="badge mono">
+                            {modeMeta ? modeMeta.shortLabel : row.scoring_mode.toUpperCase()}
+                          </span>
+                        </td>
+                        <td className="mono" style={{ fontSize: 12 }}>
+                          {formatUtcTimestamp(row.start_at, profile.org_timezone)}
+                        </td>
+                        <td className="mono">
+                          {row.final_score} pts · {row.solved_count} AC
+                          {row.scoring_mode === "icpc" ? ` · pen ${row.penalty}` : ""}
+                        </td>
+                        <td className="mono">
+                          {row.rank_hidden ? (
+                            <span
+                              className="badge badge-warning"
+                              data-testid={`profile-contest-rank-hidden-${row.contest_id}`}
+                            >
+                              Hidden (Exam Mode)
+                            </span>
+                          ) : (
+                            <span data-testid={`profile-contest-rank-${row.contest_id}`}>
+                              #{row.final_rank} / {row.total_participants}
+                            </span>
+                          )}
+                        </td>
+                        <td className="mono">
+                          {row.rank_hidden ? (
+                            <span className="muted-note">—</span>
+                          ) : (
+                            <span
+                              className="badge badge-accent"
+                              data-testid={`profile-contest-percentile-${row.contest_id}`}
+                            >
+                              {formatContestPercentile(row.percentile, row.rank_hidden)}
+                            </span>
+                          )}
+                        </td>
+                        {showProctorCol ? (
+                          <td className="mono">
+                            {row.proctor_alert_count && row.proctor_alert_count > 0 ? (
+                              <span
+                                className="badge badge-danger"
+                                data-testid={`profile-contest-alert-count-${row.contest_id}`}
+                              >
+                                {row.proctor_alert_count} alert
+                                {row.proctor_alert_count === 1 ? "" : "s"}
+                              </span>
+                            ) : (
+                              <span className="muted-note">0</span>
+                            )}
+                          </td>
+                        ) : null}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <h3 className="section-heading" style={{ fontSize: 14 }}>
+            Assignment Progress ({profile.assignment_progress.length})
+          </h3>
+          {profile.assignment_progress.length === 0 ? (
+            <p className="muted-note" style={{ marginBottom: 0 }}>
+              No published assignments targeting this account.
+            </p>
+          ) : (
+            <div className="profile-assignment-grid" data-testid="profile-assignment-progress">
+              {profile.assignment_progress.map((asgn) => {
+                const completedTotal = asgn.completed_on_time + asgn.completed_late;
+                const pctWidth = computeProgressBarPercent(asgn.completion_rate);
+                const href =
+                  profile.is_self && profile.role === "student"
+                    ? `/assignments/${asgn.assignment_id}`
+                    : "/teach/assignments";
+                return (
+                  <div
+                    key={asgn.assignment_id}
+                    className="profile-assignment-card"
+                    data-testid={`profile-assignment-card-${asgn.assignment_id}`}
+                  >
+                    <div className="row-actions" style={{ justifyContent: "space-between", gap: 6 }}>
+                      <Link href={href} className="text-link" style={{ fontWeight: 700 }}>
+                        {asgn.title}
+                      </Link>
+                      <div className="pill-list">
+                        <span
+                          className={`badge ${asgn.hard_deadline ? "badge-danger" : "badge-accent"}`}
+                        >
+                          {asgn.hard_deadline ? "Hard" : "Soft"}
+                        </span>
+                        {asgn.is_overdue ? (
+                          <span className="badge badge-danger">Overdue</span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="muted-note" style={{ fontSize: 12 }}>
+                      Due: {formatAssignmentTimestamp(asgn.due_at, profile.org_timezone)}
+                    </div>
+                    <div className="profile-bar-row">
+                      <div className="profile-bar-head">
+                        <span className="mono">
+                          {completedTotal}/{asgn.total_problems} solved (on-time:{" "}
+                          {asgn.completed_on_time}, late: {asgn.completed_late})
+                        </span>
+                        <span className="mono">{formatCompletionPercent(asgn.completion_rate)}</span>
+                      </div>
+                      <div className="profile-bar-track">
+                        <div
+                          className="profile-bar-fill easy"
+                          style={{ width: `${pctWidth}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {Array.isArray(profile.exam_proctor_alerts) && profile.exam_proctor_alerts.length > 0 ? (
+            <div className="profile-proctor-alert-box" data-testid="profile-exam-proctor-alerts">
+              <div className="card-header-row" style={{ marginBottom: 8 }}>
+                <div>
+                  <h3 className="section-heading" style={{ fontSize: 14, marginBottom: 2 }}>
+                    Exam Mode Proctor Alerts ({profile.exam_proctor_alerts.length})
+                  </h3>
+                  <p className="muted-note" style={{ margin: 0 }}>
+                    Multi-device session handover events recorded during single-device exams
+                    (visible to Teachers and Admins only).
+                  </p>
+                </div>
+              </div>
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Contest</th>
+                      <th>Switched At</th>
+                      <th>IP Transition</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {profile.exam_proctor_alerts.map((alert, idx) => (
+                      <tr
+                        key={`${alert.contest_id}-${alert.switched_at}-${idx}`}
+                        data-testid={`profile-proctor-alert-row-${idx}`}
+                      >
+                        <td>
+                          <Link
+                            href="/teach/assignments?tab=contests"
+                            className="text-link"
+                            style={{ fontWeight: 600 }}
+                          >
+                            {alert.contest_title}
+                          </Link>
+                        </td>
+                        <td className="mono" style={{ fontSize: 12 }}>
+                          {formatUtcTimestamp(alert.switched_at, profile.org_timezone)}
+                        </td>
+                        <td className="mono" style={{ fontSize: 12 }}>
+                          {(alert.old_ip || "unknown")} -&gt; {(alert.new_ip || "unknown")}
+                        </td>
+                        <td>
+                          {alert.acknowledged_at ? (
+                            <span className="badge badge-success">Acknowledged</span>
+                          ) : (
+                            <span className="badge badge-danger">Unacknowledged</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
