@@ -128,17 +128,34 @@ def _assert_teach_assignment_access(
     assignment: Assignment,
     *,
     require_write: bool = False,
+    for_update: bool = False,
 ) -> set[int]:
     assert_same_org_or_404(assignment.org_id, scoped.org_id)
     if scoped.actor_user.role != Role.TEACHER:
         return set()
 
     teacher_class_ids = _get_teacher_class_ids(db, scoped)
-    target_class_ids = {
-        int(t.class_id)
-        for t in assignment.targets
-        if t.target_type == AssignmentTargetType.CLASS.value and t.class_id is not None
-    }
+    if for_update:
+        target_class_rows = (
+            db.execute(
+                select(AssignmentTarget.class_id)
+                .where(
+                    AssignmentTarget.assignment_id == assignment.id,
+                    AssignmentTarget.target_type == AssignmentTargetType.CLASS.value,
+                    AssignmentTarget.class_id.is_not(None),
+                )
+                .with_for_update()
+            )
+            .scalars()
+            .all()
+        )
+        target_class_ids = {int(cid) for cid in target_class_rows if cid is not None}
+    else:
+        target_class_ids = {
+            int(t.class_id)
+            for t in assignment.targets
+            if t.target_type == AssignmentTargetType.CLASS.value and t.class_id is not None
+        }
     is_creator = assignment.created_by == scoped.actor_user.id
 
     if target_class_ids:
@@ -181,6 +198,7 @@ def _get_authorized_teach_assignment(
         scoped,
         assignment,
         require_write=require_write,
+        for_update=for_update,
     )
     return assignment, teacher_class_ids
 
@@ -798,9 +816,16 @@ def replace_assignment_problems(
         scoped,
         assignment_id,
         require_write=True,
+        for_update=True,
     )
     if assignment.status == AssignmentStatus.ARCHIVED.value:
         raise ApiError(409, "ASSIGNMENT_ARCHIVED", "Archived assignments cannot be modified")
+    if assignment.status == AssignmentStatus.PUBLISHED.value and not problem_ids:
+        raise ApiError(
+            422,
+            "ASSIGNMENT_NO_PROBLEMS",
+            "Published assignment must contain at least one published problem",
+        )
 
     now = _effective_now(now_utc)
     _validate_and_replace_problems(
@@ -883,17 +908,34 @@ def publish_assignment(
             teacher_class_ids=teacher_class_ids,
         )
 
-    if not assignment.problem_links:
+    locked_problem_ids = (
+        db.execute(
+            select(AssignmentProblem.problem_id)
+            .where(AssignmentProblem.assignment_id == assignment.id)
+            .with_for_update()
+        )
+        .scalars()
+        .all()
+    )
+    if not locked_problem_ids:
         raise ApiError(
             422,
             "ASSIGNMENT_NO_PROBLEMS",
             "Assignment must contain at least one published problem before publishing",
         )
 
+    locked_problems = (
+        db.execute(
+            select(Problem)
+            .where(Problem.id.in_(locked_problem_ids))
+            .with_for_update()
+        )
+        .scalars()
+        .all()
+    )
     unpublished_ids: list[int] = []
     invisible_ids: list[int] = []
-    for link in assignment.problem_links:
-        prob = link.problem
+    for prob in locked_problems:
         if prob.status != "published":
             unpublished_ids.append(prob.id)
         elif not _is_problem_student_visible_in_org(prob, scoped.org_id):
@@ -914,9 +956,18 @@ def publish_assignment(
             extra={"invalid_problem_ids": invisible_ids},
         )
 
-    has_class_target = any(
-        t.target_type == AssignmentTargetType.CLASS.value and t.class_id is not None
-        for t in assignment.targets
+    has_class_target = (
+        db.execute(
+            select(AssignmentTarget.id)
+            .where(
+                AssignmentTarget.assignment_id == assignment.id,
+                AssignmentTarget.target_type == AssignmentTargetType.CLASS.value,
+                AssignmentTarget.class_id.is_not(None),
+            )
+            .limit(1)
+            .with_for_update()
+        ).scalar_one_or_none()
+        is not None
     )
     if not has_class_target:
         raise ApiError(
