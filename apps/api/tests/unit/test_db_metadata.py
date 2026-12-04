@@ -23,6 +23,7 @@ from app.models import (
     Submission,
     SubmissionDetail,
     TestBundle,
+    TestcaseGenJob,
     TopicTag,
     User,
     UserDailyCheckin,
@@ -320,8 +321,8 @@ def test_workspace_models_registered_with_expected_constraints() -> None:
     assert fk.ondelete == "CASCADE"
 
 
-def test_s5_import_tokens_complete_21_table_schema() -> None:
-    expected_21_tables = {
+def test_s5_testcase_gen_complete_22_table_schema() -> None:
+    expected_22_tables = {
         "organizations",
         "users",
         "classes",
@@ -343,9 +344,36 @@ def test_s5_import_tokens_complete_21_table_schema() -> None:
         "submission_details",
         "user_problem_status",
         "import_api_tokens",
+        "testcase_gen_jobs",
     }
-    assert set(Base.metadata.tables.keys()) == expected_21_tables
-    assert len(Base.metadata.tables) == 21
+    assert set(Base.metadata.tables.keys()) == expected_22_tables
+    assert len(Base.metadata.tables) == 22
+
+    gen_jobs = TestcaseGenJob.__table__
+    assert gen_jobs.primary_key.name == "pk_testcase_gen_jobs"
+    assert gen_jobs.columns["org_id"].nullable is True
+    assert gen_jobs.columns["judge_batch_job_id"].nullable is True
+    assert gen_jobs.columns["result_bundle_id"].nullable is True
+    assert {c.name for c in gen_jobs.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_testcase_gen_jobs_job_uuid"
+    }
+    assert {c.name for c in gen_jobs.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_testcase_gen_jobs_mode_valid",
+        "ck_testcase_gen_jobs_status_valid",
+    }
+    assert {fk.name for fk in gen_jobs.foreign_key_constraints} == {
+        "fk_testcase_gen_jobs_problem_id_problems",
+        "fk_testcase_gen_jobs_org_id_organizations",
+        "fk_testcase_gen_jobs_triggered_by_users",
+        "fk_testcase_gen_jobs_result_bundle_id_test_bundles",
+    }
+    for fk in gen_jobs.foreign_key_constraints:
+        assert fk.ondelete == "RESTRICT"
+    assert {ix.name for ix in gen_jobs.indexes} == {
+        "ix_testcase_gen_jobs_status_created_at",
+        "ix_testcase_gen_jobs_org_id_status",
+        "ix_testcase_gen_jobs_problem_id_created_at",
+    }
 
     tokens = ImportApiToken.__table__
     assert tokens.primary_key.name == "pk_import_api_tokens"

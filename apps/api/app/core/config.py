@@ -93,6 +93,22 @@ class Settings(BaseSettings):
     submission_sse_timeout_seconds: float = Field(default=150.0, gt=1.0, le=300.0)
     counter_reconciliation_interval_seconds: float = Field(default=86400.0, gt=1.0, le=604800.0)
 
+    llm_base_url: str | None = None
+    llm_api_key: SecretStr | None = None
+    llm_testgen_model: str = "deepseek-chat"
+    llm_translate_model: str = "deepseek-chat"
+    llm_timeout_seconds: float = Field(default=60.0, gt=1.0, le=300.0)
+    llm_max_retries: int = Field(default=2, ge=0, le=5)
+
+    testgen_max_concurrency: int = Field(default=2, ge=1, le=8)
+    testgen_poll_interval_seconds: float = Field(default=1.0, gt=0.1, le=60.0)
+    testgen_staging_dir: str | None = None
+    testgen_staging_ttl_hours: int = Field(default=24, ge=1, le=720)
+    testgen_staging_gc_interval_seconds: float = Field(default=3600.0, gt=1.0, le=86400.0)
+    testgen_default_org_max_low_inflight: int = Field(default=2, ge=1, le=16)
+    testgen_batch_result_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
+    testgen_batch_wait_timeout_seconds: float = Field(default=300.0, gt=5.0, le=600.0)
+
     @field_validator(
         "mysql_password",
         "redis_cache_password",
@@ -135,6 +151,10 @@ class Settings(BaseSettings):
             raw_admin_pw = self.bootstrap_super_admin_password.get_secret_value()
             if raw_admin_pw:
                 values.append(raw_admin_pw)
+        if self.llm_api_key is not None:
+            raw_llm_key = self.llm_api_key.get_secret_value()
+            if raw_llm_key:
+                values.append(raw_llm_key)
         if self.database_url is not None:
             raw_url = self.database_url.get_secret_value().strip()
             if raw_url:
@@ -145,6 +165,15 @@ class Settings(BaseSettings):
 
     def worker_bind_address(self) -> tuple[str, int]:
         return parse_host_port(self.api_worker_http_addr)
+
+    def is_llm_configured(self) -> bool:
+        base_url = (self.llm_base_url or "").strip()
+        api_key = self.llm_api_key.get_secret_value().strip() if self.llm_api_key is not None else ""
+        return bool(base_url and api_key)
+
+    def effective_testgen_staging_dir(self) -> str:
+        override = (self.testgen_staging_dir or "").strip()
+        return override or self.staging_dir
 
 
 def parse_host_port(addr: str) -> tuple[str, int]:

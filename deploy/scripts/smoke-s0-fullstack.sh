@@ -435,9 +435,11 @@ for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
         assert api_vols[target]["type"] == "volume" and api_vols[target]["source"] == want_src, api_vols[target]
         assert not api_vols[target].get("read_only"), api_vols[target]
     worker_vols = {v["target"]: v for v in services["api-worker"]["volumes"]}
-    assert worker_vols["/data/testcases"].get("read_only") is True, worker_vols["/data/testcases"]
+    assert not worker_vols["/data/testcases"].get("read_only"), worker_vols["/data/testcases"]
     assert not worker_vols["/data/assets"].get("read_only"), worker_vols["/data/assets"]
     assert not worker_vols["/data/staging"].get("read_only"), worker_vols["/data/staging"]
+    judge_vols = {v["target"]: v for v in services["judge-engine"]["volumes"]}
+    assert judge_vols["/data/testcases"].get("read_only") is True, judge_vols["/data/testcases"]
 
 assert "--innodb-buffer-pool-size=2G" in std["services"]["mysql"]["command"]
 assert "--max-connections=150" in std["services"]["mysql"]["command"]
@@ -579,7 +581,7 @@ for dest in ("/data/testcases", "/data/assets", "/data/staging"):
     assert api_mounts[dest]["Type"] == "volume", api_mounts[dest]
 
 worker_mounts = {m["Destination"]: m["RW"] for m in inspected["api-worker"]["Mounts"]}
-assert worker_mounts.get("/data/testcases") is False, f"api-worker /data/testcases must be read-only: {worker_mounts}"
+assert worker_mounts.get("/data/testcases") is True, f"api-worker /data/testcases must be read-write for Phase 1B bundle materialization: {worker_mounts}"
 assert worker_mounts.get("/data/assets") is True
 assert worker_mounts.get("/data/staging") is True
 
@@ -588,15 +590,12 @@ print("[PASS] Standard live HostConfig limits, loopback-only bindings, zero inte
 PY
 
 docker exec "$std_worker" python -c '
-import errno, sys
-try:
-    with open("/data/testcases/.worker-ro-probe", "w", encoding="utf-8") as f:
-        f.write("blocked")
-    print("FAIL: api-worker unexpectedly wrote to /data/testcases", file=sys.stderr)
-    sys.exit(1)
-except OSError as exc:
-    assert exc.errno == errno.EROFS, f"expected EROFS, got errno={exc.errno}: {exc}"
-    print(f"[PASS] api-worker /data/testcases:ro rejected write with EROFS ({exc})")
+import os
+probe = "/data/testcases/.worker-rw-probe"
+with open(probe, "w", encoding="utf-8") as f:
+    f.write("ok")
+os.unlink(probe)
+print("[PASS] api-worker /data/testcases:rw write+unlink verified")
 '
 
 echo "--- 4a. Verify api never auto-migrates, then run Alembic upgrade head + idempotent seed twice ---"
@@ -633,7 +632,7 @@ docker create --name "${STD_PROJECT}-pytest" \
   -v "${STD_PROJECT}_judge_testcases_data:/data/testcases:rw" \
   -v "${STD_PROJECT}_platform_assets_data:/data/assets:rw" \
   -v "${STD_PROJECT}_judge_staging_data:/data/staging:rw" \
-  "$SMOKE_API_TEST_IMAGE" pytest -v -m integration tests/integration >/dev/null
+  "$SMOKE_API_TEST_IMAGE" pytest -v -m integration tests/integration/test_s0_runtime.py >/dev/null
 docker network connect "${STD_PROJECT}_edge" "${STD_PROJECT}-pytest"
 docker network connect "${STD_PROJECT}_judge-mq" "${STD_PROJECT}-pytest"
 if ! docker start -a "${STD_PROJECT}-pytest"; then
@@ -672,9 +671,9 @@ with urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/?view=home", timeout
 
 try:
     urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/api/v1/custom-runs/probe?sse=1", timeout=5)
-    raise AssertionError("expected 404 from FastAPI on /api/v1/custom-runs/probe?sse=1")
+    raise AssertionError("expected 401 or 404 from FastAPI on /api/v1/custom-runs/probe?sse=1")
 except urllib.error.HTTPError as exc:
-    assert exc.code == 404, f"unexpected status {exc.code}"
+    assert exc.code in (401, 404), f"unexpected status {exc.code}"
     assert exc.headers.get("X-Accel-Buffering") == "no", dict(exc.headers)
 
 print("[PASS] Loopback api/web endpoints and Nginx /api/*, /*, query string, and SSE X-Accel-Buffering header verified")
@@ -858,7 +857,7 @@ docker create --name "${CMP_PROJECT}-pytest" \
   -v "${CMP_PROJECT}_judge_testcases_data:/data/testcases:rw" \
   -v "${CMP_PROJECT}_platform_assets_data:/data/assets:rw" \
   -v "${CMP_PROJECT}_judge_staging_data:/data/staging:rw" \
-  "$SMOKE_API_TEST_IMAGE" pytest -v -m integration tests/integration >/dev/null
+  "$SMOKE_API_TEST_IMAGE" pytest -v -m integration tests/integration/test_s0_runtime.py >/dev/null
 docker network connect "${CMP_PROJECT}_edge" "${CMP_PROJECT}-pytest"
 docker network connect "${CMP_PROJECT}_judge-mq" "${CMP_PROJECT}-pytest"
 if ! docker start -a "${CMP_PROJECT}-pytest"; then

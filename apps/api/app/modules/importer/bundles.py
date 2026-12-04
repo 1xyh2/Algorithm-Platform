@@ -12,10 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.org_user import utc_now
+from app.models.org_user import Organization, utc_now
 from app.models.problem import Problem, TestBundle
 from app.modules.auth.errors import ApiError
 from app.modules.importer.schemas import (
@@ -680,12 +680,36 @@ def create_test_bundle_for_problem(
     spec: ValidatedBundleSpec,
     testcases_dir: str | Path,
     commit: bool = True,
+    charge_org_storage: bool = False,
 ) -> tuple[TestBundle, MaterializedBundle]:
     lock_stmt = select(Problem).where(Problem.id == problem.id)
     bind = db.get_bind()
-    if bind is not None and bind.dialect.name == "mysql":
+    is_mysql = bind is not None and bind.dialect.name == "mysql"
+    if is_mysql:
         lock_stmt = lock_stmt.with_for_update()
     locked_problem = db.execute(lock_stmt).scalar_one()
+
+    storage_org_id: int | None = None
+    if (
+        charge_org_storage
+        and locked_problem.visibility != "platform_public"
+        and locked_problem.origin_org_id is not None
+    ):
+        org_stmt = select(Organization).where(Organization.id == locked_problem.origin_org_id)
+        if is_mysql:
+            org_stmt = org_stmt.with_for_update()
+        org = db.execute(org_stmt).scalar_one_or_none()
+        if org is not None:
+            if (
+                org.max_storage_bytes is not None
+                and org.storage_used_bytes + spec.total_size_bytes > org.max_storage_bytes
+            ):
+                raise BundleValidationError(
+                    "STORAGE_QUOTA_EXCEEDED",
+                    f"Organization storage quota exceeded ({org.storage_used_bytes + spec.total_size_bytes} > {org.max_storage_bytes} bytes)",
+                    status_code=422,
+                )
+            storage_org_id = org.id
 
     existing_bundles = (
         db.execute(
@@ -727,6 +751,15 @@ def create_test_bundle_for_problem(
         db.add(bundle)
         db.flush()
         locked_problem.active_test_bundle_id = bundle.id
+        if storage_org_id is not None and materialized.total_size_bytes > 0:
+            db.execute(
+                update(Organization)
+                .where(Organization.id == storage_org_id)
+                .values(
+                    storage_used_bytes=Organization.storage_used_bytes
+                    + materialized.total_size_bytes
+                )
+            )
         if commit:
             db.commit()
             db.refresh(bundle)

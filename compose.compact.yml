@@ -37,6 +37,8 @@ services:
   api-worker:
     cpus: 0.5
     mem_limit: 512m
+    environment:
+      TESTGEN_MAX_CONCURRENCY: ${TESTGEN_MAX_CONCURRENCY:-1}
 
   web:
     cpus: 0.5

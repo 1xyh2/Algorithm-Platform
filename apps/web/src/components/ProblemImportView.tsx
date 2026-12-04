@@ -11,6 +11,7 @@ import {
   importTeachProblems,
   isAbortError,
 } from "@/lib/api-client";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 import type {
   ImportConflictPolicy,
   ProblemImportReport,
@@ -428,6 +429,15 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
                           >
                             Test Bundles
                           </Link>
+                          {isFeatureEnabled("aiTestcaseGenerator") ? (
+                            <Link
+                              href={`${backHref}/${encodeURIComponent(item.problem_code)}/testdata`}
+                              className="btn btn-sm"
+                              data-testid={`import-testdata-studio-${item.problem_code}`}
+                            >
+                              AI Generator
+                            </Link>
+                          ) : null}
                         </div>
                       ) : (
                         "—"

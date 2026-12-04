@@ -33,7 +33,10 @@ import type {
   TestBundleDetail,
   TestBundleListResponse,
   TestBundleSummary,
+  TestcaseGenJobDetail,
+  TestcaseGenJobListResponse,
   TopicTagSummary,
+  TriggerTestcaseGenPayload,
   UserSummary,
 } from "@/lib/types";
 
@@ -1109,4 +1112,112 @@ export function revokeOrgImportToken(
     actingOrgId,
     signal,
   });
+}
+
+export function fetchTeachTestcaseGenJobs(
+  idOrCode: string,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TestcaseGenJobListResponse> {
+  return apiFetch<TestcaseGenJobListResponse>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/testcase-gen`,
+    { actingOrgId, signal },
+  );
+}
+
+export function fetchAdminTestcaseGenJobs(
+  idOrCode: string,
+  signal?: AbortSignal,
+): Promise<TestcaseGenJobListResponse> {
+  return apiFetch<TestcaseGenJobListResponse>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/testcase-gen`,
+    { includeStoredActingOrg: false, signal },
+  );
+}
+
+export function fetchTeachTestcaseGenJob(
+  idOrCode: string,
+  jobUuid: string,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TestcaseGenJobDetail> {
+  return apiFetch<TestcaseGenJobDetail>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/testcase-gen/${encodeURIComponent(jobUuid)}`,
+    { actingOrgId, signal },
+  );
+}
+
+export function fetchAdminTestcaseGenJob(
+  idOrCode: string,
+  jobUuid: string,
+  signal?: AbortSignal,
+): Promise<TestcaseGenJobDetail> {
+  return apiFetch<TestcaseGenJobDetail>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/testcase-gen/${encodeURIComponent(jobUuid)}`,
+    { includeStoredActingOrg: false, signal },
+  );
+}
+
+export function triggerTeachTestcaseGen(
+  idOrCode: string,
+  payload: TriggerTestcaseGenPayload,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TestcaseGenJobDetail> {
+  return apiFetch<TestcaseGenJobDetail>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/testcase-gen`,
+    {
+      method: "POST",
+      body: payload,
+      actingOrgId,
+      signal,
+    },
+  );
+}
+
+export function triggerAdminTestcaseGen(
+  idOrCode: string,
+  payload: TriggerTestcaseGenPayload,
+  signal?: AbortSignal,
+): Promise<TestcaseGenJobDetail> {
+  return apiFetch<TestcaseGenJobDetail>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/testcase-gen`,
+    {
+      method: "POST",
+      body: payload,
+      includeStoredActingOrg: false,
+      signal,
+    },
+  );
+}
+
+export function cancelTeachTestcaseGenJob(
+  idOrCode: string,
+  jobUuid: string,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TestcaseGenJobDetail> {
+  return apiFetch<TestcaseGenJobDetail>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/testcase-gen/${encodeURIComponent(jobUuid)}/cancel`,
+    {
+      method: "POST",
+      actingOrgId,
+      signal,
+    },
+  );
+}
+
+export function cancelAdminTestcaseGenJob(
+  idOrCode: string,
+  jobUuid: string,
+  signal?: AbortSignal,
+): Promise<TestcaseGenJobDetail> {
+  return apiFetch<TestcaseGenJobDetail>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/testcase-gen/${encodeURIComponent(jobUuid)}/cancel`,
+    {
+      method: "POST",
+      includeStoredActingOrg: false,
+      signal,
+    },
+  );
 }

@@ -11,7 +11,7 @@ export interface PlatformFeatureFlags {
 }
 
 export const PLATFORM_FEATURE_FLAGS: Readonly<PlatformFeatureFlags> = Object.freeze({
-  aiTestcaseGenerator: false,
+  aiTestcaseGenerator: true,
   aiBilingualTranslation: false,
   importApiTokens: true,
   problemGovernance: false,

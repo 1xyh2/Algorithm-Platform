@@ -39,6 +39,12 @@ from app.modules.submissions.reconcile import (
     run_nightly_counter_reconciliation_once,
 )
 from app.modules.submissions.result_handler import make_submission_result_handler
+from app.modules.testcase_gen.batch_runner import make_batch_run_result_handler
+from app.modules.testcase_gen.staging_store import (
+    purge_expired_staging_dirs,
+    run_staging_gc_once,
+)
+from app.modules.testcase_gen.worker_runner import TestcaseGenWorkerPool
 from app.modules.workspace.trash_gc import (
     purge_expired_trash_nodes,
     run_workspace_trash_gc_once,
@@ -51,6 +57,7 @@ __all__ = [
     "build_default_result_dispatcher",
     "build_default_worker_tasks",
     "main",
+    "purge_expired_staging_dirs",
     "purge_expired_trash_nodes",
     "reconcile_platform_counters",
     "sweep_orphan_pending_assets",
@@ -75,7 +82,20 @@ class WorkerTask:
     run_once: Callable[[WorkerContext], None]
 
 
-def build_default_worker_tasks(settings: Settings) -> list[WorkerTask]:
+def build_default_worker_tasks(
+    settings: Settings,
+    *,
+    testcase_gen_pool: TestcaseGenWorkerPool | None = None,
+) -> list[WorkerTask]:
+    pool_holder: list[TestcaseGenWorkerPool] = (
+        [testcase_gen_pool] if testcase_gen_pool is not None else []
+    )
+
+    def _run_testcase_gen_dispatch(ctx: WorkerContext) -> None:
+        if not pool_holder:
+            pool_holder.append(TestcaseGenWorkerPool(settings=ctx.settings))
+        pool_holder[0].poll_and_dispatch_once(ctx)
+
     return [
         WorkerTask(
             name="orphan_media_asset_gc",
@@ -92,6 +112,16 @@ def build_default_worker_tasks(settings: Settings) -> list[WorkerTask]:
             interval_seconds=settings.counter_reconciliation_interval_seconds,
             run_once=run_nightly_counter_reconciliation_once,
         ),
+        WorkerTask(
+            name="testcase_gen_dispatcher",
+            interval_seconds=settings.testgen_poll_interval_seconds,
+            run_once=_run_testcase_gen_dispatch,
+        ),
+        WorkerTask(
+            name="testcase_gen_staging_gc",
+            interval_seconds=settings.testgen_staging_gc_interval_seconds,
+            run_once=run_staging_gc_once,
+        ),
     ]
 
 
@@ -106,6 +136,13 @@ def build_default_result_dispatcher(
         make_custom_run_result_handler(
             redis_clients.cache,
             result_ttl_seconds=settings.custom_run_result_ttl_seconds,
+        ),
+    )
+    dispatcher.register(
+        "batch_run",
+        make_batch_run_result_handler(
+            redis_clients.cache,
+            result_ttl_seconds=settings.testgen_batch_result_ttl_seconds,
         ),
     )
     if session_factory is not None:
@@ -141,11 +178,21 @@ class WorkerRuntime:
             redis_clients=self._redis_clients,
             redactor=self._redactor,
         )
+        self._stop_event = threading.Event()
+        self._testcase_gen_pool = (
+            TestcaseGenWorkerPool(settings=settings, stop_event=self._stop_event)
+            if tasks is None
+            else None
+        )
         self._tasks: list[WorkerTask] = (
-            list(tasks) if tasks is not None else build_default_worker_tasks(settings)
+            list(tasks)
+            if tasks is not None
+            else build_default_worker_tasks(
+                settings,
+                testcase_gen_pool=self._testcase_gen_pool,
+            )
         )
         self._task_next_run: dict[str, float] = {}
-        self._stop_event = threading.Event()
         self._heartbeat_lock = threading.Lock()
         self._last_heartbeat: float | None = None
         self._last_consumer_heartbeat: float | None = None
@@ -350,12 +397,19 @@ class WorkerRuntime:
             while not self._stop_event.is_set():
                 self._run_due_tasks()
                 self._record_heartbeat()
-                self._stop_event.wait(timeout=interval)
+                wait_timeout = interval
+                if self._task_next_run:
+                    now = time.monotonic()
+                    next_due = min(self._task_next_run.values())
+                    wait_timeout = min(interval, max(0.2, next_due - now))
+                self._stop_event.wait(timeout=wait_timeout)
         finally:
             self._shutdown()
 
     def _shutdown(self) -> None:
         self._stop_event.set()
+        if self._testcase_gen_pool is not None:
+            self._testcase_gen_pool.shutdown(wait=True)
         if self._consumer_thread is not None:
             self._consumer_thread.join(timeout=5.0)
         if self._consumer_mq_client is not None:

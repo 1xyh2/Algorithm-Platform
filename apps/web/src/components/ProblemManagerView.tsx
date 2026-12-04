@@ -27,6 +27,7 @@ import {
   updateAdminProblem,
   updateTeachProblem,
 } from "@/lib/api-client";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 import type {
   LanguageLimitOverride,
   ProblemCreatePayload,
@@ -1398,6 +1399,19 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                             >
                               Test Data
                             </button>
+                            {isFeatureEnabled("aiTestcaseGenerator") ? (
+                              <Link
+                                href={
+                                  mode === "admin"
+                                    ? `/admin/problems/${item.problem_code}/testdata`
+                                    : `/teach/problems/${item.problem_code}/testdata`
+                                }
+                                className="btn btn-sm"
+                                data-testid={`testdata-studio-${item.problem_code}`}
+                              >
+                                AI Generator
+                              </Link>
+                            ) : null}
                             {item.status === "draft" ? (
                               <button
                                 type="button"
