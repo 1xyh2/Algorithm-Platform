@@ -33,6 +33,7 @@ _SENSITIVE_KEY_TOKENS = (
 _INLINE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(://[^:/@\s]+:)([^@\s]+)(@)"), rf"\1{REDACTED}\3"),
     (re.compile(r"(?i)(Bearer\s+)([^\s,;\"']+)"), rf"\1{REDACTED}"),
+    (re.compile(r"\balg_imp_[A-Za-z0-9_-]{20,}\b"), REDACTED),
     (re.compile(r"(?i)((?:Set-)?Cookie\s*[:=]\s*)([^\r\n]+)"), rf"\1{REDACTED}"),
     (
         re.compile(

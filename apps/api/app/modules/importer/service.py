@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.org_user import utc_now
-from app.models.problem import MediaAsset, Problem, TopicTag
+from app.models.problem import MediaAsset, Problem, ProblemStatement, TopicTag
 from app.modules.auth.errors import ApiError
 from app.modules.auth.types import AuthContext
 from app.modules.importer.bundles import (
@@ -46,12 +46,14 @@ from app.modules.problems.schemas import (
     ProblemVisibility,
 )
 from app.modules.problems.service import (
+    apply_import_statement_update,
     can_edit_problem,
     can_view_problem,
     create_or_update_problem,
 )
 
 SCHEMA_VERSION_V1 = "1.0"
+ALLOWED_STATEMENT_LANGUAGES: frozenset[str] = frozenset({"zh", "en", "ja"})
 MAX_IMPORT_BATCH_SIZE = 100
 MAX_IMPORT_JSON_BYTES = 16 * 1024 * 1024
 MAX_IMPORT_ZIP_ARCHIVE_BYTES = 80 * 1024 * 1024
@@ -105,7 +107,9 @@ class ImportItemValidationError(ValueError):
 class ParsedImportPackage:
     raw_items: tuple[Any, ...]
     envelope_on_conflict: ImportConflictPolicy | None
-    envelope_auto_generate_tests: bool
+    envelope_auto_generate_tests: bool | None
+    envelope_auto_translate: bool | None
+    envelope_statement_language: str | None
     assets_by_rel_path: Mapping[str, bytes]
     testcase_entries: tuple[ZipEntry, ...]
 
@@ -126,7 +130,9 @@ class ParsedImportItem:
     language_limit_overrides: dict[str, LanguageLimitOverridePayload] | None
     topic_tags: tuple[str, ...]
     statements: tuple[ProblemStatementPayload, ...]
-    auto_generate_tests: bool
+    statement_language: str
+    auto_generate_tests: bool | None
+    auto_translate: bool | None
     checker_mode: str | None
     checker_eps: float | int | str | None
     subtasks_raw: Any
@@ -199,6 +205,29 @@ def parse_import_zip_bytes(raw_bytes: bytes) -> ParsedImportPackage:
     )
 
 
+def _parse_optional_statement_language(
+    raw_value: Any,
+    *,
+    error_cls: type[ImportEnvelopeError] | type[ImportItemValidationError],
+) -> str | None:
+    if raw_value is None:
+        return None
+    if not isinstance(raw_value, str):
+        raise error_cls(
+            "INVALID_STATEMENT_LANGUAGE",
+            "statement_language must be one of 'zh', 'en', or 'ja'",
+        )
+    normalized = raw_value.strip().lower()
+    if not normalized:
+        return None
+    if normalized not in ALLOWED_STATEMENT_LANGUAGES:
+        raise error_cls(
+            "INVALID_STATEMENT_LANGUAGE",
+            f"statement_language must be one of 'zh', 'en', or 'ja' (got {raw_value!r})",
+        )
+    return normalized
+
+
 def _parse_envelope_object(
     payload: Any,
     *,
@@ -231,13 +260,30 @@ def _parse_envelope_object(
             )
         envelope_on_conflict = raw_conflict
 
-    raw_auto_gen = payload.get("auto_generate_tests", False)
-    if not isinstance(raw_auto_gen, bool):
-        raise ImportEnvelopeError(
-            "INVALID_IMPORT_SCHEMA",
-            "auto_generate_tests must be a boolean",
-            status_code=422,
-        )
+    envelope_auto_gen: bool | None = None
+    if "auto_generate_tests" in payload and payload["auto_generate_tests"] is not None:
+        if not isinstance(payload["auto_generate_tests"], bool):
+            raise ImportEnvelopeError(
+                "INVALID_IMPORT_SCHEMA",
+                "auto_generate_tests must be a boolean",
+                status_code=422,
+            )
+        envelope_auto_gen = payload["auto_generate_tests"]
+
+    envelope_auto_translate: bool | None = None
+    if "auto_translate" in payload and payload["auto_translate"] is not None:
+        if not isinstance(payload["auto_translate"], bool):
+            raise ImportEnvelopeError(
+                "INVALID_IMPORT_SCHEMA",
+                "auto_translate must be a boolean",
+                status_code=422,
+            )
+        envelope_auto_translate = payload["auto_translate"]
+
+    envelope_statement_language = _parse_optional_statement_language(
+        payload.get("statement_language"),
+        error_cls=ImportEnvelopeError,
+    )
 
     if "problems" in payload:
         raw_problems = payload["problems"]
@@ -266,7 +312,9 @@ def _parse_envelope_object(
     return ParsedImportPackage(
         raw_items=items,
         envelope_on_conflict=envelope_on_conflict,
-        envelope_auto_generate_tests=raw_auto_gen,
+        envelope_auto_generate_tests=envelope_auto_gen,
+        envelope_auto_translate=envelope_auto_translate,
+        envelope_statement_language=envelope_statement_language,
         assets_by_rel_path=assets_by_rel_path,
         testcase_entries=testcase_entries,
     )
@@ -372,7 +420,11 @@ def _extract_four_sections(
     return values[0], values[1], values[2], values[3]
 
 
-def parse_import_item(raw: Any) -> ParsedImportItem:
+def parse_import_item(
+    raw: Any,
+    *,
+    default_statement_language: str | None = None,
+) -> ParsedImportItem:
     if not isinstance(raw, Mapping):
         raise ImportItemValidationError("INVALID_IMPORT_ITEM", "Problem item must be a JSON object")
 
@@ -468,12 +520,29 @@ def parse_import_item(raw: Any) -> ParsedImportItem:
                 raise ImportItemValidationError("INVALID_IMPORT_ITEM", str(exc)) from exc
         overrides = parsed_overrides or None
 
-    raw_auto_gen = raw.get("auto_generate_tests", False)
-    if not isinstance(raw_auto_gen, bool):
-        raise ImportItemValidationError(
-            "INVALID_IMPORT_ITEM",
-            "auto_generate_tests must be a boolean",
-        )
+    item_auto_gen: bool | None = None
+    if "auto_generate_tests" in raw and raw["auto_generate_tests"] is not None:
+        if not isinstance(raw["auto_generate_tests"], bool):
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                "auto_generate_tests must be a boolean",
+            )
+        item_auto_gen = raw["auto_generate_tests"]
+
+    item_auto_translate: bool | None = None
+    if "auto_translate" in raw and raw["auto_translate"] is not None:
+        if not isinstance(raw["auto_translate"], bool):
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                "auto_translate must be a boolean",
+            )
+        item_auto_translate = raw["auto_translate"]
+
+    item_statement_language = _parse_optional_statement_language(
+        raw.get("statement_language"),
+        error_cls=ImportItemValidationError,
+    )
+    resolved_default_stmt_lang = item_statement_language or default_statement_language
 
     raw_tags = raw.get("topic_tags")
     if raw_tags is None and "tags" in raw:
@@ -530,6 +599,18 @@ def parse_import_item(raw: Any) -> ParsedImportItem:
             samples = _parse_samples(
                 stmt_raw.get("samples") if stmt_raw.get("samples") is not None else top_samples
             )
+            raw_stmt_is_orig = stmt_raw.get("is_original")
+            if raw_stmt_is_orig is not None and not isinstance(raw_stmt_is_orig, bool):
+                raise ImportItemValidationError(
+                    "INVALID_IMPORT_ITEM",
+                    f"statements[{idx}].is_original must be a boolean",
+                )
+            raw_trans_src = stmt_raw.get("translation_source")
+            if raw_trans_src is not None and raw_trans_src not in ("ai_deepseek", "manual"):
+                raise ImportItemValidationError(
+                    "INVALID_IMPORT_ITEM",
+                    f"statements[{idx}].translation_source must be 'ai_deepseek' or 'manual'",
+                )
             try:
                 stmt_payload = ProblemStatementPayload(
                     lang=lang,
@@ -539,6 +620,8 @@ def parse_import_item(raw: Any) -> ParsedImportItem:
                     output_format_md=out,
                     constraints_and_hints_md=hints,
                     samples=samples,
+                    is_original=raw_stmt_is_orig,
+                    translation_source=raw_trans_src,
                 )
             except ValueError as exc:
                 raise ImportItemValidationError("INVALID_IMPORT_ITEM", str(exc)) from exc
@@ -549,6 +632,26 @@ def parse_import_item(raw: Any) -> ParsedImportItem:
                 )
             seen_langs.add(stmt_payload.lang)
             statements.append(stmt_payload)
+        if sum(1 for s in statements if s.is_original is True) > 1:
+            raise ImportItemValidationError(
+                "INVALID_IMPORT_ITEM",
+                "At most one statement may be marked is_original=true",
+            )
+        if resolved_default_stmt_lang is not None:
+            if resolved_default_stmt_lang not in seen_langs:
+                raise ImportItemValidationError(
+                    "INVALID_STATEMENT_LANGUAGE",
+                    f"statement_language {resolved_default_stmt_lang!r} not found in statements",
+                )
+            original_lang = resolved_default_stmt_lang
+        else:
+            explicit_orig = next((s.lang for s in statements if s.is_original is True), None)
+            original_lang = explicit_orig or statements[0].lang
+        statements = [
+            stmt.model_copy(update={"is_original": stmt.lang == original_lang})
+            for stmt in statements
+        ]
+        resolved_statement_language = original_lang
         raw_top_title = raw.get("title")
         primary_title = (
             raw_top_title.strip()
@@ -567,9 +670,20 @@ def parse_import_item(raw: Any) -> ParsedImportItem:
             )
         desc, inp, out, hints = _extract_four_sections(raw_stmt, context_label="statement")
         samples = _parse_samples(raw.get("samples"))
-        raw_lang = raw.get("lang", raw.get("language", "zh"))
-        if not isinstance(raw_lang, str):
+        explicit_lang = raw.get("lang", raw.get("language"))
+        if explicit_lang is not None and not isinstance(explicit_lang, str):
             raise ImportItemValidationError("INVALID_IMPORT_ITEM", "lang must be a string")
+        cleaned_explicit_lang = explicit_lang.strip().lower() if isinstance(explicit_lang, str) and explicit_lang.strip() else None
+        if (
+            item_statement_language is not None
+            and cleaned_explicit_lang is not None
+            and cleaned_explicit_lang != item_statement_language
+        ):
+            raise ImportItemValidationError(
+                "INVALID_STATEMENT_LANGUAGE",
+                f"statement_language {item_statement_language!r} conflicts with lang {cleaned_explicit_lang!r}",
+            )
+        raw_lang = item_statement_language or cleaned_explicit_lang or default_statement_language or "zh"
         try:
             stmt_payload = ProblemStatementPayload(
                 lang=raw_lang,
@@ -579,10 +693,12 @@ def parse_import_item(raw: Any) -> ParsedImportItem:
                 output_format_md=out,
                 constraints_and_hints_md=hints,
                 samples=samples,
+                is_original=True,
             )
         except ValueError as exc:
             raise ImportItemValidationError("INVALID_IMPORT_ITEM", str(exc)) from exc
         statements.append(stmt_payload)
+        resolved_statement_language = stmt_payload.lang
         primary_title = stmt_payload.title
 
     checker_mode: str | None = None
@@ -614,7 +730,9 @@ def parse_import_item(raw: Any) -> ParsedImportItem:
         language_limit_overrides=overrides,
         topic_tags=tuple(topic_tags),
         statements=tuple(statements),
-        auto_generate_tests=raw_auto_gen,
+        statement_language=resolved_statement_language,
+        auto_generate_tests=item_auto_gen,
+        auto_translate=item_auto_translate,
         checker_mode=checker_mode,
         checker_eps=checker_eps,
         subtasks_raw=raw.get("subtasks"),
@@ -1037,6 +1155,8 @@ def _ingest_and_rewrite_item_assets(
                 output_format_md=_rewrite_markdown(stmt.output_format_md),
                 constraints_and_hints_md=_rewrite_markdown(stmt.constraints_and_hints_md),
                 samples=new_samples,
+                is_original=stmt.is_original,
+                translation_source=stmt.translation_source,
             )
         )
 
@@ -1064,6 +1184,20 @@ def _find_duplicate_problem(
     ).scalar_one_or_none()
 
 
+def _resolve_import_flag(
+    item_value: bool | None,
+    request_value: bool | None,
+    envelope_value: bool | None,
+) -> bool:
+    if item_value is not None:
+        return item_value
+    if request_value is not None:
+        return request_value
+    if envelope_value is not None:
+        return envelope_value
+    return False
+
+
 def execute_problem_import(
     db: Session,
     *,
@@ -1076,7 +1210,17 @@ def execute_problem_import(
     testcases_dir: str | Path,
     max_asset_bytes: int,
     require_org_id: int | None = None,
+    request_auto_generate_tests: bool | None = None,
+    request_auto_translate: bool | None = None,
+    request_statement_language: str | None = None,
+    on_auto_generate_tests: Callable[[Session, Problem, AuthContext], None] | None = None,
+    on_auto_translate: Callable[[Session, Problem, AuthContext], None] | None = None,
 ) -> ProblemImportReportResponse:
+    resolved_default_stmt_lang = _parse_optional_statement_language(
+        request_statement_language,
+        error_cls=ImportEnvelopeError,
+    ) or package.envelope_statement_language
+
     tags = db.execute(select(TopicTag)).scalars().all()
     tag_resolver = TopicTagResolver(tags)
 
@@ -1112,7 +1256,20 @@ def execute_problem_import(
         materialized_bundle_dir: Path | None = None
 
         try:
-            parsed = parse_import_item(raw_item)
+            parsed = parse_import_item(
+                raw_item,
+                default_statement_language=resolved_default_stmt_lang,
+            )
+            effective_auto_gen = _resolve_import_flag(
+                parsed.auto_generate_tests,
+                request_auto_generate_tests,
+                package.envelope_auto_generate_tests,
+            )
+            effective_auto_translate = _resolve_import_flag(
+                parsed.auto_translate,
+                request_auto_translate,
+                package.envelope_auto_translate,
+            )
             existing = _find_duplicate_problem(
                 db,
                 dedup_scope_org_id=dedup_scope_org_id,
@@ -1132,6 +1289,9 @@ def execute_problem_import(
                         status="skipped",
                         problem_id=existing.id if visible_existing else None,
                         problem_code=existing.problem_code if visible_existing else None,
+                        statement_language=parsed.statement_language,
+                        auto_generate_tests=effective_auto_gen,
+                        auto_translate=effective_auto_translate,
                         has_test_bundle=(
                             existing.active_test_bundle_id is not None if visible_existing else False
                         ),
@@ -1152,43 +1312,79 @@ def execute_problem_import(
                         "You do not have permission to update this existing problem",
                     )
 
+                existing_stmts = (
+                    db.execute(
+                        select(ProblemStatement)
+                        .where(ProblemStatement.problem_id == existing.id)
+                        .order_by(ProblemStatement.id.asc())
+                    )
+                    .scalars()
+                    .all()
+                )
+                orig_existing = next((s for s in existing_stmts if s.is_original), None)
+                if orig_existing is None and existing_stmts:
+                    orig_existing = existing_stmts[0]
+                has_non_orig_rows = orig_existing is not None and any(
+                    s.id != orig_existing.id for s in existing_stmts
+                )
+                incoming_orig = next(
+                    (s for s in parsed.statements if s.is_original is True),
+                    parsed.statements[0],
+                )
+                statements_for_ingest = (
+                    (incoming_orig,)
+                    if (
+                        orig_existing is not None
+                        and (orig_existing.lang != "zh" or has_non_orig_rows)
+                    )
+                    else parsed.statements
+                )
+
                 rewritten_statements = _ingest_and_rewrite_item_assets(
                     db,
                     ctx=ctx,
                     target_org_id=existing.origin_org_id,
                     external_id=parsed.external_id,
-                    statements=parsed.statements,
+                    statements=statements_for_ingest,
                     item_assets=item_assets,
                     asset_storage=asset_storage,
                     max_asset_bytes=max_asset_bytes,
                     written_asset_paths=written_asset_paths,
                 )
 
-                update_kwargs: dict[str, Any] = {
-                    "statements": rewritten_statements,
-                }
+                source_metadata: dict[str, Any] = {}
                 if isinstance(raw_item, Mapping):
                     if "source_url" in raw_item:
-                        update_kwargs["source_url"] = parsed.source_url
+                        source_metadata["source_url"] = parsed.source_url
                     if "source_difficulty" in raw_item:
-                        update_kwargs["source_difficulty"] = parsed.source_difficulty
+                        source_metadata["source_difficulty"] = parsed.source_difficulty
                     if "contest_series" in raw_item:
-                        update_kwargs["contest_series"] = parsed.contest_series
+                        source_metadata["contest_series"] = parsed.contest_series
                     if "contest_year" in raw_item:
-                        update_kwargs["contest_year"] = parsed.contest_year
+                        source_metadata["contest_year"] = parsed.contest_year
 
-                update_payload = ProblemUpdateRequest(**update_kwargs)
-                updated_problem = create_or_update_problem(
+                updated_problem, translation_stale = apply_import_statement_update(
                     db,
                     ctx=ctx,
-                    payload=update_payload,
                     problem=existing,
-                    origin_org_id=origin_org_id,
+                    statements=rewritten_statements,
+                    source_metadata=source_metadata,
                     commit=False,
-                    testcases_dir=testcases_dir,
                 )
+                if (
+                    effective_auto_translate
+                    and parsed.statement_language != "zh"
+                    and on_auto_translate is not None
+                ):
+                    on_auto_translate(db, updated_problem, ctx)
                 db.commit()
                 updated_count += 1
+                update_warnings: list[str] = []
+                if translation_stale:
+                    stale_msg = "Existing translation preserved and marked stale (translation_stale)"
+                    update_warnings.append(stale_msg)
+                    label = parsed.external_id or parsed.title
+                    all_warnings.append(f"[item #{idx + 1} {label}] {stale_msg}")
                 item_reports.append(
                     ProblemImportItemReport(
                         index=idx,
@@ -1198,12 +1394,17 @@ def execute_problem_import(
                         status="updated",
                         problem_id=updated_problem.id,
                         problem_code=updated_problem.problem_code,
+                        statement_language=parsed.statement_language,
+                        translation_stale=translation_stale,
+                        auto_generate_tests=effective_auto_gen,
+                        auto_translate=effective_auto_translate,
                         has_test_bundle=updated_problem.active_test_bundle_id is not None,
                         bundle_version=(
                             updated_problem.active_test_bundle.version
                             if updated_problem.active_test_bundle is not None
                             else None
                         ),
+                        warnings=update_warnings,
                     )
                 )
                 continue
@@ -1275,6 +1476,19 @@ def execute_problem_import(
                 materialized_bundle_dir = materialized.final_dir
                 bundle_version = bundle.version
 
+            if (
+                effective_auto_gen
+                and bundle_spec is None
+                and on_auto_generate_tests is not None
+            ):
+                on_auto_generate_tests(db, created_problem, ctx)
+            if (
+                effective_auto_translate
+                and parsed.statement_language != "zh"
+                and on_auto_translate is not None
+            ):
+                on_auto_translate(db, created_problem, ctx)
+
             db.commit()
             created_count += 1
             for warn in item_warnings:
@@ -1289,6 +1503,10 @@ def execute_problem_import(
                     status="created",
                     problem_id=created_problem.id,
                     problem_code=created_problem.problem_code,
+                    statement_language=parsed.statement_language,
+                    translation_stale=False,
+                    auto_generate_tests=effective_auto_gen,
+                    auto_translate=effective_auto_translate,
                     has_test_bundle=bundle_version is not None,
                     bundle_version=bundle_version,
                     warnings=item_warnings,

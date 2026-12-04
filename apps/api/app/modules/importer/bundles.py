@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
+from app.models.org_user import utc_now
 from app.models.problem import Problem, TestBundle
 from app.modules.auth.errors import ApiError
 from app.modules.importer.schemas import (
@@ -780,6 +781,7 @@ def list_test_bundles_for_problem(db: Session, problem: Problem) -> TestBundleLi
         db.execute(
             select(TestBundle)
             .where(TestBundle.problem_id == problem.id)
+            .options(selectinload(TestBundle.verifier))
             .order_by(TestBundle.version.desc(), TestBundle.id.desc())
         )
         .scalars()
@@ -791,6 +793,38 @@ def list_test_bundles_for_problem(db: Session, problem: Problem) -> TestBundleLi
         active_test_bundle_id=problem.active_test_bundle_id,
         items=[test_bundle_to_summary(row) for row in rows],
     )
+
+
+def verify_test_bundle_for_problem(
+    db: Session,
+    *,
+    problem: Problem,
+    bundle_id: int,
+    verified_by: int,
+) -> tuple[TestBundle, bool]:
+    bundle = db.execute(
+        select(TestBundle)
+        .where(TestBundle.id == bundle_id, TestBundle.problem_id == problem.id)
+        .options(selectinload(TestBundle.verifier))
+    ).scalar_one_or_none()
+    if bundle is None:
+        raise ApiError(404, "TEST_BUNDLE_NOT_FOUND", "Test bundle not found")
+
+    newly_verified = False
+    if bundle.verified_at is None:
+        bundle.verified_by = verified_by
+        bundle.verified_at = utc_now()
+        db.commit()
+        newly_verified = True
+        db.expire(bundle)
+        bundle = db.execute(
+            select(TestBundle)
+            .where(TestBundle.id == bundle_id)
+            .options(selectinload(TestBundle.verifier))
+            .execution_options(populate_existing=True)
+        ).scalar_one()
+
+    return bundle, newly_verified
 
 
 def raise_api_error_from_bundle_exc(exc: ZipSafetyError | BundleValidationError) -> ApiError:

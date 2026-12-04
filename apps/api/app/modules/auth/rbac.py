@@ -38,6 +38,7 @@ PASSWORD_CHANGE_ALLOWLIST_PATHS: frozenset[str] = frozenset(
         "/api/v1/auth/logout",
         "/api/v1/auth/me",
         "/api/v1/auth/change-password",
+        "/api/v1/import/problems",
         "/healthz",
         "/readyz",
         "/api/v1/healthz",

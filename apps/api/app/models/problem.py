@@ -212,6 +212,10 @@ class ProblemStatement(Base):
     __tablename__ = "problem_statements"
     __table_args__ = (
         UniqueConstraint("problem_id", "lang"),
+        CheckConstraint(
+            "translation_source IS NULL OR translation_source IN ('ai_deepseek','manual')",
+            name="translation_source_valid",
+        ),
         Index(
             "ft_problem_statements_title",
             "title",
@@ -228,6 +232,24 @@ class ProblemStatement(Base):
         nullable=False,
     )
     lang: Mapped[str] = mapped_column(String(16), nullable=False)
+    is_original: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=sa.false(),
+    )
+    is_stale: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=sa.false(),
+    )
+    translation_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    translated_by: Mapped[int | None] = mapped_column(
+        UNSIGNED_BIGINT,
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description_md: Mapped[str] = mapped_column(MEDIUM_TEXT, nullable=False)
     input_format_md: Mapped[str] = mapped_column(MEDIUM_TEXT, nullable=False)
@@ -253,6 +275,7 @@ class ProblemStatement(Base):
     )
 
     problem: Mapped[Problem] = relationship("Problem", back_populates="statements")
+    translator: Mapped[User | None] = relationship("User", foreign_keys=[translated_by])
 
 
 class TopicTag(Base):
@@ -364,6 +387,12 @@ class TestBundle(Base):
         ForeignKey("users.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    verified_by: Mapped[int | None] = mapped_column(
+        UNSIGNED_BIGINT,
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    verified_at: Mapped[dt.datetime | None] = mapped_column(DATETIME_UTC_MS, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(
         DATETIME_UTC_MS,
         nullable=False,
@@ -372,7 +401,8 @@ class TestBundle(Base):
     )
 
     problem: Mapped[Problem] = relationship("Problem", foreign_keys=[problem_id])
-    uploader: Mapped[User] = relationship("User")
+    uploader: Mapped[User] = relationship("User", foreign_keys=[uploaded_by])
+    verifier: Mapped[User | None] = relationship("User", foreign_keys=[verified_by])
 
 
 class MediaAsset(Base):

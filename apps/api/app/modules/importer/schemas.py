@@ -50,6 +50,10 @@ class ProblemImportItemReport(BaseModel):
     status: ImportItemStatus
     problem_id: int | None = None
     problem_code: str | None = None
+    statement_language: str | None = None
+    translation_stale: bool = False
+    auto_generate_tests: bool = False
+    auto_translate: bool = False
     has_test_bundle: bool = False
     bundle_version: int | None = None
     warnings: list[str] = Field(default_factory=list)

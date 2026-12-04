@@ -184,6 +184,10 @@ export type ProblemStatus = "draft" | "published" | "archived";
 export type ProblemDifficulty = "easy" | "medium" | "hard";
 export type SourcePlatform = "luogu" | "codeforces" | "atcoder" | "local";
 export type TestBundleProvenance = "manual" | "imported" | "ai_generated";
+export type TranslationSource = "ai_deepseek" | "manual";
+export type StatementLanguage = "zh" | "en" | "ja";
+export type ImportTokenScope = "problems:import";
+export type ImportTokenStatus = "active" | "expired" | "revoked";
 export type UserProblemStatus = "ac" | "attempted" | "unattempted";
 export type CheckerMode = "standard" | "float_tolerance" | "custom_spj";
 export type ImportConflictPolicy = "skip" | "update_statement";
@@ -224,6 +228,10 @@ export interface ProblemStatementPayload {
 
 export interface ProblemStatement extends ProblemStatementPayload {
   id: number;
+  is_original?: boolean;
+  is_stale?: boolean;
+  translation_source?: TranslationSource | null;
+  translated_by?: number | null;
 }
 
 export interface LanguageLimitOverride {
@@ -246,6 +254,9 @@ export interface TestBundleSummary {
   testcase_count: number;
   total_size_bytes: number;
   manifest_sha256: string;
+  verified_by?: number | null;
+  verified_by_username?: string | null;
+  verified_at?: string | null;
   created_at: string;
 }
 
@@ -287,6 +298,10 @@ export interface ProblemImportItemReport {
   status: ImportItemStatus;
   problem_id: number | null;
   problem_code: string | null;
+  statement_language?: string | null;
+  translation_stale?: boolean;
+  auto_generate_tests?: boolean;
+  auto_translate?: boolean;
   has_test_bundle: boolean;
   bundle_version: number | null;
   warnings: string[];
@@ -305,6 +320,31 @@ export interface ProblemImportReport {
   warnings: string[];
   items: ProblemImportItemReport[];
   imported_at: string;
+}
+
+export interface ImportApiTokenSummary {
+  id: number;
+  org_id: number | null;
+  created_by: number;
+  created_by_username: string | null;
+  name: string;
+  token_prefix: string;
+  scope: ImportTokenScope;
+  default_visibility: ProblemVisibility;
+  status: ImportTokenStatus;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  revoked_by: number | null;
+  created_at: string;
+}
+
+export interface ImportApiTokenCreatedResponse extends ImportApiTokenSummary {
+  token: string;
+}
+
+export interface ImportApiTokenListResponse {
+  items: ImportApiTokenSummary[];
 }
 
 export interface ProblemListItem {

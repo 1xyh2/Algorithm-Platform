@@ -1,13 +1,15 @@
 import { notFound } from "next/navigation";
 
 import { AppShell } from "@/components/AppShell";
+import { ImportTokensView } from "@/components/ImportTokensView";
 import { OrgClassesView } from "@/components/OrgClassesView";
 import { OrgUsersView } from "@/components/OrgUsersView";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 import { requirePageAuth } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
 
-const ALLOWED_ORG_SECTIONS = new Set(["teachers", "students", "classes"]);
+const ALLOWED_ORG_SECTIONS = new Set(["teachers", "students", "classes", "import-tokens"]);
 
 interface OrgSectionPageProps {
   params: Promise<{ section: string }>;
@@ -19,7 +21,10 @@ export default async function OrgSectionPage({ params }: OrgSectionPageProps) {
     currentPath: `/org/${section}`,
     minRole: "org_admin",
   });
-  if (!ALLOWED_ORG_SECTIONS.has(section)) {
+  if (
+    !ALLOWED_ORG_SECTIONS.has(section) ||
+    (section === "import-tokens" && !isFeatureEnabled("importApiTokens"))
+  ) {
     notFound();
   }
   return (
@@ -28,6 +33,8 @@ export default async function OrgSectionPage({ params }: OrgSectionPageProps) {
         <OrgUsersView role="teacher" />
       ) : section === "students" ? (
         <OrgUsersView role="student" />
+      ) : section === "import-tokens" ? (
+        <ImportTokensView mode="org" />
       ) : (
         <OrgClassesView />
       )}
