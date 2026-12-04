@@ -52,6 +52,7 @@ from app.modules.problems.asset_storage import AssetStorage
 from app.modules.problems.schemas import ProblemVisibility, TestBundleSummary
 from app.modules.problems.service import get_editable_problem_or_404, test_bundle_to_summary
 from app.modules.testcase_gen.service import make_auto_generate_tests_hook
+from app.modules.translation.service import make_auto_translate_hook
 
 router = APIRouter(tags=["importer", "test-bundles"])
 
@@ -396,6 +397,7 @@ async def import_teach_problems(
         request_auto_translate=parsed_req.auto_translate,
         request_statement_language=parsed_req.statement_language,
         on_auto_generate_tests=make_auto_generate_tests_hook(settings),
+        on_auto_translate=make_auto_translate_hook(settings, request.app.state.redis_clients),
     )
     record_super_admin_org_write(
         audit_recorder,
@@ -462,6 +464,7 @@ async def import_admin_problems(
         request_auto_translate=parsed_req.auto_translate,
         request_statement_language=parsed_req.statement_language,
         on_auto_generate_tests=make_auto_generate_tests_hook(settings),
+        on_auto_translate=make_auto_translate_hook(settings, request.app.state.redis_clients),
     )
 
 

@@ -36,6 +36,7 @@ import type {
   TestcaseGenJobDetail,
   TestcaseGenJobListResponse,
   TopicTagSummary,
+  TranslationStatusResponse,
   TriggerTestcaseGenPayload,
   UserSummary,
 } from "@/lib/types";
@@ -1214,6 +1215,56 @@ export function cancelAdminTestcaseGenJob(
 ): Promise<TestcaseGenJobDetail> {
   return apiFetch<TestcaseGenJobDetail>(
     `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/testcase-gen/${encodeURIComponent(jobUuid)}/cancel`,
+    {
+      method: "POST",
+      includeStoredActingOrg: false,
+      signal,
+    },
+  );
+}
+
+export function fetchTeachProblemTranslationStatus(
+  idOrCode: string,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TranslationStatusResponse> {
+  return apiFetch<TranslationStatusResponse>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/translate/status`,
+    { actingOrgId, signal },
+  );
+}
+
+export function triggerTeachProblemTranslation(
+  idOrCode: string,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TranslationStatusResponse> {
+  return apiFetch<TranslationStatusResponse>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/translate`,
+    {
+      method: "POST",
+      actingOrgId,
+      signal,
+    },
+  );
+}
+
+export function fetchAdminProblemTranslationStatus(
+  idOrCode: string,
+  signal?: AbortSignal,
+): Promise<TranslationStatusResponse> {
+  return apiFetch<TranslationStatusResponse>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/translate/status`,
+    { includeStoredActingOrg: false, signal },
+  );
+}
+
+export function triggerAdminProblemTranslation(
+  idOrCode: string,
+  signal?: AbortSignal,
+): Promise<TranslationStatusResponse> {
+  return apiFetch<TranslationStatusResponse>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/translate`,
     {
       method: "POST",
       includeStoredActingOrg: false,

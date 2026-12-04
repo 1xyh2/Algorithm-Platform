@@ -1371,13 +1371,13 @@ def execute_problem_import(
                     source_metadata=source_metadata,
                     commit=False,
                 )
+                db.commit()
                 if (
                     effective_auto_translate
                     and parsed.statement_language != "zh"
                     and on_auto_translate is not None
                 ):
                     on_auto_translate(db, updated_problem, ctx)
-                db.commit()
                 updated_count += 1
                 update_warnings: list[str] = []
                 if translation_stale:
@@ -1482,14 +1482,14 @@ def execute_problem_import(
                 and on_auto_generate_tests is not None
             ):
                 on_auto_generate_tests(db, created_problem, ctx)
+
+            db.commit()
             if (
                 effective_auto_translate
                 and parsed.statement_language != "zh"
                 and on_auto_translate is not None
             ):
                 on_auto_translate(db, created_problem, ctx)
-
-            db.commit()
             created_count += 1
             for warn in item_warnings:
                 label = parsed.external_id or parsed.title

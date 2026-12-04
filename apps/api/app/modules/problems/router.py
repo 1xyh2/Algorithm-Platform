@@ -38,8 +38,23 @@ from app.modules.problems.service import (
     publish_problem,
     restore_problem,
 )
+from app.modules.translation.store import clear_warning_draft_status
 
 router = APIRouter(tags=["problems"])
+
+
+def _maybe_clear_warning_draft(
+    request: Request,
+    problem_id: int,
+    payload: ProblemUpdateRequest,
+) -> None:
+    if not payload.statements:
+        return
+    if not any(stmt.lang.lower() in ("zh", "zh-cn") for stmt in payload.statements):
+        return
+    redis_clients = getattr(request.app.state, "redis_clients", None)
+    if redis_clients is not None:
+        clear_warning_draft_status(redis_clients.cache, problem_id)
 
 
 def _parse_tag_ids(raw_tag_ids: list[str] | None) -> list[int]:
@@ -138,6 +153,7 @@ def update_problem_direct(
         problem=problem,
         testcases_dir=request.app.state.settings.testcases_dir,
     )
+    _maybe_clear_warning_draft(request, updated.id, payload)
     return problem_to_detail(updated)
 
 
@@ -250,6 +266,7 @@ def update_teach_problem(
         origin_org_id=scoped.org_id,
         testcases_dir=request.app.state.settings.testcases_dir,
     )
+    _maybe_clear_warning_draft(request, updated.id, payload)
     record_super_admin_org_write(
         audit_recorder,
         scoped,
@@ -404,6 +421,7 @@ def update_admin_problem(
         problem=problem,
         testcases_dir=request.app.state.settings.testcases_dir,
     )
+    _maybe_clear_warning_draft(request, updated.id, payload)
     return problem_to_detail(updated)
 
 

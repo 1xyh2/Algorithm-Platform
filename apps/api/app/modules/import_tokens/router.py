@@ -37,6 +37,7 @@ from app.modules.importer.router import (
 from app.modules.importer.schemas import ProblemImportReportResponse
 from app.modules.importer.service import execute_problem_import
 from app.modules.testcase_gen.service import make_auto_generate_tests_hook
+from app.modules.translation.service import make_auto_translate_hook
 
 router = APIRouter(tags=["import-tokens"])
 
@@ -264,4 +265,5 @@ async def import_problems_with_bearer_token(
         request_auto_translate=parsed_req.auto_translate,
         request_statement_language=parsed_req.statement_language,
         on_auto_generate_tests=make_auto_generate_tests_hook(settings),
+        on_auto_translate=make_auto_translate_hook(settings, request.app.state.redis_clients),
     )

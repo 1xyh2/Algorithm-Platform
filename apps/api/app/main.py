@@ -34,6 +34,7 @@ from app.modules.problems.tags_router import router as topic_tags_router
 from app.modules.profiles.router import router as profiles_router
 from app.modules.submissions.router import router as submissions_router
 from app.modules.testcase_gen.router import router as testcase_gen_router
+from app.modules.translation.router import router as translation_router
 from app.modules.workspace.router import router as workspace_router
 
 logger = logging.getLogger(__name__)
@@ -109,5 +110,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(custom_runs_router)
     app.include_router(submissions_router)
     app.include_router(testcase_gen_router)
+    app.include_router(translation_router)
     app.include_router(profiles_router)
     return app
