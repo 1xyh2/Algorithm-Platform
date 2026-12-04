@@ -109,6 +109,15 @@ services:
       ASSETS_DIR: /data/assets
       STAGING_DIR: /data/staging
       EXPORTS_DIR: /data/exports
+      BACKUPS_DIR: /backups
+      BACKUP_ALERT_ENABLED: ${BACKUP_ALERT_ENABLED:-false}
+      BACKUP_MAX_AGE_HOURS: ${BACKUP_MAX_AGE_HOURS:-26}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_WEBHOOK_FORMAT: ${ALERT_WEBHOOK_FORMAT:-json}
+      ALERT_EVAL_INTERVAL_SECONDS: ${ALERT_EVAL_INTERVAL_SECONDS:-30}
+      ALERT_COOLDOWN_SECONDS: ${ALERT_COOLDOWN_SECONDS:-900}
+      JUDGE_ENGINE_HTTP_URL: ${JUDGE_ENGINE_HTTP_URL:-http://judge-engine:8080}
+      API_WORKER_INTERNAL_URL: ${API_WORKER_INTERNAL_URL:-http://api-worker:8001}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_TESTGEN_MODEL: ${LLM_TESTGEN_MODEL:-deepseek-chat}
@@ -123,6 +132,7 @@ services:
       - ${PLATFORM_ASSETS_DIR:-platform_assets_data}:/data/assets:rw
       - ${JUDGE_STAGING_VOLUME:-judge_staging_data}:/data/staging:rw
       - ${PLATFORM_EXPORTS_DIR:-platform_exports_data}:/data/exports:rw
+      - ${BACKUPS_VOLUME:-backups_data}:/backups:ro
     networks:
       - edge
       - app
@@ -187,6 +197,15 @@ services:
       ASSETS_DIR: /data/assets
       STAGING_DIR: /data/staging
       EXPORTS_DIR: /data/exports
+      BACKUPS_DIR: /backups
+      BACKUP_ALERT_ENABLED: ${BACKUP_ALERT_ENABLED:-false}
+      BACKUP_MAX_AGE_HOURS: ${BACKUP_MAX_AGE_HOURS:-26}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_WEBHOOK_FORMAT: ${ALERT_WEBHOOK_FORMAT:-json}
+      ALERT_EVAL_INTERVAL_SECONDS: ${ALERT_EVAL_INTERVAL_SECONDS:-30}
+      ALERT_COOLDOWN_SECONDS: ${ALERT_COOLDOWN_SECONDS:-900}
+      JUDGE_ENGINE_HTTP_URL: ${JUDGE_ENGINE_HTTP_URL:-http://judge-engine:8080}
+      API_WORKER_INTERNAL_URL: ${API_WORKER_INTERNAL_URL:-http://api-worker:8001}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_TESTGEN_MODEL: ${LLM_TESTGEN_MODEL:-deepseek-chat}
@@ -201,6 +220,7 @@ services:
       - ${PLATFORM_ASSETS_DIR:-platform_assets_data}:/data/assets:rw
       - ${JUDGE_STAGING_VOLUME:-judge_staging_data}:/data/staging:rw
       - ${PLATFORM_EXPORTS_DIR:-platform_exports_data}:/data/exports:rw
+      - ${BACKUPS_VOLUME:-backups_data}:/backups:ro
     networks:
       - app
       - judge-mq
@@ -426,6 +446,109 @@ services:
       start_period: 5s
     logging: *default-logging
 
+  mysqld-exporter:
+    profiles:
+      - observability
+    image: prom/mysqld-exporter:v0.15.1
+    restart: unless-stopped
+    cpus: 0.2
+    mem_limit: 128m
+    environment:
+      MYSQLD_EXPORTER_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD is required}
+    command:
+      - --mysqld.address=mysql:3306
+      - --mysqld.username=${MYSQL_USER:-algo_app}
+    networks:
+      - app
+    depends_on:
+      mysql:
+        condition: service_healthy
+    logging: *default-logging
+
+  redis-cache-exporter:
+    profiles:
+      - observability
+    image: oliver006/redis_exporter:v1.63.0-alpine
+    restart: unless-stopped
+    cpus: 0.2
+    mem_limit: 128m
+    environment:
+      REDIS_ADDR: redis://redis-cache:6379
+      REDIS_PASSWORD: ${REDIS_CACHE_PASSWORD:?REDIS_CACHE_PASSWORD is required}
+    networks:
+      - app
+    depends_on:
+      redis-cache:
+        condition: service_healthy
+    logging: *default-logging
+
+  redis-mq-exporter:
+    profiles:
+      - observability
+    image: oliver006/redis_exporter:v1.63.0-alpine
+    restart: unless-stopped
+    cpus: 0.2
+    mem_limit: 128m
+    environment:
+      REDIS_ADDR: redis://redis-mq:6379
+      REDIS_PASSWORD: ${REDIS_MQ_PASSWORD:?REDIS_MQ_PASSWORD is required}
+    networks:
+      - judge-mq
+    depends_on:
+      redis-mq:
+        condition: service_healthy
+    logging: *default-logging
+
+  victoriametrics:
+    profiles:
+      - observability
+    image: victoriametrics/victoria-metrics:v1.103.0
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:${VICTORIAMETRICS_HOST_PORT:-8428}:8428"
+    command:
+      - -storageDataPath=/victoria-metrics-data
+      - -retentionPeriod=30d
+      - -promscrape.config=/etc/prometheus/prometheus.yml
+    volumes:
+      - victoriametrics_data:/victoria-metrics-data
+      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    networks:
+      - app
+      - judge-mq
+    depends_on:
+      api:
+        condition: service_healthy
+      api-worker:
+        condition: service_healthy
+    logging: *default-logging
+
+  grafana:
+    profiles:
+      - observability
+    image: grafana/grafana-oss:11.2.0
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3001}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      - app
+    depends_on:
+      - victoriametrics
+    logging: *default-logging
+
 networks:
   edge:
   app:
@@ -441,3 +564,6 @@ volumes:
   platform_assets_data:
   judge_staging_data:
   platform_exports_data:
+  backups_data:
+  victoriametrics_data:
+  grafana_data:

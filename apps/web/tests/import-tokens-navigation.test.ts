@@ -4,13 +4,13 @@ import test from "node:test";
 import { PLATFORM_FEATURE_FLAGS } from "../src/lib/feature-flags.ts";
 import { getVisibleSubNavItems, getVisibleTopNavItems } from "../src/lib/navigation.ts";
 
-test("only shipped feature flags are enabled in Ticket #64", () => {
+test("only shipped feature flags are enabled in Ticket #66", () => {
   assert.equal(PLATFORM_FEATURE_FLAGS.importApiTokens, true);
   assert.equal(PLATFORM_FEATURE_FLAGS.aiTestcaseGenerator, true);
   assert.equal(PLATFORM_FEATURE_FLAGS.aiBilingualTranslation, true);
   assert.equal(PLATFORM_FEATURE_FLAGS.orgLifecycleExports, true);
   assert.equal(PLATFORM_FEATURE_FLAGS.problemGovernance, false);
-  assert.equal(PLATFORM_FEATURE_FLAGS.systemAlertingOps, false);
+  assert.equal(PLATFORM_FEATURE_FLAGS.systemAlertingOps, true);
   assert.equal(PLATFORM_FEATURE_FLAGS.assignmentsAndContests, false);
   assert.equal(PLATFORM_FEATURE_FLAGS.teachingBoardLive, false);
   assert.equal(PLATFORM_FEATURE_FLAGS.communityAndTemplates, false);
@@ -20,8 +20,8 @@ test("Admin and Org sub-navigation expose shipped routes while keeping unshipped
   const adminHrefs = getVisibleSubNavItems("admin", "super_admin").map((item) => item.href);
   assert.ok(adminHrefs.includes("/admin/import-tokens"));
   assert.ok(adminHrefs.includes("/admin/audit"));
+  assert.ok(adminHrefs.includes("/admin/system"));
   assert.ok(!adminHrefs.includes("/admin/governance"));
-  assert.ok(!adminHrefs.includes("/admin/system"));
 
   const orgHrefs = getVisibleSubNavItems("org", "org_admin").map((item) => item.href);
   assert.ok(orgHrefs.includes("/org/import-tokens"));

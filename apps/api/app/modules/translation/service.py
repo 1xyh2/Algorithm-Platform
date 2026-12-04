@@ -20,6 +20,7 @@ from app.modules.auth.errors import ApiError
 from app.modules.auth.types import AuthContext
 from app.modules.llm.client import OpenAICompatibleLlmClient
 from app.modules.llm.errors import LLM_INVALID_RESPONSE, LLM_NOT_CONFIGURED, LlmGatewayError
+from app.modules.ops.metrics import record_ai_translation_metric
 from app.modules.problems.schemas import TranslationSource
 from app.modules.translation.domain import (
     OriginalSample,
@@ -612,6 +613,7 @@ def execute_translation_job(
                 model=model_used,
             )
         )
+        record_ai_translation_metric(redis_cache, final_status)
         recorder.record(
             AuditEvent(
                 event_type="problem.translated",
@@ -646,6 +648,7 @@ def execute_translation_job(
                 "status_code": exc.status_code,
             },
         )
+        record_ai_translation_metric(redis_cache, "failed")
         return _save(
             TranslationStatusRecord(
                 problem_id=job.problem_id,
@@ -668,6 +671,7 @@ def execute_translation_job(
                 "job_id": job.job_id,
             },
         )
+        record_ai_translation_metric(redis_cache, "failed")
         return _save(
             TranslationStatusRecord(
                 problem_id=job.problem_id,

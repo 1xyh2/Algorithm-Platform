@@ -14,6 +14,7 @@ from app.core.config import Settings
 from app.models.org_user import Organization, utc_now
 from app.models.testcase_gen import TestcaseGenJob
 from app.modules.auth.types import OrgStatus
+from app.modules.ops.metrics import record_ai_testgen_metric
 from app.modules.testcase_gen.batch_runner import BatchRunClient
 from app.modules.testcase_gen.domain import RUNNING_JOB_STATUSES
 from app.modules.testcase_gen.executor import TestcaseGenExecutor
@@ -269,13 +270,25 @@ class TestcaseGenWorkerPool:
             stop_event=self._stop_event,
         )
 
+        def _run_job_and_record(target_job_id: int) -> None:
+            executor.execute_job(target_job_id)
+            try:
+                with ctx.session_factory() as db:
+                    final_status = db.execute(
+                        select(TestcaseGenJob.status).where(TestcaseGenJob.id == target_job_id)
+                    ).scalar_one_or_none()
+                if final_status:
+                    record_ai_testgen_metric(ctx.redis_clients.cache, str(final_status))
+            except Exception:
+                return
+
         dispatched = 0
         for job_id in claimed_ids:
             with self._lock:
                 if self._stop_event.is_set():
                     break
                 self._inflight_job_ids.add(job_id)
-                future = self._pool.submit(executor.execute_job, job_id)
+                future = self._pool.submit(_run_job_and_record, job_id)
                 self._futures.add(future)
                 dispatched += 1
             future.add_done_callback(lambda fut, jid=job_id: self._on_job_done(jid, fut))

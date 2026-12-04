@@ -60,6 +60,21 @@ class Settings(BaseSettings):
     assets_dir: str = "/data/assets"
     staging_dir: str = "/data/staging"
     exports_dir: str = "/data/exports"
+    backups_dir: str = "/backups"
+    data_disk_path: str = "/data"
+
+    backup_alert_enabled: bool = False
+    backup_max_age_hours: float = Field(default=26.0, gt=0.0, le=720.0)
+    alert_webhook_url: SecretStr | None = None
+    alert_webhook_format: Literal["json", "slack", "feishu", "dingtalk", "wecom"] = "json"
+    alert_webhook_timeout_seconds: float = Field(default=5.0, gt=0.5, le=30.0)
+    alert_webhook_max_retries: int = Field(default=2, ge=0, le=5)
+    alert_eval_interval_seconds: float = Field(default=30.0, gt=0.5, le=3600.0)
+    alert_cooldown_seconds: int = Field(default=900, ge=1, le=86400)
+    alert_se_min_samples: int = Field(default=10, ge=1, le=10000)
+    alert_normal_backlog_sustained_seconds: float = Field(default=120.0, ge=0.0, le=3600.0)
+    judge_engine_http_url: str = "http://judge-engine:8080"
+    api_worker_internal_url: str = "http://api-worker:8001"
 
     org_export_ttl_hours: int = Field(default=24, ge=1, le=720)
     org_export_poll_interval_seconds: float = Field(default=2.0, gt=0.1, le=60.0)
@@ -120,6 +135,16 @@ class Settings(BaseSettings):
     translate_lock_ttl_seconds: int = Field(default=180, ge=30, le=600)
     translate_status_ttl_seconds: int = Field(default=7 * 24 * 60 * 60, ge=300, le=30 * 24 * 60 * 60)
 
+    @field_validator("alert_webhook_format", mode="before")
+    @classmethod
+    def _normalize_alert_webhook_format(cls, value: object) -> object:
+        if value is None:
+            return "json"
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            return cleaned or "json"
+        return value
+
     @field_validator(
         "mysql_password",
         "redis_cache_password",
@@ -166,6 +191,10 @@ class Settings(BaseSettings):
             raw_llm_key = self.llm_api_key.get_secret_value()
             if raw_llm_key:
                 values.append(raw_llm_key)
+        if self.alert_webhook_url is not None:
+            raw_webhook_url = self.alert_webhook_url.get_secret_value().strip()
+            if raw_webhook_url:
+                values.append(raw_webhook_url)
         if self.database_url is not None:
             raw_url = self.database_url.get_secret_value().strip()
             if raw_url:
@@ -185,6 +214,14 @@ class Settings(BaseSettings):
     def effective_testgen_staging_dir(self) -> str:
         override = (self.testgen_staging_dir or "").strip()
         return override or self.staging_dir
+
+    def effective_alert_webhook_url(self) -> str:
+        if self.alert_webhook_url is None:
+            return ""
+        return self.alert_webhook_url.get_secret_value().strip()
+
+    def is_alert_webhook_configured(self) -> bool:
+        return bool(self.effective_alert_webhook_url())
 
 
 def parse_host_port(addr: str) -> tuple[str, int]:

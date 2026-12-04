@@ -32,6 +32,16 @@ from app.modules.judge_transport.consumer import (
     ResultDispatcher,
     ResultHandler,
 )
+from app.modules.ops.metrics import (
+    PROMETHEUS_CONTENT_TYPE,
+    HttpMetricsStore,
+    render_prometheus_metrics,
+)
+from app.modules.ops.service import (
+    AlertWebhookDispatcher,
+    record_worker_heartbeat_in_redis,
+    run_system_alert_evaluation_once,
+)
 from app.modules.org_exports.service import (
     OrgExportWorkerPool,
     purge_expired_org_exports,
@@ -98,6 +108,7 @@ def build_default_worker_tasks(
     testcase_gen_pool: TestcaseGenWorkerPool | None = None,
     translation_pool: TranslationWorkerPool | None = None,
     org_export_pool: OrgExportWorkerPool | None = None,
+    alert_webhook_dispatcher: AlertWebhookDispatcher | None = None,
 ) -> list[WorkerTask]:
     pool_holder: list[TestcaseGenWorkerPool] = (
         [testcase_gen_pool] if testcase_gen_pool is not None else []
@@ -107,6 +118,9 @@ def build_default_worker_tasks(
     )
     export_pool_holder: list[OrgExportWorkerPool] = (
         [org_export_pool] if org_export_pool is not None else []
+    )
+    alert_dispatcher_holder: list[AlertWebhookDispatcher] = (
+        [alert_webhook_dispatcher] if alert_webhook_dispatcher is not None else []
     )
 
     def _run_testcase_gen_dispatch(ctx: WorkerContext) -> None:
@@ -123,6 +137,10 @@ def build_default_worker_tasks(
         if not export_pool_holder:
             export_pool_holder.append(OrgExportWorkerPool())
         export_pool_holder[0].poll_and_dispatch_once(ctx)
+
+    def _run_system_alert_evaluation(ctx: WorkerContext) -> None:
+        dispatcher = alert_dispatcher_holder[0] if alert_dispatcher_holder else None
+        run_system_alert_evaluation_once(ctx, webhook_dispatcher=dispatcher)
 
     return [
         WorkerTask(
@@ -164,6 +182,11 @@ def build_default_worker_tasks(
             name="org_exports_gc",
             interval_seconds=settings.org_export_gc_interval_seconds,
             run_once=run_org_exports_gc_once,
+        ),
+        WorkerTask(
+            name="system_alert_evaluator",
+            interval_seconds=settings.alert_eval_interval_seconds,
+            run_once=_run_system_alert_evaluation,
         ),
     ]
 
@@ -242,6 +265,15 @@ class WorkerRuntime:
             if tasks is None
             else None
         )
+        self._alert_webhook_dispatcher = (
+            AlertWebhookDispatcher(stop_event=self._stop_event)
+            if tasks is None
+            else None
+        )
+        self._http_metrics = HttpMetricsStore(
+            service_name=self._service_name,
+            redis_cache=self._redis_clients.cache,
+        )
         self._tasks: list[WorkerTask] = (
             list(tasks)
             if tasks is not None
@@ -250,6 +282,7 @@ class WorkerRuntime:
                 testcase_gen_pool=self._testcase_gen_pool,
                 translation_pool=self._translation_pool,
                 org_export_pool=self._org_export_pool,
+                alert_webhook_dispatcher=self._alert_webhook_dispatcher,
             )
         )
         self._task_next_run: dict[str, float] = {}
@@ -305,6 +338,26 @@ class WorkerRuntime:
     def _record_heartbeat(self) -> None:
         with self._heartbeat_lock:
             self._last_heartbeat = time.monotonic()
+        record_worker_heartbeat_in_redis(
+            self._redis_clients.cache,
+            service_name=self._service_name,
+        )
+
+    def _current_heartbeat_age_seconds(self) -> float | None:
+        with self._heartbeat_lock:
+            hb = self._last_heartbeat
+        if hb is None:
+            return None
+        return max(0.0, time.monotonic() - hb)
+
+    def render_metrics(self) -> str:
+        return render_prometheus_metrics(
+            service_name=self._service_name,
+            db_engine=self._db_engine,
+            redis_cache=self._redis_clients.cache,
+            http_collector=self._http_metrics,
+            worker_heartbeat_age_seconds=self._current_heartbeat_age_seconds(),
+        )
 
     def _record_consumer_heartbeat(self) -> None:
         with self._heartbeat_lock:
@@ -379,17 +432,41 @@ class WorkerRuntime:
         class WorkerHealthHandler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 path = self.path.split("?", 1)[0]
-                if path == "/healthz":
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {"status": "ok", "service": runtime._service_name},
+                if path == "/metrics":
+                    body = runtime.render_metrics().encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", PROMETHEUS_CONTENT_TYPE)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                started = time.monotonic()
+                status_code = int(HTTPStatus.INTERNAL_SERVER_ERROR)
+                label_path = "/__unmatched__"
+                try:
+                    if path == "/healthz":
+                        label_path = "/healthz"
+                        status_code = int(HTTPStatus.OK)
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {"status": "ok", "service": runtime._service_name},
+                        )
+                    elif path == "/readyz":
+                        label_path = "/readyz"
+                        code, payload = runtime.evaluate_ready()
+                        status_code = int(code)
+                        self._send_json(code, payload)
+                    else:
+                        status_code = int(HTTPStatus.NOT_FOUND)
+                        self._send_json(HTTPStatus.NOT_FOUND, {"detail": "not found"})
+                finally:
+                    runtime._http_metrics.observe_http_request(
+                        method="GET",
+                        path=label_path,
+                        status_code=status_code,
+                        duration_seconds=time.monotonic() - started,
                     )
-                    return
-                if path == "/readyz":
-                    code, payload = runtime.evaluate_ready()
-                    self._send_json(code, payload)
-                    return
-                self._send_json(HTTPStatus.NOT_FOUND, {"detail": "not found"})
 
             def _send_json(self, code: int, payload: dict[str, Any]) -> None:
                 body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -468,6 +545,8 @@ class WorkerRuntime:
 
     def _shutdown(self) -> None:
         self._stop_event.set()
+        if self._alert_webhook_dispatcher is not None:
+            self._alert_webhook_dispatcher.shutdown(wait=True, cancel_futures=True)
         if self._testcase_gen_pool is not None:
             self._testcase_gen_pool.shutdown(wait=True)
         if self._translation_pool is not None:

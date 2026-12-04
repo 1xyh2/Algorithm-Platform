@@ -612,6 +612,165 @@ export type ProblemUpdatePayload = Partial<ProblemCreatePayload> & {
   status?: ProblemStatus;
 };
 
+export type SystemSubsystemStatus = "ok" | "warn" | "critical" | "error";
+export type SystemAlertSeverity = "critical" | "warn";
+export type SystemAlertStatus = "firing" | "ok";
+export type SystemBackupStatus = "ok" | "stale" | "missing" | "invalid";
+export type AlertWebhookFormat = "json" | "slack" | "feishu" | "dingtalk" | "wecom";
+
+export interface MysqlHealthSummary {
+  up: boolean;
+  status: SystemSubsystemStatus;
+  latency_ms: number | null;
+  threads_connected: number | null;
+  max_connections: number | null;
+  connection_usage_pct: number | null;
+  error: string | null;
+}
+
+export interface RedisCacheHealthSummary {
+  up: boolean;
+  status: SystemSubsystemStatus;
+  latency_ms: number | null;
+  used_memory_bytes: number | null;
+  maxmemory_bytes: number | null;
+  memory_usage_pct: number | null;
+  evicted_keys: number | null;
+  evicted_keys_delta: number;
+  error: string | null;
+}
+
+export interface RedisStreamStatsSummary {
+  stream: string;
+  length: number;
+  pending: number;
+  lag: number;
+  backlog: number;
+  oldest_pending_age_seconds: number;
+}
+
+export interface RedisMqHealthSummary {
+  up: boolean;
+  status: SystemSubsystemStatus;
+  latency_ms: number | null;
+  used_memory_bytes: number | null;
+  maxmemory_bytes: number | null;
+  memory_usage_pct: number | null;
+  dlq_length: number;
+  dlq_delta: number;
+  streams: Record<string, RedisStreamStatsSummary>;
+  error: string | null;
+}
+
+export interface JudgeLanguageSummary {
+  id: string;
+  name: string;
+  compiler: string | null;
+  runtime: string | null;
+}
+
+export interface JudgeEngineHealthSummary {
+  up: boolean;
+  ready: boolean;
+  sandbox_ok: boolean;
+  status: SystemSubsystemStatus;
+  latency_ms: number | null;
+  languages: JudgeLanguageSummary[];
+  submissions_5m_total: number;
+  submissions_5m_se: number;
+  se_rate_5m_pct: number;
+  dependencies: Record<string, unknown>;
+  error: string | null;
+}
+
+export interface ApiWorkerHealthSummary {
+  up: boolean;
+  ready: boolean;
+  status: SystemSubsystemStatus;
+  latency_ms: number | null;
+  heartbeat_age_seconds: number | null;
+  heartbeat_max_age_seconds: number;
+  last_heartbeat_at: string | null;
+  dependencies: Record<string, unknown>;
+  error: string | null;
+}
+
+export interface DiskUsageHealthSummary {
+  path: string;
+  status: SystemSubsystemStatus;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  usage_pct: number;
+  error: string | null;
+}
+
+export interface BackupFreshnessSummary {
+  exists: boolean;
+  alert_enabled: boolean;
+  max_age_hours: number;
+  status: SystemBackupStatus;
+  last_success_at: string | null;
+  age_hours: number | null;
+  snapshot_id: string | null;
+  error: string | null;
+}
+
+export interface SystemAlertItem {
+  rule: string;
+  title: string;
+  severity: SystemAlertSeverity;
+  status: SystemAlertStatus;
+  summary: string;
+  value: string;
+  threshold: string;
+  last_evaluated_at: string;
+  last_fired_at: string | null;
+  cooldown_active: boolean;
+  cooldown_until: string | null;
+}
+
+export interface SystemAlertsOverview {
+  source: "worker_snapshot" | "live_fallback";
+  last_evaluated_at: string;
+  interval_seconds: number;
+  cooldown_seconds: number;
+  firing_critical: number;
+  firing_warn: number;
+  total_rules: number;
+  items: SystemAlertItem[];
+}
+
+export interface SystemWebhookConfigStatus {
+  configured: boolean;
+  format: AlertWebhookFormat;
+}
+
+export interface SystemHealthResponse {
+  status: SystemSubsystemStatus;
+  generated_at: string;
+  subsystems: {
+    mysql: MysqlHealthSummary;
+    redis_cache: RedisCacheHealthSummary;
+    redis_mq: RedisMqHealthSummary;
+    judge_engine: JudgeEngineHealthSummary;
+    api_worker: ApiWorkerHealthSummary;
+    disk: DiskUsageHealthSummary;
+  };
+  backup: BackupFreshnessSummary;
+  alerts: SystemAlertsOverview;
+  webhook: SystemWebhookConfigStatus;
+}
+
+export interface TestWebhookResponse {
+  delivered: boolean;
+  format: AlertWebhookFormat;
+  status_code: number | null;
+  attempts: number;
+  sent_at: string;
+  error: string | null;
+}
+
 const ROLE_RANK: Record<UserRole, number> = {
   student: 1,
   teacher: 2,
