@@ -13,7 +13,7 @@ export interface PlatformFeatureFlags {
 export const PLATFORM_FEATURE_FLAGS: Readonly<PlatformFeatureFlags> = Object.freeze({
   aiTestcaseGenerator: false,
   aiBilingualTranslation: false,
-  importApiTokens: false,
+  importApiTokens: true,
   problemGovernance: false,
   orgLifecycleExports: false,
   systemAlertingOps: false,

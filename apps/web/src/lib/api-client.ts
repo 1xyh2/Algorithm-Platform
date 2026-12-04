@@ -7,6 +7,9 @@ import type {
   CheckerMode,
   ClassDetail,
   CreateOrganizationResponse,
+  ImportApiTokenCreatedResponse,
+  ImportApiTokenListResponse,
+  ImportApiTokenSummary,
   ImportConflictPolicy,
   LoginResponse,
   MediaAssetUploadResponse,
@@ -29,6 +32,7 @@ import type {
   TeachContextResponse,
   TestBundleDetail,
   TestBundleListResponse,
+  TestBundleSummary,
   TopicTagSummary,
   UserSummary,
 } from "@/lib/types";
@@ -953,11 +957,43 @@ export function uploadAdminProblemBundle(
   );
 }
 
+export function verifyTeachProblemBundle(
+  idOrCode: string,
+  bundleId: number,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TestBundleSummary> {
+  return apiFetch<TestBundleSummary>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/test-bundles/${bundleId}/verify`,
+    {
+      method: "POST",
+      actingOrgId,
+      signal,
+    },
+  );
+}
+
+export function verifyAdminProblemBundle(
+  idOrCode: string,
+  bundleId: number,
+  signal?: AbortSignal,
+): Promise<TestBundleSummary> {
+  return apiFetch<TestBundleSummary>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/test-bundles/${bundleId}/verify`,
+    {
+      method: "POST",
+      includeStoredActingOrg: false,
+      signal,
+    },
+  );
+}
+
 export interface ImportProblemsParams {
   file: File;
   onConflict: ImportConflictPolicy;
   visibility: ProblemVisibility;
   autoGenerateTests: boolean;
+  autoTranslate?: boolean;
 }
 
 function buildImportFormData(params: ImportProblemsParams): FormData {
@@ -965,7 +1001,12 @@ function buildImportFormData(params: ImportProblemsParams): FormData {
   formData.append("file", params.file, params.file.name);
   formData.append("on_conflict", params.onConflict);
   formData.append("visibility", params.visibility);
-  formData.append("auto_generate_tests", String(params.autoGenerateTests));
+  if (params.autoGenerateTests) {
+    formData.append("auto_generate_tests", "true");
+  }
+  if (params.autoTranslate) {
+    formData.append("auto_translate", "true");
+  }
   return formData;
 }
 
@@ -993,6 +1034,79 @@ export function importAdminProblems(
     body: buildImportFormData(params),
     actingOrgId: includeOrg ? actingOrgId : undefined,
     includeStoredActingOrg: includeOrg,
+    signal,
+  });
+}
+
+export interface CreateImportTokenParams {
+  name: string;
+  default_visibility?: ProblemVisibility;
+  expires_at?: string | null;
+}
+
+export function fetchAdminImportTokens(
+  signal?: AbortSignal,
+): Promise<ImportApiTokenListResponse> {
+  return apiFetch<ImportApiTokenListResponse>("/api/v1/admin/import-tokens", {
+    includeStoredActingOrg: false,
+    signal,
+  });
+}
+
+export function createAdminImportToken(
+  payload: CreateImportTokenParams,
+  signal?: AbortSignal,
+): Promise<ImportApiTokenCreatedResponse> {
+  return apiFetch<ImportApiTokenCreatedResponse>("/api/v1/admin/import-tokens", {
+    method: "POST",
+    body: payload,
+    includeStoredActingOrg: false,
+    signal,
+  });
+}
+
+export function revokeAdminImportToken(
+  tokenId: number,
+  signal?: AbortSignal,
+): Promise<ImportApiTokenSummary> {
+  return apiFetch<ImportApiTokenSummary>(`/api/v1/admin/import-tokens/${tokenId}`, {
+    method: "DELETE",
+    includeStoredActingOrg: false,
+    signal,
+  });
+}
+
+export function fetchOrgImportTokens(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ImportApiTokenListResponse> {
+  return apiFetch<ImportApiTokenListResponse>("/api/v1/org/import-tokens", {
+    actingOrgId,
+    signal,
+  });
+}
+
+export function createOrgImportToken(
+  payload: CreateImportTokenParams,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ImportApiTokenCreatedResponse> {
+  return apiFetch<ImportApiTokenCreatedResponse>("/api/v1/org/import-tokens", {
+    method: "POST",
+    body: payload,
+    actingOrgId,
+    signal,
+  });
+}
+
+export function revokeOrgImportToken(
+  tokenId: number,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ImportApiTokenSummary> {
+  return apiFetch<ImportApiTokenSummary>(`/api/v1/org/import-tokens/${tokenId}`, {
+    method: "DELETE",
+    actingOrgId,
     signal,
   });
 }

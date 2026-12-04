@@ -9,9 +9,9 @@ import uuid
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import and_, delete, exists, func, or_, select, text, update
+from sqlalchemy import and_, delete, exists, func, inspect as sa_inspect, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -51,6 +51,7 @@ from app.modules.problems.schemas import (
     TopicTagCreateRequest,
     TopicTagSummary,
     TopicTagUpdateRequest,
+    TranslationSource,
     UserProblemStatusValue,
 )
 
@@ -298,7 +299,7 @@ def find_problem_by_id_or_code(
         .options(
             selectinload(Problem.statements),
             selectinload(Problem.tag_links).selectinload(ProblemTopicTag.tag),
-            selectinload(Problem.active_test_bundle),
+            selectinload(Problem.active_test_bundle).selectinload(TestBundle.verifier),
         )
     )
     if populate_existing:
@@ -502,19 +503,35 @@ def _serialize_overrides(
     return out or None
 
 
+def _serialize_samples(samples: Sequence[ProblemSamplePayload]) -> list[dict[str, Any]]:
+    return [
+        {
+            "input": sample.input,
+            "output": sample.output,
+            **({"explanation": sample.explanation} if sample.explanation else {}),
+        }
+        for sample in samples
+    ]
+
+
 def _replace_problem_statements(
     db: Session,
     problem: Problem,
     statements: Sequence[ProblemStatementPayload],
+    *,
+    actor_user_id: int | None = None,
 ) -> None:
-    existing_by_lang = {
-        stmt.lang: stmt
-        for stmt in db.execute(
-            select(ProblemStatement).where(ProblemStatement.problem_id == problem.id)
+    existing_rows = (
+        db.execute(
+            select(ProblemStatement)
+            .where(ProblemStatement.problem_id == problem.id)
+            .order_by(ProblemStatement.id.asc())
         )
         .scalars()
         .all()
-    }
+    )
+    existing_by_lang = {stmt.lang: stmt for stmt in existing_rows}
+    had_existing = bool(existing_rows)
     incoming_langs = {stmt.lang for stmt in statements}
 
     for lang, existing in existing_by_lang.items():
@@ -522,15 +539,27 @@ def _replace_problem_statements(
             db.delete(existing)
     db.flush()
 
+    explicit_original_lang = next(
+        (payload.lang for payload in statements if payload.is_original is True),
+        None,
+    )
+    preserved_original_lang = (
+        next(
+            (
+                stmt.lang
+                for stmt in existing_rows
+                if stmt.is_original and stmt.lang in incoming_langs
+            ),
+            None,
+        )
+        if explicit_original_lang is None
+        else None
+    )
+    resolved_original_lang = explicit_original_lang or preserved_original_lang or statements[0].lang
+
     for payload in statements:
-        samples_data = [
-            {
-                "input": sample.input,
-                "output": sample.output,
-                **({"explanation": sample.explanation} if sample.explanation else {}),
-            }
-            for sample in payload.samples
-        ]
+        samples_data = _serialize_samples(payload.samples)
+        is_orig = payload.lang == resolved_original_lang
         existing = existing_by_lang.get(payload.lang)
         if existing is not None:
             existing.title = payload.title
@@ -539,11 +568,40 @@ def _replace_problem_statements(
             existing.output_format_md = payload.output_format_md
             existing.constraints_and_hints_md = payload.constraints_and_hints_md
             existing.samples_json = samples_data
+            existing.is_original = is_orig
+            if is_orig:
+                existing.is_stale = False
+            else:
+                existing.is_stale = False
+                if payload.translation_source is not None:
+                    existing.translation_source = payload.translation_source
+                else:
+                    existing.translation_source = "manual"
+                if actor_user_id is not None:
+                    existing.translated_by = actor_user_id
         else:
+            translation_source = (
+                None
+                if is_orig
+                else (
+                    payload.translation_source
+                    if payload.translation_source is not None
+                    else ("manual" if had_existing else None)
+                )
+            )
+            translated_by = (
+                None
+                if is_orig or translation_source is None
+                else actor_user_id
+            )
             db.add(
                 ProblemStatement(
                     problem_id=problem.id,
                     lang=payload.lang,
+                    is_original=is_orig,
+                    is_stale=False,
+                    translation_source=translation_source,
+                    translated_by=translated_by,
                     title=payload.title,
                     description_md=payload.description_md,
                     input_format_md=payload.input_format_md,
@@ -552,6 +610,136 @@ def _replace_problem_statements(
                     samples_json=samples_data,
                 )
             )
+
+
+def apply_import_statement_update(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    problem: Problem,
+    statements: Sequence[ProblemStatementPayload],
+    source_metadata: dict[str, Any],
+    commit: bool = False,
+) -> tuple[Problem, bool]:
+    existing_rows = (
+        db.execute(
+            select(ProblemStatement)
+            .where(ProblemStatement.problem_id == problem.id)
+            .order_by(ProblemStatement.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    orig_stmt = next((s for s in existing_rows if s.is_original), None)
+    if orig_stmt is None and existing_rows:
+        orig_stmt = existing_rows[0]
+        orig_stmt.is_original = True
+
+    incoming_orig = next(
+        (stmt for stmt in statements if stmt.is_original is True),
+        statements[0],
+    )
+
+    written_payloads: list[ProblemStatementPayload] = [incoming_orig]
+    translation_stale = False
+
+    if orig_stmt is None:
+        db.add(
+            ProblemStatement(
+                problem_id=problem.id,
+                lang=incoming_orig.lang,
+                is_original=True,
+                is_stale=False,
+                translation_source=None,
+                translated_by=None,
+                title=incoming_orig.title,
+                description_md=incoming_orig.description_md,
+                input_format_md=incoming_orig.input_format_md,
+                output_format_md=incoming_orig.output_format_md,
+                constraints_and_hints_md=incoming_orig.constraints_and_hints_md,
+                samples_json=_serialize_samples(incoming_orig.samples),
+            )
+        )
+    else:
+        existing_non_orig = [row for row in existing_rows if row.id != orig_stmt.id]
+        if incoming_orig.lang != orig_stmt.lang and any(
+            row.lang == incoming_orig.lang for row in existing_non_orig
+        ):
+            raise ApiError(
+                409,
+                "STATEMENT_LANGUAGE_CONFLICT",
+                f"Cannot change original statement language to {incoming_orig.lang!r} while a translation row with that language exists",
+            )
+        orig_stmt.lang = incoming_orig.lang
+        orig_stmt.is_original = True
+        orig_stmt.is_stale = False
+        orig_stmt.title = incoming_orig.title
+        orig_stmt.description_md = incoming_orig.description_md
+        orig_stmt.input_format_md = incoming_orig.input_format_md
+        orig_stmt.output_format_md = incoming_orig.output_format_md
+        orig_stmt.constraints_and_hints_md = incoming_orig.constraints_and_hints_md
+        orig_stmt.samples_json = _serialize_samples(incoming_orig.samples)
+
+        for translation_row in existing_non_orig:
+            translation_row.is_stale = True
+            if translation_row.lang == "zh" or orig_stmt.lang != "zh":
+                translation_stale = True
+
+        existing_langs = {orig_stmt.lang, *(row.lang for row in existing_non_orig)}
+        if orig_stmt.lang == "zh" and not existing_non_orig:
+            for extra in statements:
+                if extra is incoming_orig or extra.lang in existing_langs:
+                    continue
+                db.add(
+                    ProblemStatement(
+                        problem_id=problem.id,
+                        lang=extra.lang,
+                        is_original=False,
+                        is_stale=False,
+                        translation_source=extra.translation_source,
+                        translated_by=None,
+                        title=extra.title,
+                        description_md=extra.description_md,
+                        input_format_md=extra.input_format_md,
+                        output_format_md=extra.output_format_md,
+                        constraints_and_hints_md=extra.constraints_and_hints_md,
+                        samples_json=_serialize_samples(extra.samples),
+                    )
+                )
+                existing_langs.add(extra.lang)
+                written_payloads.append(extra)
+
+    for field in ("source_url", "source_difficulty", "contest_series", "contest_year"):
+        if field in source_metadata:
+            setattr(problem, field, source_metadata[field])
+
+    try:
+        db.flush()
+        attach_problem_assets(
+            db,
+            problem=problem,
+            actor_user_id=ctx.actor_user.id,
+            actor_role=ctx.actor_user.role,
+            markdown_texts=_collect_markdown_texts(written_payloads),
+        )
+        if commit:
+            db.commit()
+        else:
+            db.flush()
+    except IntegrityError as exc:
+        if commit:
+            db.rollback()
+        raise ApiError(
+            409,
+            "PROBLEM_DUPLICATE_EXTERNAL_ID",
+            "A problem with the same source_platform and external_id already exists in this scope",
+        ) from exc
+    except ApiError:
+        if commit:
+            db.rollback()
+        raise
+
+    return _reload_problem_fresh(db, problem), translation_stale
 
 
 def _replace_problem_tags(db: Session, problem_id: int, tag_ids: Sequence[int]) -> None:
@@ -629,7 +817,12 @@ def create_or_update_problem(
             problem.problem_code = f"P{1000 + problem.id}"
             db.flush()
 
-            _replace_problem_statements(db, problem, payload.statements)
+            _replace_problem_statements(
+                db,
+                problem,
+                payload.statements,
+                actor_user_id=ctx.actor_user.id,
+            )
             _replace_problem_tags(db, problem.id, resolved_tags)
             attach_problem_assets(
                 db,
@@ -724,7 +917,12 @@ def create_or_update_problem(
         if resolved_tags is not None:
             _replace_problem_tags(db, problem.id, resolved_tags)
         if payload.statements is not None:
-            _replace_problem_statements(db, problem, payload.statements)
+            _replace_problem_statements(
+                db,
+                problem,
+                payload.statements,
+                actor_user_id=ctx.actor_user.id,
+            )
             attach_problem_assets(
                 db,
                 problem=problem,
@@ -1048,7 +1246,19 @@ def verify_active_test_bundle_for_publish(
     return bundle
 
 
-def test_bundle_to_summary(bundle: TestBundle) -> TestBundleSummary:
+def test_bundle_to_summary(
+    bundle: TestBundle,
+    *,
+    verifier_username: str | None = None,
+) -> TestBundleSummary:
+    resolved_verifier_username = verifier_username
+    if (
+        resolved_verifier_username is None
+        and bundle.verified_by is not None
+        and "verifier" not in sa_inspect(bundle).unloaded
+        and bundle.verifier is not None
+    ):
+        resolved_verifier_username = bundle.verifier.username
     return TestBundleSummary(
         id=bundle.id,
         bundle_id=bundle.bundle_id,
@@ -1061,6 +1271,9 @@ def test_bundle_to_summary(bundle: TestBundle) -> TestBundleSummary:
         testcase_count=bundle.testcase_count,
         total_size_bytes=bundle.total_size_bytes,
         manifest_sha256=bundle.manifest_sha256,
+        verified_by=bundle.verified_by,
+        verified_by_username=resolved_verifier_username,
+        verified_at=bundle.verified_at,
         created_at=bundle.created_at,
     )
 
@@ -1196,6 +1409,14 @@ def problem_to_detail(
         ProblemStatementResponse(
             id=stmt.id,
             lang=stmt.lang,
+            is_original=bool(stmt.is_original),
+            is_stale=bool(stmt.is_stale),
+            translation_source=(
+                cast(TranslationSource, stmt.translation_source)
+                if stmt.translation_source in ("ai_deepseek", "manual")
+                else None
+            ),
+            translated_by=stmt.translated_by,
             title=stmt.title,
             description_md=stmt.description_md,
             input_format_md=stmt.input_format_md,

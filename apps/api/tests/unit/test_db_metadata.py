@@ -14,6 +14,7 @@ from app.models import (
     Classroom,
     ClassStudent,
     ClassTeacher,
+    ImportApiToken,
     MediaAsset,
     Organization,
     Problem,
@@ -181,6 +182,16 @@ def test_problem_bank_models_registered_with_expected_constraints() -> None:
     assert {c.name for c in statements.constraints if isinstance(c, UniqueConstraint)} == {
         "uq_problem_statements_problem_id_lang"
     }
+    assert {c.name for c in statements.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_problem_statements_translation_source_valid"
+    }
+    assert {fk.name for fk in statements.foreign_key_constraints} == {
+        "fk_problem_statements_problem_id_problems",
+        "fk_problem_statements_translated_by_users",
+    }
+    assert {"is_original", "is_stale", "translation_source", "translated_by"} <= set(
+        statements.columns.keys()
+    )
     assert "ft_problem_statements_title" in {ix.name for ix in statements.indexes}
 
     assert tags.primary_key.name == "pk_topic_tags"
@@ -198,6 +209,10 @@ def test_problem_bank_models_registered_with_expected_constraints() -> None:
     assert {c.name for c in bundles.constraints if isinstance(c, CheckConstraint)} == {
         "ck_test_bundles_checker_type_valid",
         "ck_test_bundles_provenance_valid",
+    }
+    assert {"verified_by", "verified_at"} <= set(bundles.columns.keys())
+    assert "fk_test_bundles_verified_by_users" in {
+        fk.name for fk in bundles.foreign_key_constraints
     }
 
     assert {c.name for c in assets.constraints if isinstance(c, UniqueConstraint)} == {
@@ -305,8 +320,8 @@ def test_workspace_models_registered_with_expected_constraints() -> None:
     assert fk.ondelete == "CASCADE"
 
 
-def test_submission_models_complete_locked_20_table_phase1a_schema() -> None:
-    expected_20_tables = {
+def test_s5_import_tokens_complete_21_table_schema() -> None:
+    expected_21_tables = {
         "organizations",
         "users",
         "classes",
@@ -327,9 +342,36 @@ def test_submission_models_complete_locked_20_table_phase1a_schema() -> None:
         "submissions",
         "submission_details",
         "user_problem_status",
+        "import_api_tokens",
     }
-    assert set(Base.metadata.tables.keys()) == expected_20_tables
-    assert len(Base.metadata.tables) == 20
+    assert set(Base.metadata.tables.keys()) == expected_21_tables
+    assert len(Base.metadata.tables) == 21
+
+    tokens = ImportApiToken.__table__
+    assert tokens.primary_key.name == "pk_import_api_tokens"
+    assert tokens.columns["org_id"].nullable is True
+    assert tokens.columns["expires_at"].nullable is True
+    assert tokens.columns["last_used_at"].nullable is True
+    assert tokens.columns["revoked_at"].nullable is True
+    assert tokens.columns["revoked_by"].nullable is True
+    assert {c.name for c in tokens.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_import_api_tokens_token_hash"
+    }
+    assert {c.name for c in tokens.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_import_api_tokens_scope_valid",
+        "ck_import_api_tokens_default_visibility_valid",
+    }
+    assert {fk.name for fk in tokens.foreign_key_constraints} == {
+        "fk_import_api_tokens_org_id_organizations",
+        "fk_import_api_tokens_created_by_users",
+        "fk_import_api_tokens_revoked_by_users",
+    }
+    for fk in tokens.foreign_key_constraints:
+        assert fk.ondelete == "RESTRICT"
+    assert {ix.name for ix in tokens.indexes} == {
+        "ix_import_api_tokens_org_id_revoked_at",
+        "ix_import_api_tokens_created_by",
+    }
 
     subs = Submission.__table__
     details = SubmissionDetail.__table__

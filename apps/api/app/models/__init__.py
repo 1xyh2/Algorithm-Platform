@@ -6,6 +6,7 @@ from app.models.attendance import (
     UserDailyCheckin,
 )
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
+from app.models.import_token import ImportApiToken
 from app.models.org_user import Organization, User
 from app.models.problem import (
     MediaAsset,
@@ -26,6 +27,7 @@ __all__ = [
     "ClassStudent",
     "ClassTeacher",
     "Classroom",
+    "ImportApiToken",
     "MediaAsset",
     "NAMING_CONVENTION",
     "Organization",

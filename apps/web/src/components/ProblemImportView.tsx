@@ -43,6 +43,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
     mode === "admin" ? "platform_public" : "org_only",
   );
   const [autoGenerateTests, setAutoGenerateTests] = useState(false);
+  const [autoTranslate, setAutoTranslate] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +69,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
     }
     setOnConflict("skip");
     setAutoGenerateTests(false);
+    setAutoTranslate(false);
     setVisibility(mode === "admin" ? "platform_public" : "org_only");
     setReport(null);
     setError(null);
@@ -125,6 +127,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
         onConflict,
         visibility,
         autoGenerateTests,
+        autoTranslate,
       };
       const result =
         mode === "admin"
@@ -272,9 +275,21 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
               onChange={(e) => setAutoGenerateTests(e.target.checked)}
             />
             <span>
-              Request <span className="mono">auto_generate_tests</span> (forward-compatible Phase 1B
-              flag; accepted without triggering AI in Phase 1A — problems without bundled testcases
-              stay in Draft)
+              Request <span className="mono">auto_generate_tests</span> for problems without bundled
+              testcases (problems without bundles remain in Draft until testcases are materialized)
+            </span>
+          </label>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={autoTranslate}
+              data-testid="import-auto-translate-checkbox"
+              onChange={(e) => setAutoTranslate(e.target.checked)}
+            />
+            <span>
+              Request <span className="mono">auto_translate</span> for non-Chinese original
+              statements
             </span>
           </label>
 
@@ -363,6 +378,15 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
                       >
                         {item.status}
                       </span>
+                      {item.translation_stale ? (
+                        <span
+                          className="badge badge-warning"
+                          style={{ marginLeft: 6 }}
+                          data-testid={`import-item-stale-${item.index}`}
+                        >
+                          Translation Stale
+                        </span>
+                      ) : null}
                     </td>
                     <td>
                       {item.status === "failed" ? (

@@ -14,6 +14,8 @@ ProblemStatus = Literal["draft", "published", "archived"]
 ProblemDifficulty = Literal["easy", "medium", "hard"]
 SourcePlatform = Literal["luogu", "codeforces", "atcoder", "local"]
 TestBundleProvenance = Literal["manual", "imported", "ai_generated"]
+TranslationSource = Literal["ai_deepseek", "manual"]
+StatementLanguage = Literal["zh", "en", "ja"]
 UserProblemStatusValue = Literal["ac", "attempted", "unattempted"]
 
 _LANG_RE = re.compile(r"^[a-z]{2}(?:-[a-z0-9]{1,8})?$")
@@ -134,6 +136,8 @@ class ProblemStatementPayload(BaseModel):
     output_format_md: str = Field(default="", max_length=MAX_STATEMENT_SECTION_MD_BYTES)
     constraints_and_hints_md: str = Field(default="", max_length=MAX_STATEMENT_SECTION_MD_BYTES)
     samples: list[ProblemSamplePayload] = Field(default_factory=list, max_length=20)
+    is_original: bool | None = None
+    translation_source: TranslationSource | None = None
 
     @field_validator("lang")
     @classmethod
@@ -251,6 +255,8 @@ class ProblemCreateRequest(BaseModel):
         langs = [stmt.lang for stmt in self.statements]
         if len(langs) != len(set(langs)):
             raise ValueError("Statement languages must be unique per problem")
+        if sum(1 for stmt in self.statements if stmt.is_original is True) > 1:
+            raise ValueError("At most one statement may be marked as is_original")
         return self
 
 
@@ -306,6 +312,8 @@ class ProblemUpdateRequest(BaseModel):
             langs = [stmt.lang for stmt in self.statements]
             if len(langs) != len(set(langs)):
                 raise ValueError("Statement languages must be unique per problem")
+            if sum(1 for stmt in self.statements if stmt.is_original is True) > 1:
+                raise ValueError("At most one statement may be marked as is_original")
         return self
 
 
@@ -324,12 +332,19 @@ class TestBundleSummary(BaseModel):
     testcase_count: int
     total_size_bytes: int
     manifest_sha256: str
+    verified_by: int | None = None
+    verified_by_username: str | None = None
+    verified_at: dt.datetime | None = None
     created_at: dt.datetime
 
 
 class ProblemStatementResponse(BaseModel):
     id: int
     lang: str
+    is_original: bool = False
+    is_stale: bool = False
+    translation_source: TranslationSource | None = None
+    translated_by: int | None = None
     title: str
     description_md: str
     input_format_md: str

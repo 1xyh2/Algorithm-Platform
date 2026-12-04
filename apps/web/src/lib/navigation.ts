@@ -1,5 +1,5 @@
-import { isFeatureEnabled, type PlatformFeatureFlags } from "@/lib/feature-flags";
-import { hasRoleAtLeast, type UserRole } from "@/lib/types";
+import { isFeatureEnabled, type PlatformFeatureFlags } from "./feature-flags.ts";
+import { hasRoleAtLeast, type UserRole } from "./types.ts";
 
 export interface NavItem {
   href: string;
@@ -81,6 +81,12 @@ const SUB_NAV_ITEMS: Record<SubNavSection, readonly SubNavItem[]> = {
     { href: "/org/students", label: "Students", minRole: "org_admin" },
     { href: "/org/classes", label: "Classes", minRole: "org_admin" },
     {
+      href: "/org/import-tokens",
+      label: "Import API Tokens",
+      minRole: "org_admin",
+      featureFlag: "importApiTokens",
+    },
+    {
       href: "/org/settings",
       label: "Settings & Audit Logs",
       minRole: "org_admin",
@@ -91,6 +97,12 @@ const SUB_NAV_ITEMS: Record<SubNavSection, readonly SubNavItem[]> = {
     { href: "/admin", label: "Overview", minRole: "super_admin", exact: true },
     { href: "/admin/orgs", label: "Organizations", minRole: "super_admin" },
     { href: "/admin/problems", label: "Public Problems", minRole: "super_admin" },
+    {
+      href: "/admin/import-tokens",
+      label: "Import API Tokens",
+      minRole: "super_admin",
+      featureFlag: "importApiTokens",
+    },
     {
       href: "/admin/governance",
       label: "Promotion Governance",

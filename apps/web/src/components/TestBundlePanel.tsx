@@ -11,6 +11,8 @@ import {
   publishTeachProblem,
   uploadAdminProblemBundle,
   uploadTeachProblemBundle,
+  verifyAdminProblemBundle,
+  verifyTeachProblemBundle,
 } from "@/lib/api-client";
 import type {
   CheckerMode,
@@ -67,6 +69,7 @@ export function TestBundlePanel({
 
   const [uploading, setUploading] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [verifyingBundleId, setVerifyingBundleId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [currentStatus, setCurrentStatus] = useState<ProblemStatus>(problemStatus);
@@ -149,6 +152,7 @@ export function TestBundlePanel({
     setFeedback(null);
     setUploading(false);
     setPublishing(false);
+    setVerifyingBundleId(null);
     if (panelChanged || switchingOrg) {
       resetUploadDrafts();
     }
@@ -276,6 +280,51 @@ export function TestBundlePanel({
     }
   };
 
+  const handleVerifyBundle = async (bundleId: number) => {
+    if (switchingOrg) {
+      return;
+    }
+    mutationControllerRef.current?.abort();
+    const controller = new AbortController();
+    mutationControllerRef.current = controller;
+    const epoch = scopeEpochRef.current;
+
+    setError(null);
+    setFeedback(null);
+    setVerifyingBundleId(bundleId);
+    try {
+      const verified =
+        mode === "admin"
+          ? await verifyAdminProblemBundle(problemCode, bundleId, controller.signal)
+          : await verifyTeachProblemBundle(problemCode, bundleId, actingOrgId, controller.signal);
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+        return;
+      }
+      setFeedback(
+        `Verified Test Bundle v${verified.version}${
+          verified.verified_by_username ? ` as ${verified.verified_by_username}` : ""
+        }.`,
+      );
+      await loadBundles();
+      await onProblemMutated();
+    } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
+      setError(
+        err instanceof ApiClientError
+          ? `${err.message} (${err.code})`
+          : err instanceof Error
+            ? err.message
+            : "Test bundle verification failed",
+      );
+    } finally {
+      if (epoch === scopeEpochRef.current) {
+        setVerifyingBundleId(null);
+      }
+    }
+  };
+
   const activeBundle =
     bundleList?.items.find((b) => b.id === bundleList.active_test_bundle_id) ?? null;
 
@@ -373,6 +422,22 @@ export function TestBundlePanel({
             <strong>Manifest SHA-256:</strong>{" "}
             <span className="mono">{activeBundle.manifest_sha256.slice(0, 12)}</span>
           </span>
+          {activeBundle.verified_at ? (
+            <span className="badge badge-success" data-testid="active-bundle-verified-badge">
+              Verified
+              {activeBundle.verified_by_username ? ` by ${activeBundle.verified_by_username}` : ""}
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={verifyingBundleId !== null || switchingOrg}
+              data-testid="verify-active-bundle-btn"
+              onClick={() => void handleVerifyBundle(activeBundle.id)}
+            >
+              {verifyingBundleId === activeBundle.id ? "Verifying..." : "Verify Bundle"}
+            </button>
+          )}
         </div>
       ) : null}
 
@@ -540,6 +605,7 @@ export function TestBundlePanel({
                   <th>Cases</th>
                   <th>Size</th>
                   <th>Manifest SHA-256</th>
+                  <th>Verification</th>
                   <th>Created</th>
                 </tr>
               </thead>
@@ -559,6 +625,32 @@ export function TestBundlePanel({
                       <td>{item.testcase_count}</td>
                       <td>{formatBytes(item.total_size_bytes)}</td>
                       <td className="mono">{item.manifest_sha256.slice(0, 16)}</td>
+                      <td>
+                        {item.verified_at ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                            <span
+                              className="badge badge-success"
+                              data-testid={`bundle-verified-badge-${item.id}`}
+                            >
+                              Verified
+                              {item.verified_by_username ? ` · ${item.verified_by_username}` : ""}
+                            </span>
+                            <span className="muted-note" style={{ fontSize: 11 }}>
+                              {new Date(item.verified_at).toLocaleString()}
+                            </span>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={verifyingBundleId !== null || switchingOrg}
+                            data-testid={`bundle-verify-btn-${item.id}`}
+                            onClick={() => void handleVerifyBundle(item.id)}
+                          >
+                            {verifyingBundleId === item.id ? "Verifying..." : "Verify"}
+                          </button>
+                        )}
+                      </td>
                       <td className="muted-note">
                         {new Date(item.created_at).toLocaleString()}
                       </td>
