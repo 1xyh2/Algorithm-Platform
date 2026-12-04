@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -23,7 +25,7 @@ from app.models.problem import (
     ProblemTopicTag,
     TestBundle,
 )
-from app.models.submission import Submission, SubmissionDetail
+from app.models.submission import Submission
 from app.modules.audit.recorder import emit_post_commit_audit, stage_audit_event
 from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
@@ -72,15 +74,14 @@ from app.modules.problems.schemas import (
     ProblemStatementPayload,
     ProblemStatus,
     ProblemVisibility,
-    TranslationSource,
 )
 from app.modules.problems.service import (
     _choose_primary_statement,
     _collect_markdown_texts,
     _reload_problem_fresh,
-    _replace_problem_statements,
     _replace_problem_tags,
     _serialize_overrides,
+    _serialize_samples,
     _validate_and_resolve_tag_ids,
     attach_problem_assets,
     find_problem_by_id_or_code,
@@ -153,13 +154,10 @@ def _lock_problem_by_id(db: Session, problem_id: int) -> Problem | None:
 
 
 def _sum_problem_bundle_bytes(db: Session, problem_id: int) -> int:
-    return int(
-        db.execute(
-            select(func.coalesce(func.sum(TestBundle.total_size_bytes), 0)).where(
-                TestBundle.problem_id == problem_id
-            )
-        ).scalar_one()
-    )
+    stmt = select(TestBundle.total_size_bytes).where(TestBundle.problem_id == problem_id)
+    if is_mysql_session(db):
+        stmt = stmt.with_for_update(read=True)
+    return sum(int(size) for size in db.execute(stmt).scalars().all())
 
 
 def has_cross_org_problem_references(
@@ -811,73 +809,78 @@ def withdraw_edit_proposal(
     return _reload_edit_proposal(db, proposal.id)
 
 
-def _statement_row_to_payload(row: ProblemStatement) -> ProblemStatementPayload:
-    samples = [
-        ProblemSamplePayload(
-            input=str(sample.get("input", "")),
-            output=str(sample.get("output", "")),
-            explanation=(
-                str(sample["explanation"])
-                if sample.get("explanation") is not None
-                else None
-            ),
-        )
-        for sample in (row.samples_json or [])
-        if isinstance(sample, dict)
-    ]
-    return ProblemStatementPayload(
-        lang=row.lang,
-        title=row.title,
-        description_md=row.description_md,
-        input_format_md=row.input_format_md,
-        output_format_md=row.output_format_md,
-        constraints_and_hints_md=row.constraints_and_hints_md,
-        samples=samples,
-        is_original=bool(row.is_original),
-        translation_source=cast(TranslationSource, row.translation_source),
-    )
+def _normalize_existing_samples(raw_samples: Any) -> list[dict[str, Any]]:
+    samples: list[dict[str, Any]] = []
+    for sample in (raw_samples or []):
+        if not isinstance(sample, dict):
+            continue
+        entry: dict[str, Any] = {
+            "input": str(sample.get("input", "")),
+            "output": str(sample.get("output", "")),
+        }
+        if sample.get("explanation") is not None:
+            entry["explanation"] = str(sample["explanation"])
+        samples.append(entry)
+    return samples
 
 
-def _merge_statement_patch(
-    existing_rows: Sequence[ProblemStatement],
+def _apply_statement_edit_proposal_patch(
+    db: Session,
+    problem: Problem,
     normalized_patch: dict[str, Any],
+    *,
+    actor_user_id: int,
 ) -> list[ProblemStatementPayload]:
-    merged_by_lang: dict[str, ProblemStatementPayload] = {
-        row.lang: _statement_row_to_payload(row) for row in existing_rows
-    }
-    ordered_langs = [row.lang for row in existing_rows]
+    stmt = (
+        select(ProblemStatement)
+        .where(ProblemStatement.problem_id == problem.id)
+        .order_by(ProblemStatement.id.asc())
+        .execution_options(populate_existing=True)
+    )
+    if is_mysql_session(db):
+        stmt = stmt.with_for_update()
+    existing_rows = db.execute(stmt).scalars().all()
+    existing_by_lang = {row.lang: row for row in existing_rows}
 
+    patched_payloads: list[ProblemStatementPayload] = []
     if "statements" in normalized_patch:
         for raw_stmt in normalized_patch["statements"]:
             parsed = ProblemStatementPayload.model_validate(raw_stmt)
-            if parsed.lang not in merged_by_lang:
-                ordered_langs.append(parsed.lang)
-            elif parsed.is_original is None:
-                parsed = parsed.model_copy(
-                    update={"is_original": merged_by_lang[parsed.lang].is_original}
-                )
-            merged_by_lang[parsed.lang] = parsed
+            existing = existing_by_lang.get(parsed.lang)
+            if existing is not None and parsed.is_original is None:
+                parsed = parsed.model_copy(update={"is_original": bool(existing.is_original)})
+            patched_payloads.append(parsed)
     else:
         target_lang = str(normalized_patch["lang"])
-        existing = merged_by_lang.get(target_lang)
+        existing = existing_by_lang.get(target_lang)
         if existing is not None:
-            updates: dict[str, Any] = {}
-            for field in (
-                "title",
-                "description_md",
-                "input_format_md",
-                "output_format_md",
-                "constraints_and_hints_md",
-            ):
-                if field in normalized_patch:
-                    updates[field] = normalized_patch[field]
-            if "samples" in normalized_patch:
-                updates["samples"] = [
-                    ProblemSamplePayload.model_validate(s)
-                    for s in normalized_patch["samples"]
-                ]
-            merged_by_lang[target_lang] = ProblemStatementPayload.model_validate(
-                {**existing.model_dump(), **updates}
+            samples_raw = (
+                [ProblemSamplePayload.model_validate(s) for s in normalized_patch["samples"]]
+                if "samples" in normalized_patch
+                else _normalize_existing_samples(existing.samples_json)
+            )
+            patched_payloads.append(
+                ProblemStatementPayload.model_validate(
+                    {
+                        "lang": existing.lang,
+                        "title": normalized_patch.get("title", existing.title),
+                        "description_md": normalized_patch.get(
+                            "description_md", existing.description_md
+                        ),
+                        "input_format_md": normalized_patch.get(
+                            "input_format_md", existing.input_format_md
+                        ),
+                        "output_format_md": normalized_patch.get(
+                            "output_format_md", existing.output_format_md
+                        ),
+                        "constraints_and_hints_md": normalized_patch.get(
+                            "constraints_and_hints_md",
+                            existing.constraints_and_hints_md,
+                        ),
+                        "samples": samples_raw,
+                        "is_original": bool(existing.is_original),
+                    }
+                )
             )
         else:
             if not normalized_patch.get("title"):
@@ -886,30 +889,128 @@ def _merge_statement_patch(
                     "INVALID_EDIT_PROPOSAL_PATCH",
                     f"Statement patch creating new language '{target_lang}' requires a title",
                 )
-            merged_by_lang[target_lang] = ProblemStatementPayload.model_validate(
-                {
-                    "lang": target_lang,
-                    "title": normalized_patch["title"],
-                    "description_md": normalized_patch.get("description_md", ""),
-                    "input_format_md": normalized_patch.get("input_format_md", ""),
-                    "output_format_md": normalized_patch.get("output_format_md", ""),
-                    "constraints_and_hints_md": normalized_patch.get(
-                        "constraints_and_hints_md", ""
-                    ),
-                    "samples": normalized_patch.get("samples", []),
-                }
+            patched_payloads.append(
+                ProblemStatementPayload.model_validate(
+                    {
+                        "lang": target_lang,
+                        "title": normalized_patch["title"],
+                        "description_md": normalized_patch.get("description_md", ""),
+                        "input_format_md": normalized_patch.get("input_format_md", ""),
+                        "output_format_md": normalized_patch.get("output_format_md", ""),
+                        "constraints_and_hints_md": normalized_patch.get(
+                            "constraints_and_hints_md", ""
+                        ),
+                        "samples": normalized_patch.get("samples", []),
+                        "is_original": False if existing_rows else True,
+                    }
+                )
             )
-            ordered_langs.append(target_lang)
 
-    result = [merged_by_lang[lang] for lang in ordered_langs if lang in merged_by_lang]
-    original_count = sum(1 for item in result if item.is_original is True)
-    if original_count > 1:
+    patched_langs = {item.lang for item in patched_payloads}
+    untouched_original_count = sum(
+        1 for row in existing_rows if row.lang not in patched_langs and row.is_original
+    )
+    patched_original_count = sum(1 for item in patched_payloads if item.is_original is True)
+    if untouched_original_count + patched_original_count > 1:
         raise ApiError(
             422,
             "INVALID_EDIT_PROPOSAL_PATCH",
             "Merged statements cannot mark multiple languages as is_original",
         )
-    return result
+
+    had_existing = bool(existing_rows)
+    has_any_original = untouched_original_count > 0 or patched_original_count > 0
+    original_non_zh_updated = False
+
+    for idx, payload in enumerate(patched_payloads):
+        samples_data = _serialize_samples(payload.samples)
+        existing = existing_by_lang.get(payload.lang)
+        if existing is not None:
+            is_orig = (
+                bool(payload.is_original)
+                if payload.is_original is not None
+                else bool(existing.is_original)
+            )
+            content_changed = (
+                existing.title != payload.title
+                or existing.description_md != payload.description_md
+                or existing.input_format_md != payload.input_format_md
+                or existing.output_format_md != payload.output_format_md
+                or existing.constraints_and_hints_md != payload.constraints_and_hints_md
+                or (existing.samples_json or []) != samples_data
+            )
+            existing.title = payload.title
+            existing.description_md = payload.description_md
+            existing.input_format_md = payload.input_format_md
+            existing.output_format_md = payload.output_format_md
+            existing.constraints_and_hints_md = payload.constraints_and_hints_md
+            existing.samples_json = samples_data
+            existing.is_original = is_orig
+            if is_orig:
+                existing.is_stale = False
+                if existing.lang.lower() not in ("zh", "zh-cn") and content_changed:
+                    original_non_zh_updated = True
+            else:
+                existing.is_stale = False
+                if (
+                    content_changed
+                    or payload.translation_source is None
+                    or payload.translation_source == "manual"
+                ):
+                    existing.translation_source = "manual"
+                    existing.translated_by = actor_user_id
+                else:
+                    existing.translation_source = payload.translation_source
+        else:
+            is_orig = (
+                bool(payload.is_original)
+                if payload.is_original is not None
+                else (not has_any_original and idx == 0)
+            )
+            if is_orig:
+                has_any_original = True
+                if payload.lang.lower() not in ("zh", "zh-cn"):
+                    original_non_zh_updated = True
+            translation_source = (
+                None
+                if is_orig
+                else (
+                    payload.translation_source
+                    if payload.translation_source is not None
+                    else ("manual" if had_existing else None)
+                )
+            )
+            translated_by = (
+                None
+                if is_orig or translation_source is None
+                else actor_user_id
+            )
+            db.add(
+                ProblemStatement(
+                    problem_id=problem.id,
+                    lang=payload.lang,
+                    is_original=is_orig,
+                    is_stale=False,
+                    translation_source=translation_source,
+                    translated_by=translated_by,
+                    title=payload.title,
+                    description_md=payload.description_md,
+                    input_format_md=payload.input_format_md,
+                    output_format_md=payload.output_format_md,
+                    constraints_and_hints_md=payload.constraints_and_hints_md,
+                    samples_json=samples_data,
+                )
+            )
+
+    zh_explicitly_patched = any(
+        lang.lower() in ("zh", "zh-cn") for lang in patched_langs
+    )
+    if original_non_zh_updated and not zh_explicitly_patched:
+        for row in existing_rows:
+            if not row.is_original and row.lang not in patched_langs:
+                row.is_stale = True
+
+    return patched_payloads
 
 
 def apply_edit_proposal(
@@ -946,11 +1047,10 @@ def apply_edit_proposal(
         raise ApiError(422, exc.code, exc.detail) from exc
 
     if proposal.proposal_type == "statement":
-        merged_statements = _merge_statement_patch(problem.statements, normalized_patch)
-        _replace_problem_statements(
+        patched_statements = _apply_statement_edit_proposal_patch(
             db,
             problem,
-            merged_statements,
+            normalized_patch,
             actor_user_id=ctx.actor_user.id,
         )
         attach_problem_assets(
@@ -958,7 +1058,7 @@ def apply_edit_proposal(
             problem=problem,
             actor_user_id=ctx.actor_user.id,
             actor_role=ctx.actor_user.role,
-            markdown_texts=_collect_markdown_texts(merged_statements),
+            markdown_texts=_collect_markdown_texts(patched_statements),
         )
     elif proposal.proposal_type == "limits":
         if "time_limit_ms" in normalized_patch and normalized_patch["time_limit_ms"] is not None:
@@ -1232,47 +1332,79 @@ def demote_problem(
     return _reload_problem_fresh(db, problem), bundle_bytes
 
 
-def _mark_rejudge_enqueue_failure(
+@dataclass(frozen=True)
+class _RejudgeSubmissionSnapshot:
+    submission_id: int
+    user_id: int
+    org_id: int | None
+    new_job_id: str
+    judge_job_id: str
+    bundle_id: str
+    bundle_version: int
+    status: str
+    verdict: str | None
+    time_ms: int | None
+    memory_kb: int | None
+    raw_score: int | None
+    max_score: int | None
+    passed_cases: int
+    total_cases: int
+    is_terminal: bool
+    finished_at: dt.datetime | None
+
+
+def _restore_rejudge_enqueue_failure(
     db: Session,
     *,
-    submission_id: int,
     problem_id: int,
-    user_id: int,
-    org_id: int | None,
+    snapshot: _RejudgeSubmissionSnapshot,
 ) -> None:
     try:
         db.rollback()
         db.expire_all()
         _lock_problem_by_id(db, problem_id)
-        stmt = select(Submission).where(Submission.id == submission_id)
+        stmt = (
+            select(Submission)
+            .where(Submission.id == snapshot.submission_id)
+            .execution_options(populate_existing=True)
+        )
         if is_mysql_session(db):
             stmt = stmt.with_for_update()
         sub = db.execute(stmt).scalar_one_or_none()
-        if sub is None or sub.is_terminal:
+        if (
+            sub is None
+            or sub.is_terminal
+            or sub.judge_job_id != snapshot.new_job_id
+            or sub.status != "pending"
+        ):
             db.rollback()
             return
-        now = utc_now()
-        sub.status = "finished"
-        sub.verdict = "SE"
-        sub.is_terminal = True
-        sub.finished_at = now
-        detail = db.get(SubmissionDetail, submission_id)
-        if detail is not None:
-            detail.error_message = "Failed to enqueue practice rejudge job to judge queue"
+        sub.judge_job_id = snapshot.judge_job_id
+        sub.bundle_id = snapshot.bundle_id
+        sub.bundle_version = snapshot.bundle_version
+        sub.status = snapshot.status
+        sub.verdict = snapshot.verdict
+        sub.time_ms = snapshot.time_ms
+        sub.memory_kb = snapshot.memory_kb
+        sub.raw_score = snapshot.raw_score
+        sub.max_score = snapshot.max_score
+        sub.passed_cases = snapshot.passed_cases
+        sub.total_cases = snapshot.total_cases
+        sub.is_terminal = snapshot.is_terminal
+        sub.finished_at = snapshot.finished_at
         db.flush()
         recompute_problem_and_user_status(
             db,
             problem_id=problem_id,
-            user_ids=[user_id],
-            fallback_org_by_user={user_id: org_id},
-            now=now,
+            user_ids=[snapshot.user_id],
+            fallback_org_by_user={snapshot.user_id: snapshot.org_id},
         )
         db.commit()
     except Exception:
         db.rollback()
         logger.exception(
-            "failed to mark rejudge submission SE after enqueue error",
-            extra={"submission_id": submission_id, "problem_id": problem_id},
+            "failed to restore rejudge submission state after enqueue error",
+            extra={"submission_id": snapshot.submission_id, "problem_id": problem_id},
         )
 
 
@@ -1319,12 +1451,13 @@ def rejudge_practice_submissions(
         .where(*filters)
         .options(selectinload(Submission.detail))
         .order_by(Submission.id.asc())
+        .execution_options(populate_existing=True)
     )
     if is_mysql_session(db):
         sub_stmt = sub_stmt.with_for_update()
     submissions = db.execute(sub_stmt).scalars().all()
 
-    jobs_to_enqueue: list[tuple[int, int, int | None, dict[str, Any]]] = []
+    jobs_to_enqueue: list[tuple[_RejudgeSubmissionSnapshot, dict[str, Any]]] = []
     affected_user_ids: list[int] = []
     org_by_user: dict[int, int | None] = {}
 
@@ -1333,6 +1466,25 @@ def rejudge_practice_submissions(
         if detail is None:
             continue
         new_job_id = generate_rejudge_job_id()
+        snapshot = _RejudgeSubmissionSnapshot(
+            submission_id=sub.id,
+            user_id=sub.user_id,
+            org_id=sub.org_id,
+            new_job_id=new_job_id,
+            judge_job_id=sub.judge_job_id,
+            bundle_id=sub.bundle_id,
+            bundle_version=sub.bundle_version,
+            status=sub.status,
+            verdict=sub.verdict,
+            time_ms=sub.time_ms,
+            memory_kb=sub.memory_kb,
+            raw_score=sub.raw_score,
+            max_score=sub.max_score,
+            passed_cases=sub.passed_cases,
+            total_cases=sub.total_cases,
+            is_terminal=bool(sub.is_terminal),
+            finished_at=sub.finished_at,
+        )
         limits = compute_effective_limits(
             time_limit_ms=problem.time_limit_ms,
             memory_limit_kb=problem.memory_limit_kb,
@@ -1354,10 +1506,6 @@ def rejudge_practice_submissions(
         sub.is_terminal = False
         sub.finished_at = None
 
-        detail.compile_output = None
-        detail.case_results_json = None
-        detail.error_message = None
-
         envelope = build_submission_job_envelope(
             job_id=new_job_id,
             language=sub.language,
@@ -1369,7 +1517,7 @@ def rejudge_practice_submissions(
             priority="low",
             reply_to=settings.judge_result_stream,
         )
-        jobs_to_enqueue.append((sub.id, sub.user_id, sub.org_id, envelope))
+        jobs_to_enqueue.append((snapshot, envelope))
         affected_user_ids.append(sub.user_id)
         org_by_user[sub.user_id] = sub.org_id
 
@@ -1387,22 +1535,20 @@ def rejudge_practice_submissions(
 
     queued_ids: list[int] = []
     failed_count = 0
-    for sub_id, user_id, org_id, envelope in jobs_to_enqueue:
+    for snapshot, envelope in jobs_to_enqueue:
         try:
             enqueue_judge_job(redis_mq, STREAM_JOBS_LOW, envelope)
-            queued_ids.append(sub_id)
+            queued_ids.append(snapshot.submission_id)
         except Exception:
             failed_count += 1
             logger.exception(
                 "failed to enqueue practice rejudge job",
-                extra={"submission_id": sub_id, "problem_id": problem.id},
+                extra={"submission_id": snapshot.submission_id, "problem_id": problem.id},
             )
-            _mark_rejudge_enqueue_failure(
+            _restore_rejudge_enqueue_failure(
                 db,
-                submission_id=sub_id,
                 problem_id=problem.id,
-                user_id=user_id,
-                org_id=org_id,
+                snapshot=snapshot,
             )
 
     for uid in dict.fromkeys(affected_user_ids):
@@ -1437,6 +1583,12 @@ def create_data_issue_report(
     submission = get_visible_submission_or_404(
         db, ctx, payload.submission_id, include_detail=False
     )
+    if submission.user_id != ctx.actor_user.id:
+        raise ApiError(
+            403,
+            "SUBMISSION_OWNERSHIP_REQUIRED",
+            "Data issue reports must reference one of your own submissions",
+        )
     if submission.problem_id != visible_problem.id:
         raise ApiError(
             422,
@@ -1444,6 +1596,7 @@ def create_data_issue_report(
             "Submission does not belong to the specified problem",
         )
 
+    is_mysql = is_mysql_session(db)
     problem = _lock_problem_by_id(db, visible_problem.id)
     if problem is None:
         raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
@@ -1454,7 +1607,14 @@ def create_data_issue_report(
             "TEST_BUNDLE_REQUIRED",
             "Problem has no active test bundle to report against",
         )
-    active_bundle = db.get(TestBundle, problem.active_test_bundle_id)
+    active_bundle_stmt = (
+        select(TestBundle)
+        .where(TestBundle.id == problem.active_test_bundle_id)
+        .execution_options(populate_existing=True)
+    )
+    if is_mysql:
+        active_bundle_stmt = active_bundle_stmt.with_for_update(read=True)
+    active_bundle = db.execute(active_bundle_stmt).scalar_one_or_none()
     if active_bundle is None:
         raise ApiError(
             422,
@@ -1462,13 +1622,14 @@ def create_data_issue_report(
             "Problem has no active test bundle to report against",
         )
 
-    matched_sub_bundle = db.execute(
-        select(TestBundle.id).where(
-            TestBundle.problem_id == problem.id,
-            TestBundle.bundle_id == submission.bundle_id,
-            TestBundle.version == submission.bundle_version,
-        )
-    ).scalar_one_or_none()
+    matched_sub_bundle_stmt = select(TestBundle.id).where(
+        TestBundle.problem_id == problem.id,
+        TestBundle.bundle_id == submission.bundle_id,
+        TestBundle.version == submission.bundle_version,
+    )
+    if is_mysql:
+        matched_sub_bundle_stmt = matched_sub_bundle_stmt.with_for_update(read=True)
+    matched_sub_bundle = db.execute(matched_sub_bundle_stmt).scalar_one_or_none()
     resolved_bundle_id = (
         int(matched_sub_bundle)
         if matched_sub_bundle is not None
@@ -1488,18 +1649,20 @@ def create_data_issue_report(
     db.add(report)
     db.flush()
 
-    distinct_student_count = int(
-        db.execute(
-            select(func.count(func.distinct(DataIssueReport.reporter_user_id)))
-            .join(User, User.id == DataIssueReport.reporter_user_id)
-            .where(
-                DataIssueReport.problem_id == problem.id,
-                DataIssueReport.test_bundle_id == active_bundle.id,
-                DataIssueReport.status == "open",
-                User.role == Role.STUDENT.value,
-            )
-        ).scalar_one()
+    open_reports_stmt = (
+        select(DataIssueReport.reporter_user_id)
+        .join(User, User.id == DataIssueReport.reporter_user_id)
+        .where(
+            DataIssueReport.problem_id == problem.id,
+            DataIssueReport.test_bundle_id == active_bundle.id,
+            DataIssueReport.status == "open",
+            User.role == Role.STUDENT.value,
+        )
     )
+    if is_mysql:
+        open_reports_stmt = open_reports_stmt.with_for_update(read=True)
+    open_student_reporter_ids = db.execute(open_reports_stmt).scalars().all()
+    distinct_student_count = len(set(open_student_reporter_ids))
 
     auto_downgraded = False
     audit_event: AuditEvent | None = None

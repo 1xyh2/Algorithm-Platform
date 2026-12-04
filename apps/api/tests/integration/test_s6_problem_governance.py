@@ -3,18 +3,19 @@ from __future__ import annotations
 import io
 import os
 import secrets
+import threading
 import time
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from http.cookies import SimpleCookie
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
-from sqlalchemy import select, update
-from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy import create_engine, select, text, update
+from sqlalchemy.engine import URL, Engine
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.cli import run_seed
 from app.core.config import Settings
@@ -25,10 +26,15 @@ from app.models import (
     DataIssueReport,
     Organization,
     Problem,
+    ProblemStatement,
+    PromotionRequest,
+    Submission,
+    SubmissionDetail,
     TestBundle,
     User,
     UserProblemStatus,
 )
+from app.models.org_user import utc_now
 from app.modules.auth.errors import ApiError
 from app.modules.auth.passwords import hash_password
 from app.modules.auth.types import (
@@ -44,6 +50,7 @@ from app.modules.governance import seams
 from app.modules.governance.schemas import (
     DataIssueReportCreateRequest,
     DataIssueResolutionRequest,
+    PracticeRejudgeRequest,
     ProblemDemoteRequest,
     PromotionRequestCreateRequest,
 )
@@ -51,11 +58,27 @@ from app.modules.governance.service import (
     create_data_issue_report,
     create_promotion_request,
     demote_problem,
+    rejudge_practice_submissions,
     triage_data_issue_report,
 )
+from app.modules.judge_transport import (
+    CaseResultData,
+    JobSummaryData,
+    JudgeResultEvent,
+    generate_job_id,
+    generate_rejudge_job_id,
+)
 from app.modules.problems.schemas import ProblemUpdateRequest
-from app.modules.problems.service import archive_problem, create_or_update_problem
+from app.modules.problems.service import (
+    archive_problem,
+    create_or_update_problem,
+    restore_problem,
+)
 from app.modules.submissions.reconcile import reconcile_platform_counters
+from app.modules.submissions.result_handler import (
+    apply_submission_result,
+    recompute_problem_and_user_status,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -169,6 +192,74 @@ def db_engine(settings: Settings) -> Iterator[Engine]:
         yield engine
     finally:
         engine.dispose()
+
+
+@pytest.fixture(scope="module")
+def mysql_root_engine(settings: Settings) -> Iterator[Engine]:
+    root_password = os.environ.get("MYSQL_ROOT_PASSWORD")
+    assert root_password, "MYSQL_ROOT_PASSWORD is required for InnoDB lock-wait probes"
+    url = URL.create(
+        "mysql+pymysql",
+        username="root",
+        password=root_password,
+        host=settings.mysql_host,
+        port=settings.mysql_port,
+        database=settings.mysql_database,
+        query={"charset": "utf8mb4"},
+    )
+    engine = create_engine(url, pool_pre_ping=True, future=True)
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+def _wait_for_mysql_lock_waits(
+    root_engine: Engine,
+    min_waiting: int,
+    *,
+    timeout_seconds: float = 15.0,
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    last_trx_count = 0
+    last_dlw_count = 0
+    while time.monotonic() < deadline:
+        with root_engine.connect() as conn:
+            last_trx_count = int(
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM information_schema.innodb_trx "
+                        "WHERE trx_state = 'LOCK WAIT'"
+                    )
+                ).scalar_one()
+            )
+            last_dlw_count = int(
+                conn.execute(
+                    text(
+                        "SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID) "
+                        "FROM performance_schema.data_lock_waits"
+                    )
+                ).scalar_one()
+            )
+        if max(last_trx_count, last_dlw_count) >= min_waiting:
+            return
+        time.sleep(0.05)
+    with root_engine.connect() as conn:
+        trx_rows = conn.execute(
+            text("SELECT trx_id, trx_state, trx_mysql_thread_id, trx_query FROM information_schema.innodb_trx")
+        ).all()
+        dlw_rows = conn.execute(
+            text(
+                "SELECT REQUESTING_ENGINE_TRANSACTION_ID, BLOCKING_ENGINE_TRANSACTION_ID "
+                "FROM performance_schema.data_lock_waits"
+            )
+        ).all()
+        proc_rows = conn.execute(text("SHOW FULL PROCESSLIST")).all()
+    raise AssertionError(
+        f"Expected at least {min_waiting} InnoDB LOCK WAIT transactions, "
+        f"observed trx={last_trx_count} dlw={last_dlw_count}; "
+        f"innodb_trx={trx_rows!r}; dlw_rows={dlw_rows!r}; processlist={proc_rows!r}"
+    )
 
 
 @pytest.fixture(scope="module")
@@ -674,6 +765,30 @@ def test_demotion_guard_soft_archive_and_active_contest_seam(
             )
         assert exc_draft.value.code == "PROBLEM_IN_ACTIVE_CONTEST"
 
+        with pytest.raises(ApiError) as exc_promote_vis:
+            create_or_update_problem(
+                db,
+                ctx=sa_ctx,
+                problem=prob_clean,
+                payload=ProblemUpdateRequest(visibility="platform_public"),
+                testcases_dir=settings.testcases_dir,
+            )
+        assert exc_promote_vis.value.code == "PROBLEM_IN_ACTIVE_CONTEST"
+
+        with pytest.raises(ApiError) as exc_private_vis:
+            create_or_update_problem(
+                db,
+                ctx=sa_ctx,
+                problem=prob_clean,
+                payload=ProblemUpdateRequest(visibility="private"),
+                testcases_dir=settings.testcases_dir,
+            )
+        assert exc_private_vis.value.code == "PROBLEM_IN_ACTIVE_CONTEST"
+
+        with pytest.raises(ApiError) as exc_restore:
+            restore_problem(db, prob_clean)
+        assert exc_restore.value.code == "PROBLEM_IN_ACTIVE_CONTEST"
+
         prob_shared = db.get(Problem, pid_shared)
         assert prob_shared is not None
         with pytest.raises(ApiError) as exc_demote:
@@ -814,6 +929,29 @@ def test_data_issue_reports_anti_griefing_guards_and_maintainer_rbac(
         sub1 = _submit_and_wait_terminal(s_a1, code_ai)
         sub2 = _submit_and_wait_terminal(s_a2, code_ai)
         sub3 = _submit_and_wait_terminal(s_a3, code_ai)
+
+        r_teacher_other_sub = t_a.request(
+            "POST",
+            f"/api/v1/problems/{code_ai}/data-issue-reports",
+            json={
+                "submission_id": int(sub1["id"]),
+                "reason_category": "wrong_output",
+                "description": "Teacher using student submission must be rejected",
+            },
+        )
+        assert r_teacher_other_sub.status_code == 403, r_teacher_other_sub.text
+        assert r_teacher_other_sub.json()["code"] == "SUBMISSION_OWNERSHIP_REQUIRED"
+
+        r_cross_org_teacher = t_b.request(
+            "POST",
+            f"/api/v1/problems/{code_ai}/data-issue-reports",
+            json={
+                "submission_id": int(sub1["id"]),
+                "reason_category": "wrong_output",
+                "description": "Cross-org teacher stays 404",
+            },
+        )
+        assert r_cross_org_teacher.status_code == 404
 
         for idx in range(3):
             r = s_a1.request(
@@ -988,8 +1126,10 @@ def test_data_issue_reports_anti_griefing_guards_and_maintainer_rbac(
         assert r_manual_dg.json()["problem_status"] == "draft"
 
         with Session(db_engine) as db:
-            assert db.get(Problem, pid_manual).status == "draft"  # type: ignore[union-attr]
-            assert db.get(Problem, pid_ver).status == "published"  # type: ignore[union-attr]
+            prob_manual_after = db.get(Problem, pid_manual)
+            prob_ver_after = db.get(Problem, pid_ver)
+            assert prob_manual_after is not None and prob_manual_after.status == "draft"
+            assert prob_ver_after is not None and prob_ver_after.status == "published"
             assert (
                 db.execute(
                     select(DataIssueReport).where(DataIssueReport.id == last_manual_report_id)
@@ -998,3 +1138,773 @@ def test_data_issue_reports_anti_griefing_guards_and_maintainer_rbac(
                 .status
                 == "downgraded"
             )
+
+
+def test_bundle_upload_racing_promotion_approval_real_mysql_concurrency(
+    settings: Settings,
+    db_engine: Engine,
+    mysql_root_engine: Engine,
+    fixtures: GovernanceFixtures,
+) -> None:
+    with (
+        _SessionClient(settings.session_cookie_name) as sa,
+        _SessionClient(settings.session_cookie_name) as t_a,
+    ):
+        sa.login(fixtures.super_admin_user, fixtures.super_admin_pass)
+        t_a.login(fixtures.teacher_a_user, fixtures.password)
+
+        with Session(db_engine) as db:
+            org_before = db.get(Organization, fixtures.org_a_id)
+            assert org_before is not None
+            storage_before_create = int(org_before.storage_used_bytes)
+
+        pid, code, bundle_v1 = _create_published_problem(
+            t_a,
+            prefix="teach",
+            title="Bundle Upload Promotion Race Target",
+            visibility="org_only",
+        )
+        bundle_v1_id = int(bundle_v1["id"])
+        bundle_v1_size = int(bundle_v1["total_size_bytes"])
+
+        req_resp = t_a.request(
+            "POST",
+            f"/api/v1/teach/problems/{code}/promotion-requests",
+            json={"request_note": "Promote during bundle race"},
+        )
+        assert req_resp.status_code == 201, req_resp.text
+        req_id = int(req_resp.json()["id"])
+
+        upload_result: dict[str, Any] = {}
+
+        def _teacher_upload_worker() -> None:
+            with _SessionClient(settings.session_cookie_name) as worker_ta:
+                worker_ta.login(fixtures.teacher_a_user, fixtures.password)
+                resp = worker_ta.request(
+                    "POST",
+                    f"/api/v1/teach/problems/{code}/test-bundles",
+                    files={"file": ("race_v2.zip", _make_bundle_zip("99"), "application/zip")},
+                    data={"checker_type": "standard"},
+                )
+                upload_result["status_code"] = resp.status_code
+                upload_result["body"] = resp.json()
+
+        with Session(db_engine) as blocker_db:
+            locked_req = blocker_db.execute(
+                select(PromotionRequest)
+                .where(PromotionRequest.id == req_id)
+                .with_for_update()
+            ).scalar_one()
+            locked_prob = blocker_db.execute(
+                select(Problem)
+                .where(Problem.id == pid)
+                .with_for_update()
+            ).scalar_one()
+
+            worker = threading.Thread(target=_teacher_upload_worker)
+            worker.start()
+            try:
+                _wait_for_mysql_lock_waits(mysql_root_engine, 1)
+                locked_prob.visibility = "platform_public"
+                locked_req.status = "approved"
+                locked_req.reviewed_by = fixtures.super_admin_id
+                locked_req.reviewed_at = utc_now()
+                blocker_db.execute(
+                    update(Organization)
+                    .where(Organization.id == fixtures.org_a_id)
+                    .values(storage_used_bytes=Organization.storage_used_bytes - bundle_v1_size)
+                )
+                blocker_db.commit()
+            except Exception:
+                blocker_db.rollback()
+                raise
+            finally:
+                worker.join(timeout=20.0)
+                assert not worker.is_alive()
+
+        assert upload_result["status_code"] == 403, upload_result
+        assert upload_result["body"]["code"] == "PROBLEM_STEWARDSHIP_LOCKED"
+
+        with Session(db_engine) as db:
+            prob_after = db.get(Problem, pid)
+            org_after = db.get(Organization, fixtures.org_a_id)
+            bundles = db.execute(
+                select(TestBundle).where(TestBundle.problem_id == pid)
+            ).scalars().all()
+            assert prob_after is not None and prob_after.visibility == "platform_public"
+            assert prob_after.active_test_bundle_id == bundle_v1_id
+            assert len(bundles) == 1
+            assert org_after is not None and int(org_after.storage_used_bytes) == storage_before_create
+            assert reconcile_platform_counters(db).organizations_updated == 0
+
+        pid_sa, code_sa, bundle_sa_v1 = _create_published_problem(
+            t_a,
+            prefix="teach",
+            title="Admin Bundle Upload Promotion Race Target",
+            visibility="org_only",
+        )
+        bundle_sa_size = int(bundle_sa_v1["total_size_bytes"])
+        req_sa_resp = t_a.request(
+            "POST",
+            f"/api/v1/teach/problems/{code_sa}/promotion-requests",
+            json={"request_note": "Promote during admin bundle race"},
+        )
+        assert req_sa_resp.status_code == 201
+        req_sa_id = int(req_sa_resp.json()["id"])
+
+        admin_upload_result: dict[str, Any] = {}
+
+        def _admin_upload_worker() -> None:
+            with _SessionClient(settings.session_cookie_name) as worker_sa:
+                worker_sa.login(fixtures.super_admin_user, fixtures.super_admin_pass)
+                resp = worker_sa.request(
+                    "POST",
+                    f"/api/v1/admin/problems/{code_sa}/test-bundles",
+                    files={"file": ("admin_v2.zip", _make_bundle_zip("7"), "application/zip")},
+                    data={"checker_type": "standard"},
+                )
+                admin_upload_result["status_code"] = resp.status_code
+                admin_upload_result["body"] = resp.json()
+
+        with Session(db_engine) as blocker_db:
+            locked_req_sa = blocker_db.execute(
+                select(PromotionRequest)
+                .where(PromotionRequest.id == req_sa_id)
+                .with_for_update()
+            ).scalar_one()
+            locked_prob_sa = blocker_db.execute(
+                select(Problem)
+                .where(Problem.id == pid_sa)
+                .with_for_update()
+            ).scalar_one()
+
+            worker_sa_thread = threading.Thread(target=_admin_upload_worker)
+            worker_sa_thread.start()
+            try:
+                _wait_for_mysql_lock_waits(mysql_root_engine, 1)
+                locked_prob_sa.visibility = "platform_public"
+                locked_req_sa.status = "approved"
+                locked_req_sa.reviewed_by = fixtures.super_admin_id
+                locked_req_sa.reviewed_at = utc_now()
+                blocker_db.execute(
+                    update(Organization)
+                    .where(Organization.id == fixtures.org_a_id)
+                    .values(storage_used_bytes=Organization.storage_used_bytes - bundle_sa_size)
+                )
+                blocker_db.commit()
+            except Exception:
+                blocker_db.rollback()
+                raise
+            finally:
+                worker_sa_thread.join(timeout=20.0)
+                assert not worker_sa_thread.is_alive()
+
+        assert admin_upload_result["status_code"] == 201, admin_upload_result
+        assert admin_upload_result["body"]["version"] == 2
+        with Session(db_engine) as db:
+            org_final = db.get(Organization, fixtures.org_a_id)
+            assert org_final is not None and int(org_final.storage_used_bytes) == storage_before_create
+            assert reconcile_platform_counters(db).organizations_updated == 0
+
+
+def test_data_issue_auto_downgrade_concurrency_and_verify_race_real_mysql(
+    settings: Settings,
+    db_engine: Engine,
+    mysql_root_engine: Engine,
+    fixtures: GovernanceFixtures,
+) -> None:
+    with (
+        _SessionClient(settings.session_cookie_name) as t_a,
+        _SessionClient(settings.session_cookie_name) as s_a1,
+        _SessionClient(settings.session_cookie_name) as s_a2,
+        _SessionClient(settings.session_cookie_name) as s_a3,
+    ):
+        t_a.login(fixtures.teacher_a_user, fixtures.password)
+        s_a1.login(fixtures.student_a1_user, fixtures.password)
+        s_a2.login(fixtures.student_a2_user, fixtures.password)
+        s_a3.login(fixtures.student_a3_user, fixtures.password)
+
+        pid_race, code_race, bundle_race = _create_published_problem(
+            t_a,
+            prefix="teach",
+            title="Concurrent 3-Student Auto-Downgrade Target",
+            visibility="org_only",
+        )
+        with Session(db_engine) as db:
+            db.execute(
+                update(TestBundle)
+                .where(TestBundle.id == int(bundle_race["id"]))
+                .values(provenance="ai_generated", verified_by=None, verified_at=None)
+            )
+            db.commit()
+
+        sub1 = _submit_and_wait_terminal(s_a1, code_race)
+        sub2 = _submit_and_wait_terminal(s_a2, code_race)
+        sub3 = _submit_and_wait_terminal(s_a3, code_race)
+
+        race_results: list[dict[str, Any]] = []
+        race_lock = threading.Lock()
+
+        def _report_worker(username: str, sub_id: int) -> None:
+            with _SessionClient(settings.session_cookie_name) as stu:
+                stu.login(username, fixtures.password)
+                resp = stu.request(
+                    "POST",
+                    f"/api/v1/problems/{code_race}/data-issue-reports",
+                    json={
+                        "submission_id": sub_id,
+                        "reason_category": "wrong_output",
+                        "description": f"Concurrent report by {username}",
+                    },
+                )
+                with race_lock:
+                    race_results.append({"status_code": resp.status_code, "body": resp.json()})
+
+        with Session(db_engine) as blocker_db:
+            blocker_db.execute(
+                select(Problem.id).where(Problem.id == pid_race).with_for_update()
+            ).scalar_one()
+            threads = [
+                threading.Thread(target=_report_worker, args=(fixtures.student_a1_user, int(sub1["id"]))),
+                threading.Thread(target=_report_worker, args=(fixtures.student_a2_user, int(sub2["id"]))),
+                threading.Thread(target=_report_worker, args=(fixtures.student_a3_user, int(sub3["id"]))),
+            ]
+            for thread in threads:
+                thread.start()
+            try:
+                _wait_for_mysql_lock_waits(mysql_root_engine, 3)
+            finally:
+                blocker_db.rollback()
+                for thread in threads:
+                    thread.join(timeout=20.0)
+                    assert not thread.is_alive()
+
+        assert len(race_results) == 3
+        assert all(item["status_code"] == 201 for item in race_results), race_results
+        downgraded_responses = [item for item in race_results if item["body"]["auto_downgraded"] is True]
+        assert len(downgraded_responses) == 1, race_results
+        assert downgraded_responses[0]["body"]["distinct_open_student_reporters"] == 3
+
+        with Session(db_engine) as db:
+            prob_after = db.get(Problem, pid_race)
+            assert prob_after is not None and prob_after.status == "draft"
+            reports_after = db.execute(
+                select(DataIssueReport).where(DataIssueReport.problem_id == pid_race)
+            ).scalars().all()
+            assert len(reports_after) == 3
+            assert all(r.status == "downgraded" for r in reports_after)
+            auto_audits = db.execute(
+                select(AuditLog).where(
+                    AuditLog.action == "problem.auto_downgraded_data_issue",
+                    AuditLog.target_id == code_race,
+                )
+            ).scalars().all()
+            assert len(auto_audits) == 1
+
+        pid_ver, code_ver, bundle_ver = _create_published_problem(
+            t_a,
+            prefix="teach",
+            title="Concurrent Verify vs 3rd Report Race Target",
+            visibility="org_only",
+        )
+        bundle_ver_id = int(bundle_ver["id"])
+        with Session(db_engine) as db:
+            db.execute(
+                update(TestBundle)
+                .where(TestBundle.id == bundle_ver_id)
+                .values(provenance="ai_generated", verified_by=None, verified_at=None)
+            )
+            db.commit()
+
+        v_sub1 = _submit_and_wait_terminal(s_a1, code_ver)
+        v_sub2 = _submit_and_wait_terminal(s_a2, code_ver)
+        v_sub3 = _submit_and_wait_terminal(s_a3, code_ver)
+
+        assert (
+            s_a1.request(
+                "POST",
+                f"/api/v1/problems/{code_ver}/data-issue-reports",
+                json={
+                    "submission_id": int(v_sub1["id"]),
+                    "reason_category": "wrong_output",
+                    "description": "Pre-verify report 1",
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            s_a2.request(
+                "POST",
+                f"/api/v1/problems/{code_ver}/data-issue-reports",
+                json={
+                    "submission_id": int(v_sub2["id"]),
+                    "reason_category": "wrong_output",
+                    "description": "Pre-verify report 2",
+                },
+            ).status_code
+            == 201
+        )
+
+        third_result: dict[str, Any] = {}
+
+        def _third_student_worker() -> None:
+            with _SessionClient(settings.session_cookie_name) as stu3:
+                stu3.login(fixtures.student_a3_user, fixtures.password)
+                resp = stu3.request(
+                    "POST",
+                    f"/api/v1/problems/{code_ver}/data-issue-reports",
+                    json={
+                        "submission_id": int(v_sub3["id"]),
+                        "reason_category": "wrong_output",
+                        "description": "3rd student racing teacher verification",
+                    },
+                )
+                third_result["status_code"] = resp.status_code
+                third_result["body"] = resp.json()
+
+        with Session(db_engine) as blocker_db:
+            blocker_db.execute(
+                select(Problem.id).where(Problem.id == pid_ver).with_for_update()
+            ).scalar_one()
+            worker3 = threading.Thread(target=_third_student_worker)
+            worker3.start()
+            try:
+                _wait_for_mysql_lock_waits(mysql_root_engine, 1)
+                blocker_db.execute(
+                    update(TestBundle)
+                    .where(TestBundle.id == bundle_ver_id)
+                    .values(verified_by=fixtures.teacher_a_id, verified_at=utc_now())
+                )
+                blocker_db.commit()
+            except Exception:
+                blocker_db.rollback()
+                raise
+            finally:
+                worker3.join(timeout=20.0)
+                assert not worker3.is_alive()
+
+        assert third_result["status_code"] == 201, third_result
+        assert third_result["body"]["auto_downgraded"] is False
+        assert third_result["body"]["problem_status"] == "published"
+        with Session(db_engine) as db:
+            prob_ver_row = db.get(Problem, pid_ver)
+            assert prob_ver_row is not None and prob_ver_row.status == "published"
+
+
+def test_practice_rejudge_concurrent_normal_submission_and_xadd_failure_real_mysql(
+    settings: Settings,
+    db_engine: Engine,
+    mysql_root_engine: Engine,
+    redis_clients: RedisClients,
+    fixtures: GovernanceFixtures,
+) -> None:
+    mysql_sf = sessionmaker(
+        bind=db_engine,
+        autoflush=False,
+        autocommit=False,
+        expire_on_commit=False,
+    )
+
+    with (
+        _SessionClient(settings.session_cookie_name) as sa,
+        _SessionClient(settings.session_cookie_name) as s_a1,
+    ):
+        sa.login(fixtures.super_admin_user, fixtures.super_admin_pass)
+        s_a1.login(fixtures.student_a1_user, fixtures.password)
+
+        pid, code, bundle_v1 = _create_published_problem(
+            sa,
+            prefix="admin",
+            title="Rejudge vs Normal Submission Concurrency Target",
+            visibility="platform_public",
+            expected_output="3",
+        )
+
+        with Session(db_engine) as db:
+            stu_row = db.execute(
+                select(User).where(User.username == fixtures.student_a1_user)
+            ).scalar_one()
+            stu_id = stu_row.id
+
+            rj_job_id = generate_rejudge_job_id()
+            normal_job_id = generate_job_id("submission")
+            now = utc_now()
+            sub_rj = Submission(
+                org_id=fixtures.org_a_id,
+                user_id=stu_id,
+                problem_id=pid,
+                judge_job_id=rj_job_id,
+                context_type="practice",
+                language="cpp20",
+                bundle_id=str(bundle_v1["bundle_id"]),
+                bundle_version=1,
+                status="pending",
+                verdict=None,
+                passed_cases=0,
+                total_cases=1,
+                is_terminal=False,
+                created_at=now,
+                finished_at=None,
+            )
+            sub_norm = Submission(
+                org_id=fixtures.org_a_id,
+                user_id=stu_id,
+                problem_id=pid,
+                judge_job_id=normal_job_id,
+                context_type="practice",
+                language="cpp20",
+                bundle_id=str(bundle_v1["bundle_id"]),
+                bundle_version=1,
+                status="pending",
+                verdict=None,
+                passed_cases=0,
+                total_cases=1,
+                is_terminal=False,
+                created_at=now,
+                finished_at=None,
+            )
+            db.add_all([sub_rj, sub_norm])
+            db.flush()
+            db.add_all(
+                [
+                    SubmissionDetail(submission_id=sub_rj.id, source_code=CPP_APLUSB),
+                    SubmissionDetail(submission_id=sub_norm.id, source_code=CPP_APLUSB),
+                ]
+            )
+            db.commit()
+
+        def _make_terminal_event(job_id: str, verdict: str) -> JudgeResultEvent:
+            return JudgeResultEvent(
+                schema_version="1.0",
+                job_id=job_id,
+                seq=2,
+                event_type="finished",
+                is_final=True,
+                verdict=verdict,
+                error=None,
+                compile=None,
+                summary=JobSummaryData(
+                    time_ms=10,
+                    memory_kb=1024,
+                    raw_score=100 if verdict == "AC" else 0,
+                    max_score=100,
+                ),
+                exit_code=0,
+                stdout=None,
+                stdout_truncated=False,
+                stderr=None,
+                stderr_truncated=False,
+                raw={},
+                cases=(CaseResultData(case_id="01", verdict=verdict, time_ms=10, memory_kb=1024),),
+            )
+
+        errors: list[BaseException] = []
+
+        def _run_event(evt: JudgeResultEvent) -> None:
+            try:
+                apply_submission_result(mysql_sf, redis_clients.cache, evt)
+            except BaseException as exc:
+                errors.append(exc)
+
+        with Session(db_engine) as blocker_db:
+            blocker_db.execute(
+                select(Problem.id).where(Problem.id == pid).with_for_update()
+            ).scalar_one()
+            t_norm = threading.Thread(target=_run_event, args=(_make_terminal_event(normal_job_id, "AC"),))
+            t_rj = threading.Thread(target=_run_event, args=(_make_terminal_event(rj_job_id, "WA"),))
+            t_norm.start()
+            t_rj.start()
+            try:
+                _wait_for_mysql_lock_waits(mysql_root_engine, 2)
+            finally:
+                blocker_db.rollback()
+                t_norm.join(timeout=20.0)
+                t_rj.join(timeout=20.0)
+                assert not t_norm.is_alive() and not t_rj.is_alive()
+
+        assert not errors, errors
+        with Session(db_engine) as db:
+            prob_after = db.get(Problem, pid)
+            ups_after = db.get(UserProblemStatus, (stu_id, pid))
+            assert prob_after is not None
+            assert prob_after.submission_count == 2
+            assert prob_after.accepted_count == 1
+            assert ups_after is not None
+            assert ups_after.status == "ac"
+            assert ups_after.attempt_count == 2
+            assert reconcile_platform_counters(db).problems_updated == 0
+
+        pid_snap, _, bundle_snap = _create_published_problem(
+            sa,
+            prefix="admin",
+            title="Rejudge Stale Repeatable Read Snapshot Probe",
+            visibility="platform_public",
+            expected_output="3",
+        )
+        with Session(db_engine) as db:
+            rj_snap_job = generate_rejudge_job_id()
+            norm_snap_job = generate_job_id("submission")
+            now = utc_now()
+            s_rj_snap = Submission(
+                org_id=fixtures.org_a_id,
+                user_id=stu_id,
+                problem_id=pid_snap,
+                judge_job_id=rj_snap_job,
+                context_type="practice",
+                language="cpp20",
+                bundle_id=str(bundle_snap["bundle_id"]),
+                bundle_version=1,
+                status="pending",
+                verdict=None,
+                passed_cases=0,
+                total_cases=1,
+                is_terminal=False,
+                created_at=now,
+                finished_at=None,
+            )
+            s_norm_snap = Submission(
+                org_id=fixtures.org_a_id,
+                user_id=stu_id,
+                problem_id=pid_snap,
+                judge_job_id=norm_snap_job,
+                context_type="practice",
+                language="cpp20",
+                bundle_id=str(bundle_snap["bundle_id"]),
+                bundle_version=1,
+                status="pending",
+                verdict=None,
+                passed_cases=0,
+                total_cases=1,
+                is_terminal=False,
+                created_at=now,
+                finished_at=None,
+            )
+            db.add_all([s_rj_snap, s_norm_snap])
+            db.flush()
+            db.add_all(
+                [
+                    SubmissionDetail(submission_id=s_rj_snap.id, source_code=CPP_APLUSB),
+                    SubmissionDetail(submission_id=s_norm_snap.id, source_code=CPP_APLUSB),
+                ]
+            )
+            db.commit()
+            s_rj_snap_id = s_rj_snap.id
+
+        with Session(db_engine) as rejudge_db:
+            rejudge_db.execute(select(Problem.id).where(Problem.id == pid_snap)).scalar_one()
+            apply_submission_result(
+                mysql_sf,
+                redis_clients.cache,
+                _make_terminal_event(norm_snap_job, "AC"),
+            )
+            rejudge_db.execute(
+                select(Problem.id).where(Problem.id == pid_snap).with_for_update()
+            ).scalar_one()
+            rj_row = rejudge_db.execute(
+                select(Submission)
+                .where(Submission.id == s_rj_snap_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one()
+            rj_row.status = "finished"
+            rj_row.verdict = "WA"
+            rj_row.is_terminal = True
+            rj_row.finished_at = utc_now()
+            rejudge_db.flush()
+            recompute_problem_and_user_status(
+                rejudge_db,
+                problem_id=pid_snap,
+                user_ids=[stu_id],
+                fallback_org_by_user={stu_id: fixtures.org_a_id},
+            )
+            rejudge_db.commit()
+
+        with Session(db_engine) as db:
+            prob_snap_after = db.get(Problem, pid_snap)
+            ups_snap_after = db.get(UserProblemStatus, (stu_id, pid_snap))
+            assert prob_snap_after is not None
+            assert prob_snap_after.submission_count == 2
+            assert prob_snap_after.accepted_count == 1
+            assert ups_snap_after is not None
+            assert ups_snap_after.status == "ac"
+            assert ups_snap_after.attempt_count == 2
+            assert reconcile_platform_counters(db).problems_updated == 0
+
+        pid_xadd, code_xadd, _ = _create_published_problem(
+            sa,
+            prefix="admin",
+            title="Rejudge XADD Failure Preservation Target",
+            visibility="platform_public",
+            expected_output="3",
+        )
+        sub_ac = _submit_and_wait_terminal(s_a1, code_xadd, source_code=CPP_APLUSB)
+        sub_ac_id = int(sub_ac["id"])
+        assert sub_ac["verdict"] == "AC"
+        assert sub_ac["bundle_version"] == 1
+        assert len(sub_ac["case_results"]) == 1
+
+        b2_resp = sa.request(
+            "POST",
+            f"/api/v1/admin/problems/{code_xadd}/test-bundles",
+            files={"file": ("bundle_v2.zip", _make_bundle_zip("999"), "application/zip")},
+            data={"checker_type": "standard"},
+        )
+        assert b2_resp.status_code == 201
+
+        class _FailingMq:
+            def xadd(self, *_args: Any, **_kwargs: Any) -> str:
+                raise RuntimeError("simulated redis mq outage")
+
+        with Session(db_engine) as db:
+            fail_resp = rejudge_practice_submissions(
+                db,
+                id_or_code=code_xadd,
+                payload=PracticeRejudgeRequest(only_outdated_bundle=True),
+                redis_cache=redis_clients.cache,
+                redis_mq=cast(Any, _FailingMq()),
+                settings=settings,
+            )
+            assert fail_resp.queued_count == 0
+            assert fail_resp.failed_count == 1
+
+            restored_sub = db.get(Submission, sub_ac_id)
+            restored_detail = db.get(SubmissionDetail, sub_ac_id)
+            prob_xadd = db.get(Problem, pid_xadd)
+            ups_xadd = db.get(UserProblemStatus, (stu_id, pid_xadd))
+            assert restored_sub is not None
+            assert restored_sub.verdict == "AC"
+            assert restored_sub.status == "finished"
+            assert restored_sub.is_terminal is True
+            assert restored_sub.bundle_version == 1
+            assert restored_detail is not None
+            assert isinstance(restored_detail.case_results_json, list)
+            assert len(restored_detail.case_results_json) == 1
+            assert restored_detail.error_message is None
+            assert prob_xadd is not None and prob_xadd.submission_count == 1 and prob_xadd.accepted_count == 1
+            assert ups_xadd is not None and ups_xadd.status == "ac"
+
+        retry_http = sa.request(
+            "POST",
+            f"/api/v1/admin/problems/{code_xadd}/rejudge-practice",
+            json={"only_outdated_bundle": True},
+        )
+        assert retry_http.status_code == 202, retry_http.text
+        retry_body = retry_http.json()
+        assert retry_body["queued_count"] == 1
+        assert retry_body["submission_ids"] == [sub_ac_id]
+        settled_v2 = _wait_submission_terminal(s_a1, sub_ac_id, expected_bundle_version=2)
+        assert settled_v2["verdict"] == "WA"
+
+
+def test_en_only_edit_proposal_preserves_zh_stale_over_http(
+    settings: Settings,
+    db_engine: Engine,
+    fixtures: GovernanceFixtures,
+) -> None:
+    with (
+        _SessionClient(settings.session_cookie_name) as sa,
+        _SessionClient(settings.session_cookie_name) as t_a,
+    ):
+        sa.login(fixtures.super_admin_user, fixtures.super_admin_pass)
+        t_a.login(fixtures.teacher_a_user, fixtures.password)
+
+        create_resp = t_a.request(
+            "POST",
+            "/api/v1/teach/problems",
+            json={
+                "visibility": "org_only",
+                "difficulty": "easy",
+                "source_platform": "codeforces",
+                "external_id": f"STALE{secrets.token_hex(4)}",
+                "time_limit_ms": 1000,
+                "memory_limit_kb": 262144,
+                "strict_limits": False,
+                "tag_ids": [],
+                "statements": [
+                    {
+                        "lang": "en",
+                        "title": "Original EN Title",
+                        "description_md": "Original EN body.",
+                        "input_format_md": "a b",
+                        "output_format_md": "a+b",
+                        "constraints_and_hints_md": "1 <= a, b <= 10",
+                        "samples": [{"input": "1 2\n", "output": "3\n"}],
+                        "is_original": True,
+                    },
+                    {
+                        "lang": "zh",
+                        "title": "原始中文题目标题",
+                        "description_md": "原始中文题目正文。",
+                        "input_format_md": "a b",
+                        "output_format_md": "a+b",
+                        "constraints_and_hints_md": "1 <= a, b <= 10",
+                        "samples": [{"input": "1 2\n", "output": "3\n"}],
+                        "is_original": False,
+                        "translation_source": "ai_deepseek",
+                    },
+                ],
+            },
+        )
+        assert create_resp.status_code == 201, create_resp.text
+        created = create_resp.json()
+        code = created["problem_code"]
+        pid = int(created["id"])
+
+        b_resp = t_a.request(
+            "POST",
+            f"/api/v1/teach/problems/{code}/test-bundles",
+            files={"file": ("b1.zip", _make_bundle_zip("3"), "application/zip")},
+            data={"checker_type": "standard"},
+        )
+        assert b_resp.status_code == 201
+        assert t_a.request("POST", f"/api/v1/teach/problems/{code}/publish").status_code == 200
+
+        req_resp = t_a.request("POST", f"/api/v1/teach/problems/{code}/promotion-requests", json={})
+        assert req_resp.status_code == 201
+        assert (
+            sa.request(
+                "POST",
+                f"/api/v1/admin/promotion-requests/{req_resp.json()['id']}/approve",
+            ).status_code
+            == 200
+        )
+
+        prop_resp = t_a.request(
+            "POST",
+            f"/api/v1/teach/problems/{code}/edit-proposals",
+            json={
+                "proposal_type": "statement",
+                "summary": "Clarify English title only",
+                "patch_json": {"lang": "en", "title": "Clarified EN Title"},
+            },
+        )
+        assert prop_resp.status_code == 201, prop_resp.text
+        prop_id = int(prop_resp.json()["id"])
+
+        apply_resp = sa.request(
+            "POST",
+            f"/api/v1/admin/edit-proposals/{prop_id}/apply",
+            json={"review_note": "Apply EN-only update"},
+        )
+        assert apply_resp.status_code == 200, apply_resp.text
+
+        detail_resp = sa.request("GET", f"/api/v1/problems/{code}")
+        assert detail_resp.status_code == 200, detail_resp.text
+        detail = detail_resp.json()
+        assert detail["translation_stale"] is True
+        by_lang = {stmt["lang"]: stmt for stmt in detail["statements"]}
+        assert by_lang["en"]["title"] == "Clarified EN Title"
+        assert by_lang["en"]["is_stale"] is False
+        assert by_lang["zh"]["title"] == "原始中文题目标题"
+        assert by_lang["zh"]["description_md"] == "原始中文题目正文。"
+        assert by_lang["zh"]["is_stale"] is True
+
+        with Session(db_engine) as db:
+            zh_row = db.execute(
+                select(ProblemStatement).where(
+                    ProblemStatement.problem_id == pid,
+                    ProblemStatement.lang == "zh",
+                )
+            ).scalar_one()
+            assert zh_row.is_stale is True
+            assert zh_row.title == "原始中文题目标题"

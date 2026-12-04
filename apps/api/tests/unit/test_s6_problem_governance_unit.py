@@ -3,10 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
@@ -67,6 +67,10 @@ from app.modules.governance.service import (
     withdraw_edit_proposal,
     withdraw_promotion_request,
 )
+from app.modules.importer.bundles import (
+    build_validated_bundle_from_files,
+    create_test_bundle_for_problem,
+)
 from app.modules.judge_transport import (
     STREAM_JOBS_LOW,
     CaseResultData,
@@ -82,6 +86,7 @@ from app.modules.problems.service import (
     archive_problem,
     create_or_update_problem,
     get_editable_problem_or_404,
+    restore_problem,
 )
 from app.modules.submissions.reconcile import reconcile_platform_counters
 from app.modules.submissions.result_handler import apply_submission_result
@@ -1212,3 +1217,507 @@ def test_data_issue_report_anti_griefing_guards_and_maintainer_queues(
         assert downgraded_rep.status == "downgraded"
         db.refresh(prob_imported)
         assert prob_imported.status == "draft"
+
+
+def test_bundle_upload_rechecks_stewardship_and_storage_after_lock(
+    sqlite_sf: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    spec = build_validated_bundle_from_files(
+        [("1.in", b"2 3\n"), ("1.out", b"5\n")],
+        checker_mode="standard",
+    )
+
+    with sqlite_sf() as db_setup:
+        fx = _seed_two_orgs(db_setup)
+        org_a = fx["org_a"]
+        prob, bundle_v1 = _create_problem_with_bundle(
+            db_setup,
+            tmp_path,
+            code="P2501",
+            org=org_a,
+            creator=fx["teacher_a"],
+            visibility="org_only",
+            status="published",
+        )
+        prob_id = prob.id
+        prob_code = prob.problem_code
+        bundle_v1_id = bundle_v1.id
+        org_a_id = org_a.id
+        teacher_ctx = _make_auth_ctx(fx["teacher_a"], org_a)
+        sa_ctx = _make_auth_ctx(fx["super_admin"])
+        scoped_t_a = _make_scoped(fx["teacher_a"], org_a)
+        promo_req = create_promotion_request(
+            db_setup,
+            scoped=scoped_t_a,
+            id_or_code=prob_code,
+            payload=PromotionRequestCreateRequest(request_note="Promote before race"),
+            testcases_dir=tmp_path,
+        )
+        promo_req_id = promo_req.id
+
+    with sqlite_sf() as db_teacher, sqlite_sf() as db_admin:
+        stale_prob = get_editable_problem_or_404(
+            db_teacher,
+            teacher_ctx,
+            prob_code,
+            require_org_id=org_a_id,
+        )
+        assert stale_prob.visibility == "org_only"
+
+        approve_promotion_request(
+            db_admin,
+            ctx=sa_ctx,
+            request_id=promo_req_id,
+            payload=ReviewActionRequest(review_note="Approved"),
+            testcases_dir=tmp_path,
+        )
+
+        with pytest.raises(ApiError) as lock_exc:
+            create_test_bundle_for_problem(
+                db_teacher,
+                problem=stale_prob,
+                uploaded_by=teacher_ctx.actor_user.id,
+                provenance="manual",
+                spec=spec,
+                testcases_dir=tmp_path,
+                commit=True,
+                auth_ctx=teacher_ctx,
+                require_org_id=org_a_id,
+            )
+        assert lock_exc.value.status_code == 403
+        assert lock_exc.value.code == "PROBLEM_STEWARDSHIP_LOCKED"
+
+    with sqlite_sf() as db_check:
+        prob_after = db_check.get(Problem, prob_id)
+        org_after = db_check.get(Organization, org_a_id)
+        bundles = db_check.execute(
+            select(TestBundle).where(TestBundle.problem_id == prob_id)
+        ).scalars().all()
+        assert prob_after is not None and prob_after.visibility == "platform_public"
+        assert prob_after.active_test_bundle_id == bundle_v1_id
+        assert len(bundles) == 1
+        assert org_after is not None and org_after.storage_used_bytes == 0
+
+    with sqlite_sf() as db_sa:
+        stale_sa_prob = db_sa.get(Problem, prob_id)
+        assert stale_sa_prob is not None
+        stale_sa_prob.visibility = "org_only"
+        db_sa.expunge(stale_sa_prob)
+        db_sa.add(stale_sa_prob)
+        db_sa.rollback()
+        fresh_sa_prob = db_sa.get(Problem, prob_id)
+        assert fresh_sa_prob is not None
+        bundle_v2, _ = create_test_bundle_for_problem(
+            db_sa,
+            problem=fresh_sa_prob,
+            uploaded_by=sa_ctx.actor_user.id,
+            provenance="manual",
+            spec=spec,
+            testcases_dir=tmp_path,
+            commit=True,
+            auth_ctx=sa_ctx,
+            require_org_id=None,
+        )
+        assert bundle_v2.version == 2
+        org_final = db_sa.get(Organization, org_a_id)
+        assert org_final is not None and org_final.storage_used_bytes == 0
+
+
+def test_rejudge_xadd_failure_preserves_verdict_bundle_detail_and_allows_retry(
+    sqlite_sf: sessionmaker[Session],
+    sample_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    settings = sample_settings.model_copy(update={"testcases_dir": str(tmp_path)})
+    fake_cache = FakeRedis()
+    fake_mq = FakeRedis()
+
+    with sqlite_sf() as db:
+        fx = _seed_two_orgs(db)
+        prob, bundle_v1 = _create_problem_with_bundle(
+            db,
+            tmp_path,
+            code="P2502",
+            org=fx["org_a"],
+            creator=fx["teacher_a"],
+            visibility="platform_public",
+            charge_org_storage=False,
+        )
+        sub_ac = _create_submission(
+            db,
+            user=fx["student_a1"],
+            problem=prob,
+            bundle=bundle_v1,
+            verdict="AC",
+            context_type="practice",
+        )
+        sub_ac.time_ms = 17
+        sub_ac.memory_kb = 2048
+        sub_ac.raw_score = 100
+        sub_ac.max_score = 100
+        orig_detail = db.get(SubmissionDetail, sub_ac.id)
+        assert orig_detail is not None
+        orig_cases = [{"case_id": "01", "verdict": "AC", "time_ms": 17, "memory_kb": 2048}]
+        orig_detail.compile_output = "clean compile"
+        orig_detail.case_results_json = orig_cases
+        orig_detail.error_message = None
+        db.commit()
+
+        orig_job_id = sub_ac.judge_job_id
+        orig_finished_at = sub_ac.finished_at
+
+        rel_v2, sha_v2, size_v2 = _create_valid_bundle_on_disk(
+            tmp_path, bundle_id=bundle_v1.bundle_id, version=2
+        )
+        bundle_v2 = TestBundle(
+            problem_id=prob.id,
+            bundle_id=bundle_v1.bundle_id,
+            version=2,
+            provenance="manual",
+            checker_type="standard",
+            testcase_count=1,
+            total_size_bytes=size_v2,
+            manifest_sha256=sha_v2,
+            storage_path=rel_v2,
+            uploaded_by=fx["super_admin"].id,
+        )
+        db.add(bundle_v2)
+        db.flush()
+        prob.active_test_bundle_id = bundle_v2.id
+        db.commit()
+
+        fake_mq.fail_on_xadd_index = 0
+        failed_resp = rejudge_practice_submissions(
+            db,
+            id_or_code=prob.problem_code,
+            payload=PracticeRejudgeRequest(only_outdated_bundle=True),
+            redis_cache=cast(Any, fake_cache),
+            redis_mq=cast(Any, fake_mq),
+            settings=settings,
+        )
+        assert failed_resp.queued_count == 0
+        assert failed_resp.failed_count == 1
+        assert failed_resp.submission_ids == []
+
+        db.expire_all()
+        restored_sub = db.get(Submission, sub_ac.id)
+        restored_detail = db.get(SubmissionDetail, sub_ac.id)
+        refreshed_prob = db.get(Problem, prob.id)
+        refreshed_ups = db.get(UserProblemStatus, (fx["student_a1"].id, prob.id))
+        assert restored_sub is not None
+        assert restored_sub.judge_job_id == orig_job_id
+        assert restored_sub.bundle_id == bundle_v1.bundle_id
+        assert restored_sub.bundle_version == 1
+        assert restored_sub.status == "finished"
+        assert restored_sub.verdict == "AC"
+        assert restored_sub.is_terminal is True
+        assert restored_sub.time_ms == 17
+        assert restored_sub.memory_kb == 2048
+        assert restored_sub.raw_score == 100
+        assert restored_sub.max_score == 100
+        assert restored_sub.passed_cases == 1
+        assert restored_sub.finished_at == orig_finished_at
+        assert restored_detail is not None
+        assert restored_detail.compile_output == "clean compile"
+        assert restored_detail.case_results_json == orig_cases
+        assert restored_detail.error_message is None
+        assert refreshed_prob is not None
+        assert refreshed_prob.submission_count == 1
+        assert refreshed_prob.accepted_count == 1
+        assert refreshed_ups is not None and refreshed_ups.status == "ac" and refreshed_ups.attempt_count == 1
+
+        fake_mq.fail_on_xadd_index = None
+        retry_resp = rejudge_practice_submissions(
+            db,
+            id_or_code=prob.problem_code,
+            payload=PracticeRejudgeRequest(only_outdated_bundle=True),
+            redis_cache=cast(Any, fake_cache),
+            redis_mq=cast(Any, fake_mq),
+            settings=settings,
+        )
+        assert retry_resp.queued_count == 1
+        assert retry_resp.failed_count == 0
+        assert retry_resp.submission_ids == [sub_ac.id]
+
+        db.expire_all()
+        queued_sub = db.get(Submission, sub_ac.id)
+        assert queued_sub is not None
+        rejudge_job_id = queued_sub.judge_job_id
+
+    apply_submission_result(
+        sqlite_sf,
+        cast(Any, fake_cache),
+        JudgeResultEvent(
+            schema_version="1.0",
+            job_id=rejudge_job_id,
+            seq=1,
+            event_type="testcase_progress",
+            is_final=False,
+            verdict=None,
+            error=None,
+            compile=None,
+            summary=None,
+            exit_code=None,
+            stdout=None,
+            stdout_truncated=False,
+            stderr=None,
+            stderr_truncated=False,
+            raw={},
+            case=CaseResultData(case_id="02", verdict="WA", time_ms=9, memory_kb=512),
+        ),
+    )
+    with sqlite_sf() as db:
+        mid_detail = db.get(SubmissionDetail, sub_ac.id)
+        assert mid_detail is not None
+        assert mid_detail.compile_output is None
+        assert mid_detail.case_results_json is not None
+        assert [c["case_id"] for c in mid_detail.case_results_json] == ["02"]
+
+
+def test_data_issue_report_enforces_submission_ownership(
+    sqlite_sf: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    with sqlite_sf() as db:
+        fx = _seed_two_orgs(db)
+        org_a, org_b = fx["org_a"], fx["org_b"]
+        prob, bundle = _create_problem_with_bundle(
+            db,
+            tmp_path,
+            code="P2503",
+            org=org_a,
+            creator=fx["teacher_a"],
+            provenance="ai_generated",
+            verified_by=None,
+        )
+        student_sub = _create_submission(
+            db,
+            user=fx["student_a1"],
+            problem=prob,
+            bundle=bundle,
+            verdict="WA",
+        )
+        teacher_sub = _create_submission(
+            db,
+            user=fx["teacher_a"],
+            problem=prob,
+            bundle=bundle,
+            verdict="WA",
+        )
+
+        with pytest.raises(ApiError) as teacher_exc:
+            create_data_issue_report(
+                db,
+                ctx=_make_auth_ctx(fx["teacher_a"], org_a),
+                id_or_code=prob.problem_code,
+                payload=DataIssueReportCreateRequest(
+                    submission_id=student_sub.id,
+                    reason_category="wrong_output",
+                    description="Teacher referencing student submission",
+                ),
+            )
+        assert teacher_exc.value.status_code == 403
+        assert teacher_exc.value.code == "SUBMISSION_OWNERSHIP_REQUIRED"
+
+        with pytest.raises(ApiError) as oa_exc:
+            create_data_issue_report(
+                db,
+                ctx=_make_auth_ctx(fx["org_admin_a"], org_a),
+                id_or_code=prob.problem_code,
+                payload=DataIssueReportCreateRequest(
+                    submission_id=student_sub.id,
+                    reason_category="wrong_output",
+                    description="Org admin referencing student submission",
+                ),
+            )
+        assert oa_exc.value.status_code == 403
+        assert oa_exc.value.code == "SUBMISSION_OWNERSHIP_REQUIRED"
+
+        with pytest.raises(ApiError) as cross_org_exc:
+            create_data_issue_report(
+                db,
+                ctx=_make_auth_ctx(fx["teacher_b"], org_b),
+                id_or_code=prob.problem_code,
+                payload=DataIssueReportCreateRequest(
+                    submission_id=student_sub.id,
+                    reason_category="wrong_output",
+                    description="Cross org teacher referencing org A submission",
+                ),
+            )
+        assert cross_org_exc.value.status_code == 404
+
+        own_rep, auto_dg, distinct_students = create_data_issue_report(
+            db,
+            ctx=_make_auth_ctx(fx["teacher_a"], org_a),
+            id_or_code=prob.problem_code,
+            payload=DataIssueReportCreateRequest(
+                submission_id=teacher_sub.id,
+                reason_category="wrong_output",
+                description="Teacher reporting own submission",
+            ),
+        )
+        assert own_rep.submission_id == teacher_sub.id
+        assert auto_dg is False
+        assert distinct_students == 0
+
+
+def test_active_contest_blocks_patch_visibility_and_restore(
+    sqlite_sf: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with sqlite_sf() as db:
+        fx = _seed_two_orgs(db)
+        org_a = fx["org_a"]
+        sa_ctx = _make_auth_ctx(fx["super_admin"])
+        prob, _ = _create_problem_with_bundle(
+            db,
+            tmp_path,
+            code="P2504",
+            org=org_a,
+            creator=fx["teacher_a"],
+            visibility="org_only",
+            status="published",
+        )
+
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: True)
+        for target_visibility in ("platform_public", "private"):
+            with pytest.raises(ApiError) as vis_exc:
+                create_or_update_problem(
+                    db,
+                    ctx=sa_ctx,
+                    problem=prob,
+                    payload=ProblemUpdateRequest(visibility=target_visibility),
+                    testcases_dir=tmp_path,
+                )
+            assert vis_exc.value.status_code == 409
+            assert vis_exc.value.code == "PROBLEM_IN_ACTIVE_CONTEST"
+
+        with pytest.raises(ApiError) as restore_exc:
+            restore_problem(db, prob)
+        assert restore_exc.value.status_code == 409
+        assert restore_exc.value.code == "PROBLEM_IN_ACTIVE_CONTEST"
+
+        db.refresh(prob)
+        assert prob.visibility == "org_only"
+        assert prob.status == "published"
+
+
+def test_original_language_statement_edit_proposal_marks_and_preserves_zh_stale(
+    sqlite_sf: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    with sqlite_sf() as db:
+        fx = _seed_two_orgs(db)
+        org_a = fx["org_a"]
+        scoped_t_a = _make_scoped(fx["teacher_a"], org_a)
+        sa_ctx = _make_auth_ctx(fx["super_admin"])
+
+        prob, _ = _create_problem_with_bundle(
+            db,
+            tmp_path,
+            code="P2505",
+            org=org_a,
+            creator=fx["teacher_a"],
+            visibility="platform_public",
+            charge_org_storage=False,
+        )
+        db.execute(
+            update(ProblemStatement)
+            .where(ProblemStatement.problem_id == prob.id, ProblemStatement.lang == "zh")
+            .values(
+                is_original=False,
+                is_stale=False,
+                translation_source="ai_deepseek",
+                title="原始中文标题",
+                description_md="原始中文描述",
+            )
+        )
+        db.add(
+            ProblemStatement(
+                problem_id=prob.id,
+                lang="en",
+                is_original=True,
+                is_stale=False,
+                translation_source=None,
+                title="Original English Title",
+                description_md="Original English Description",
+                input_format_md="In",
+                output_format_md="Out",
+                constraints_and_hints_md="n <= 10",
+                samples_json=[{"input": "1 2\n", "output": "3\n"}],
+            )
+        )
+        db.commit()
+
+        prop_en_1 = create_edit_proposal(
+            db,
+            scoped=scoped_t_a,
+            id_or_code=prob.problem_code,
+            payload=EditProposalCreateRequest(
+                proposal_type="statement",
+                summary="Edit English original title",
+                patch_json={"lang": "en", "title": "Updated English Title"},
+            ),
+        )
+        apply_edit_proposal(db, ctx=sa_ctx, proposal_id=prop_en_1.id, payload=ReviewActionRequest())
+
+        stmts = {
+            s.lang: s
+            for s in db.execute(
+                select(ProblemStatement).where(ProblemStatement.problem_id == prob.id)
+            ).scalars().all()
+        }
+        assert stmts["en"].title == "Updated English Title"
+        assert stmts["en"].is_original is True
+        assert stmts["en"].is_stale is False
+        assert stmts["zh"].title == "原始中文标题"
+        assert stmts["zh"].description_md == "原始中文描述"
+        assert stmts["zh"].translation_source == "ai_deepseek"
+        assert stmts["zh"].is_stale is True
+
+        prop_en_2 = create_edit_proposal(
+            db,
+            scoped=scoped_t_a,
+            id_or_code=prob.problem_code,
+            payload=EditProposalCreateRequest(
+                proposal_type="statement",
+                summary="Second English edit keeps zh stale",
+                patch_json={"lang": "en", "title": "Updated English Title v2"},
+            ),
+        )
+        apply_edit_proposal(db, ctx=sa_ctx, proposal_id=prop_en_2.id, payload=ReviewActionRequest())
+        db.expire_all()
+        stmts_2 = {
+            s.lang: s
+            for s in db.execute(
+                select(ProblemStatement).where(ProblemStatement.problem_id == prob.id)
+            ).scalars().all()
+        }
+        assert stmts_2["en"].title == "Updated English Title v2"
+        assert stmts_2["zh"].title == "原始中文标题"
+        assert stmts_2["zh"].is_stale is True
+
+        prop_zh = create_edit_proposal(
+            db,
+            scoped=scoped_t_a,
+            id_or_code=prob.problem_code,
+            payload=EditProposalCreateRequest(
+                proposal_type="statement",
+                summary="Update Chinese translation",
+                patch_json={"lang": "zh", "title": "人工修订中文标题"},
+            ),
+        )
+        apply_edit_proposal(db, ctx=sa_ctx, proposal_id=prop_zh.id, payload=ReviewActionRequest())
+        db.expire_all()
+        stmts_3 = {
+            s.lang: s
+            for s in db.execute(
+                select(ProblemStatement).where(ProblemStatement.problem_id == prob.id)
+            ).scalars().all()
+        }
+        assert stmts_3["zh"].title == "人工修订中文标题"
+        assert stmts_3["zh"].is_stale is False
+        assert stmts_3["zh"].translation_source == "manual"
+        assert stmts_3["zh"].translated_by == fx["super_admin"].id

@@ -224,13 +224,20 @@ def _mark_enqueue_failure_terminal(
     try:
         db.rollback()
         db.expire_all()
+        bind = db.get_bind()
+        is_mysql = bind is not None and bind.dialect.name == "mysql"
+        if is_mysql:
+            db.execute(
+                select(Problem.id)
+                .where(Problem.id == problem_id)
+                .with_for_update()
+            ).scalar_one_or_none()
         stmt = (
             select(Submission)
             .where(Submission.id == submission_id)
             .execution_options(populate_existing=True)
         )
-        bind = db.get_bind()
-        if bind is not None and bind.dialect.name == "mysql":
+        if is_mysql:
             stmt = stmt.with_for_update()
         sub = db.execute(stmt).scalar_one_or_none()
         if sub is None or sub.is_terminal:

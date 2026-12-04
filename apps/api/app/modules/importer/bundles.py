@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.models.org_user import Organization, utc_now
 from app.models.problem import Problem, TestBundle
 from app.modules.auth.errors import ApiError
+from app.modules.auth.types import AuthContext
 from app.modules.importer.schemas import (
     CheckerMode,
     TestBundleCaseInfo,
@@ -33,7 +34,10 @@ from app.modules.importer.zip_safety import (
     strip_single_wrapper_dir,
 )
 from app.modules.problems.schemas import TestBundleProvenance
-from app.modules.problems.service import test_bundle_to_summary
+from app.modules.problems.service import (
+    assert_problem_editable_or_404,
+    test_bundle_to_summary,
+)
 
 MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024
 MAX_BUNDLE_TOTAL_BYTES = 64 * 1024 * 1024
@@ -681,13 +685,44 @@ def create_test_bundle_for_problem(
     testcases_dir: str | Path,
     commit: bool = True,
     charge_org_storage: bool = True,
+    auth_ctx: AuthContext | None = None,
+    require_org_id: int | None = None,
 ) -> tuple[TestBundle, MaterializedBundle]:
-    lock_stmt = select(Problem).where(Problem.id == problem.id)
+    lock_stmt = (
+        select(Problem)
+        .where(Problem.id == problem.id)
+        .execution_options(populate_existing=True)
+    )
     bind = db.get_bind()
     is_mysql = bind is not None and bind.dialect.name == "mysql"
     if is_mysql:
         lock_stmt = lock_stmt.with_for_update()
-    locked_problem = db.execute(lock_stmt).scalar_one()
+    locked_problem = db.execute(lock_stmt).scalar_one_or_none()
+    if locked_problem is None:
+        if commit:
+            db.rollback()
+        raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+
+    try:
+        if auth_ctx is not None:
+            assert_problem_editable_or_404(
+                auth_ctx,
+                locked_problem,
+                require_org_id=require_org_id,
+            )
+        elif require_org_id is not None:
+            if locked_problem.origin_org_id != require_org_id:
+                raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+            if locked_problem.visibility == "platform_public":
+                raise ApiError(
+                    403,
+                    "PROBLEM_STEWARDSHIP_LOCKED",
+                    "Only Super Admin may modify platform_public problems",
+                )
+    except ApiError:
+        if commit:
+            db.rollback()
+        raise
 
     storage_org_id: int | None = None
     if (
@@ -695,7 +730,11 @@ def create_test_bundle_for_problem(
         and locked_problem.visibility != "platform_public"
         and locked_problem.origin_org_id is not None
     ):
-        org_stmt = select(Organization).where(Organization.id == locked_problem.origin_org_id)
+        org_stmt = (
+            select(Organization)
+            .where(Organization.id == locked_problem.origin_org_id)
+            .execution_options(populate_existing=True)
+        )
         if is_mysql:
             org_stmt = org_stmt.with_for_update()
         org = db.execute(org_stmt).scalar_one_or_none()
@@ -704,6 +743,8 @@ def create_test_bundle_for_problem(
                 org.max_storage_bytes is not None
                 and org.storage_used_bytes + spec.total_size_bytes > org.max_storage_bytes
             ):
+                if commit:
+                    db.rollback()
                 raise BundleValidationError(
                     "STORAGE_QUOTA_EXCEEDED",
                     f"Organization storage quota exceeded ({org.storage_used_bytes + spec.total_size_bytes} > {org.max_storage_bytes} bytes)",
@@ -711,15 +752,14 @@ def create_test_bundle_for_problem(
                 )
             storage_org_id = org.id
 
-    existing_bundles = (
-        db.execute(
-            select(TestBundle)
-            .where(TestBundle.problem_id == locked_problem.id)
-            .order_by(TestBundle.version.desc())
-        )
-        .scalars()
-        .all()
+    existing_bundles_stmt = (
+        select(TestBundle)
+        .where(TestBundle.problem_id == locked_problem.id)
+        .order_by(TestBundle.version.desc())
     )
+    if is_mysql:
+        existing_bundles_stmt = existing_bundles_stmt.with_for_update(read=True)
+    existing_bundles = db.execute(existing_bundles_stmt).scalars().all()
     if existing_bundles:
         bundle_id = existing_bundles[0].bundle_id
         next_version = existing_bundles[0].version + 1
@@ -834,13 +874,46 @@ def verify_test_bundle_for_problem(
     problem: Problem,
     bundle_id: int,
     verified_by: int,
+    auth_ctx: AuthContext | None = None,
+    require_org_id: int | None = None,
 ) -> tuple[TestBundle, bool]:
-    bundle = db.execute(
+    bind = db.get_bind()
+    is_mysql = bind is not None and bind.dialect.name == "mysql"
+
+    prob_stmt = (
+        select(Problem)
+        .where(Problem.id == problem.id)
+        .execution_options(populate_existing=True)
+    )
+    if is_mysql:
+        prob_stmt = prob_stmt.with_for_update()
+    locked_problem = db.execute(prob_stmt).scalar_one_or_none()
+    if locked_problem is None:
+        db.rollback()
+        raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+
+    if auth_ctx is not None:
+        try:
+            assert_problem_editable_or_404(
+                auth_ctx,
+                locked_problem,
+                require_org_id=require_org_id,
+            )
+        except ApiError:
+            db.rollback()
+            raise
+
+    bundle_stmt = (
         select(TestBundle)
-        .where(TestBundle.id == bundle_id, TestBundle.problem_id == problem.id)
+        .where(TestBundle.id == bundle_id, TestBundle.problem_id == locked_problem.id)
         .options(selectinload(TestBundle.verifier))
-    ).scalar_one_or_none()
+        .execution_options(populate_existing=True)
+    )
+    if is_mysql:
+        bundle_stmt = bundle_stmt.with_for_update()
+    bundle = db.execute(bundle_stmt).scalar_one_or_none()
     if bundle is None:
+        db.rollback()
         raise ApiError(404, "TEST_BUNDLE_NOT_FOUND", "Test bundle not found")
 
     newly_verified = False
@@ -856,6 +929,8 @@ def verify_test_bundle_for_problem(
             .options(selectinload(TestBundle.verifier))
             .execution_options(populate_existing=True)
         ).scalar_one()
+    else:
+        db.rollback()
 
     return bundle, newly_verified
 
