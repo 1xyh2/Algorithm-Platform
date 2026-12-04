@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models.attendance import AttendanceRecord, AttendanceSession, UserDailyCheckin
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
+from app.models.contest import Contest
 from app.models.org_user import Organization, User, utc_now
 from app.models.problem import Problem, ProblemStatement, ProblemTopicTag, TopicTag
 from app.models.submission import Submission, UserProblemStatus
@@ -78,7 +79,7 @@ from app.modules.profiles.schemas import (
 
 logger = logging.getLogger(__name__)
 
-_CACHE_SCHEMA_VERSION = 1
+_CACHE_SCHEMA_VERSION = 2
 _RECENT_SUBMISSIONS_LIMIT = 20
 
 
@@ -438,6 +439,8 @@ def _compute_base_profile_snapshot(
                 "submission_id": int(sub.id),
                 "org_id": int(sub.org_id) if sub.org_id is not None else None,
                 "user_id": int(sub.user_id),
+                "context_type": sub.context_type,
+                "context_id": int(sub.context_id) if sub.context_id is not None else None,
                 "problem_id": int(sub.problem_id),
                 "problem_code": prob_code,
                 "problem_title": prob_title,
@@ -545,6 +548,8 @@ def _project_snapshot_for_viewer(
     ctx: AuthContext,
     access: ResolvedProfileAccess,
     snapshot: dict[str, Any],
+    *,
+    now_utc: dt.datetime,
 ) -> ProfileAnalyticsResponse:
     enrolled_seeds = [
         ClassSeed(id=int(c["id"]), name=str(c["name"]), status=str(c["status"]))
@@ -587,6 +592,20 @@ def _project_snapshot_for_viewer(
         )
         live_problems = {int(p.id): p for p in prob_rows}
 
+    recent_contest_ids = list(
+        dict.fromkeys(
+            int(item["context_id"])
+            for item in raw_recent
+            if item.get("context_type") == "contest" and item.get("context_id") is not None
+        )
+    )
+    live_contests: dict[int, Contest] = {}
+    if recent_contest_ids:
+        contest_rows = (
+            db.execute(select(Contest).where(Contest.id.in_(recent_contest_ids))).scalars().all()
+        )
+        live_contests = {int(c.id): c for c in contest_rows}
+
     recent_items: list[ProfileRecentSubmissionItem] = []
     for item in raw_recent:
         pid = int(item["problem_id"])
@@ -606,6 +625,15 @@ def _project_snapshot_for_viewer(
             str(item["problem_title"]),
             can_view_statement=can_view_stmt,
         )
+        contest_id = item.get("context_id") if item.get("context_type") == "contest" else None
+        contest = live_contests.get(int(contest_id)) if contest_id is not None else None
+        is_oi_blind = (
+            contest is not None
+            and ctx.actor_user.role == Role.STUDENT
+            and contest.scoring_mode == "oi"
+            and contest.status not in ("ended", "finalized")
+            and now_utc < contest.end_at
+        )
         recent_items.append(
             ProfileRecentSubmissionItem(
                 submission_id=int(item["submission_id"]),
@@ -618,13 +646,13 @@ def _project_snapshot_for_viewer(
                 can_view_submission_detail=can_view_detail,
                 language=str(item["language"]),
                 status=str(item["status"]),
-                verdict=item.get("verdict"),
-                raw_score=item.get("raw_score"),
-                max_score=item.get("max_score"),
-                time_ms=item.get("time_ms"),
-                memory_kb=item.get("memory_kb"),
-                passed_cases=int(item.get("passed_cases", 0)),
-                total_cases=int(item.get("total_cases", 0)),
+                verdict=None if is_oi_blind else item.get("verdict"),
+                raw_score=None if is_oi_blind else item.get("raw_score"),
+                max_score=None if is_oi_blind else item.get("max_score"),
+                time_ms=None if is_oi_blind else item.get("time_ms"),
+                memory_kb=None if is_oi_blind else item.get("memory_kb"),
+                passed_cases=0 if is_oi_blind else int(item.get("passed_cases", 0)),
+                total_cases=0 if is_oi_blind else int(item.get("total_cases", 0)),
                 created_at=dt.datetime.fromisoformat(str(item["created_at"])),
             )
         )
@@ -758,7 +786,7 @@ def get_profile_analytics(
         redis_cache=redis_cache,
         now_utc=effective_now,
     )
-    projected = _project_snapshot_for_viewer(db, ctx, access, snapshot)
+    projected = _project_snapshot_for_viewer(db, ctx, access, snapshot, now_utc=effective_now)
     return projected, cache_hit
 
 
@@ -785,7 +813,7 @@ def build_student_report_csv_stream(
         redis_cache=redis_cache,
         now_utc=effective_now,
     )
-    projected = _project_snapshot_for_viewer(db, ctx, access, snapshot)
+    projected = _project_snapshot_for_viewer(db, ctx, access, snapshot, now_utc=effective_now)
     filename_slug = safe_csv_filename_slug(projected.username)
 
     stream = iter_student_summary_report_csv(

@@ -966,12 +966,26 @@ def create_or_update_problem(
         problem.time_limit_ms = payload.time_limit_ms
     if payload.memory_limit_kb is not None:
         problem.memory_limit_kb = payload.memory_limit_kb
-    if payload.strict_limits is not None:
+    if payload.strict_limits is not None and payload.strict_limits != problem.strict_limits:
+        if governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc):
+            raise ApiError(
+                409,
+                "PROBLEM_IN_ACTIVE_CONTEST",
+                "Cannot change strict_limits while referenced by an active contest",
+            )
         problem.strict_limits = payload.strict_limits
     if "language_limit_overrides" in payload.model_fields_set:
-        problem.language_limit_overrides_json = _serialize_overrides(
-            payload.language_limit_overrides
-        )
+        serialized_overrides = _serialize_overrides(payload.language_limit_overrides)
+        if (
+            serialized_overrides != problem.language_limit_overrides_json
+            and governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc)
+        ):
+            raise ApiError(
+                409,
+                "PROBLEM_IN_ACTIVE_CONTEST",
+                "Cannot change language_limit_overrides while referenced by an active contest",
+            )
+        problem.language_limit_overrides_json = serialized_overrides
 
     resolved_tags: list[int] | None = None
     if payload.tag_ids is not None:

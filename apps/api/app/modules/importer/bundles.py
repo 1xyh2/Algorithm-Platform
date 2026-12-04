@@ -15,6 +15,10 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
+import datetime as dt
+
+from app.core.clock import normalize_utc_naive
+from app.models.contest import Contest, ContestProblem
 from app.models.org_user import Organization, utc_now
 from app.models.problem import Problem, TestBundle
 from app.modules.auth.errors import ApiError
@@ -687,6 +691,7 @@ def create_test_bundle_for_problem(
     charge_org_storage: bool = True,
     auth_ctx: AuthContext | None = None,
     require_org_id: int | None = None,
+    now_utc: dt.datetime | None = None,
 ) -> tuple[TestBundle, MaterializedBundle]:
     lock_stmt = (
         select(Problem)
@@ -788,6 +793,33 @@ def create_test_bundle_for_problem(
         uploaded_by=uploaded_by,
     )
     try:
+        effective_now = (
+            normalize_utc_naive(now_utc) if now_utc is not None else normalize_utc_naive(utc_now())
+        )
+        if locked_problem.active_test_bundle_id is not None:
+            prev_bundle = db.get(TestBundle, locked_problem.active_test_bundle_id)
+            if prev_bundle is not None:
+                unpinned_stmt = (
+                    select(ContestProblem)
+                    .join(Contest, Contest.id == ContestProblem.contest_id)
+                    .where(
+                        ContestProblem.problem_id == locked_problem.id,
+                        ContestProblem.pinned_at.is_(None),
+                        Contest.status != "draft",
+                        Contest.start_at <= effective_now,
+                    )
+                    .execution_options(populate_existing=True)
+                )
+                if is_mysql:
+                    unpinned_stmt = unpinned_stmt.with_for_update()
+                for cp in db.execute(unpinned_stmt).scalars().all():
+                    cp.pinned_bundle_id = prev_bundle.bundle_id
+                    cp.pinned_bundle_version = prev_bundle.version
+                    cp.pinned_time_limit_ms = locked_problem.time_limit_ms
+                    cp.pinned_memory_limit_kb = locked_problem.memory_limit_kb
+                    cp.pinned_at = effective_now
+                    cp.updated_at = effective_now
+
         db.add(bundle)
         db.flush()
         locked_problem.active_test_bundle_id = bundle.id

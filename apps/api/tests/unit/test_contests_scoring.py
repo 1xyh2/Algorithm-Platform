@@ -359,6 +359,7 @@ def test_ioi_best_score_wins_and_earliest_achieving_timestamp_tiebreak() -> None
     assert res_u1.problem_states["A"].effective_at == T0 + dt.timedelta(minutes=20)
     assert res_u1.problem_states["A"].effective_submission_id == 2
     assert res_u1.problem_states["B"].effective_at is None
+    assert res_u1.problem_states["B"].effective_submission_id == 5
     assert res_u1.last_effective_at == T0 + dt.timedelta(minutes=20)
 
     # User 2: A -> 80 at 25m (later than user 1's 20m)

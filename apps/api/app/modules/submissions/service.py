@@ -601,6 +601,15 @@ def get_visible_submission_or_404(
     ).scalar_one_or_none()
     if submission is None:
         raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission not found")
+    if (
+        submission.context_type == "contest"
+        and ctx.actor_user.role == Role.TEACHER
+        and submission.user_id != ctx.actor_user.id
+    ):
+        if not _can_teacher_view_contest_submission(db, ctx, submission):
+            raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission not found")
+        return submission
+
     if not can_view_submission(ctx, submission, submission.problem):
         if not _can_teacher_view_contest_submission(db, ctx, submission):
             raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission not found")

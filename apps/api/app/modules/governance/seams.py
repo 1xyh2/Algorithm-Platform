@@ -11,6 +11,7 @@ from app.models.contest import Contest, ContestProblem
 from app.models.org_user import User, utc_now
 from app.models.problem import Problem, TestBundle
 from app.models.submission import Submission
+from app.modules.orgs.quotas import is_mysql_session
 
 
 def _resolve_now(now_utc: dt.datetime | None) -> dt.datetime:
@@ -50,8 +51,11 @@ def is_problem_in_active_contest(
             ContestProblem.problem_id == problem_id,
             phase_clause,
         )
+        .limit(1)
     )
-    return bool(db.execute(select(exists(stmt))).scalar())
+    if is_mysql_session(db):
+        stmt = stmt.with_for_update(read=True)
+    return db.execute(stmt).scalar_one_or_none() is not None
 
 
 def get_hidden_active_contest_ids(
@@ -92,7 +96,10 @@ def has_cross_org_phase2_references(
     )
     if origin_org_id is not None:
         assignment_ref = assignment_ref.where(Assignment.org_id != origin_org_id)
-    if bool(db.execute(select(exists(assignment_ref))).scalar()):
+    assignment_ref = assignment_ref.limit(1)
+    if is_mysql_session(db):
+        assignment_ref = assignment_ref.with_for_update(read=True)
+    if db.execute(assignment_ref).scalar_one_or_none() is not None:
         return True
 
     contest_ref = (
@@ -102,7 +109,10 @@ def has_cross_org_phase2_references(
     )
     if origin_org_id is not None:
         contest_ref = contest_ref.where(Contest.org_id != origin_org_id)
-    return bool(db.execute(select(exists(contest_ref))).scalar())
+    contest_ref = contest_ref.limit(1)
+    if is_mysql_session(db):
+        contest_ref = contest_ref.with_for_update(read=True)
+    return db.execute(contest_ref).scalar_one_or_none() is not None
 
 
 def has_cross_org_problem_references(

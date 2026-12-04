@@ -467,7 +467,7 @@ def _score_ioi_problem(
             last_verdict=None,
         )
 
-    best_score = 0
+    best_score = -1
     best_effective_at: dt.datetime | None = None
     best_submission_id: int | None = None
     best_verdict: str | None = None
@@ -497,13 +497,13 @@ def _score_ioi_problem(
     return ProblemScoringState(
         problem_id=spec.problem_id,
         label=spec.label,
-        score=best_score,
+        score=max(0, best_score),
         max_score=spec.max_score,
         solved=solved,
         wrong_attempts=wrong_attempts,
         total_attempts=len(ordered_submissions),
         penalty=0,
-        effective_at=best_effective_at,
+        effective_at=best_effective_at if best_score > 0 else None,
         effective_submission_id=best_submission_id,
         last_verdict=best_verdict if best_verdict is not None else last_verdict,
     )

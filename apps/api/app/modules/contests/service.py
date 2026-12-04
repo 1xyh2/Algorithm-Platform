@@ -1620,6 +1620,28 @@ def extend_contest(
     if contest.status == ContestStatus.ENDED.value and target_end_at > now:
         contest.status = ContestStatus.SCHEDULED.value
     contest.updated_at = now
+    db.flush()
+
+    if contest.scoring_mode == ScoringMode.CF.value:
+        from app.modules.contests.aggregation import refresh_contest_participant_score
+
+        participant_user_ids = (
+            db.execute(
+                select(ContestParticipant.user_id).where(
+                    ContestParticipant.contest_id == contest.id,
+                    ContestParticipant.submission_count > 0,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for p_uid in participant_user_ids:
+            refresh_contest_participant_score(
+                db,
+                contest_id=contest.id,
+                user_id=int(p_uid),
+                now=now,
+            )
 
     audit_event = _build_org_audit_event(
         scoped,
@@ -1800,8 +1822,36 @@ def _resolve_student_enrollment(
         )
     ).scalar_one_or_none()
 
-    if ctx.actor_user.role != Role.STUDENT:
+    if ctx.actor_user.role in (Role.ORG_ADMIN, Role.SUPER_ADMIN):
         return True, (EnrolledVia(participant.enrolled_via) if participant else EnrolledVia.SELF), participant
+
+    if ctx.actor_user.role == Role.TEACHER:
+        target_class_ids = {int(tc.class_id) for tc in contest.target_classes}
+        if target_class_ids:
+            teacher_cids = set(
+                int(cid)
+                for cid in db.execute(
+                    select(ClassTeacher.class_id).where(
+                        ClassTeacher.org_id == contest.org_id,
+                        ClassTeacher.teacher_id == ctx.actor_user.id,
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            allowed = bool(target_class_ids & teacher_cids)
+        else:
+            allowed = contest.created_by == ctx.actor_user.id or (
+                contest.enrollment_mode == EnrollmentMode.ORG_OPEN.value
+                and contest.status != ContestStatus.DRAFT.value
+            )
+        return (
+            allowed,
+            (EnrolledVia(participant.enrolled_via) if participant else EnrolledVia.SELF)
+            if allowed
+            else None,
+            participant,
+        )
 
     if contest.enrollment_mode == EnrollmentMode.WHITELIST.value:
         if participant is not None:
@@ -1820,9 +1870,9 @@ def _resolve_student_enrollment(
                     if participant is not None
                     else EnrolledVia.CLASS
                 ), participant
-        if participant is not None:
-            return True, EnrolledVia(participant.enrolled_via), participant
-        return False, None, None
+        if participant is not None and participant.enrolled_via == EnrolledVia.WHITELIST.value:
+            return True, EnrolledVia.WHITELIST, participant
+        return False, None, participant
 
     # org_open
     if participant is not None:
@@ -2191,6 +2241,8 @@ def get_student_contest_detail(
     is_enrolled, enrolled_via, participant = _resolve_student_enrollment(
         db, ctx=ctx, contest=contest
     )
+    if ctx.actor_user.role == Role.TEACHER and not is_enrolled:
+        raise ApiError(403, "FORBIDDEN", "You are not authorized to access this contest")
     if (
         ctx.actor_user.role == Role.STUDENT
         and not is_enrolled
@@ -2268,7 +2320,9 @@ def register_for_contest(
     if existing is None:
         if contest.access_code:
             provided = (payload.access_code or "").strip()
-            if not provided or not secrets.compare_digest(provided, contest.access_code):
+            if not provided or not secrets.compare_digest(
+                provided.encode("utf-8"), contest.access_code.encode("utf-8")
+            ):
                 raise ApiError(403, "INVALID_ACCESS_CODE", "Invalid contest access code")
 
         participant = ContestParticipant(
@@ -2333,7 +2387,9 @@ def get_student_contest_problem(
     is_enrolled, _enrolled_via, _participant = _resolve_student_enrollment(
         db, ctx=ctx, contest=contest
     )
-    if ctx.actor_user.role == Role.STUDENT and not is_enrolled:
+    if not is_enrolled:
+        if ctx.actor_user.role == Role.TEACHER:
+            raise ApiError(403, "FORBIDDEN", "You are not authorized to access this contest")
         if contest.enrollment_mode == EnrollmentMode.ORG_OPEN.value:
             raise ApiError(
                 403,
@@ -2537,7 +2593,9 @@ def create_contest_submission(
     is_enrolled, enrolled_via, _participant = _resolve_student_enrollment(
         db, ctx=ctx, contest=contest
     )
-    if ctx.actor_user.role == Role.STUDENT and not is_enrolled:
+    if not is_enrolled:
+        if ctx.actor_user.role == Role.TEACHER:
+            raise ApiError(403, "FORBIDDEN", "You are not authorized to submit to this contest")
         if contest.enrollment_mode == EnrollmentMode.ORG_OPEN.value:
             raise ApiError(
                 403,
@@ -2766,7 +2824,9 @@ def list_student_contest_submissions(
         raise ApiError(404, "NOT_FOUND", "Contest not found")
 
     is_enrolled, _via, _part = _resolve_student_enrollment(db, ctx=ctx, contest=contest)
-    if ctx.actor_user.role == Role.STUDENT and not is_enrolled:
+    if not is_enrolled:
+        if ctx.actor_user.role == Role.TEACHER:
+            raise ApiError(403, "FORBIDDEN", "You are not authorized to access this contest")
         if contest.enrollment_mode == EnrollmentMode.ORG_OPEN.value:
             raise ApiError(
                 403,
@@ -2850,6 +2910,15 @@ def can_view_problem_via_started_contest(
                 Contest.org_id == org_id,
                 Contest.status != ContestStatus.DRAFT.value,
                 Contest.start_at <= now,
+                or_(
+                    and_(
+                        Contest.status.in_(
+                            (ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)
+                        ),
+                        Contest.end_at > now,
+                    ),
+                    Contest.upsolving_enabled.is_(True),
+                ),
             )
         )
         .scalars()

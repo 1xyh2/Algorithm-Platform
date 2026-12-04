@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import datetime as dt
+
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.core.clock import get_now
 from app.core.config import Settings
 from app.core.db import get_db
 from app.modules.auth.rbac import get_auth_context, set_session_cookie
@@ -34,6 +37,7 @@ def read_profile_analytics(
     class_id: int | None = Query(default=None, ge=1),
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
+    now: dt.datetime = Depends(get_now),
 ) -> ProfileAnalyticsResponse:
     analytics, cache_hit = get_profile_analytics(
         db,
@@ -41,6 +45,7 @@ def read_profile_analytics(
         username=username,
         class_id=class_id,
         redis_cache=request.app.state.redis_clients.cache,
+        now_utc=now,
     )
     response.headers["X-Profile-Cache"] = "HIT" if cache_hit else "MISS"
     response.headers["Cache-Control"] = "private, no-store"
@@ -54,6 +59,7 @@ def export_student_profile_report_csv(
     class_id: int | None = Query(default=None, ge=1),
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
+    now: dt.datetime = Depends(get_now),
 ) -> StreamingResponse:
     slug, stream = build_student_report_csv_stream(
         db,
@@ -61,6 +67,7 @@ def export_student_profile_report_csv(
         username=username,
         class_id=class_id,
         redis_cache=request.app.state.redis_clients.cache,
+        now_utc=now,
     )
     return StreamingResponse(
         stream,
