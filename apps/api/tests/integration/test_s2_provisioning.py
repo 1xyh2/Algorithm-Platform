@@ -10,7 +10,7 @@ from http.cookies import SimpleCookie
 import httpx
 import pytest
 from openpyxl import Workbook
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
@@ -19,7 +19,7 @@ from app.cli import run_seed
 from app.core.config import Settings
 from app.core.db import create_db_engine
 from app.core.redis_clients import RedisClients, create_redis_clients
-from app.models import Classroom, ClassStudent, ClassTeacher, Organization, User
+from app.models import AuditLog, Classroom, ClassStudent, ClassTeacher, Organization, User
 from app.modules.auth.sessions import session_key, user_sessions_key
 
 pytestmark = pytest.mark.integration
@@ -184,6 +184,10 @@ def provisioning_env(
                         redis_clients.cache.delete(session_key(sid))
                     redis_clients.cache.delete(idx_key)
 
+                audit_clauses = [AuditLog.acting_org_id.in_(created_org_ids)]
+                if user_ids:
+                    audit_clauses.append(AuditLog.actor_user_id.in_(user_ids))
+                session.execute(delete(AuditLog).where(or_(*audit_clauses)))
                 session.execute(
                     delete(ClassStudent).where(ClassStudent.org_id.in_(created_org_ids))
                 )

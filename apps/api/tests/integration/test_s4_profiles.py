@@ -894,16 +894,25 @@ def test_cross_org_public_to_org_only_redacts_title_across_profile_dashboard_csv
         assert warm_row["problem_title"] == secret_title
         assert redis_cache.exists(profile_analytics_cache_key(stu_b1_id)) == 1
 
-        # Reassign visibility from platform_public -> org_only owned by Org A.
+        # Phase 1B governance blocks demoting a platform_public problem that holds cross-org
+        # references; verify the 409 guard and then simulate an org_only transition in DB to
+        # prove defense-in-depth title redaction even on a warm profile cache HIT.
         restrict_resp = c_sa.request(
             "PATCH",
             f"/api/v1/admin/problems/{prob_code}",
             headers={"X-Acting-Org-Id": str(org_a_id)},
             json={"visibility": "org_only"},
         )
-        assert restrict_resp.status_code == 200, restrict_resp.text
-        assert restrict_resp.json()["visibility"] == "org_only"
-        assert restrict_resp.json()["origin_org_id"] == org_a_id
+        assert restrict_resp.status_code == 409, restrict_resp.text
+        assert restrict_resp.json()["code"] == "CROSS_ORG_REFERENCES_EXIST"
+
+        with Session(engine) as db:
+            row_to_restrict = db.execute(
+                select(Problem).where(Problem.problem_code == prob_code)
+            ).scalar_one()
+            row_to_restrict.visibility = "org_only"
+            row_to_restrict.origin_org_id = org_a_id
+            db.commit()
 
         # Org B student, teacher, and org_admin must see can_view_problem_statement=False and
         # masked title on Profile (even on a warm cache HIT!).

@@ -335,7 +335,8 @@ table_counts_tsv="$(docker exec -e "MYSQL_PWD=${EPHEMERAL_ROOT_PW}" "$DRILL_MYSQ
     UNION ALL SELECT 'problems', COUNT(*) FROM problems
     UNION ALL SELECT 'test_bundles', COUNT(*) FROM test_bundles
     UNION ALL SELECT 'submissions', COUNT(*) FROM submissions
-    UNION ALL SELECT 'alembic_version', COUNT(*) FROM alembic_version;
+    UNION ALL SELECT 'alembic_version', COUNT(*) FROM alembic_version
+    UNION ALL SELECT 'total_tables', COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name <> 'alembic_version';
   ")"
 
 python3 - "$table_counts_tsv" <<'PY'
@@ -356,7 +357,10 @@ for tbl in required:
     if counts[tbl] <= 0:
         raise SystemExit(f"Expected core table {tbl} to be non-empty, got {counts[tbl]}")
 
-summary = ", ".join(f"{tbl}={counts[tbl]}" for tbl in required)
+if counts.get("total_tables", 0) < 20:
+    raise SystemExit(f"Expected restored schema to contain at least 20 tables, got {counts.get('total_tables')}")
+
+summary = ", ".join(f"{tbl}={counts[tbl]}" for tbl in (*required, "total_tables"))
 print(f"[PASS] Verified restored core table row counts: {summary}")
 PY
 

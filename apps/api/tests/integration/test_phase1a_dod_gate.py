@@ -158,9 +158,9 @@ def test_phase1a_schema_20_locked_tables_and_cross_phase_seams() -> None:
                 .scalars()
                 .all()
             )
-            assert tables == LOCKED_PHASE1A_TABLES, (
-                f"Expected exact 20 locked Phase 1A tables. "
-                f"Missing={LOCKED_PHASE1A_TABLES - tables}, Extra={tables - LOCKED_PHASE1A_TABLES}"
+            assert LOCKED_PHASE1A_TABLES <= tables, (
+                f"Expected all 20 locked Phase 1A tables to remain present. "
+                f"Missing={LOCKED_PHASE1A_TABLES - tables}"
             )
 
             trigger_count = int(

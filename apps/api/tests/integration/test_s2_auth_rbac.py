@@ -9,7 +9,7 @@ from http.cookies import SimpleCookie
 
 import httpx
 import pytest
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
@@ -18,7 +18,7 @@ from app.cli import run_seed
 from app.core.config import Settings
 from app.core.db import create_db_engine
 from app.core.redis_clients import RedisClients, create_redis_clients
-from app.models import Organization, User
+from app.models import AuditLog, Organization, User
 from app.modules.auth.passwords import hash_password
 from app.modules.auth.sessions import (
     create_session,
@@ -243,6 +243,13 @@ def s2_fixtures(db_engine: Engine, redis_clients: RedisClients) -> Iterator[S2Fi
                 redis_clients.cache.delete(session_key(sid))
             redis_clients.cache.delete(idx_key)
         with Session(db_engine) as session:
+            audit_clauses = []
+            if created_user_ids:
+                audit_clauses.append(AuditLog.actor_user_id.in_(created_user_ids))
+            if created_org_ids:
+                audit_clauses.append(AuditLog.acting_org_id.in_(created_org_ids))
+            if audit_clauses:
+                session.execute(delete(AuditLog).where(or_(*audit_clauses)))
             if created_user_ids:
                 session.execute(delete(User).where(User.id.in_(created_user_ids)))
             if created_org_ids:
