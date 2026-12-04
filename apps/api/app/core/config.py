@@ -109,6 +109,11 @@ class Settings(BaseSettings):
     testgen_batch_result_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
     testgen_batch_wait_timeout_seconds: float = Field(default=300.0, gt=5.0, le=600.0)
 
+    translate_max_concurrency: int = Field(default=2, ge=1, le=8)
+    translate_poll_interval_seconds: float = Field(default=0.5, gt=0.1, le=60.0)
+    translate_lock_ttl_seconds: int = Field(default=180, ge=30, le=600)
+    translate_status_ttl_seconds: int = Field(default=7 * 24 * 60 * 60, ge=300, le=30 * 24 * 60 * 60)
+
     @field_validator(
         "mysql_password",
         "redis_cache_password",

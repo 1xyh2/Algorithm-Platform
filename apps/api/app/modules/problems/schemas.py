@@ -358,6 +358,9 @@ class ProblemListItemResponse(BaseModel):
     problem_code: str
     title: str
     available_langs: list[str]
+    original_lang: str | None = None
+    has_zh_translation: bool = False
+    translation_stale: bool = False
     visibility: ProblemVisibility
     status: ProblemStatus
     origin_org_id: int | None

@@ -3,6 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { MarkdownLatexRenderer } from "@/components/MarkdownLatexRenderer";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import {
+  findChineseStatement,
+  findOriginalStatement,
+  hasDualBilingualStatements,
+  isChineseLang,
+  resolveDefaultStatementLang,
+} from "@/lib/translation-domain";
 import type { ProblemDetail } from "@/lib/types";
 
 const DIFFICULTY_META: Record<string, { label: string; badgeClass: string }> = {
@@ -34,12 +42,18 @@ function formatLangTabLabel(lang: string, allLangs: string[]): string {
     if (lower === "en") {
       return "Original (EN)";
     }
+    if (lower === "ja") {
+      return "Original (JA)";
+    }
   }
   if (lower === "zh" || lower === "zh-cn") {
     return "中文";
   }
   if (lower === "en") {
     return "English";
+  }
+  if (lower === "ja") {
+    return "日本語";
   }
   return lang.toUpperCase();
 }
@@ -55,18 +69,38 @@ interface ProblemStatementPanelProps {
 
 export function ProblemStatementPanel({ problem }: ProblemStatementPanelProps) {
   const langs = useMemo(() => problem.statements.map((s) => s.lang), [problem.statements]);
-  const [selectedLang, setSelectedLang] = useState<string>(() => langs[0] ?? "zh");
+  const bilingualEnabled = isFeatureEnabled("aiBilingualTranslation");
+  const originalStatement = useMemo(
+    () => findOriginalStatement(problem.statements),
+    [problem.statements],
+  );
+  const zhStatement = useMemo(
+    () => findChineseStatement(problem.statements),
+    [problem.statements],
+  );
+  const showDualOriginalToggle =
+    bilingualEnabled && hasDualBilingualStatements(problem.statements);
+  const defaultLang = useMemo(
+    () => resolveDefaultStatementLang(problem.statements),
+    [problem.statements],
+  );
+  const [selectedLang, setSelectedLang] = useState<string>(() => defaultLang);
   const [showLimitsDetail, setShowLimitsDetail] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<string | null>(null);
 
   useEffect(() => {
+    setSelectedLang(defaultLang);
+  }, [problem.id, defaultLang]);
+
+  useEffect(() => {
     if (langs.length > 0 && !langs.includes(selectedLang)) {
-      setSelectedLang(langs[0]);
+      setSelectedLang(defaultLang);
     }
-  }, [langs, selectedLang]);
+  }, [defaultLang, langs, selectedLang]);
 
   const activeStatement =
     problem.statements.find((stmt) => stmt.lang === selectedLang) ?? problem.statements[0] ?? null;
+  const viewingChinese = activeStatement ? isChineseLang(activeStatement.lang) : false;
 
   const diff = DIFFICULTY_META[problem.difficulty] ?? {
     label: problem.difficulty,
@@ -113,6 +147,24 @@ export function ProblemStatementPanel({ problem }: ProblemStatementPanelProps) {
                   Missing Test Data
                 </span>
               ) : null}
+              {showDualOriginalToggle && activeStatement ? (
+                viewingChinese ? (
+                  <span className="badge badge-accent" data-testid="statement-translation-badge">
+                    {activeStatement.translation_source === "manual"
+                      ? "中文译文 · 人工精修"
+                      : "中文译文 · AI"}
+                  </span>
+                ) : (
+                  <span className="badge" data-testid="statement-original-badge">
+                    原题面 ({activeStatement.lang.toUpperCase()})
+                  </span>
+                )
+              ) : null}
+              {showDualOriginalToggle && viewingChinese && activeStatement?.is_stale ? (
+                <span className="badge badge-warning" data-testid="statement-stale-reader-badge">
+                  原题面已更新
+                </span>
+              ) : null}
             </div>
             <h1 className="page-title" data-testid="problem-detail-title">
               {activeStatement ? activeStatement.title : problem.title}
@@ -120,27 +172,43 @@ export function ProblemStatementPanel({ problem }: ProblemStatementPanelProps) {
           </div>
 
           {problem.statements.length > 1 ? (
-            <div
-              className="lang-toggle-group"
-              role="tablist"
-              aria-label="Statement language"
-              data-testid="statement-lang-toggle"
-            >
-              {problem.statements.map((stmt) => (
+            <div className="row-actions" style={{ alignItems: "center" }}>
+              {showDualOriginalToggle && originalStatement && zhStatement ? (
                 <button
-                  key={stmt.lang}
                   type="button"
-                  role="tab"
-                  aria-selected={stmt.lang === activeStatement?.lang}
-                  data-testid={`statement-lang-tab-${stmt.lang}`}
-                  className={`btn btn-sm ${
-                    stmt.lang === activeStatement?.lang ? "btn-primary" : ""
-                  }`}
-                  onClick={() => setSelectedLang(stmt.lang)}
+                  className="btn btn-sm btn-primary"
+                  data-testid="toggle-original-statement-btn"
+                  onClick={() =>
+                    setSelectedLang(viewingChinese ? originalStatement.lang : zhStatement.lang)
+                  }
                 >
-                  {formatLangTabLabel(stmt.lang, langs)}
+                  {viewingChinese
+                    ? "查看原题面 / View Original"
+                    : "返回中文译文 / Back to Chinese"}
                 </button>
-              ))}
+              ) : null}
+              <div
+                className="lang-toggle-group"
+                role="tablist"
+                aria-label="Statement language"
+                data-testid="statement-lang-toggle"
+              >
+                {problem.statements.map((stmt) => (
+                  <button
+                    key={stmt.lang}
+                    type="button"
+                    role="tab"
+                    aria-selected={stmt.lang === activeStatement?.lang}
+                    data-testid={`statement-lang-tab-${stmt.lang}`}
+                    className={`btn btn-sm ${
+                      stmt.lang === activeStatement?.lang ? "btn-primary" : ""
+                    }`}
+                    onClick={() => setSelectedLang(stmt.lang)}
+                  >
+                    {formatLangTabLabel(stmt.lang, langs)}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : null}
         </div>

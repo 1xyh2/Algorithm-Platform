@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 EXPECTED_API_KEY = os.environ.get("MOCK_LLM_API_KEY", "").strip()
+_RECORDED_REQUESTS_LOCK = threading.Lock()
+_RECORDED_REQUESTS: list[dict[str, Any]] = []
+_API_ASSET_RE = re.compile(r"/api/v1/assets/[A-Za-z0-9._/%-]+")
+_REL_ASSET_RE = re.compile(r"(?<![A-Za-z0-9_/-])(?:\./)?assets/[A-Za-z0-9._/%-]+")
 
 CPP_ADD_SOLUTION = r"""#include <iostream>
 using namespace std;
@@ -132,7 +139,127 @@ int main() {
 """
 
 
+def _extract_embedded_translation_source(prompt_text: str) -> dict[str, Any]:
+    marker = "Authoritative original statement JSON:\n"
+    idx = prompt_text.find(marker)
+    if idx != -1:
+        tail = prompt_text[idx + len(marker) :]
+    else:
+        tail = prompt_text
+    start = tail.find("{")
+    while start != -1:
+        depth = 0
+        in_str = False
+        esc = False
+        for pos in range(start, len(tail)):
+            ch = tail[pos]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    candidate = tail[start : pos + 1]
+                    try:
+                        parsed = json.loads(candidate)
+                    except ValueError:
+                        break
+                    if isinstance(parsed, dict) and "description_md" in parsed and "title" in parsed:
+                        return parsed
+                    break
+        start = tail.find("{", start + 1)
+    return {}
+
+
+def _collect_prompt_assets(prompt_text: str) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for regex in (_API_ASSET_RE, _REL_ASSET_RE):
+        for match in regex.finditer(prompt_text):
+            val = match.group(0).rstrip(".,;:")
+            if val.startswith("./"):
+                val = val[2:]
+            if val not in seen:
+                seen.add(val)
+                ordered.append(val)
+    return ordered
+
+
+def _build_translation_reply(prompt_text: str) -> str:
+    is_retry = "[TASK:TRANSLATE_STATEMENT_RETRY]" in prompt_text
+    source_obj = _extract_embedded_translation_source(prompt_text)
+    orig_title = str(source_obj.get("title") or "Untitled Problem")
+    raw_exps = source_obj.get("sample_explanations")
+    translated_exps: list[dict[str, Any]] = []
+    if isinstance(raw_exps, list):
+        for entry in raw_exps:
+            if isinstance(entry, dict) and isinstance(entry.get("index"), int):
+                translated_exps.append(
+                    {
+                        "index": entry["index"],
+                        "explanation": f"中文样例说明：{entry.get('explanation', '')}",
+                    }
+                )
+
+    assets = _collect_prompt_assets(json.dumps(source_obj, ensure_ascii=False))
+    asset_md = " ".join(f"![图]({url})" for url in assets)
+
+    if "[SCENARIO:TR_SLOW_LOCK]" in prompt_text and not is_retry:
+        time.sleep(2.5)
+
+    if "[SCENARIO:TR_WARNING_DRAFT]" in prompt_text:
+        return json.dumps(
+            {
+                "title": f"草稿译文：{orig_title}",
+                "description_md": "持续存在 <script>alert(1)</script> 与未闭合公式 $n + m",
+                "input_format_md": "输入整数 $n$。",
+                "output_format_md": "输出答案。",
+                "constraints_and_hints_md": "$1 \\le n \\le 10^5$。",
+                "sample_explanations": translated_exps,
+            },
+            ensure_ascii=False,
+        )
+
+    if "[SCENARIO:TR_RETRY_PASS]" in prompt_text and not is_retry:
+        return json.dumps(
+            {
+                "title": f"初版坏译文：{orig_title}",
+                "description_md": "第一次返回未闭合公式 $a + b 且丢失图片链接。",
+                "input_format_md": "输入两个整数 $a, b$。",
+                "output_format_md": "输出一个整数。",
+                "constraints_and_hints_md": "$1 \\le a, b \\le 10^9$。",
+                "sample_explanations": translated_exps,
+            },
+            ensure_ascii=False,
+        )
+
+    suffix = f"\n\n{asset_md}" if asset_md else ""
+    return json.dumps(
+        {
+            "title": f"中文译文：{orig_title}",
+            "description_md": f"给定两个整数 $a$ 和 $b$，请计算并输出 $a + b$。{suffix}",
+            "input_format_md": "第一行包含两个整数 $a$ 和 $b$。",
+            "output_format_md": "输出一个整数，表示 $a + b$ 的结果。",
+            "constraints_and_hints_md": "$1 \\le a, b \\le 10^9$。",
+            "sample_explanations": translated_exps,
+        },
+        ensure_ascii=False,
+    )
+
+
 def _build_reply(prompt_text: str) -> str:
+    if "[TASK:TRANSLATE_STATEMENT]" in prompt_text or "[TASK:TRANSLATE_STATEMENT_RETRY]" in prompt_text:
+        return _build_translation_reply(prompt_text)
+
     if "[TASK:ANALYZE_SPJ]" in prompt_text:
         if "[SCENARIO:SPJ_CONSTRUCTIVE]" in prompt_text:
             return json.dumps(
@@ -183,8 +310,23 @@ def _build_reply(prompt_text: str) -> str:
 
 class MockLlmHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        if self.path.split("?", 1)[0] == "/healthz":
+        path = self.path.split("?", 1)[0]
+        if path == "/healthz":
             self._send_json(HTTPStatus.OK, {"status": "ok"})
+            return
+        if path == "/requests":
+            with _RECORDED_REQUESTS_LOCK:
+                snapshot = list(_RECORDED_REQUESTS)
+            self._send_json(HTTPStatus.OK, {"count": len(snapshot), "requests": snapshot})
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def do_DELETE(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path == "/requests":
+            with _RECORDED_REQUESTS_LOCK:
+                _RECORDED_REQUESTS.clear()
+            self._send_json(HTTPStatus.OK, {"cleared": True})
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
@@ -207,6 +349,11 @@ class MockLlmHandler(BaseHTTPRequestHandler):
         except Exception:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid json"})
             return
+
+        with _RECORDED_REQUESTS_LOCK:
+            _RECORDED_REQUESTS.append(body)
+            if len(_RECORDED_REQUESTS) > 200:
+                del _RECORDED_REQUESTS[:-200]
 
         messages = body.get("messages") or []
         prompt_text = "\n".join(str(m.get("content", "")) for m in messages if isinstance(m, dict))

@@ -562,6 +562,14 @@ def _replace_problem_statements(
         is_orig = payload.lang == resolved_original_lang
         existing = existing_by_lang.get(payload.lang)
         if existing is not None:
+            content_changed = (
+                existing.title != payload.title
+                or existing.description_md != payload.description_md
+                or existing.input_format_md != payload.input_format_md
+                or existing.output_format_md != payload.output_format_md
+                or existing.constraints_and_hints_md != payload.constraints_and_hints_md
+                or (existing.samples_json or []) != samples_data
+            )
             existing.title = payload.title
             existing.description_md = payload.description_md
             existing.input_format_md = payload.input_format_md
@@ -573,12 +581,12 @@ def _replace_problem_statements(
                 existing.is_stale = False
             else:
                 existing.is_stale = False
-                if payload.translation_source is not None:
-                    existing.translation_source = payload.translation_source
-                else:
+                if content_changed or payload.translation_source is None or payload.translation_source == "manual":
                     existing.translation_source = "manual"
-                if actor_user_id is not None:
-                    existing.translated_by = actor_user_id
+                    if actor_user_id is not None:
+                        existing.translated_by = actor_user_id
+                else:
+                    existing.translation_source = payload.translation_source
         else:
             translation_source = (
                 None
@@ -1341,6 +1349,18 @@ def problem_to_list_item(
     user_status: UserProblemStatusValue = "unattempted",
 ) -> ProblemListItemResponse:
     primary = _choose_primary_statement(problem.statements)
+    original_stmt = next((stmt for stmt in problem.statements if stmt.is_original), None)
+    if original_stmt is None and problem.statements:
+        original_stmt = problem.statements[0]
+    zh_translation = next(
+        (
+            stmt
+            for stmt in problem.statements
+            if stmt.lang.lower() in ("zh", "zh-cn")
+            and (original_stmt is None or stmt.id != original_stmt.id)
+        ),
+        None,
+    )
     tags = sorted(
         (link.tag for link in problem.tag_links if link.tag is not None),
         key=lambda t: (t.parent_id is not None, t.sort_order, t.id),
@@ -1350,6 +1370,9 @@ def problem_to_list_item(
         problem_code=problem.problem_code,
         title=primary.title if primary is not None else problem.problem_code,
         available_langs=[stmt.lang for stmt in problem.statements],
+        original_lang=original_stmt.lang if original_stmt is not None else None,
+        has_zh_translation=zh_translation is not None,
+        translation_stale=bool(zh_translation.is_stale) if zh_translation is not None else False,
         visibility=problem.visibility,
         status=problem.status,
         origin_org_id=problem.origin_org_id,

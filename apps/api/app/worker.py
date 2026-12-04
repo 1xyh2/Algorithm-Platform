@@ -45,6 +45,7 @@ from app.modules.testcase_gen.staging_store import (
     run_staging_gc_once,
 )
 from app.modules.testcase_gen.worker_runner import TestcaseGenWorkerPool
+from app.modules.translation.worker_runner import TranslationWorkerPool
 from app.modules.workspace.trash_gc import (
     purge_expired_trash_nodes,
     run_workspace_trash_gc_once,
@@ -86,15 +87,24 @@ def build_default_worker_tasks(
     settings: Settings,
     *,
     testcase_gen_pool: TestcaseGenWorkerPool | None = None,
+    translation_pool: TranslationWorkerPool | None = None,
 ) -> list[WorkerTask]:
     pool_holder: list[TestcaseGenWorkerPool] = (
         [testcase_gen_pool] if testcase_gen_pool is not None else []
+    )
+    translation_pool_holder: list[TranslationWorkerPool] = (
+        [translation_pool] if translation_pool is not None else []
     )
 
     def _run_testcase_gen_dispatch(ctx: WorkerContext) -> None:
         if not pool_holder:
             pool_holder.append(TestcaseGenWorkerPool(settings=ctx.settings))
         pool_holder[0].poll_and_dispatch_once(ctx)
+
+    def _run_translation_dispatch(ctx: WorkerContext) -> None:
+        if not translation_pool_holder:
+            translation_pool_holder.append(TranslationWorkerPool(settings=ctx.settings))
+        translation_pool_holder[0].poll_and_dispatch_once(ctx)
 
     return [
         WorkerTask(
@@ -121,6 +131,11 @@ def build_default_worker_tasks(
             name="testcase_gen_staging_gc",
             interval_seconds=settings.testgen_staging_gc_interval_seconds,
             run_once=run_staging_gc_once,
+        ),
+        WorkerTask(
+            name="translation_dispatcher",
+            interval_seconds=settings.translate_poll_interval_seconds,
+            run_once=_run_translation_dispatch,
         ),
     ]
 
@@ -184,12 +199,18 @@ class WorkerRuntime:
             if tasks is None
             else None
         )
+        self._translation_pool = (
+            TranslationWorkerPool(settings=settings, stop_event=self._stop_event)
+            if tasks is None
+            else None
+        )
         self._tasks: list[WorkerTask] = (
             list(tasks)
             if tasks is not None
             else build_default_worker_tasks(
                 settings,
                 testcase_gen_pool=self._testcase_gen_pool,
+                translation_pool=self._translation_pool,
             )
         )
         self._task_next_run: dict[str, float] = {}
@@ -410,6 +431,8 @@ class WorkerRuntime:
         self._stop_event.set()
         if self._testcase_gen_pool is not None:
             self._testcase_gen_pool.shutdown(wait=True)
+        if self._translation_pool is not None:
+            self._translation_pool.shutdown(wait=True)
         if self._consumer_thread is not None:
             self._consumer_thread.join(timeout=5.0)
         if self._consumer_mq_client is not None:

@@ -224,6 +224,8 @@ export interface ProblemStatementPayload {
   output_format_md: string;
   constraints_and_hints_md: string;
   samples: ProblemSample[];
+  is_original?: boolean;
+  translation_source?: TranslationSource | null;
 }
 
 export interface ProblemStatement extends ProblemStatementPayload {
@@ -417,11 +419,44 @@ export interface TestcaseGenJobListResponse {
   items: TestcaseGenJobDetail[];
 }
 
+export type TranslationStatusValue =
+  | "idle"
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "warning_draft"
+  | "failed";
+
+export type TranslationTrigger = "manual" | "auto_import";
+
+export interface TranslationStatusResponse {
+  problem_id: number;
+  problem_code: string;
+  status: TranslationStatusValue;
+  job_id: string | null;
+  source_lang: string | null;
+  target_lang: string;
+  trigger: TranslationTrigger | null;
+  llm_configured: boolean;
+  has_zh_translation: boolean;
+  zh_is_stale: boolean;
+  zh_translation_source: TranslationSource | null;
+  translation_warnings: string[];
+  retry_used: boolean;
+  model: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  updated_at: string | null;
+}
+
 export interface ProblemListItem {
   id: number;
   problem_code: string;
   title: string;
   available_langs: string[];
+  original_lang?: string | null;
+  has_zh_translation?: boolean;
+  translation_stale?: boolean;
   visibility: ProblemVisibility;
   status: ProblemStatus;
   origin_org_id: number | null;

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { BilingualOriginalReferencePane } from "@/components/BilingualOriginalReferencePane";
 import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { TestBundlePanel } from "@/components/TestBundlePanel";
@@ -15,8 +16,10 @@ import {
   createAdminProblem,
   createTeachProblem,
   fetchAdminProblemDetail,
+  fetchAdminProblemTranslationStatus,
   fetchAdminProblems,
   fetchTeachProblemDetail,
+  fetchTeachProblemTranslationStatus,
   fetchTeachProblems,
   fetchTopicTags,
   isAbortError,
@@ -24,10 +27,21 @@ import {
   publishTeachProblem,
   restoreAdminProblem,
   restoreTeachProblem,
+  triggerAdminProblemTranslation,
+  triggerTeachProblemTranslation,
   updateAdminProblem,
   updateTeachProblem,
 } from "@/lib/api-client";
 import { isFeatureEnabled } from "@/lib/feature-flags";
+import {
+  findChineseStatement,
+  findOriginalStatement,
+  formatLanguageName,
+  isActiveTranslationStatus,
+  isChineseLang,
+  translationStatusBadgeClass,
+  translationStatusLabel,
+} from "@/lib/translation-domain";
 import type {
   LanguageLimitOverride,
   ProblemCreatePayload,
@@ -40,6 +54,9 @@ import type {
   ProblemVisibility,
   SourcePlatform,
   TopicTagSummary,
+  TranslationSource,
+  TranslationStatusResponse,
+  TranslationStatusValue,
 } from "@/lib/types";
 
 interface ProblemManagerViewProps {
@@ -185,6 +202,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
   const [editingCode, setEditingCode] = useState<string | null>(null);
   const [bundleTargetCode, setBundleTargetCode] = useState<string | null>(null);
   const initialBundleParamConsumedRef = useRef(false);
+  const initialEditParamConsumedRef = useRef(false);
   const [visibility, setVisibility] = useState<ProblemVisibility>(
     mode === "admin" ? "platform_public" : "org_only",
   );
@@ -203,7 +221,16 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
   );
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
   const [statements, setStatements] = useState<ProblemStatementPayload[]>([emptyStatement("zh")]);
+  const [statementMeta, setStatementMeta] = useState<
+    Record<string, { is_original: boolean; is_stale: boolean; translation_source: TranslationSource | null }>
+  >({});
+  const [dirtyLangs, setDirtyLangs] = useState<Record<string, boolean>>({});
   const [activeLang, setActiveLang] = useState("zh");
+  const [showOriginalReference, setShowOriginalReference] = useState(true);
+
+  const [translationStatus, setTranslationStatus] = useState<TranslationStatusResponse | null>(null);
+  const [translationTriggering, setTranslationTriggering] = useState(false);
+  const [translationError, setTranslationError] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -215,6 +242,10 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
   const listControllerRef = useRef<AbortController | null>(null);
   const detailControllerRef = useRef<AbortController | null>(null);
   const mutationControllerRef = useRef<AbortController | null>(null);
+  const translationStatusControllerRef = useRef<AbortController | null>(null);
+  const translationTriggerControllerRef = useRef<AbortController | null>(null);
+  const prevTranslationStatusRef = useRef<TranslationStatusValue | null>(null);
+  const bilingualEnabled = isFeatureEnabled("aiBilingualTranslation");
 
   const abortAllRequests = useCallback(() => {
     listControllerRef.current?.abort();
@@ -223,6 +254,10 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     detailControllerRef.current = null;
     mutationControllerRef.current?.abort();
     mutationControllerRef.current = null;
+    translationStatusControllerRef.current?.abort();
+    translationStatusControllerRef.current = null;
+    translationTriggerControllerRef.current?.abort();
+    translationTriggerControllerRef.current = null;
   }, []);
 
   const resetEditorFields = useCallback(() => {
@@ -241,7 +276,14 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     setLanguageOverrides(emptyLanguageOverrides());
     setSelectedTagIds([]);
     setStatements([emptyStatement("zh")]);
+    setStatementMeta({});
+    setDirtyLangs({});
     setActiveLang("zh");
+    setShowOriginalReference(true);
+    setTranslationStatus(null);
+    setTranslationTriggering(false);
+    setTranslationError(null);
+    prevTranslationStatusRef.current = null;
     setFormError(null);
   }, [mode]);
 
@@ -419,64 +461,17 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     }));
   }, [tags]);
 
-  const closeEditor = () => {
-    detailControllerRef.current?.abort();
-    detailControllerRef.current = null;
-    setEditorOpen(false);
-    setEditingCode(null);
-    setFormError(null);
-  };
-
-  const openCreateForm = () => {
-    detailControllerRef.current?.abort();
-    detailControllerRef.current = null;
-    resetEditorFields();
-    setFeedback(null);
-    setEditorOpen(true);
-  };
-
-  const openEditForm = async (problemCode: string) => {
-    detailControllerRef.current?.abort();
-    const controller = new AbortController();
-    detailControllerRef.current = controller;
-    const detailReqId = ++detailReqIdRef.current;
-    const epoch = scopeEpochRef.current;
-
-    setFormError(null);
-    setFeedback(null);
-    try {
-      const detail: ProblemDetail =
-        mode === "admin"
-          ? await fetchAdminProblemDetail(problemCode, controller.signal)
-          : await fetchTeachProblemDetail(problemCode, targetOrgId, controller.signal);
-      if (
-        controller.signal.aborted ||
-        detailReqId !== detailReqIdRef.current ||
-        epoch !== scopeEpochRef.current
-      ) {
-        return;
-      }
-      setEditingCode(detail.problem_code);
-      setVisibility(detail.visibility);
-      setDifficulty(detail.difficulty);
-      setSourcePlatform((detail.source_platform as SourcePlatform) || "local");
-      setExternalId(detail.external_id ?? "");
-      setSourceUrl(detail.source_url ?? "");
-      setSourceDifficulty(detail.source_difficulty ?? "");
-      setContestSeries(detail.contest_series ?? "");
-      setContestYear(detail.contest_year ? String(detail.contest_year) : "");
-      setTimeLimitMs(String(detail.time_limit_ms));
-      setMemoryLimitKb(String(detail.memory_limit_kb));
-      setStrictLimits(detail.strict_limits);
-      setLanguageOverrides(hydrateLanguageOverrides(detail.language_limit_overrides));
-      setSelectedTagIds(detail.tags.map((t) => t.id));
-      const mapped = detail.statements.map((stmt) => ({
+  const hydrateStatementsFromDetail = useCallback(
+    (detail: ProblemDetail, preferredLang?: string) => {
+      const mapped: ProblemStatementPayload[] = detail.statements.map((stmt) => ({
         lang: stmt.lang,
         title: stmt.title,
         description_md: stmt.description_md,
         input_format_md: stmt.input_format_md,
         output_format_md: stmt.output_format_md,
         constraints_and_hints_md: stmt.constraints_and_hints_md,
+        is_original: stmt.is_original,
+        translation_source: stmt.translation_source ?? null,
         samples:
           stmt.samples.length > 0
             ? stmt.samples.map((s) => ({
@@ -486,19 +481,249 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
               }))
             : [{ input: "", output: "", explanation: "" }],
       }));
+      const meta: Record<
+        string,
+        { is_original: boolean; is_stale: boolean; translation_source: TranslationSource | null }
+      > = {};
+      for (const stmt of detail.statements) {
+        meta[stmt.lang] = {
+          is_original: Boolean(stmt.is_original),
+          is_stale: Boolean(stmt.is_stale),
+          translation_source: stmt.translation_source ?? null,
+        };
+      }
       setStatements(mapped.length > 0 ? mapped : [emptyStatement("zh")]);
-      setActiveLang(mapped[0]?.lang ?? "zh");
-      setEditorOpen(true);
-    } catch (err: unknown) {
-      if (
-        controller.signal.aborted ||
-        detailReqId !== detailReqIdRef.current ||
-        epoch !== scopeEpochRef.current ||
-        isAbortError(err)
-      ) {
+      setStatementMeta(meta);
+      setDirtyLangs({});
+      if (preferredLang && mapped.some((s) => s.lang === preferredLang)) {
+        setActiveLang(preferredLang);
+      } else {
+        setActiveLang(mapped[0]?.lang ?? "zh");
+      }
+    },
+    [],
+  );
+
+  const loadTranslationStatus = useCallback(
+    async (problemCode: string) => {
+      if (!bilingualEnabled) {
         return;
       }
-      setError(err instanceof Error ? err.message : "Failed to load problem details");
+      translationStatusControllerRef.current?.abort();
+      const controller = new AbortController();
+      translationStatusControllerRef.current = controller;
+      const epoch = scopeEpochRef.current;
+
+      try {
+        const nextStatus =
+          mode === "admin"
+            ? await fetchAdminProblemTranslationStatus(problemCode, controller.signal)
+            : await fetchTeachProblemTranslationStatus(problemCode, targetOrgId, controller.signal);
+        if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+          return;
+        }
+        const prevStatus = prevTranslationStatusRef.current;
+        prevTranslationStatusRef.current = nextStatus.status;
+        setTranslationStatus(nextStatus);
+        setTranslationError(null);
+
+        if (
+          isActiveTranslationStatus(prevStatus) &&
+          (nextStatus.status === "succeeded" || nextStatus.status === "warning_draft")
+        ) {
+          const refreshed =
+            mode === "admin"
+              ? await fetchAdminProblemDetail(problemCode, controller.signal)
+              : await fetchTeachProblemDetail(problemCode, targetOrgId, controller.signal);
+          if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+            return;
+          }
+          hydrateStatementsFromDetail(refreshed, "zh");
+          setFeedback(
+            nextStatus.status === "warning_draft"
+              ? `AI 翻译草稿已生成 (${refreshed.problem_code})，请根据校验提示精修后保存。`
+              : `AI 中文译文已生成 (${refreshed.problem_code})，可对照原题面进一步编辑。`,
+          );
+          void loadList();
+        }
+      } catch (err: unknown) {
+        if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+          return;
+        }
+        setTranslationError(
+          err instanceof ApiClientError || err instanceof Error
+            ? err.message
+            : "Failed to load translation status",
+        );
+      }
+    },
+    [bilingualEnabled, hydrateStatementsFromDetail, loadList, mode, targetOrgId],
+  );
+
+  const closeEditor = () => {
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    translationStatusControllerRef.current?.abort();
+    translationStatusControllerRef.current = null;
+    translationTriggerControllerRef.current?.abort();
+    translationTriggerControllerRef.current = null;
+    setEditorOpen(false);
+    setEditingCode(null);
+    setTranslationStatus(null);
+    setTranslationError(null);
+    prevTranslationStatusRef.current = null;
+    setFormError(null);
+  };
+
+  const openCreateForm = () => {
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
+    translationStatusControllerRef.current?.abort();
+    translationStatusControllerRef.current = null;
+    resetEditorFields();
+    setFeedback(null);
+    setEditorOpen(true);
+  };
+
+  const openEditForm = useCallback(
+    async (problemCode: string, preferredLang?: string) => {
+      detailControllerRef.current?.abort();
+      translationStatusControllerRef.current?.abort();
+      const controller = new AbortController();
+      detailControllerRef.current = controller;
+      const detailReqId = ++detailReqIdRef.current;
+      const epoch = scopeEpochRef.current;
+
+      setFormError(null);
+      setFeedback(null);
+      setTranslationStatus(null);
+      setTranslationError(null);
+      prevTranslationStatusRef.current = null;
+      try {
+        const detail: ProblemDetail =
+          mode === "admin"
+            ? await fetchAdminProblemDetail(problemCode, controller.signal)
+            : await fetchTeachProblemDetail(problemCode, targetOrgId, controller.signal);
+        if (
+          controller.signal.aborted ||
+          detailReqId !== detailReqIdRef.current ||
+          epoch !== scopeEpochRef.current
+        ) {
+          return;
+        }
+        setEditingCode(detail.problem_code);
+        setVisibility(detail.visibility);
+        setDifficulty(detail.difficulty);
+        setSourcePlatform((detail.source_platform as SourcePlatform) || "local");
+        setExternalId(detail.external_id ?? "");
+        setSourceUrl(detail.source_url ?? "");
+        setSourceDifficulty(detail.source_difficulty ?? "");
+        setContestSeries(detail.contest_series ?? "");
+        setContestYear(detail.contest_year ? String(detail.contest_year) : "");
+        setTimeLimitMs(String(detail.time_limit_ms));
+        setMemoryLimitKb(String(detail.memory_limit_kb));
+        setStrictLimits(detail.strict_limits);
+        setLanguageOverrides(hydrateLanguageOverrides(detail.language_limit_overrides));
+        setSelectedTagIds(detail.tags.map((t) => t.id));
+        hydrateStatementsFromDetail(detail, preferredLang);
+        setEditorOpen(true);
+
+        const orig = findOriginalStatement(detail.statements);
+        if (bilingualEnabled && orig && !isChineseLang(orig.lang)) {
+          void loadTranslationStatus(detail.problem_code);
+        }
+      } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          detailReqId !== detailReqIdRef.current ||
+          epoch !== scopeEpochRef.current ||
+          isAbortError(err)
+        ) {
+          return;
+        }
+        setError(err instanceof Error ? err.message : "Failed to load problem details");
+      }
+    },
+    [bilingualEnabled, hydrateStatementsFromDetail, loadTranslationStatus, mode, targetOrgId],
+  );
+
+  useEffect(() => {
+    if (initialEditParamConsumedRef.current || !listData) {
+      return;
+    }
+    if (typeof window === "undefined") {
+      return;
+    }
+    const requested = new URLSearchParams(window.location.search).get("edit")?.trim();
+    if (!requested) {
+      initialEditParamConsumedRef.current = true;
+      return;
+    }
+    const matched = listData.items.find(
+      (item) => item.problem_code.toUpperCase() === requested.toUpperCase(),
+    );
+    if (matched) {
+      initialEditParamConsumedRef.current = true;
+      void openEditForm(matched.problem_code);
+    }
+  }, [listData, openEditForm]);
+
+  useEffect(() => {
+    if (
+      !bilingualEnabled ||
+      !editorOpen ||
+      !editingCode ||
+      switchingOrg ||
+      !isActiveTranslationStatus(translationStatus?.status)
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void loadTranslationStatus(editingCode);
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [bilingualEnabled, editingCode, editorOpen, loadTranslationStatus, switchingOrg, translationStatus?.status]);
+
+  const handleTriggerAiTranslation = async () => {
+    if (!editingCode || switchingOrg) {
+      return;
+    }
+    translationTriggerControllerRef.current?.abort();
+    const controller = new AbortController();
+    translationTriggerControllerRef.current = controller;
+    const epoch = scopeEpochRef.current;
+
+    setTranslationTriggering(true);
+    setTranslationError(null);
+    setFeedback(null);
+    try {
+      const nextStatus =
+        mode === "admin"
+          ? await triggerAdminProblemTranslation(editingCode, controller.signal)
+          : await triggerTeachProblemTranslation(editingCode, targetOrgId, controller.signal);
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+        return;
+      }
+      prevTranslationStatusRef.current = nextStatus.status;
+      setTranslationStatus(nextStatus);
+    } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
+      setTranslationError(
+        err instanceof ApiClientError
+          ? `${err.message} (${err.code})`
+          : err instanceof Error
+            ? err.message
+            : "Failed to trigger AI translation",
+      );
+      void loadTranslationStatus(editingCode);
+    } finally {
+      if (epoch === scopeEpochRef.current) {
+        setTranslationTriggering(false);
+      }
     }
   };
 
@@ -518,8 +743,21 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
 
   const activeStatement =
     statements.find((s) => s.lang === activeLang) ?? statements[0] ?? emptyStatement("zh");
+  const editorOriginalStatement = useMemo(
+    () => findOriginalStatement(statements),
+    [statements],
+  );
+  const editorZhStatement = useMemo(
+    () => findChineseStatement(statements),
+    [statements],
+  );
+  const isForeignOriginalProblem =
+    editorOriginalStatement !== null && !isChineseLang(editorOriginalStatement.lang);
+  const zhMeta = editorZhStatement ? statementMeta[editorZhStatement.lang] : undefined;
+  const zhIsStale = Boolean(zhMeta?.is_stale || translationStatus?.zh_is_stale);
 
   const updateActiveStatement = (patch: Partial<ProblemStatementPayload>) => {
+    setDirtyLangs((prev) => ({ ...prev, [activeStatement.lang]: true }));
     setStatements((prev) =>
       prev.map((stmt) => (stmt.lang === activeStatement.lang ? { ...stmt, ...patch } : stmt)),
     );
@@ -530,12 +768,21 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       setActiveLang(lang);
       return;
     }
-    setStatements((prev) => [...prev, emptyStatement(lang)]);
+    const baseSamples =
+      editorOriginalStatement && editorOriginalStatement.samples.length > 0
+        ? editorOriginalStatement.samples.map((sample) => ({
+            input: sample.input,
+            output: sample.output,
+            explanation: sample.explanation ?? "",
+          }))
+        : [{ input: "", output: "", explanation: "" }];
+    setStatements((prev) => [...prev, { ...emptyStatement(lang), samples: baseSamples }]);
+    setDirtyLangs((prev) => ({ ...prev, [lang]: true }));
     setActiveLang(lang);
   };
 
   const removeLanguage = (lang: string) => {
-    if (statements.length <= 1) {
+    if (statements.length <= 1 || statementMeta[lang]?.is_original) {
       return;
     }
     const next = statements.filter((s) => s.lang !== lang);
@@ -592,17 +839,29 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
 
     setSubmitting(true);
 
-    const cleanedStatements = statements.map((stmt) => ({
-      ...stmt,
-      title: stmt.title.trim(),
-      samples: stmt.samples
-        .filter((s) => s.input !== "" || s.output !== "" || (s.explanation ?? "").trim() !== "")
-        .map((s) => ({
-          input: s.input,
-          output: s.output,
-          explanation: s.explanation?.trim() ? s.explanation : null,
-        })),
-    }));
+    const cleanedStatements = statements.map((stmt) => {
+      const meta = statementMeta[stmt.lang];
+      const isOrig = meta ? meta.is_original : stmt.is_original;
+      const editedOrStale = Boolean(dirtyLangs[stmt.lang]) || Boolean(meta?.is_stale);
+      const resolvedTranslationSource: TranslationSource | null | undefined = isOrig
+        ? undefined
+        : editedOrStale
+          ? "manual"
+          : (meta?.translation_source ?? "manual");
+      return {
+        ...stmt,
+        is_original: isOrig,
+        translation_source: resolvedTranslationSource,
+        title: stmt.title.trim(),
+        samples: stmt.samples
+          .filter((s) => s.input !== "" || s.output !== "" || (s.explanation ?? "").trim() !== "")
+          .map((s) => ({
+            input: s.input,
+            output: s.output,
+            explanation: s.explanation?.trim() ? s.explanation : null,
+          })),
+      };
+    });
 
     const parsedYear = contestYear.trim() ? Number.parseInt(contestYear.trim(), 10) : null;
     const payload: ProblemCreatePayload = {
@@ -1065,6 +1324,161 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                 </div>
 
                 <div className="statement-editor-section">
+                  {editingCode && bilingualEnabled && isForeignOriginalProblem ? (
+                    <div
+                      className="translation-workbench-bar"
+                      data-testid="bilingual-translation-panel"
+                    >
+                      {zhIsStale ? (
+                        <div
+                          className="alert alert-warning"
+                          role="status"
+                          data-testid="translation-stale-banner"
+                        >
+                          <div className="card-header-row" style={{ marginBottom: 4 }}>
+                            <strong>
+                              译文已过期 / Translation Stale (translation_stale)
+                            </strong>
+                            <div className="row-actions">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                data-testid="stale-retranslate-btn"
+                                disabled={
+                                  translationTriggering ||
+                                  isActiveTranslationStatus(translationStatus?.status) ||
+                                  translationStatus?.llm_configured === false
+                                }
+                                onClick={() => void handleTriggerAiTranslation()}
+                              >
+                                重新 AI 翻译 / Re-translate
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                data-testid="stale-edit-zh-btn"
+                                onClick={() => {
+                                  setActiveLang("zh");
+                                  setShowOriginalReference(true);
+                                }}
+                              >
+                                编辑中文译文 / Edit Chinese
+                              </button>
+                            </div>
+                          </div>
+                          <div>
+                            原题面 ({editorOriginalStatement.lang.toUpperCase()}) 已重新导入更新，当前中文译文已保留且未被覆盖。请核对原题面后重新翻译或保存手工精修以清除过期标记。
+                          </div>
+                        </div>
+                      ) : null}
+
+                      <div className="card-header-row" style={{ marginBottom: 0 }}>
+                        <div className="row-actions">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            data-testid="one-click-ai-translate-btn"
+                            disabled={
+                              translationTriggering ||
+                              isActiveTranslationStatus(translationStatus?.status) ||
+                              translationStatus?.llm_configured === false
+                            }
+                            onClick={() => void handleTriggerAiTranslation()}
+                          >
+                            {translationTriggering ||
+                            isActiveTranslationStatus(translationStatus?.status)
+                              ? "正在 AI 翻译..."
+                              : "一键 AI 翻译 / One-Click AI Translate"}
+                          </button>
+                          {translationStatus ? (
+                            <span
+                              className={translationStatusBadgeClass(translationStatus.status)}
+                              data-testid="translation-status-badge"
+                            >
+                              {translationStatusLabel(translationStatus.status)}
+                            </span>
+                          ) : null}
+                          {zhMeta?.translation_source ? (
+                            <span
+                              className="badge"
+                              data-testid="translation-source-badge"
+                            >
+                              {zhMeta.translation_source === "manual"
+                                ? "人工精修 (manual)"
+                                : "AI DeepSeek (ai_deepseek)"}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="row-actions">
+                          {isChineseLang(activeStatement.lang) ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              data-testid="toggle-original-ref-btn"
+                              onClick={() => setShowOriginalReference((prev) => !prev)}
+                            >
+                              {showOriginalReference
+                                ? "隐藏原题面对照 / Hide Original"
+                                : "对照原题面 / Compare Original"}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {translationStatus?.llm_configured === false ? (
+                        <p className="muted-note">
+                          LLM 网关未配置（请设置 LLM_BASE_URL 与 LLM_API_KEY 后再使用一键 AI 翻译）。
+                        </p>
+                      ) : null}
+
+                      {isActiveTranslationStatus(translationStatus?.status) ? (
+                        <p className="muted-note" data-testid="translation-progress-note">
+                          后台翻译任务执行中（已锁定当前题目防重复计费，冻结样例 I/O 并自动校验 LaTeX 与图片链接）...
+                        </p>
+                      ) : null}
+
+                      {translationError ? (
+                        <div
+                          className="alert alert-danger"
+                          role="alert"
+                          data-testid="translation-error-alert"
+                        >
+                          {translationError}
+                        </div>
+                      ) : translationStatus?.status === "failed" &&
+                        translationStatus.error_message ? (
+                        <div
+                          className="alert alert-danger"
+                          role="alert"
+                          data-testid="translation-error-alert"
+                        >
+                          {translationStatus.error_code
+                            ? `[${translationStatus.error_code}] `
+                            : ""}
+                          {translationStatus.error_message}
+                        </div>
+                      ) : null}
+
+                      {translationStatus && translationStatus.translation_warnings.length > 0 ? (
+                        <div
+                          className="alert alert-warning"
+                          role="status"
+                          data-testid="translation-warnings-callout"
+                        >
+                          <strong>
+                            翻译校验警告（已保存草稿，请手工精修后点击 Save Changes）：
+                          </strong>
+                          <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                            {translationStatus.translation_warnings.map((warn, idx) => (
+                              <li key={idx}>{warn}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   <div className="card-header-row">
                     <div className="row-actions">
                       <strong style={{ fontSize: 14 }}>Statement Languages:</strong>
@@ -1078,9 +1492,10 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                             }`}
                             onClick={() => setActiveLang(stmt.lang)}
                           >
-                            {stmt.lang === "zh" ? "中文 (zh)" : stmt.lang === "en" ? "English (en)" : stmt.lang}
+                            {formatLanguageName(stmt.lang)}
+                            {statementMeta[stmt.lang]?.is_original ? " · 原" : ""}
                           </button>
-                          {statements.length > 1 ? (
+                          {statements.length > 1 && !statementMeta[stmt.lang]?.is_original ? (
                             <button
                               type="button"
                               className="btn btn-sm btn-ghost"
@@ -1118,7 +1533,34 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                     </div>
                   </div>
 
-                  <div className="form-stack">
+                  <div
+                    className={
+                      bilingualEnabled &&
+                      isForeignOriginalProblem &&
+                      isChineseLang(activeStatement.lang) &&
+                      showOriginalReference &&
+                      editorOriginalStatement
+                        ? "bilingual-workbench"
+                        : undefined
+                    }
+                    data-testid={
+                      bilingualEnabled &&
+                      isForeignOriginalProblem &&
+                      isChineseLang(activeStatement.lang) &&
+                      showOriginalReference &&
+                      editorOriginalStatement
+                        ? "bilingual-workbench"
+                        : undefined
+                    }
+                  >
+                    {bilingualEnabled &&
+                    isForeignOriginalProblem &&
+                    isChineseLang(activeStatement.lang) &&
+                    showOriginalReference &&
+                    editorOriginalStatement ? (
+                      <BilingualOriginalReferencePane statement={editorOriginalStatement} />
+                    ) : null}
+                    <div className="form-stack">
                     <div className="field">
                       <label htmlFor={`stmt-title-${activeStatement.lang}`}>
                         Title ({activeStatement.lang})
@@ -1247,6 +1689,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                       </div>
                     </div>
                   </div>
+                  </div>
                 </div>
 
                 <div className="row-actions">
@@ -1345,13 +1788,31 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                           {item.problem_code}
                         </td>
                         <td>
-                          <Link
-                            href={`/problems/${item.problem_code}`}
-                            className="text-link"
-                            style={{ fontWeight: 600 }}
-                          >
-                            {item.title}
-                          </Link>
+                          <div className="row-actions" style={{ gap: 6 }}>
+                            <Link
+                              href={`/problems/${item.problem_code}`}
+                              className="text-link"
+                              style={{ fontWeight: 600 }}
+                            >
+                              {item.title}
+                            </Link>
+                            {bilingualEnabled &&
+                            item.original_lang &&
+                            !isChineseLang(item.original_lang) ? (
+                              <span className="badge mono">
+                                {item.original_lang.toUpperCase()}
+                                {item.has_zh_translation ? " → ZH" : ""}
+                              </span>
+                            ) : null}
+                            {bilingualEnabled && item.translation_stale ? (
+                              <span
+                                className="badge badge-warning"
+                                data-testid={`problem-stale-badge-${item.problem_code}`}
+                              >
+                                译文过期
+                              </span>
+                            ) : null}
+                          </div>
                         </td>
                         <td>
                           <span
@@ -1422,6 +1883,28 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                 onClick={() => void handlePublish(item.problem_code)}
                               >
                                 Publish
+                              </button>
+                            ) : null}
+                            {bilingualEnabled &&
+                            item.original_lang &&
+                            !isChineseLang(item.original_lang) ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                data-testid={`translate-problem-${item.problem_code}`}
+                                onClick={() => {
+                                  setBundleTargetCode(null);
+                                  void openEditForm(
+                                    item.problem_code,
+                                    item.has_zh_translation ? "zh" : item.original_lang ?? undefined,
+                                  );
+                                }}
+                              >
+                                {item.translation_stale
+                                  ? "重新翻译"
+                                  : item.has_zh_translation
+                                    ? "译文编辑"
+                                    : "AI 翻译"}
                               </button>
                             ) : null}
                             <button
