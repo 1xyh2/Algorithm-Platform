@@ -590,3 +590,332 @@ def test_governance_seams_active_contest_cross_org_and_gc_exemption() -> None:
     finally:
         engine.dispose()
 
+
+def test_teacher_class_membership_enforcement_and_contest_result_isolation(tmp_path) -> None:
+    import hashlib
+    import json
+
+    from app.models import (
+        AuditLog,
+        Classroom,
+        ClassStudent,
+        ClassTeacher,
+        ContestParticipant,
+        Organization,
+        Problem,
+        ProblemStatement,
+        Submission,
+        SubmissionDetail,
+        TestBundle,
+        User,
+        UserProblemStatus,
+    )
+    from app.modules.auth.errors import ApiError
+    from app.modules.auth.types import (
+        ActingOrg,
+        ActorUser,
+        AuthContext,
+        OrgScopedAuthContext,
+        OrgStatus,
+        Role,
+        UserStatus,
+    )
+    from app.modules.contests.schemas import (
+        ContestCreateRequest,
+        ContestExtendRequest,
+        ContestProblemInput,
+    )
+    from app.modules.contests.scoring import EnrollmentMode
+    from app.modules.contests.service import (
+        create_contest,
+        extend_contest,
+        get_teach_contest_detail,
+        publish_contest,
+    )
+    from app.modules.judge_transport.contract import CaseResultData, JobSummaryData, JudgeResultEvent
+    from app.modules.submissions.result_handler import apply_submission_result
+
+    class _NoopRedis:
+        def get(self, *_a, **_k):
+            return None
+
+        def delete(self, *_a, **_k):
+            return 0
+
+        def publish(self, *_a, **_k):
+            return 0
+
+        def eval(self, *_a, **_k):
+            return 1
+
+        def hincrby(self, *_a, **_k):
+            return 1
+
+        def expire(self, *_a, **_k):
+            return True
+
+    engine, session_factory = _make_sqlite_session()
+    try:
+        with session_factory() as db:
+            org = Organization(name="Org T", slug="org-t", timezone="Asia/Shanghai", status="active")
+            db.add(org)
+            db.flush()
+            teacher = User(
+                org_id=org.id,
+                username="teach1",
+                display_name="Teacher 1",
+                password_hash="x",
+                role="teacher",
+                status="active",
+                must_change_password=False,
+            )
+            student = User(
+                org_id=org.id,
+                username="stu1",
+                display_name="Student 1",
+                password_hash="x",
+                role="student",
+                status="active",
+                must_change_password=False,
+            )
+            db.add_all([teacher, student])
+            db.flush()
+
+            cls = Classroom(org_id=org.id, name="Class 1", status="active")
+            db.add(cls)
+            db.flush()
+            ct = ClassTeacher(class_id=cls.id, teacher_id=teacher.id, org_id=org.id, is_lead=True)
+            cs = ClassStudent(class_id=cls.id, student_id=student.id, org_id=org.id)
+            db.add_all([ct, cs])
+
+            prob = Problem(
+                problem_code="P2001",
+                visibility="private",
+                status="published",
+                origin_org_id=org.id,
+                created_by=teacher.id,
+                source_platform="local",
+                difficulty="easy",
+                time_limit_ms=1000,
+                memory_limit_kb=262144,
+            )
+            db.add(prob)
+            db.flush()
+            db.add(
+                ProblemStatement(
+                    problem_id=prob.id,
+                    lang="zh",
+                    is_original=True,
+                    title="Private Contest Problem",
+                    description_md="desc",
+                    input_format_md="in",
+                    output_format_md="out",
+                    constraints_and_hints_md="c",
+                    samples_json=[],
+                )
+            )
+
+            rel = "b-2001/1"
+            bdir = tmp_path / rel
+            cdir = bdir / "cases"
+            cdir.mkdir(parents=True, exist_ok=True)
+            in_b = b"1 2\n"
+            out_b = b"3\n"
+            (cdir / "1.in").write_bytes(in_b)
+            (cdir / "1.out").write_bytes(out_b)
+            manifest = {
+                "schema_version": "1.0",
+                "checker": {"mode": "standard"},
+                "cases": [
+                    {
+                        "case_id": "1",
+                        "input_file": "cases/1.in",
+                        "output_file": "cases/1.out",
+                        "input_sha256": hashlib.sha256(in_b).hexdigest(),
+                        "output_sha256": hashlib.sha256(out_b).hexdigest(),
+                    }
+                ],
+            }
+            raw_m = json.dumps(manifest).encode("utf-8")
+            (bdir / "manifest.json").write_bytes(raw_m)
+
+            bundle = TestBundle(
+                problem_id=prob.id,
+                bundle_id="b-2001",
+                version=1,
+                provenance="manual",
+                checker_type="standard",
+                testcase_count=1,
+                total_size_bytes=len(raw_m) + len(in_b) + len(out_b),
+                manifest_sha256=hashlib.sha256(raw_m).hexdigest(),
+                storage_path=rel,
+                uploaded_by=teacher.id,
+            )
+            db.add(bundle)
+            db.flush()
+            prob.active_test_bundle_id = bundle.id
+            db.commit()
+
+            acting_org = ActingOrg(
+                id=org.id,
+                name=org.name,
+                slug=org.slug,
+                timezone=org.timezone,
+                status=OrgStatus.ACTIVE,
+            )
+            scoped = OrgScopedAuthContext(
+                auth=AuthContext(
+                    actor_user=ActorUser(
+                        id=teacher.id,
+                        org_id=org.id,
+                        org_name=org.name,
+                        username=teacher.username,
+                        display_name=teacher.display_name,
+                        role=Role.TEACHER,
+                        status=UserStatus.ACTIVE,
+                        must_change_password=False,
+                        avatar_url=None,
+                        preferred_language="cpp",
+                        bio=None,
+                    ),
+                    effective_org_id=org.id,
+                    is_acting_org=False,
+                    session_id="sess-1",
+                    acting_org=None,
+                ),
+                org=acting_org,
+            )
+
+            created = create_contest(
+                db,
+                scoped=scoped,
+                payload=ContestCreateRequest(
+                    title="Class Quiz",
+                    scoring_mode=ScoringMode.ICPC,
+                    enrollment_mode=EnrollmentMode.CLASSES,
+                    start_at=T0,
+                    end_at=T_END,
+                    problems=[ContestProblemInput(problem_id=prob.id, label="A")],
+                    class_ids=[cls.id],
+                ),
+                testcases_dir=tmp_path,
+                now_utc=T0 - dt.timedelta(hours=1),
+            )
+            assert created.warnings == []
+
+            published = publish_contest(
+                db,
+                scoped=scoped,
+                contest_id=created.id,
+                testcases_dir=tmp_path,
+                now_utc=T0 - dt.timedelta(minutes=30),
+            )
+            assert published.status == ContestStatus.SCHEDULED
+            assert published.problems[0].pinned_bundle_id is None
+
+            extended = extend_contest(
+                db,
+                scoped=scoped,
+                contest_id=created.id,
+                payload=ContestExtendRequest(add_minutes=15, reason="Network lag"),
+                now_utc=T0 + dt.timedelta(minutes=5),
+            )
+            assert extended.end_at == T_END + dt.timedelta(minutes=15)
+            audit_rows = db.query(AuditLog).filter(AuditLog.action == "contest.extended").all()
+            assert len(audit_rows) == 1
+            assert audit_rows[0].summary_json["delta_minutes"] == 15.0
+
+            # Remove teacher from class -> created_by must NOT bypass removal!
+            db.delete(ct)
+            db.commit()
+            with pytest.raises(ApiError) as exc_info:
+                get_teach_contest_detail(db, scoped=scoped, contest_id=created.id, now_utc=T0)
+            assert exc_info.value.status_code == 403
+
+            # Contest submission result must isolate Problem counters & UserProblemStatus
+            sub = Submission(
+                org_id=org.id,
+                user_id=student.id,
+                problem_id=prob.id,
+                judge_job_id="sub-contest-1",
+                context_type="contest",
+                context_id=created.id,
+                language="cpp17",
+                bundle_id="b-2001",
+                bundle_version=1,
+                status="pending",
+                passed_cases=0,
+                total_cases=1,
+                is_terminal=False,
+                created_at=T0 + dt.timedelta(minutes=12),
+            )
+            db.add(sub)
+            db.flush()
+            db.add(SubmissionDetail(submission_id=sub.id, source_code="int main(){}"))
+            db.add(
+                ContestParticipant(
+                    contest_id=created.id,
+                    org_id=org.id,
+                    user_id=student.id,
+                    enrolled_via="class",
+                    participation_status="active",
+                    joined_at=T0 + dt.timedelta(minutes=12),
+                    updated_at=T0 + dt.timedelta(minutes=12),
+                )
+            )
+            db.commit()
+
+        event = JudgeResultEvent(
+            schema_version="1.0",
+            job_id="sub-contest-1",
+            seq=1,
+            event_type="finished",
+            is_final=True,
+            verdict="AC",
+            error=None,
+            compile=None,
+            summary=JobSummaryData(time_ms=10, memory_kb=2048, raw_score=100.0, max_score=100.0),
+            exit_code=0,
+            stdout=None,
+            stdout_truncated=False,
+            stderr=None,
+            stderr_truncated=False,
+            raw={},
+            cases=(
+                CaseResultData(
+                    case_id="1",
+                    subtask_id=None,
+                    verdict="AC",
+                    time_ms=10,
+                    memory_kb=2048,
+                    score_ratio=1.0,
+                    checker_message="ok",
+                    exit_code=0,
+                ),
+            ),
+        )
+        apply_submission_result(
+            session_factory,
+            _NoopRedis(),  # type: ignore[arg-type]
+            event,
+            clock=lambda: T0 + dt.timedelta(minutes=12, seconds=2),
+        )
+
+        with session_factory() as db:
+            prob_after = db.get(Problem, prob.id)
+            assert prob_after is not None
+            assert prob_after.submission_count == 0
+            assert prob_after.accepted_count == 0
+            assert db.get(UserProblemStatus, (student.id, prob.id)) is None
+            part_after = db.query(ContestParticipant).filter_by(
+                contest_id=created.id, user_id=student.id
+            ).one()
+            assert part_after.solved_count == 1
+            assert part_after.score == 1
+            assert part_after.penalty == 12
+            assert part_after.submission_count == 1
+            assert part_after.problem_states_json["A"]["solved"] is True
+    finally:
+        engine.dispose()
+
+

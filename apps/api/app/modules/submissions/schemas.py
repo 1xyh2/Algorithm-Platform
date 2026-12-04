@@ -46,9 +46,10 @@ class SubmissionSummaryResponse(BaseModel):
     memory_kb: int | None
     raw_score: int | None
     max_score: int | None
-    passed_cases: int
+    passed_cases: int | None = 0
     total_cases: int
     is_terminal: bool
+    blind_masked: bool = False
     created_at: dt.datetime
     finished_at: dt.datetime | None
 
@@ -56,7 +57,7 @@ class SubmissionSummaryResponse(BaseModel):
 class SubmissionDetailResponse(SubmissionSummaryResponse):
     source_code: str
     compile_output: str | None = None
-    case_results: list[SubmissionCaseResult] = Field(default_factory=list)
+    case_results: list[SubmissionCaseResult] | None = Field(default_factory=list)
     error_message: str | None = None
 
 

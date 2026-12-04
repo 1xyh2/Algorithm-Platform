@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import time
 import uuid
 
@@ -8,6 +9,7 @@ from redis import Redis
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.clock import get_now
 from app.core.config import Settings
 from app.core.db import get_db
 from app.models.problem import MediaAsset, Problem
@@ -20,6 +22,7 @@ from app.modules.auth.rbac import (
     require_min_role,
 )
 from app.modules.auth.types import AuthContext, Role
+from app.modules.contests.service import can_view_problem_via_started_contest
 from app.modules.orgs.quotas import enforce_and_charge_org_storage
 from app.modules.problems.asset_storage import AssetStorage
 from app.modules.problems.media_validation import (
@@ -230,6 +233,7 @@ def get_media_asset(
     request: Request,
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> Response:
     normalized_id = public_id.strip().lower()
     asset = db.execute(
@@ -251,7 +255,12 @@ def get_media_asset(
         if asset.problem_id is None:
             raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
         problem = db.get(Problem, asset.problem_id)
-        if problem is None or not can_view_problem(ctx, problem):
+        if problem is None or (
+            not can_view_problem(ctx, problem)
+            and not can_view_problem_via_started_contest(
+                db, ctx, problem.id, now_utc=now_utc
+            )
+        ):
             raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
     else:
         raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
