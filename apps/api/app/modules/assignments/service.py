@@ -98,8 +98,13 @@ def _get_teacher_class_ids(db: Session, scoped: OrgScopedAuthContext) -> set[int
     return {int(cid) for cid in rows}
 
 
-def _load_assignment_with_relations(db: Session, assignment_id: int) -> Assignment | None:
-    return db.execute(
+def _load_assignment_with_relations(
+    db: Session,
+    assignment_id: int,
+    *,
+    for_update: bool = False,
+) -> Assignment | None:
+    stmt = (
         select(Assignment)
         .options(
             selectinload(Assignment.creator),
@@ -111,7 +116,10 @@ def _load_assignment_with_relations(db: Session, assignment_id: int) -> Assignme
         )
         .where(Assignment.id == assignment_id)
         .execution_options(populate_existing=True)
-    ).scalar_one_or_none()
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return db.execute(stmt).scalar_one_or_none()
 
 
 def _assert_teach_assignment_access(
@@ -146,7 +154,10 @@ def _assert_teach_assignment_access(
             "You cannot modify an assignment targeting classes you are not assigned to",
         )
 
-    if is_creator and assignment.status == AssignmentStatus.DRAFT.value:
+    if is_creator and assignment.status in (
+        AssignmentStatus.DRAFT.value,
+        AssignmentStatus.ARCHIVED.value,
+    ):
         return teacher_class_ids
 
     if not require_write:
@@ -160,8 +171,9 @@ def _get_authorized_teach_assignment(
     assignment_id: int,
     *,
     require_write: bool = False,
+    for_update: bool = False,
 ) -> tuple[Assignment, set[int]]:
-    assignment = _load_assignment_with_relations(db, assignment_id)
+    assignment = _load_assignment_with_relations(db, assignment_id, for_update=for_update)
     if assignment is None:
         raise ApiError(404, "NOT_FOUND", "Assignment not found")
     teacher_class_ids = _assert_teach_assignment_access(
@@ -294,6 +306,7 @@ def _assignment_targets_to_response(
     assignment: Assignment,
     *,
     restrict_class_ids: set[int] | None = None,
+    include_direct_students: bool = True,
 ) -> AssignmentTargetsResponse:
     classes: list[AssignmentClassTargetResponse] = []
     students: list[AssignmentStudentTargetResponse] = []
@@ -308,7 +321,11 @@ def _assignment_targets_to_response(
                     status=target.classroom.status,
                 )
             )
-        elif target.target_type == AssignmentTargetType.STUDENT.value and target.student is not None:
+        elif (
+            include_direct_students
+            and target.target_type == AssignmentTargetType.STUDENT.value
+            and target.student is not None
+        ):
             students.append(
                 AssignmentStudentTargetResponse(
                     student_id=target.student.id,
@@ -360,6 +377,7 @@ def _build_teach_assignment_detail(
     targets_resp = _assignment_targets_to_response(
         assignment,
         restrict_class_ids=restrict_class_ids,
+        include_direct_students=include_direct,
     )
     problems_resp = _assignment_problems_to_response(assignment)
     return TeachAssignmentDetailResponse(
@@ -649,7 +667,9 @@ def list_teach_assignments(
         )
         own_untargeted_draft = and_(
             Assignment.created_by == scoped.actor_user.id,
-            Assignment.status == AssignmentStatus.DRAFT.value,
+            Assignment.status.in_(
+                [AssignmentStatus.DRAFT.value, AssignmentStatus.ARCHIVED.value]
+            ),
             ~any_class_target_exists,
         )
         if teacher_class_ids:
@@ -675,6 +695,7 @@ def list_teach_assignments(
         targets_resp = _assignment_targets_to_response(
             asgn,
             restrict_class_ids=restrict_class_ids,
+            include_direct_students=include_direct,
         )
         resolved = _resolve_target_students(
             db,
@@ -810,6 +831,7 @@ def replace_assignment_targets(
         scoped,
         assignment_id,
         require_write=True,
+        for_update=True,
     )
     if assignment.status == AssignmentStatus.ARCHIVED.value:
         raise ApiError(409, "ASSIGNMENT_ARCHIVED", "Archived assignments cannot be modified")
@@ -848,6 +870,7 @@ def publish_assignment(
         scoped,
         assignment_id,
         require_write=True,
+        for_update=True,
     )
     if assignment.status == AssignmentStatus.ARCHIVED.value:
         raise ApiError(409, "ASSIGNMENT_ARCHIVED", "Archived assignments cannot be published")
@@ -924,6 +947,7 @@ def archive_assignment(
         scoped,
         assignment_id,
         require_write=True,
+        for_update=True,
     )
     if assignment.status != AssignmentStatus.ARCHIVED.value:
         now = _effective_now(now_utc)
@@ -980,6 +1004,7 @@ def get_assignment_matrix(
     targets_resp = _assignment_targets_to_response(
         assignment,
         restrict_class_ids=restrict_class_ids,
+        include_direct_students=include_direct,
     )
     problems_resp = _assignment_problems_to_response(assignment)
     resolved_students = _resolve_target_students(

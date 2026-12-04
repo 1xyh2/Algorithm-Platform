@@ -55,6 +55,7 @@ from app.modules.assignments.service import (
     get_assignment_cell_submissions,
     get_assignment_matrix,
     get_student_assignment_detail,
+    get_teach_assignment_detail,
     list_student_assignments,
     list_teach_assignments,
     publish_assignment,
@@ -849,6 +850,46 @@ def test_assignment_service_rbac_dynamic_roster_seams_and_constraints(
         db.add(ClassTeacher(class_id=cls_a1.id, teacher_id=teacher_a1.id, org_id=org_a.id, is_lead=True))
         db.commit()
 
+        multi_class_asgn = create_assignment(
+            db,
+            scoped=admin_a_ctx,
+            payload=AssignmentCreateRequest(
+                title="Multi Class",
+                problem_ids=[p_pub.id],
+                class_ids=[cls_a1.id, cls_a2.id],
+                student_ids=[student_a3.id],
+            ),
+            now_utc=t0,
+        )
+        t1_partial_detail = get_teach_assignment_detail(
+            db, scoped=t1_ctx, assignment_id=multi_class_asgn.id
+        )
+        assert [c.class_id for c in t1_partial_detail.targets.classes] == [cls_a1.id]
+        assert t1_partial_detail.targets.students == []
+        t1_partial_matrix = get_assignment_matrix(
+            db, scoped=t1_ctx, assignment_id=multi_class_asgn.id
+        )
+        assert [r.username for r in t1_partial_matrix.rows] == ["stu_a1", "stu_a2"]
+
+        untargeted_draft = create_assignment(
+            db,
+            scoped=t1_ctx,
+            payload=AssignmentCreateRequest(title="Untargeted Draft"),
+            now_utc=t0,
+        )
+        archived_draft = archive_assignment(
+            db, scoped=t1_ctx, assignment_id=untargeted_draft.id, now_utc=due
+        )
+        assert archived_draft.status == AssignmentStatus.ARCHIVED
+        reopened_draft = get_teach_assignment_detail(
+            db, scoped=t1_ctx, assignment_id=untargeted_draft.id
+        )
+        assert reopened_draft.id == untargeted_draft.id
+        assert any(
+            item.id == untargeted_draft.id
+            for item in list_teach_assignments(db, scoped=t1_ctx).items
+        )
+
         assert governance_seams.has_cross_org_phase2_references(db, p_pub.id, org_a.id) is False
         assert governance_seams.has_cross_org_phase2_references(db, p_pub.id, None) is True
 
@@ -867,7 +908,7 @@ def test_assignment_service_rbac_dynamic_roster_seams_and_constraints(
             get_student_assignment_detail(db, ctx=stu_a2_ctx, assignment_id=created.id, now_utc=due)
         assert exc_stu_archived.value.status_code == 404
 
-        assert len(list_teach_assignments(db, scoped=t1_ctx).items) == 2
+        assert len(list_teach_assignments(db, scoped=t1_ctx).items) == 4
 
         with pytest.raises(IntegrityError):
             db.add(
