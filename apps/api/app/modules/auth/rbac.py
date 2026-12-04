@@ -440,3 +440,37 @@ def record_super_admin_org_write(
             metadata={"action": action, **(metadata or {})},
         )
     )
+
+
+def record_org_audit(
+    audit_recorder: AuditRecorder,
+    scoped: OrgScopedAuthContext,
+    *,
+    native_event_type: str,
+    resource_type: str,
+    resource_id: str | int,
+    action: str,
+    metadata: dict[str, object] | None = None,
+) -> None:
+    if scoped.is_acting_org:
+        record_super_admin_org_write(
+            audit_recorder,
+            scoped,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            action=action,
+            metadata=metadata,
+        )
+        return
+    audit_recorder.record(
+        AuditEvent(
+            event_type=native_event_type,
+            actor_user_id=scoped.actor_user.id,
+            actor_username=scoped.actor_user.username,
+            actor_role=scoped.actor_user.role.value,
+            target_org_id=scoped.org_id,
+            resource_type=resource_type,
+            resource_id=str(resource_id),
+            metadata=dict(metadata or {}),
+        )
+    )

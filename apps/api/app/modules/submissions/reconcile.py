@@ -8,7 +8,7 @@ from sqlalchemy import and_, case, func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.models.org_user import Organization
-from app.models.problem import MediaAsset, Problem
+from app.models.problem import MediaAsset, Problem, TestBundle
 from app.models.submission import Submission
 
 if TYPE_CHECKING:
@@ -119,7 +119,7 @@ def reconcile_platform_counters(db: Session) -> ReconciliationReport:
             db.rollback()
             continue
 
-        storage_stmt = select(
+        asset_storage_stmt = select(
             func.coalesce(
                 func.sum(MediaAsset.size_bytes),
                 0,
@@ -128,7 +128,22 @@ def reconcile_platform_counters(db: Session) -> ReconciliationReport:
             MediaAsset.org_id == org_id,
             MediaAsset.status == "attached",
         )
-        exp_storage = int(db.execute(storage_stmt).scalar_one())
+        bundle_storage_stmt = (
+            select(
+                func.coalesce(
+                    func.sum(TestBundle.total_size_bytes),
+                    0,
+                )
+            )
+            .join(Problem, Problem.id == TestBundle.problem_id)
+            .where(
+                Problem.origin_org_id == org_id,
+                Problem.visibility != "platform_public",
+            )
+        )
+        exp_storage = int(db.execute(asset_storage_stmt).scalar_one()) + int(
+            db.execute(bundle_storage_stmt).scalar_one()
+        )
 
         cur_storage = int(org_row[0])
         if cur_storage != exp_storage:

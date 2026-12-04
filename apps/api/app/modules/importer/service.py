@@ -30,6 +30,7 @@ from app.modules.importer.zip_safety import (
     ZipEntry,
     ZipLimits,
     ZipSafetyError,
+    detect_org_export_problems_prefix,
     extract_zip_entries_safely,
     strip_single_wrapper_dir,
 )
@@ -160,11 +161,25 @@ def parse_import_json_bytes(raw_bytes: bytes) -> ParsedImportPackage:
 
 
 def parse_import_zip_bytes(raw_bytes: bytes) -> ParsedImportPackage:
-    entries = extract_zip_entries_safely(raw_bytes, limits=IMPORT_ZIP_LIMITS)
-    normalized = strip_single_wrapper_dir(
-        entries,
-        keep_top_dirs=frozenset({"assets", "testcases"}),
+    problems_prefix = detect_org_export_problems_prefix(
+        raw_bytes,
+        max_archive_bytes=IMPORT_ZIP_LIMITS.max_archive_bytes,
     )
+    entries = extract_zip_entries_safely(
+        raw_bytes,
+        limits=IMPORT_ZIP_LIMITS,
+        prefix_filter=problems_prefix,
+    )
+    if problems_prefix is not None:
+        normalized = [
+            ZipEntry(rel_path=entry.rel_path[len(problems_prefix) :], data=entry.data)
+            for entry in entries
+        ]
+    else:
+        normalized = strip_single_wrapper_dir(
+            entries,
+            keep_top_dirs=frozenset({"assets", "testcases"}),
+        )
 
     problems_json_bytes: bytes | None = None
     assets_by_rel_path: dict[str, bytes] = {}

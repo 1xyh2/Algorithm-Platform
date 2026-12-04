@@ -351,7 +351,6 @@ def test_json_and_zip_batch_partial_success_assets_bundles_and_svg_rejection(
 
         with Session(engine) as session:
             storage_after = session.get(Organization, org_a_id).storage_used_bytes  # type: ignore[union-attr]
-            assert storage_after == storage_before + len(png_bytes)
             assert (
                 session.execute(
                     select(Problem).where(Problem.external_id == svg_ext)
@@ -360,6 +359,7 @@ def test_json_and_zip_batch_partial_success_assets_bundles_and_svg_rejection(
             )
             bundle_row = session.get(TestBundle, zip_detail["active_test_bundle_id"])
             assert bundle_row is not None
+            assert storage_after == storage_before + len(png_bytes) + bundle_row.total_size_bytes
             manifest_path = Path(settings.testcases_dir) / bundle_row.storage_path / "manifest.json"
             assert manifest_path.is_file()
             manifest = json.loads(manifest_path.read_text("utf-8"))

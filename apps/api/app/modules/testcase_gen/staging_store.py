@@ -214,6 +214,29 @@ def list_staged_input_files(
     return found
 
 
+def cleanup_job_staging_dir(staging_root: str | Path, job_uuid: str) -> None:
+    try:
+        safe_uuid = validate_bundle_segment("job_uuid", job_uuid)
+    except Exception:
+        return
+    root = Path(staging_root).resolve()
+    target = (root / safe_uuid).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return
+    if target == root:
+        return
+    try:
+        st = os.lstat(target)
+    except OSError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        return
+    if stat.S_ISDIR(st.st_mode):
+        shutil.rmtree(target, ignore_errors=True)
+
+
 def cleanup_transient_batch_dir(staging_root: str | Path, batch_job_id: str) -> None:
     if not batch_job_id or not batch_job_id.startswith("br_"):
         return

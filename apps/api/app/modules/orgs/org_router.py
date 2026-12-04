@@ -9,12 +9,12 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.models.attendance import AttendanceRecord, AttendanceSession
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
-from app.models.org_user import User
+from app.models.org_user import Organization, User
 from app.modules.auth.audit import AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.rbac import (
     get_audit_recorder,
-    record_super_admin_org_write,
+    record_org_audit,
     require_org_scope,
 )
 from app.modules.auth.types import OrgScopedAuthContext, Role, UserStatus
@@ -28,6 +28,7 @@ from app.modules.orgs.schemas import (
     EnrollClassStudentRequest,
     MemberActionResponse,
     OptionalResetPasswordRequest,
+    OrganizationQuotasResponse,
     OrgUserDetailResponse,
     PasswordResetReceiptResponse,
     ProvisionedUserResponse,
@@ -46,6 +47,7 @@ from app.modules.orgs.service import (
     enroll_student_in_class,
     get_org_class_or_404,
     get_org_user_or_404,
+    org_to_quotas_response,
     remove_student_from_class,
     remove_teacher_from_class,
     reset_user_password_with_receipt,
@@ -113,6 +115,18 @@ def _assert_can_manage_org_user(scoped: OrgScopedAuthContext, target: User) -> N
         )
 
 
+@router.get("/quotas", response_model=OrganizationQuotasResponse)
+def get_org_quotas(
+    request: Request,
+    scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
+    db: Session = Depends(get_db),
+) -> OrganizationQuotasResponse:
+    org = db.get(Organization, scoped.org_id)
+    if org is None:
+        raise ApiError(404, "NOT_FOUND", "Organization not found")
+    return org_to_quotas_response(db, request.app.state.redis_clients.cache, org)
+
+
 @router.get("/teachers", response_model=list[OrgUserDetailResponse])
 def list_org_teachers(
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
@@ -143,9 +157,10 @@ def create_org_teacher(
         initial_password=payload.initial_password,
     )
     response.headers["Cache-Control"] = "no-store"
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.teacher_created",
         resource_type="user",
         resource_id=user.id,
         action="create_teacher",
@@ -192,9 +207,10 @@ def create_org_student(
         enroll_class_ids=payload.class_ids,
     )
     response.headers["Cache-Control"] = "no-store"
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.student_created",
         resource_type="user",
         resource_id=user.id,
         action="create_student",
@@ -242,9 +258,10 @@ def update_org_user(
         preferred_language=payload.preferred_language,
         redis_cache=request.app.state.redis_clients.cache,
     )
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.user_updated",
         resource_type="user",
         resource_id=updated.id,
         action="update_user",
@@ -276,9 +293,10 @@ def reset_org_user_password(
         org_slug=scoped.org.slug,
     )
     response.headers["Cache-Control"] = "no-store"
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.password_reset",
         resource_type="user",
         resource_id=target.id,
         action="reset_user_password",
@@ -308,9 +326,10 @@ def disable_org_user(
         target,
         new_status=UserStatus.DISABLED,
     )
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.user_disabled",
         resource_type="user",
         resource_id=updated.id,
         action="disable_user",
@@ -340,9 +359,10 @@ def enable_org_user(
         target,
         new_status=UserStatus.ACTIVE,
     )
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.user_enabled",
         resource_type="user",
         resource_id=updated.id,
         action="enable_user",
@@ -396,9 +416,10 @@ def create_org_class(
         request.app.state.redis_clients.cache,
         affected_user_ids,
     )
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.class_created",
         resource_type="class",
         resource_id=cls.id,
         action="create_class",
@@ -437,9 +458,10 @@ def update_org_class(
         request.app.state.redis_clients.cache,
         _class_member_user_ids(db, cls.id, scoped.org_id),
     )
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.class_updated",
         resource_type="class",
         resource_id=cls.id,
         action="update_class",
@@ -464,9 +486,10 @@ def archive_org_class(
         request.app.state.redis_clients.cache,
         _class_member_user_ids(db, cls.id, scoped.org_id),
     )
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.class_archived",
         resource_type="class",
         resource_id=cls.id,
         action="archive_class",
@@ -491,9 +514,10 @@ def restore_org_class(
         request.app.state.redis_clients.cache,
         _class_member_user_ids(db, cls.id, scoped.org_id),
     )
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.class_restored",
         resource_type="class",
         resource_id=cls.id,
         action="restore_class",
@@ -519,9 +543,10 @@ def assign_org_class_teacher(
         is_lead=payload.is_lead,
     )
     invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, payload.teacher_id)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.class_teacher_assigned",
         resource_type="class",
         resource_id=cls.id,
         action="assign_teacher",
@@ -545,9 +570,10 @@ def remove_org_class_teacher(
     cls = get_org_class_or_404(db, class_id, scoped.org_id)
     updated = remove_teacher_from_class(db, cls=cls, teacher_id=teacher_id)
     invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, teacher_id)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.class_teacher_removed",
         resource_type="class",
         resource_id=cls.id,
         action="remove_teacher",
@@ -568,9 +594,10 @@ def enroll_org_class_student(
     cls = get_org_class_or_404(db, class_id, scoped.org_id)
     updated = enroll_student_in_class(db, cls=cls, student_id=payload.student_id)
     invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, payload.student_id)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.class_student_enrolled",
         resource_type="class",
         resource_id=cls.id,
         action="enroll_student",
@@ -594,9 +621,10 @@ def remove_org_class_student(
     cls = get_org_class_or_404(db, class_id, scoped.org_id)
     updated = remove_student_from_class(db, cls=cls, student_id=student_id)
     invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, student_id)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.class_student_removed",
         resource_type="class",
         resource_id=cls.id,
         action="remove_student",

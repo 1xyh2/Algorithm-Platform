@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.db import get_db
 from app.core.redis_clients import RedisClients
-from app.modules.auth.audit import AuditRecorder
+from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.rbac import (
     get_audit_recorder,
     record_super_admin_org_write,
@@ -113,14 +113,33 @@ def trigger_admin_problem_translation(
     request: Request,
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
 ) -> TranslationStatusResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
     settings: Settings = request.app.state.settings
     redis_clients: RedisClients = request.app.state.redis_clients
-    return trigger_problem_translation(
+    status = trigger_problem_translation(
         db,
         problem=problem,
         ctx=ctx,
         redis_clients=redis_clients,
         settings=settings,
     )
+    if problem.origin_org_id is not None:
+        audit_recorder.record(
+            AuditEvent(
+                event_type="super_admin.org_write",
+                actor_user_id=ctx.actor_user.id,
+                actor_username=ctx.actor_user.username,
+                actor_role=ctx.actor_user.role.value,
+                target_org_id=problem.origin_org_id,
+                resource_type="problem",
+                resource_id=problem.problem_code,
+                metadata={
+                    "action": "trigger_translation",
+                    "job_id": status.job_id,
+                    "source_lang": status.source_lang,
+                },
+            )
+        )
+    return status

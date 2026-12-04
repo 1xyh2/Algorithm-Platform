@@ -14,7 +14,7 @@ from app.modules.auth.rbac import (
     assert_same_org_or_404,
     get_audit_recorder,
     parse_acting_org_header,
-    record_super_admin_org_write,
+    record_org_audit,
     require_org_scope,
     require_super_admin,
 )
@@ -215,9 +215,10 @@ def disable_org_member(
 
     revoked = revoke_all_user_sessions(request.app.state.redis_clients.cache, target.id)
     invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, target.id)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.user_disabled",
         resource_type="user",
         resource_id=target.id,
         action="disable_member",
@@ -256,9 +257,10 @@ def reset_org_member_password(
     db.refresh(target)
 
     revoked = revoke_all_user_sessions(request.app.state.redis_clients.cache, target.id)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.password_reset",
         resource_type="user",
         resource_id=target.id,
         action="reset_member_password",

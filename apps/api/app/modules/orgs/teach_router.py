@@ -10,7 +10,7 @@ from app.modules.auth.audit import AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.rbac import (
     get_audit_recorder,
-    record_super_admin_org_write,
+    record_org_audit,
     require_org_scope,
 )
 from app.modules.auth.types import OrgScopedAuthContext, Role
@@ -125,9 +125,10 @@ def enroll_teach_class_student(
     cls = get_authorized_teach_class(db, scoped, class_id)
     updated = enroll_student_in_class(db, cls=cls, student_id=payload.student_id)
     invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, payload.student_id)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.class_student_enrolled",
         resource_type="class",
         resource_id=cls.id,
         action="teach_enroll_student",
@@ -168,9 +169,10 @@ def bulk_import_teach_class_students(
         content=raw,
     )
     response.headers["Cache-Control"] = "no-store"
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.students_bulk_imported",
         resource_type="class",
         resource_id=cls.id,
         action="bulk_import_students",
@@ -209,9 +211,10 @@ def create_and_enroll_teach_class_student(
         enroll_class_ids=[cls.id],
     )
     response.headers["Cache-Control"] = "no-store"
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.student_created",
         resource_type="user",
         resource_id=user.id,
         action="teach_create_student",
@@ -248,9 +251,10 @@ def remove_teach_class_student(
         require_enrolled=True,
     )
     invalidate_profile_analytics_cache(request.app.state.redis_clients.cache, student_id)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.class_student_removed",
         resource_type="class",
         resource_id=cls.id,
         action="teach_remove_student",
@@ -295,9 +299,10 @@ def reset_teach_class_student_password(
         class_name=cls.name,
     )
     response.headers["Cache-Control"] = "no-store"
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="org.password_reset",
         resource_type="user",
         resource_id=student.id,
         action="teach_reset_student_password",

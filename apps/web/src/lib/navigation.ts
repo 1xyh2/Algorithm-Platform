@@ -110,6 +110,12 @@ const SUB_NAV_ITEMS: Record<SubNavSection, readonly SubNavItem[]> = {
       featureFlag: "problemGovernance",
     },
     {
+      href: "/admin/audit",
+      label: "Audit Logs",
+      minRole: "super_admin",
+      featureFlag: "orgLifecycleExports",
+    },
+    {
       href: "/admin/system",
       label: "System Health",
       minRole: "super_admin",

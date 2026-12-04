@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.db import get_db
 from app.models.org_user import Organization, User
+from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.passwords import (
     hash_password,
@@ -16,6 +17,7 @@ from app.modules.auth.passwords import (
 )
 from app.modules.auth.rbac import (
     clear_session_cookie,
+    get_audit_recorder,
     get_session_auth_context,
     set_session_cookie,
 )
@@ -42,6 +44,7 @@ from app.modules.auth.types import (
     UserStatus,
     role_home_path,
 )
+from app.modules.orgs.quotas import is_org_active_current_read
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -88,10 +91,17 @@ def login(
     if user.org_id is not None:
         org = db.get(Organization, user.org_id)
         if org is None or org.status != OrgStatus.ACTIVE:
-            raise ApiError(401, "INVALID_CREDENTIALS", "Invalid username or password")
+            raise ApiError(401, "ORG_INACTIVE", "Organization is not active")
         org_name = org.name
 
     session_rec = create_session(redis_cache, user.id, settings.session_ttl_seconds)
+    if user.org_id is not None:
+        org_active = is_org_active_current_read(db, user.org_id)
+        if hasattr(db, "rollback"):
+            db.rollback()
+        if not org_active:
+            delete_session(redis_cache, session_rec.session_id, user_id=user.id)
+            raise ApiError(401, "ORG_INACTIVE", "Organization is not active")
     set_session_cookie(response, request, settings, session_rec.session_id)
 
     actor = _user_to_actor(user, org_name)
@@ -136,6 +146,7 @@ def change_password(
     request: Request,
     response: Response,
     ctx: AuthContext = Depends(get_session_auth_context),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> ChangePasswordResponse:
     settings: Settings = request.app.state.settings
@@ -168,6 +179,19 @@ def change_password(
     revoked = revoke_all_user_sessions(redis_cache, user.id)
     rotated = create_session(redis_cache, user.id, settings.session_ttl_seconds)
     set_session_cookie(response, request, settings, rotated.session_id)
+
+    audit_recorder.record(
+        AuditEvent(
+            event_type="auth.password_changed",
+            actor_user_id=user.id,
+            actor_username=user.username,
+            actor_role=user.role,
+            target_org_id=user.org_id,
+            resource_type="user",
+            resource_id=str(user.id),
+            metadata={"revoked_sessions": revoked},
+        )
+    )
 
     org_name = ctx.actor_user.org_name
     updated_actor = _user_to_actor(user, org_name)

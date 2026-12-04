@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, cast
 
 import anyio
 import pytest
@@ -150,9 +150,31 @@ def test_verdict_mapping_and_job_id_validation() -> None:
     assert is_valid_job_id("") is False
 
 
+class _FakeOrgDb:
+    def __init__(self, status: str = "active", max_concurrent_submissions: int | None = 30) -> None:
+        from app.models.org_user import Organization
+
+        self._org = Organization(
+            id=1,
+            name="Alpha",
+            slug="alpha",
+            timezone="Asia/Shanghai",
+            status=status,
+            max_concurrent_submissions=max_concurrent_submissions,
+        )
+
+    def get(self, model: Any, pk: Any) -> Any:
+        from app.models.org_user import Organization
+
+        if model is Organization and pk == self._org.id:
+            return self._org
+        return None
+
+
 class _InMemoryCacheRedis:
     def __init__(self) -> None:
         self.kv: dict[str, tuple[str, int | None]] = {}
+        self.zsets: dict[str, dict[str, float]] = {}
         self.published: list[tuple[str, str]] = []
         self.rollback_calls: int = 0
 
@@ -164,11 +186,57 @@ class _InMemoryCacheRedis:
         item = self.kv.get(key)
         return item[0] if item is not None else None
 
+    def delete(self, key: str) -> int:
+        removed = 1 if self.kv.pop(key, None) is not None else 0
+        if self.zsets.pop(key, None) is not None:
+            removed = 1
+        return removed
+
+    def zcount(self, key: str, min_score: str | float, _max_score: str | float) -> int:
+        members = self.zsets.get(key, {})
+        exclusive = isinstance(min_score, str) and min_score.startswith("(")
+        threshold = float(min_score[1:] if exclusive else min_score)
+        if exclusive:
+            return sum(1 for score in members.values() if score > threshold)
+        return sum(1 for score in members.values() if score >= threshold)
+
     def publish(self, channel: str, payload: str) -> int:
         self.published.append((channel, payload))
         return 1
 
     def eval(self, script: str, numkeys: int, *args: Any) -> Any:
+        if "zset_key" in script and "ZADD" in script:
+            zset_key, job_key = str(args[0]), str(args[1])
+            limit, org_id = int(args[2]), str(args[3])
+            now_ms, expire_at_ms = float(args[4]), float(args[5])
+            key_ttl, job_id = int(args[6]), str(args[7])
+            bucket = self.zsets.setdefault(zset_key, {})
+            for mid in [k for k, score in bucket.items() if score <= now_ms]:
+                del bucket[mid]
+            if job_id in bucket:
+                bucket[job_id] = expire_at_ms
+                self.kv[job_key] = (org_id, key_ttl)
+                return [1, len(bucket)]
+            cur = len(bucket)
+            if limit >= 0 and cur >= limit:
+                if cur == 0:
+                    self.zsets.pop(zset_key, None)
+                return [0, cur]
+            bucket[job_id] = expire_at_ms
+            self.kv[job_key] = (org_id, key_ttl)
+            return [1, cur + 1]
+        if "zset_key" in script and "ZREM" in script:
+            zset_key, job_key = str(args[0]), str(args[1])
+            now_ms, job_id = float(args[2]), str(args[3])
+            bucket = self.zsets.setdefault(zset_key, {})
+            for mid in [k for k, score in bucket.items() if score <= now_ms]:
+                del bucket[mid]
+            removed = 1 if bucket.pop(job_id, None) is not None else 0
+            self.kv.pop(job_key, None)
+            if not bucket:
+                self.zsets.pop(zset_key, None)
+                return [removed, 0]
+            return [removed, len(bucket)]
         if "ZREMRANGEBYSCORE" in script:
             inflight_key = str(args[0])
             job_id = str(args[2])
@@ -339,7 +407,7 @@ def test_create_custom_run_reads_problem_orm_limit_overrides_and_caps(
     monkeypatch.setattr(cr_service, "get_visible_problem_or_404", lambda _db, _ctx, _ref: problem)
 
     resp = create_custom_run(
-        None,  # type: ignore[arg-type]
+        cast(Any, _FakeOrgDb()),
         _student_ctx(user_id=55, org_id=1),
         CustomRunCreateRequest(
             language="python3",
@@ -367,7 +435,7 @@ def test_create_custom_run_rolls_back_lock_when_mq_xadd_fails(sample_settings: S
 
     with pytest.raises(ConnectionError):
         create_custom_run(
-            None,  # type: ignore[arg-type]
+            cast(Any, _FakeOrgDb()),
             _student_ctx(user_id=55, org_id=1),
             CustomRunCreateRequest(
                 language="python3",
@@ -381,6 +449,7 @@ def test_create_custom_run_rolls_back_lock_when_mq_xadd_fails(sample_settings: S
 
     assert cache.rollback_calls == 1
     assert cache.get(custom_run_inflight_key(55)) is None
+    assert cache.get("org:judge:inflight:1") is None
 
 
 def test_sse_cached_terminal_event_streams_immediately_with_unbuffered_headers(

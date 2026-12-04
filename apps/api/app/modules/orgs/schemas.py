@@ -10,7 +10,7 @@ from app.modules.auth.schemas import (
     OrganizationSummaryResponse,
     UserSummaryResponse,
 )
-from app.modules.auth.types import Role, UserStatus
+from app.modules.auth.types import OrgStatus, Role, UserStatus
 from app.modules.orgs.validators import DEFAULT_ORG_TIMEZONE
 
 
@@ -56,6 +56,57 @@ class CreateOrganizationResponse(BaseModel):
 class UpdateOrganizationRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class UpdateOrganizationStatusRequest(BaseModel):
+    status: OrgStatus
+    reason: str | None = Field(default=None, max_length=255)
+
+
+class OrganizationStatusTransitionResponse(BaseModel):
+    organization: OrganizationSummaryResponse
+    previous_status: OrgStatus
+    status: OrgStatus
+    revoked_sessions: int
+    revoked_users: int
+    cancelled_testcase_gen_jobs: int
+    published_lifecycle_event: bool
+
+
+class UpdateOrganizationQuotasRequest(BaseModel):
+    max_students: int | None = Field(default=None, ge=0, le=1_000_000)
+    max_teachers: int | None = Field(default=None, ge=0, le=100_000)
+    max_classes: int | None = Field(default=None, ge=0, le=100_000)
+    max_storage_bytes: int | None = Field(default=None, ge=0, le=10 * 1024 * 1024 * 1024 * 1024)
+    max_concurrent_submissions: int | None = Field(default=None, ge=0, le=100_000)
+    max_low_inflight: int | None = Field(default=None, ge=0, le=1_000)
+
+
+class OrganizationQuotasResponse(BaseModel):
+    org_id: int
+    org_name: str
+    org_slug: str
+    org_status: OrgStatus
+    max_students: int | None
+    max_teachers: int | None
+    max_classes: int | None
+    max_storage_bytes: int | None
+    max_concurrent_submissions: int | None
+    max_low_inflight: int | None
+    students_count: int
+    teachers_count: int
+    classes_count: int
+    storage_used_bytes: int
+    active_judge_inflight: int
+    active_low_inflight: int
+
+
+class OrganizationDetailResponse(OrganizationSummaryResponse):
+    students_count: int = 0
+    teachers_count: int = 0
+    classes_count: int = 0
+    active_judge_inflight: int = 0
+    active_low_inflight: int = 0
 
 
 class CreateOrgAdminRequest(BaseModel):
@@ -201,11 +252,16 @@ __all__ = [
     "MemberActionResponse",
     "OptionalResetPasswordRequest",
     "OrgUserDetailResponse",
+    "OrganizationDetailResponse",
+    "OrganizationQuotasResponse",
+    "OrganizationStatusTransitionResponse",
     "OrganizationSummaryResponse",
     "PasswordResetReceiptResponse",
     "ProvisionedUserResponse",
     "UpdateClassRequest",
+    "UpdateOrganizationQuotasRequest",
     "UpdateOrganizationRequest",
+    "UpdateOrganizationStatusRequest",
     "UpdateUserRequest",
     "UserSummaryResponse",
 ]

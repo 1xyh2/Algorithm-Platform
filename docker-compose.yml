@@ -108,6 +108,7 @@ services:
       TESTCASES_DIR: /data/testcases
       ASSETS_DIR: /data/assets
       STAGING_DIR: /data/staging
+      EXPORTS_DIR: /data/exports
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_TESTGEN_MODEL: ${LLM_TESTGEN_MODEL:-deepseek-chat}
@@ -121,6 +122,7 @@ services:
       - ${JUDGE_TESTCASES_DIR:-judge_testcases_data}:/data/testcases:rw
       - ${PLATFORM_ASSETS_DIR:-platform_assets_data}:/data/assets:rw
       - ${JUDGE_STAGING_VOLUME:-judge_staging_data}:/data/staging:rw
+      - ${PLATFORM_EXPORTS_DIR:-platform_exports_data}:/data/exports:rw
     networks:
       - edge
       - app
@@ -184,6 +186,7 @@ services:
       TESTCASES_DIR: /data/testcases
       ASSETS_DIR: /data/assets
       STAGING_DIR: /data/staging
+      EXPORTS_DIR: /data/exports
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_TESTGEN_MODEL: ${LLM_TESTGEN_MODEL:-deepseek-chat}
@@ -197,6 +200,7 @@ services:
       - ${JUDGE_TESTCASES_DIR:-judge_testcases_data}:/data/testcases:rw
       - ${PLATFORM_ASSETS_DIR:-platform_assets_data}:/data/assets:rw
       - ${JUDGE_STAGING_VOLUME:-judge_staging_data}:/data/staging:rw
+      - ${PLATFORM_EXPORTS_DIR:-platform_exports_data}:/data/exports:rw
     networks:
       - app
       - judge-mq
@@ -436,3 +440,4 @@ volumes:
   judge_testcases_data:
   platform_assets_data:
   judge_staging_data:
+  platform_exports_data:
