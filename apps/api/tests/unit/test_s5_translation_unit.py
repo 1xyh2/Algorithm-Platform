@@ -787,3 +787,85 @@ def test_parse_translation_response_tolerates_aliases_and_preserves_sample_fallb
     assert draft.title == "别名测试"
     assert draft.description_md == "描述 $x$"
     assert draft.sample_explanations == ("翻译后的解释", None)
+
+
+def test_get_translation_status_reads_redis_before_fresh_db_snapshot() -> None:
+    from app.modules.translation import service as tr_service
+    from app.modules.translation.store import TranslationStatusRecord, save_translation_status
+
+    engine, factory, _org_id, _teacher_id, problem_id = _setup_sqlite_db()
+    redis_cache = _FakeRedis()
+    call_order: list[str] = []
+    try:
+        save_translation_status(
+            cast(Any, redis_cache),
+            TranslationStatusRecord(
+                problem_id=problem_id,
+                problem_code="P1042",
+                job_id="tr_order_check",
+                status="succeeded",
+                source_lang="en",
+                target_lang="zh",
+                trigger="manual",
+                model="deepseek-chat",
+                updated_at="2026-12-04T05:00:00Z",
+            ),
+        )
+        orig_load_status = tr_service.load_translation_status
+        orig_load_stmts = tr_service._load_problem_statements
+
+        def _spy_load_status(rc: Any, pid: int) -> Any:
+            call_order.append("redis_status")
+            return orig_load_status(rc, pid)
+
+        def _spy_load_stmts(session: Any, pid: int) -> Any:
+            call_order.append("db_statements")
+            return orig_load_stmts(session, pid)
+
+        with factory() as db:
+            problem = db.get(Problem, problem_id)
+            assert problem is not None
+            orig_rollback = db.rollback
+
+            def _spy_rollback() -> None:
+                call_order.append("db_rollback")
+                orig_rollback()
+
+            db.rollback = _spy_rollback
+            tr_service.load_translation_status = _spy_load_status
+            tr_service._load_problem_statements = _spy_load_stmts
+            try:
+                status = tr_service.get_translation_status(
+                    db,
+                    problem=problem,
+                    redis_cache=cast(Any, redis_cache),
+                    settings=_test_settings(configured=True),
+                )
+            finally:
+                tr_service.load_translation_status = orig_load_status
+                tr_service._load_problem_statements = orig_load_stmts
+
+            assert status.status == "succeeded"
+            assert call_order == ["redis_status", "db_rollback", "db_statements"]
+    finally:
+        engine.dispose()
+
+
+def test_blockquoted_unclosed_fence_emits_single_error() -> None:
+    source = _make_sample_source()
+    draft = TranslatedStatementDraft(
+        title="网格路径和",
+        description_md=(
+            "> ```text\n> sample line\n```\n"
+            "![图](/api/v1/assets/123e4567-e89b-12d3-a456-426614174000) "
+            "![图2](assets/1000A/fig1.png)"
+        ),
+        input_format_md="",
+        output_format_md="",
+        constraints_and_hints_md="",
+        sample_explanations=("说明", None),
+    )
+    res = validate_translated_draft(source, draft)
+    assert res.ok is False
+    fence_errors = [e for e in res.errors if "unbalanced fenced code block" in e]
+    assert len(fence_errors) == 1

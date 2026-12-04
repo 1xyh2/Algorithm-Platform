@@ -113,7 +113,20 @@ def get_translation_status(
     redis_cache: Redis,
     settings: Settings,
 ) -> TranslationStatusResponse:
-    rows = _load_problem_statements(db, problem.id)
+    problem_id = problem.id
+    problem_code = problem.problem_code
+
+    record = load_translation_status(redis_cache, problem_id)
+    locked = is_translation_locked(redis_cache, problem_id)
+
+    if record is not None and record.status in ("queued", "running") and not locked:
+        recheck = load_translation_status(redis_cache, problem_id)
+        if recheck is not None:
+            record = recheck
+        locked = is_translation_locked(redis_cache, problem_id)
+
+    db.rollback()
+    rows = _load_problem_statements(db, problem_id)
     original = _find_original_row(rows)
     zh_stmt = _find_zh_row(rows)
     has_zh = zh_stmt is not None and (original is None or zh_stmt.id != original.id)
@@ -126,20 +139,11 @@ def get_translation_status(
         else None
     )
 
-    record = load_translation_status(redis_cache, problem.id)
-    locked = is_translation_locked(redis_cache, problem.id)
-
-    if record is not None and record.status in ("queued", "running") and not locked:
-        recheck = load_translation_status(redis_cache, problem.id)
-        if recheck is not None:
-            record = recheck
-        locked = is_translation_locked(redis_cache, problem.id)
-
     if record is None:
         status: TranslationStatusValue = "running" if locked else "idle"
         return TranslationStatusResponse(
-            problem_id=problem.id,
-            problem_code=problem.problem_code,
+            problem_id=problem_id,
+            problem_code=problem_code,
             status=status,
             source_lang=original.lang if original is not None else None,
             llm_configured=settings.is_llm_configured(),
@@ -163,8 +167,8 @@ def get_translation_status(
             error_message = "Translation job lock expired before completion; please retry."
 
     return TranslationStatusResponse(
-        problem_id=problem.id,
-        problem_code=problem.problem_code,
+        problem_id=problem_id,
+        problem_code=problem_code,
         status=effective_status,
         job_id=record.job_id,
         source_lang=record.source_lang or (original.lang if original is not None else None),

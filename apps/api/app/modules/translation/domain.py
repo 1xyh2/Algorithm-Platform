@@ -379,9 +379,9 @@ def _strip_fenced_code_blocks(text: str, field_name: str) -> tuple[str, list[str
 
     if active_fence is not None:
         fence_char, fence_len, _ = active_fence
-        errors.append(
-            f"{field_name}: unbalanced fenced code block (unclosed '{fence_char * fence_len}')"
-        )
+        msg = f"{field_name}: unbalanced fenced code block (unclosed '{fence_char * fence_len}')"
+        if msg not in errors:
+            errors.append(msg)
 
     return "".join(out), errors
 
