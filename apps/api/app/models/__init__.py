@@ -8,6 +8,12 @@ from app.models.attendance import (
 )
 from app.models.audit import AuditLog
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
+from app.models.contest import (
+    Contest,
+    ContestParticipant,
+    ContestProblem,
+    ContestTargetClass,
+)
 from app.models.governance import (
     DataIssueReport,
     ProblemEditProposal,
@@ -40,6 +46,10 @@ __all__ = [
     "ClassStudent",
     "ClassTeacher",
     "Classroom",
+    "Contest",
+    "ContestParticipant",
+    "ContestProblem",
+    "ContestTargetClass",
     "DataIssueReport",
     "ImportApiToken",
     "MediaAsset",
