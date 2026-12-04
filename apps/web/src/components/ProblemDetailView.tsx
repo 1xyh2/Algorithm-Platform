@@ -4,10 +4,13 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { DataIssueReportModal } from "@/components/DataIssueReportModal";
+import { EditProposalModal } from "@/components/EditProposalModal";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { WorkspaceEditorPane } from "@/components/WorkspaceEditorPane";
 import { ApiClientError, fetchProblemDetail, isAbortError } from "@/lib/api-client";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 import {
   fetchProblemSubmissions,
   fetchSubmissionDetail,
@@ -67,8 +70,16 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
   const [submissionDetailError, setSubmissionDetailError] = useState<string | null>(null);
   const detailReqSeqRef = useRef(0);
 
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [reportInitialSubmissionId, setReportInitialSubmissionId] = useState<number | null>(null);
+  const [editProposalModalOpen, setEditProposalModalOpen] = useState(false);
+  const [governanceBanner, setGovernanceBanner] = useState<string | null>(null);
+  const [problemReloadTick, setProblemReloadTick] = useState(0);
+
+  const governanceEnabled = isFeatureEnabled("problemGovernance");
   const isTeacherOrAbove = hasRoleAtLeast(user.role, "teacher");
   const isSuperAdmin = user.role === "super_admin";
+  const effectiveOrgId = isSuperAdmin ? actingOrgId : user.org_id;
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
   const preferredLanguage = normalizeWorkspaceLanguage(user.preferred_language);
   const scopeKey = isSuperAdmin
@@ -93,6 +104,9 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
     setSubmissionsError(null);
     setSelectedSubmission(null);
     setSubmissionDetailError(null);
+    setReportModalOpen(false);
+    setReportInitialSubmissionId(null);
+    setEditProposalModalOpen(false);
 
     if (waitingForInitialOrg || switchingOrg) {
       return;
@@ -128,7 +142,15 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
       scopeEpochRef.current += 1;
       controller.abort();
     };
-  }, [actingOrgId, isSuperAdmin, problemId, scopeKey, switchingOrg, waitingForInitialOrg]);
+  }, [
+    actingOrgId,
+    isSuperAdmin,
+    problemId,
+    problemReloadTick,
+    scopeKey,
+    switchingOrg,
+    waitingForInitialOrg,
+  ]);
 
   const problem =
     !waitingForInitialOrg &&
@@ -379,6 +401,26 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
     }
   }, [actingOrgId, activeFile, handleFileMaterialized, isSuperAdmin, preferredLanguage, problem]);
 
+  const handleOpenReportModal = useCallback(
+    (submissionId?: number | null) => {
+      setReportInitialSubmissionId(submissionId ?? null);
+      setReportModalOpen(true);
+      if (resolvedProblemCode && submissions.length === 0) {
+        void fetchProblemSubmissions(
+          resolvedProblemCode,
+          { scope: "mine", page: 1, page_size: 30 },
+          isSuperAdmin ? actingOrgId : undefined,
+        )
+          .then((res) => {
+            setSubmissions(res.items);
+            setSubmissionsTotal(res.total);
+          })
+          .catch(() => {});
+      }
+    },
+    [actingOrgId, isSuperAdmin, resolvedProblemCode, submissions.length],
+  );
+
   if (loading) {
     return (
       <div className="app-main" data-testid="problem-detail-view">
@@ -406,6 +448,14 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
       </div>
     );
   }
+
+  const canProposeEdit =
+    governanceEnabled &&
+    isTeacherOrAbove &&
+    problem.visibility === "platform_public" &&
+    problem.origin_org_id !== null &&
+    effectiveOrgId !== null &&
+    problem.origin_org_id === effectiveOrgId;
 
   return (
     <div className="problem-split-shell" data-testid="problem-detail-view">
@@ -441,17 +491,50 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
               </button>
             </div>
           </div>
-          {isTeacherOrAbove ? (
-            <Link
-              href={
-                problem.visibility === "platform_public" ? "/admin/problems" : "/teach/problems"
-              }
-              className="btn btn-sm"
-            >
-              Manage in Problem Bank
-            </Link>
-          ) : null}
+          <div className="row-actions">
+            {governanceEnabled && problem.has_test_bundle ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                data-testid="report-data-issue-btn"
+                onClick={() => handleOpenReportModal(null)}
+              >
+                Report Data Issue
+              </button>
+            ) : null}
+            {canProposeEdit ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                data-testid="propose-edit-btn"
+                onClick={() => setEditProposalModalOpen(true)}
+              >
+                Propose Edit
+              </button>
+            ) : null}
+            {isTeacherOrAbove ? (
+              <Link
+                href={
+                  problem.visibility === "platform_public" ? "/admin/problems" : "/teach/problems"
+                }
+                className="btn btn-sm"
+              >
+                Manage in Problem Bank
+              </Link>
+            ) : null}
+          </div>
         </div>
+
+        {governanceBanner ? (
+          <div
+            className="alert alert-success"
+            role="status"
+            style={{ marginBottom: 12 }}
+            data-testid="problem-governance-banner"
+          >
+            {governanceBanner}
+          </div>
+        ) : null}
 
         {leftTab === "statement" ? (
           <ProblemStatementPanel problem={problem} />
@@ -593,6 +676,11 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
               setLoadingSubmissionDetail(false);
               setSelectedSubmission(detail);
             }}
+            onReportDataIssue={
+              governanceEnabled && problem.has_test_bundle
+                ? (detail) => handleOpenReportModal(detail.id)
+                : undefined
+            }
             headerLeftSlot={
               <div className="ws-editor-toolbar-group">
                 {boundFiles.length > 0 ? (
@@ -653,6 +741,51 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
           setSelectedSubmission(null);
           setLoadingSubmissionDetail(false);
           setSubmissionDetailError(null);
+        }}
+        onReportDataIssue={
+          governanceEnabled && problem.has_test_bundle
+            ? (detail) => {
+                setSelectedSubmission(null);
+                handleOpenReportModal(detail.id);
+              }
+            : undefined
+        }
+      />
+
+      <DataIssueReportModal
+        open={reportModalOpen}
+        problemCode={problem.problem_code}
+        problemTitle={problem.title}
+        submissions={submissions}
+        initialSubmissionId={reportInitialSubmissionId}
+        actingOrgId={isSuperAdmin ? actingOrgId : undefined}
+        onClose={() => setReportModalOpen(false)}
+        onSubmitted={(res) => {
+          if (res.auto_downgraded) {
+            setGovernanceBanner(
+              `Report #${res.id} submitted. Problem ${problem.problem_code} was automatically downgraded to draft after ${res.distinct_open_student_reporters} distinct student reports on an unverified AI test bundle.`,
+            );
+            setProblemReloadTick((n) => n + 1);
+          } else {
+            setGovernanceBanner(
+              `Data issue report #${res.id} submitted for ${problem.problem_code}. Maintainers have been notified.`,
+            );
+          }
+        }}
+      />
+
+      <EditProposalModal
+        open={editProposalModalOpen}
+        problemCode={problem.problem_code}
+        problemTitle={problem.title}
+        initialTimeLimitMs={problem.time_limit_ms}
+        initialMemoryLimitKb={problem.memory_limit_kb}
+        actingOrgId={isSuperAdmin ? actingOrgId : undefined}
+        onClose={() => setEditProposalModalOpen(false)}
+        onSubmitted={(prop) => {
+          setGovernanceBanner(
+            `Edit proposal #${prop.id} ("${prop.summary}") submitted for Platform Admin review.`,
+          );
         }}
       />
     </div>

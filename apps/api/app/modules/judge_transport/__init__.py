@@ -8,6 +8,7 @@ from app.modules.judge_transport.contract import (
     JOB_TYPE_PREFIXES,
     MAX_CUSTOM_RUN_STDIN_BYTES,
     MAX_SOURCE_CODE_BYTES,
+    REJUDGE_JOB_PREFIX,
     SCHEMA_VERSION_V1,
     STREAM_JOBS_HIGH,
     STREAM_JOBS_LOW,
@@ -24,7 +25,9 @@ from app.modules.judge_transport.contract import (
     build_custom_run_job_envelope,
     build_submission_job_envelope,
     generate_job_id,
+    generate_rejudge_job_id,
     infer_job_type,
+    is_rejudge_job_id,
     parse_result_event,
 )
 from app.modules.judge_transport.producer import enqueue_judge_job
@@ -36,6 +39,7 @@ __all__ = [
     "JOB_TYPE_PREFIXES",
     "MAX_CUSTOM_RUN_STDIN_BYTES",
     "MAX_SOURCE_CODE_BYTES",
+    "REJUDGE_JOB_PREFIX",
     "SCHEMA_VERSION_V1",
     "STREAM_JOBS_HIGH",
     "STREAM_JOBS_LOW",
@@ -55,6 +59,8 @@ __all__ = [
     "build_submission_job_envelope",
     "enqueue_judge_job",
     "generate_job_id",
+    "generate_rejudge_job_id",
     "infer_job_type",
+    "is_rejudge_job_id",
     "parse_result_event",
 ]

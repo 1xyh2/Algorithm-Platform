@@ -552,6 +552,8 @@ async def upload_teach_problem_test_bundle(
             spec=spec,
             testcases_dir=settings.testcases_dir,
             commit=True,
+            auth_ctx=scoped.auth,
+            require_org_id=scoped.org_id,
         )
     except (ZipSafetyError, BundleValidationError) as exc:
         raise raise_api_error_from_bundle_exc(exc) from exc
@@ -587,6 +589,8 @@ def verify_teach_problem_test_bundle(
         problem=problem,
         bundle_id=bundle_id,
         verified_by=scoped.auth.actor_user.id,
+        auth_ctx=scoped.auth,
+        require_org_id=scoped.org_id,
     )
     if newly_verified:
         audit_recorder.record(
@@ -680,6 +684,8 @@ async def upload_admin_problem_test_bundle(
             spec=spec,
             testcases_dir=settings.testcases_dir,
             commit=True,
+            auth_ctx=ctx,
+            require_org_id=None,
         )
     except (ZipSafetyError, BundleValidationError) as exc:
         raise raise_api_error_from_bundle_exc(exc) from exc
@@ -716,6 +722,8 @@ def verify_admin_problem_test_bundle(
         problem=problem,
         bundle_id=bundle_id,
         verified_by=ctx.actor_user.id,
+        auth_ctx=ctx,
+        require_org_id=None,
     )
     if newly_verified:
         audit_recorder.record(

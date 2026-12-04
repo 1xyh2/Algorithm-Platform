@@ -771,6 +771,126 @@ export interface TestWebhookResponse {
   error: string | null;
 }
 
+export type PromotionRequestStatus = "pending" | "approved" | "rejected" | "withdrawn";
+export type EditProposalStatus = "pending" | "applied" | "rejected" | "withdrawn";
+export type EditProposalType = "statement" | "limits" | "tags" | "testdata_note" | "general";
+export type DataIssueReasonCategory =
+  | "wrong_output"
+  | "invalid_input"
+  | "time_limit"
+  | "spj_needed"
+  | "other";
+export type DataIssueReportStatus = "open" | "downgraded" | "resolved" | "dismissed";
+
+export interface PromotionRequestItem {
+  id: number;
+  problem_id: number;
+  problem_code: string;
+  problem_title: string;
+  problem_status: ProblemStatus;
+  problem_visibility: ProblemVisibility;
+  origin_org_id: number;
+  origin_org_name: string | null;
+  origin_org_slug: string | null;
+  requested_by: number;
+  requested_by_username: string | null;
+  status: PromotionRequestStatus;
+  request_note: string | null;
+  reviewed_by: number | null;
+  reviewed_by_username: string | null;
+  review_note: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PromotionRequestListResponse {
+  items: PromotionRequestItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface EditProposalItem {
+  id: number;
+  problem_id: number;
+  problem_code: string;
+  problem_title: string;
+  origin_org_id: number;
+  origin_org_name: string | null;
+  origin_org_slug: string | null;
+  proposed_by: number;
+  proposed_by_username: string | null;
+  status: EditProposalStatus;
+  proposal_type: EditProposalType;
+  summary: string;
+  patch_json: Record<string, unknown>;
+  reviewed_by: number | null;
+  reviewed_by_username: string | null;
+  review_note: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EditProposalListResponse {
+  items: EditProposalItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface PracticeRejudgeResponse {
+  problem_id: number;
+  problem_code: string;
+  bundle_id: string;
+  bundle_version: number;
+  queued_count: number;
+  failed_count: number;
+  submission_ids: number[];
+}
+
+export interface DataIssueReportItem {
+  id: number;
+  problem_id: number;
+  problem_code: string;
+  problem_title: string;
+  problem_status: ProblemStatus;
+  problem_visibility: ProblemVisibility;
+  problem_origin_org_id: number | null;
+  test_bundle_id: number;
+  bundle_id: string | null;
+  bundle_version: number | null;
+  bundle_provenance: string | null;
+  bundle_verified: boolean;
+  submission_id: number;
+  reporter_user_id: number;
+  reporter_username: string | null;
+  reporter_role: string | null;
+  reporter_org_id: number | null;
+  reason_category: DataIssueReasonCategory;
+  description: string;
+  status: DataIssueReportStatus;
+  resolved_by: number | null;
+  resolved_by_username: string | null;
+  resolution_note: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DataIssueReportCreateResponse extends DataIssueReportItem {
+  auto_downgraded: boolean;
+  distinct_open_student_reporters: number;
+}
+
+export interface DataIssueReportListResponse {
+  items: DataIssueReportItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
 const ROLE_RANK: Record<UserRole, number> = {
   student: 1,
   teacher: 2,

@@ -29,7 +29,8 @@ from app.models.problem import (
 from app.models.submission import UserProblemStatus
 from app.modules.auth.errors import ApiError
 from app.modules.auth.types import AuthContext, Role
-from app.modules.orgs.quotas import enforce_and_charge_org_storage
+from app.modules.governance import seams as governance_seams
+from app.modules.orgs.quotas import enforce_and_charge_org_storage, lock_organization
 from app.modules.problems.limits import compute_all_effective_limits
 from app.modules.problems.markdown_validation import (
     build_ngram_boolean_query,
@@ -331,6 +332,27 @@ def get_visible_problem_or_404(
     return problem
 
 
+def assert_problem_editable_or_404(
+    ctx: AuthContext,
+    problem: Problem,
+    *,
+    require_org_id: int | None = None,
+) -> None:
+    if (
+        problem.visibility == "platform_public"
+        and not ctx.is_super_admin
+        and (require_org_id is None or problem.origin_org_id == require_org_id)
+    ):
+        raise ApiError(
+            403,
+            "PROBLEM_STEWARDSHIP_LOCKED",
+            "Only Super Admin may modify platform_public problems",
+        )
+
+    if not can_edit_problem(ctx, problem, require_org_id=require_org_id):
+        raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+
+
 def get_editable_problem_or_404(
     db: Session,
     ctx: AuthContext,
@@ -341,20 +363,7 @@ def get_editable_problem_or_404(
     problem = find_problem_by_id_or_code(db, id_or_code)
     if problem is None:
         raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
-
-    if (
-        problem.visibility == "platform_public"
-        and not ctx.is_super_admin
-        and (require_org_id is None or problem.origin_org_id == require_org_id)
-    ):
-        raise ApiError(
-            403,
-            "FORBIDDEN",
-            "Only Super Admin may modify platform_public problems",
-        )
-
-    if not can_edit_problem(ctx, problem, require_org_id=require_org_id):
-        raise ApiError(404, "PROBLEM_NOT_FOUND", "Problem not found")
+    assert_problem_editable_or_404(ctx, problem, require_org_id=require_org_id)
     return problem
 
 
@@ -874,7 +883,37 @@ def create_or_update_problem(
                 "FORBIDDEN",
                 "Only Super Admin may set visibility to platform_public",
             )
-        if payload.visibility != "platform_public" and problem.origin_org_id is None:
+        if (
+            payload.visibility != previous_visibility
+            and governance_seams.is_problem_in_active_contest(db, problem.id)
+        ):
+            raise ApiError(
+                409,
+                "PROBLEM_IN_ACTIVE_CONTEST",
+                "Cannot change problem visibility while referenced by an active contest",
+            )
+        if previous_visibility == "platform_public" and payload.visibility != "platform_public":
+            resolved_demote_org = (
+                problem.origin_org_id
+                if problem.origin_org_id is not None
+                else (origin_org_id if origin_org_id is not None else ctx.effective_org_id)
+            )
+            if resolved_demote_org is None:
+                raise ApiError(
+                    400,
+                    "ACTING_ORG_REQUIRED",
+                    "Organization scope is required for non-public problems",
+                )
+            if governance_seams.has_cross_org_problem_references(
+                db, problem.id, resolved_demote_org
+            ):
+                raise ApiError(
+                    409,
+                    "CROSS_ORG_REFERENCES_EXIST",
+                    "Cannot demote problem to org_only because other organizations hold historical references; archive it instead",
+                )
+            problem.origin_org_id = resolved_demote_org
+        elif payload.visibility != "platform_public" and problem.origin_org_id is None:
             target_org = origin_org_id if origin_org_id is not None else ctx.effective_org_id
             if target_org is None:
                 raise ApiError(
@@ -886,6 +925,16 @@ def create_or_update_problem(
         problem.visibility = payload.visibility
 
     if payload.status is not None:
+        if (
+            payload.status != problem.status
+            and payload.status in ("archived", "draft")
+            and governance_seams.is_problem_in_active_contest(db, problem.id)
+        ):
+            raise ApiError(
+                409,
+                "PROBLEM_IN_ACTIVE_CONTEST",
+                f"Cannot transition problem to '{payload.status}' while referenced by an active contest",
+            )
         if payload.status == "published":
             resolved_tc_dir = (
                 testcases_dir if testcases_dir is not None else get_settings().testcases_dir
@@ -955,11 +1004,13 @@ def create_or_update_problem(
                         )
                     )
                 elif is_org_scoped and problem.origin_org_id is not None:
-                    enforce_and_charge_org_storage(
-                        db,
-                        org_id=problem.origin_org_id,
-                        delta_bytes=bundle_bytes,
-                        charge=True,
+                    lock_organization(db, problem.origin_org_id)
+                    db.execute(
+                        update(Organization)
+                        .where(Organization.id == problem.origin_org_id)
+                        .values(
+                            storage_used_bytes=Organization.storage_used_bytes + bundle_bytes
+                        )
                     )
         if resolved_tags is not None:
             _replace_problem_tags(db, problem.id, resolved_tags)
@@ -998,12 +1049,24 @@ def create_or_update_problem(
 
 
 def archive_problem(db: Session, problem: Problem) -> Problem:
+    if governance_seams.is_problem_in_active_contest(db, problem.id):
+        raise ApiError(
+            409,
+            "PROBLEM_IN_ACTIVE_CONTEST",
+            "Cannot archive problem while referenced by an active contest",
+        )
     problem.status = "archived"
     db.commit()
     return _reload_problem_fresh(db, problem)
 
 
 def restore_problem(db: Session, problem: Problem) -> Problem:
+    if governance_seams.is_problem_in_active_contest(db, problem.id):
+        raise ApiError(
+            409,
+            "PROBLEM_IN_ACTIVE_CONTEST",
+            "Cannot restore problem to draft while referenced by an active contest",
+        )
     problem.status = "draft"
     db.commit()
     return _reload_problem_fresh(db, problem)
@@ -1193,7 +1256,17 @@ def verify_active_test_bundle_for_publish(
             "TEST_BUNDLE_REQUIRED",
             "A problem cannot be published without a bound test bundle",
         )
-    bundle = db.get(TestBundle, problem.active_test_bundle_id)
+    get_bind = getattr(db, "get_bind", None)
+    bind = get_bind() if callable(get_bind) else None
+    if bind is not None and bind.dialect.name == "mysql":
+        bundle = db.execute(
+            select(TestBundle)
+            .where(TestBundle.id == problem.active_test_bundle_id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+    else:
+        bundle = db.get(TestBundle, problem.active_test_bundle_id)
     if bundle is None or bundle.problem_id != problem.id or bundle.testcase_count <= 0:
         raise ApiError(
             422,
@@ -1332,10 +1405,16 @@ def publish_problem(
     testcases_dir: str | Path | None = None,
 ) -> Problem:
     resolved_tc_dir = testcases_dir if testcases_dir is not None else get_settings().testcases_dir
-    verify_active_test_bundle_for_publish(db, problem, testcases_dir=resolved_tc_dir)
-    problem.status = "published"
+    locked_problem = db.execute(
+        select(Problem)
+        .where(Problem.id == problem.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one()
+    verify_active_test_bundle_for_publish(db, locked_problem, testcases_dir=resolved_tc_dir)
+    locked_problem.status = "published"
     db.commit()
-    return _reload_problem_fresh(db, problem)
+    return _reload_problem_fresh(db, locked_problem)
 
 
 def _choose_primary_statement(statements: Sequence[ProblemStatement]) -> ProblemStatement | None:

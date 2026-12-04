@@ -14,7 +14,7 @@ export const PLATFORM_FEATURE_FLAGS: Readonly<PlatformFeatureFlags> = Object.fre
   aiTestcaseGenerator: true,
   aiBilingualTranslation: true,
   importApiTokens: true,
-  problemGovernance: false,
+  problemGovernance: true,
   orgLifecycleExports: true,
   systemAlertingOps: true,
   assignmentsAndContests: false,

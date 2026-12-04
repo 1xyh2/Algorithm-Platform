@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from redis import Redis
@@ -13,7 +14,7 @@ from app.models.org_user import utc_now
 from app.models.problem import Problem
 from app.models.submission import Submission, SubmissionDetail, UserProblemStatus
 from app.modules.judge_transport.consumer import ResultHandler
-from app.modules.judge_transport.contract import JudgeResultEvent
+from app.modules.judge_transport.contract import JudgeResultEvent, is_rejudge_job_id
 from app.modules.ops.metrics import record_judge_verdict_metric
 from app.modules.orgs.quotas import release_org_judge_slot
 from app.modules.submissions.domain import (
@@ -36,7 +37,11 @@ def _lock_submission_by_job_id(
     *,
     load_relations: bool = False,
 ) -> Submission | None:
-    stmt = select(Submission).where(Submission.judge_job_id == job_id)
+    stmt = (
+        select(Submission)
+        .where(Submission.judge_job_id == job_id)
+        .execution_options(populate_existing=True)
+    )
     if load_relations:
         stmt = stmt.options(
             selectinload(Submission.problem),
@@ -112,6 +117,126 @@ def _upsert_user_problem_status(
         existing.updated_at = finished_at
 
 
+def recompute_problem_and_user_status(
+    db: Session,
+    *,
+    problem_id: int,
+    user_ids: Sequence[int],
+    fallback_org_by_user: Mapping[int, int | None] | None = None,
+    now: dt.datetime | None = None,
+) -> None:
+    resolved_now = now or utc_now()
+    bind = db.get_bind()
+    is_mysql = bind is not None and bind.dialect.name == "mysql"
+
+    if is_mysql:
+        db.execute(
+            select(Problem.id)
+            .where(Problem.id == problem_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+
+    sub_rows_stmt = select(
+        Submission.user_id,
+        Submission.verdict,
+        Submission.finished_at,
+        Submission.created_at,
+    ).where(
+        Submission.problem_id == problem_id,
+        Submission.is_terminal.is_(True),
+    )
+    if is_mysql:
+        sub_rows_stmt = sub_rows_stmt.with_for_update(read=True)
+    terminal_rows = db.execute(sub_rows_stmt).all()
+
+    total_cnt = len(terminal_rows)
+    ac_cnt = sum(1 for row in terminal_rows if row[1] == "AC")
+
+    db.execute(
+        update(Problem)
+        .where(Problem.id == problem_id)
+        .values(
+            submission_count=total_cnt,
+            accepted_count=ac_cnt,
+        )
+    )
+
+    unique_user_ids = sorted(set(user_ids))
+    if not unique_user_ids:
+        return
+
+    attempts_by_user: dict[int, int] = {uid: 0 for uid in unique_user_ids}
+    first_ac_by_user: dict[int, dt.datetime | None] = {uid: None for uid in unique_user_ids}
+    for row_user_id, row_verdict, row_finished_at, row_created_at in terminal_rows:
+        uid_key = int(row_user_id)
+        if uid_key not in attempts_by_user:
+            continue
+        attempts_by_user[uid_key] += 1
+        if row_verdict == "AC":
+            ac_ts = row_finished_at or row_created_at
+            prev_ac = first_ac_by_user[uid_key]
+            if prev_ac is None or (ac_ts is not None and ac_ts < prev_ac):
+                first_ac_by_user[uid_key] = ac_ts
+
+    org_lookup = fallback_org_by_user or {}
+
+    for uid in unique_user_ids:
+        attempts = attempts_by_user[uid]
+        first_ac = first_ac_by_user[uid]
+        next_status = "ac" if first_ac is not None else "attempted"
+        next_first_ac_at: dt.datetime | None = first_ac
+
+        ups_stmt = (
+            select(UserProblemStatus)
+            .where(
+                UserProblemStatus.user_id == uid,
+                UserProblemStatus.problem_id == problem_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+        if is_mysql:
+            ups_stmt = ups_stmt.with_for_update()
+        existing = db.execute(ups_stmt).scalar_one_or_none()
+
+        if attempts == 0 and existing is None:
+            continue
+
+        if is_mysql:
+            insert_stmt = mysql_insert(UserProblemStatus).values(
+                user_id=uid,
+                problem_id=problem_id,
+                org_id=existing.org_id if existing is not None else org_lookup.get(uid),
+                status=next_status,
+                first_ac_at=next_first_ac_at,
+                attempt_count=attempts,
+                updated_at=resolved_now,
+            )
+            upsert_stmt = insert_stmt.on_duplicate_key_update(
+                status=next_status,
+                first_ac_at=next_first_ac_at,
+                attempt_count=attempts,
+                updated_at=resolved_now,
+            )
+            db.execute(upsert_stmt)
+        elif existing is None:
+            db.add(
+                UserProblemStatus(
+                    user_id=uid,
+                    problem_id=problem_id,
+                    org_id=org_lookup.get(uid),
+                    status=next_status,
+                    first_ac_at=next_first_ac_at,
+                    attempt_count=attempts,
+                    updated_at=resolved_now,
+                )
+            )
+        else:
+            existing.status = next_status
+            existing.first_ac_at = next_first_ac_at
+            existing.attempt_count = attempts
+            existing.updated_at = resolved_now
+
+
 def _merge_progress_case(
     existing_cases: Any,
     incoming_case: dict[str, Any],
@@ -162,6 +287,11 @@ def _apply_progress_event(
         if event.event_type == "compiling":
             if submission.status == "pending":
                 submission.status = "compiling"
+                detail = db.get(SubmissionDetail, submission.id)
+                if detail is not None:
+                    detail.compile_output = None
+                    detail.case_results_json = None
+                    detail.error_message = None
             db.commit()
             publish_target = (
                 submission.id,
@@ -179,6 +309,7 @@ def _apply_progress_event(
                 },
             )
         elif event.event_type == "testcase_progress":
+            was_judging = submission.status == "judging"
             submission.status = "judging"
             detail = db.get(SubmissionDetail, submission.id)
             case_dict: dict[str, Any] | None = None
@@ -186,8 +317,12 @@ def _apply_progress_event(
             if event.case is not None:
                 case_dict = event.case.to_dict()
                 if detail is not None:
-                    merged = _merge_progress_case(detail.case_results_json, case_dict)
+                    base_cases = detail.case_results_json if was_judging else None
+                    merged = _merge_progress_case(base_cases, case_dict)
                     detail.case_results_json = merged
+                    if not was_judging:
+                        detail.compile_output = None
+                        detail.error_message = None
                     judged_count = len(merged)
                     submission.passed_cases = sum(
                         1 for c in merged if c.get("verdict") == "AC"
@@ -250,8 +385,29 @@ def _apply_terminal_event(
     post_commit_submission_id: int | None = None
     post_commit_payload: dict[str, Any] | None = None
     verdict = normalize_submission_verdict(event.verdict)
+    rejudge = is_rejudge_job_id(event.job_id)
 
     with session_factory() as db:
+        pid = db.execute(
+            select(Submission.problem_id).where(Submission.judge_job_id == event.job_id)
+        ).scalar_one_or_none()
+        if pid is None:
+            logger.warning(
+                "submission record missing for terminal judge event",
+                extra={"job_id": event.job_id, "verdict": verdict},
+            )
+            _release_org_slot_safely(redis_cache, job_id=event.job_id, org_id=None)
+            return True
+
+        db.rollback()
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "mysql":
+            db.execute(
+                select(Problem.id)
+                .where(Problem.id == pid)
+                .with_for_update()
+            ).scalar_one_or_none()
+
         submission = _lock_submission_by_job_id(db, event.job_id, load_relations=True)
         if submission is None:
             logger.warning(
@@ -318,25 +474,35 @@ def _apply_terminal_event(
             detail.case_results_json = cases_dicts
             detail.error_message = event.error
 
-        counter_values: dict[str, Any] = {
-            "submission_count": Problem.submission_count + 1,
-        }
-        if verdict == "AC":
-            counter_values["accepted_count"] = Problem.accepted_count + 1
-        db.execute(
-            update(Problem)
-            .where(Problem.id == submission.problem_id)
-            .values(**counter_values)
-        )
+        if rejudge:
+            db.flush()
+            recompute_problem_and_user_status(
+                db,
+                problem_id=submission.problem_id,
+                user_ids=[submission.user_id],
+                fallback_org_by_user={submission.user_id: submission.org_id},
+                now=finished_at,
+            )
+        else:
+            counter_values: dict[str, Any] = {
+                "submission_count": Problem.submission_count + 1,
+            }
+            if verdict == "AC":
+                counter_values["accepted_count"] = Problem.accepted_count + 1
+            db.execute(
+                update(Problem)
+                .where(Problem.id == submission.problem_id)
+                .values(**counter_values)
+            )
 
-        _upsert_user_problem_status(
-            db,
-            user_id=submission.user_id,
-            problem_id=submission.problem_id,
-            org_id=submission.org_id,
-            verdict=verdict,
-            finished_at=finished_at,
-        )
+            _upsert_user_problem_status(
+                db,
+                user_id=submission.user_id,
+                problem_id=submission.problem_id,
+                org_id=submission.org_id,
+                verdict=verdict,
+                finished_at=finished_at,
+            )
 
         db.flush()
         post_commit_user_id = submission.user_id

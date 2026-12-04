@@ -8,6 +8,15 @@ import type {
   CheckerMode,
   ClassDetail,
   CreateOrganizationResponse,
+  DataIssueReasonCategory,
+  DataIssueReportCreateResponse,
+  DataIssueReportItem,
+  DataIssueReportListResponse,
+  DataIssueReportStatus,
+  EditProposalItem,
+  EditProposalListResponse,
+  EditProposalStatus,
+  EditProposalType,
   ImportApiTokenCreatedResponse,
   ImportApiTokenListResponse,
   ImportApiTokenSummary,
@@ -26,6 +35,7 @@ import type {
   OrgStatus,
   OrgUserDetail,
   PasswordResetReceipt,
+  PracticeRejudgeResponse,
   ProblemCreatePayload,
   ProblemDetail,
   ProblemDifficulty,
@@ -34,6 +44,9 @@ import type {
   ProblemStatus,
   ProblemUpdatePayload,
   ProblemVisibility,
+  PromotionRequestItem,
+  PromotionRequestListResponse,
+  PromotionRequestStatus,
   ProvisionedUserResponse,
   SourcePlatform,
   SystemHealthResponse,
@@ -1552,4 +1565,385 @@ export function sendAdminTestWebhook(signal?: AbortSignal): Promise<TestWebhookR
     includeStoredActingOrg: false,
     signal,
   });
+}
+
+function buildGovernanceQueryString(params: {
+  status?: string;
+  problem_id?: number;
+  org_id?: number;
+  page?: number;
+  page_size?: number;
+}): string {
+  const qs = new URLSearchParams();
+  if (params.status) {
+    qs.set("status", params.status);
+  }
+  if (params.problem_id) {
+    qs.set("problem_id", String(params.problem_id));
+  }
+  if (params.org_id) {
+    qs.set("org_id", String(params.org_id));
+  }
+  if (params.page) {
+    qs.set("page", String(params.page));
+  }
+  if (params.page_size) {
+    qs.set("page_size", String(params.page_size));
+  }
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+export function createTeachPromotionRequest(
+  idOrCode: string,
+  payload: { request_note?: string | null } = {},
+  actingOrgId?: number | null,
+): Promise<PromotionRequestItem> {
+  return apiFetch<PromotionRequestItem>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/promotion-requests`,
+    {
+      method: "POST",
+      body: payload,
+      actingOrgId,
+    },
+  );
+}
+
+export function fetchTeachPromotionRequests(
+  params: { status?: PromotionRequestStatus; page?: number; page_size?: number } = {},
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<PromotionRequestListResponse> {
+  return apiFetch<PromotionRequestListResponse>(
+    `/api/v1/teach/promotion-requests${buildGovernanceQueryString(params)}`,
+    { actingOrgId, signal },
+  );
+}
+
+export function fetchOrgPromotionRequests(
+  params: { status?: PromotionRequestStatus; page?: number; page_size?: number } = {},
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<PromotionRequestListResponse> {
+  return apiFetch<PromotionRequestListResponse>(
+    `/api/v1/org/promotion-requests${buildGovernanceQueryString(params)}`,
+    { actingOrgId, signal },
+  );
+}
+
+export function withdrawOrgPromotionRequest(
+  requestId: number,
+  note?: string | null,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<PromotionRequestItem> {
+  return apiFetch<PromotionRequestItem>(
+    `/api/v1/org/promotion-requests/${requestId}/withdraw`,
+    {
+      method: "POST",
+      body: note ? { note } : {},
+      actingOrgId,
+      signal,
+    },
+  );
+}
+
+export function fetchAdminPromotionRequests(
+  params: {
+    status?: PromotionRequestStatus;
+    org_id?: number;
+    page?: number;
+    page_size?: number;
+  } = {},
+  signal?: AbortSignal,
+): Promise<PromotionRequestListResponse> {
+  return apiFetch<PromotionRequestListResponse>(
+    `/api/v1/admin/promotion-requests${buildGovernanceQueryString(params)}`,
+    { includeStoredActingOrg: false, signal },
+  );
+}
+
+export function approveAdminPromotionRequest(
+  requestId: number,
+  reviewNote?: string | null,
+): Promise<PromotionRequestItem> {
+  return apiFetch<PromotionRequestItem>(
+    `/api/v1/admin/promotion-requests/${requestId}/approve`,
+    {
+      method: "POST",
+      body: reviewNote ? { review_note: reviewNote } : {},
+      includeStoredActingOrg: false,
+    },
+  );
+}
+
+export function rejectAdminPromotionRequest(
+  requestId: number,
+  reviewNote?: string | null,
+): Promise<PromotionRequestItem> {
+  return apiFetch<PromotionRequestItem>(
+    `/api/v1/admin/promotion-requests/${requestId}/reject`,
+    {
+      method: "POST",
+      body: reviewNote ? { review_note: reviewNote } : {},
+      includeStoredActingOrg: false,
+    },
+  );
+}
+
+export function fetchTeachPromotedProblems(
+  params: { page?: number; page_size?: number } = {},
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ProblemListResponse> {
+  return apiFetch<ProblemListResponse>(
+    `/api/v1/teach/promoted-problems${buildGovernanceQueryString(params)}`,
+    { actingOrgId, signal },
+  );
+}
+
+export function createTeachEditProposal(
+  idOrCode: string,
+  payload: {
+    proposal_type: EditProposalType;
+    summary: string;
+    patch_json: Record<string, unknown>;
+  },
+  actingOrgId?: number | null,
+): Promise<EditProposalItem> {
+  return apiFetch<EditProposalItem>(
+    `/api/v1/teach/problems/${encodeURIComponent(idOrCode)}/edit-proposals`,
+    {
+      method: "POST",
+      body: payload,
+      actingOrgId,
+    },
+  );
+}
+
+export function fetchTeachEditProposals(
+  params: { status?: EditProposalStatus; problem_id?: number; page?: number; page_size?: number } = {},
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<EditProposalListResponse> {
+  return apiFetch<EditProposalListResponse>(
+    `/api/v1/teach/edit-proposals${buildGovernanceQueryString(params)}`,
+    { actingOrgId, signal },
+  );
+}
+
+export function fetchOrgEditProposals(
+  params: { status?: EditProposalStatus; problem_id?: number; page?: number; page_size?: number } = {},
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<EditProposalListResponse> {
+  return apiFetch<EditProposalListResponse>(
+    `/api/v1/org/edit-proposals${buildGovernanceQueryString(params)}`,
+    { actingOrgId, signal },
+  );
+}
+
+export function withdrawOrgEditProposal(
+  proposalId: number,
+  note?: string | null,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<EditProposalItem> {
+  return apiFetch<EditProposalItem>(
+    `/api/v1/org/edit-proposals/${proposalId}/withdraw`,
+    {
+      method: "POST",
+      body: note ? { note } : {},
+      actingOrgId,
+      signal,
+    },
+  );
+}
+
+export function fetchAdminEditProposals(
+  params: {
+    status?: EditProposalStatus;
+    problem_id?: number;
+    org_id?: number;
+    page?: number;
+    page_size?: number;
+  } = {},
+  signal?: AbortSignal,
+): Promise<EditProposalListResponse> {
+  return apiFetch<EditProposalListResponse>(
+    `/api/v1/admin/edit-proposals${buildGovernanceQueryString(params)}`,
+    { includeStoredActingOrg: false, signal },
+  );
+}
+
+export function applyAdminEditProposal(
+  proposalId: number,
+  reviewNote?: string | null,
+): Promise<EditProposalItem> {
+  return apiFetch<EditProposalItem>(
+    `/api/v1/admin/edit-proposals/${proposalId}/apply`,
+    {
+      method: "POST",
+      body: reviewNote ? { review_note: reviewNote } : {},
+      includeStoredActingOrg: false,
+    },
+  );
+}
+
+export function rejectAdminEditProposal(
+  proposalId: number,
+  reviewNote?: string | null,
+): Promise<EditProposalItem> {
+  return apiFetch<EditProposalItem>(
+    `/api/v1/admin/edit-proposals/${proposalId}/reject`,
+    {
+      method: "POST",
+      body: reviewNote ? { review_note: reviewNote } : {},
+      includeStoredActingOrg: false,
+    },
+  );
+}
+
+export function demoteAdminProblem(
+  idOrCode: string,
+  payload: { reason?: string | null; target_org_id?: number | null } = {},
+): Promise<ProblemDetail> {
+  return apiFetch<ProblemDetail>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/demote`,
+    {
+      method: "POST",
+      body: payload,
+      includeStoredActingOrg: false,
+    },
+  );
+}
+
+export function triggerAdminPracticeRejudge(
+  idOrCode: string,
+  payload: { submission_ids?: number[]; only_outdated_bundle?: boolean } = {},
+): Promise<PracticeRejudgeResponse> {
+  return apiFetch<PracticeRejudgeResponse>(
+    `/api/v1/admin/problems/${encodeURIComponent(idOrCode)}/rejudge-practice`,
+    {
+      method: "POST",
+      body: payload,
+      includeStoredActingOrg: false,
+    },
+  );
+}
+
+export function createDataIssueReport(
+  idOrCode: string,
+  payload: {
+    submission_id: number;
+    reason_category: DataIssueReasonCategory;
+    description: string;
+  },
+  actingOrgId?: number | null,
+): Promise<DataIssueReportCreateResponse> {
+  return apiFetch<DataIssueReportCreateResponse>(
+    `/api/v1/problems/${encodeURIComponent(idOrCode)}/data-issue-reports`,
+    {
+      method: "POST",
+      body: payload,
+      actingOrgId,
+    },
+  );
+}
+
+export function fetchAdminDataIssueReports(
+  params: {
+    status?: DataIssueReportStatus;
+    problem_id?: number;
+    org_id?: number;
+    page?: number;
+    page_size?: number;
+  } = {},
+  signal?: AbortSignal,
+): Promise<DataIssueReportListResponse> {
+  return apiFetch<DataIssueReportListResponse>(
+    `/api/v1/admin/data-issue-reports${buildGovernanceQueryString(params)}`,
+    { includeStoredActingOrg: false, signal },
+  );
+}
+
+export function triageAdminDataIssueReport(
+  reportId: number,
+  action: "downgrade" | "resolve" | "dismiss",
+  resolutionNote?: string | null,
+): Promise<DataIssueReportItem> {
+  return apiFetch<DataIssueReportItem>(
+    `/api/v1/admin/data-issue-reports/${reportId}/${action}`,
+    {
+      method: "POST",
+      body: resolutionNote ? { resolution_note: resolutionNote } : {},
+      includeStoredActingOrg: false,
+    },
+  );
+}
+
+export function fetchOrgDataIssueReports(
+  params: {
+    status?: DataIssueReportStatus;
+    problem_id?: number;
+    page?: number;
+    page_size?: number;
+  } = {},
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<DataIssueReportListResponse> {
+  return apiFetch<DataIssueReportListResponse>(
+    `/api/v1/org/data-issue-reports${buildGovernanceQueryString(params)}`,
+    { actingOrgId, signal },
+  );
+}
+
+export function triageOrgDataIssueReport(
+  reportId: number,
+  action: "downgrade" | "resolve" | "dismiss",
+  resolutionNote?: string | null,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<DataIssueReportItem> {
+  return apiFetch<DataIssueReportItem>(
+    `/api/v1/org/data-issue-reports/${reportId}/${action}`,
+    {
+      method: "POST",
+      body: resolutionNote ? { resolution_note: resolutionNote } : {},
+      actingOrgId,
+      signal,
+    },
+  );
+}
+
+export function fetchTeachDataIssueReports(
+  params: {
+    status?: DataIssueReportStatus;
+    problem_id?: number;
+    page?: number;
+    page_size?: number;
+  } = {},
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<DataIssueReportListResponse> {
+  return apiFetch<DataIssueReportListResponse>(
+    `/api/v1/teach/data-issue-reports${buildGovernanceQueryString(params)}`,
+    { actingOrgId, signal },
+  );
+}
+
+export function triageTeachDataIssueReport(
+  reportId: number,
+  action: "downgrade" | "resolve" | "dismiss",
+  resolutionNote?: string | null,
+  actingOrgId?: number | null,
+): Promise<DataIssueReportItem> {
+  return apiFetch<DataIssueReportItem>(
+    `/api/v1/teach/data-issue-reports/${reportId}/${action}`,
+    {
+      method: "POST",
+      body: resolutionNote ? { resolution_note: resolutionNote } : {},
+      actingOrgId,
+    },
+  );
 }

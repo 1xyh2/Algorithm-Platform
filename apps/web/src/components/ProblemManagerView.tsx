@@ -5,7 +5,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 
 import { useActingOrg } from "@/components/AppShell";
 import { BilingualOriginalReferencePane } from "@/components/BilingualOriginalReferencePane";
+import { EditProposalModal } from "@/components/EditProposalModal";
 import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
+import { PromotionRequestModal } from "@/components/PromotionRequestModal";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { TestBundlePanel } from "@/components/TestBundlePanel";
 import { TopicTagManager } from "@/components/TopicTagManager";
@@ -15,24 +17,30 @@ import {
   archiveTeachProblem,
   createAdminProblem,
   createTeachProblem,
+  demoteAdminProblem,
   fetchAdminProblemDetail,
   fetchAdminProblemTranslationStatus,
   fetchAdminProblems,
+  fetchTeachDataIssueReports,
   fetchTeachProblemDetail,
   fetchTeachProblemTranslationStatus,
   fetchTeachProblems,
+  fetchTeachPromotedProblems,
   fetchTopicTags,
   isAbortError,
   publishAdminProblem,
   publishTeachProblem,
   restoreAdminProblem,
   restoreTeachProblem,
+  triageTeachDataIssueReport,
+  triggerAdminPracticeRejudge,
   triggerAdminProblemTranslation,
   triggerTeachProblemTranslation,
   updateAdminProblem,
   updateTeachProblem,
 } from "@/lib/api-client";
 import { isFeatureEnabled } from "@/lib/feature-flags";
+import { DATA_ISSUE_REASON_LABELS, dataIssueStatusBadgeClass } from "@/lib/governance-domain";
 import {
   findChineseStatement,
   findOriginalStatement,
@@ -43,10 +51,12 @@ import {
   translationStatusLabel,
 } from "@/lib/translation-domain";
 import type {
+  DataIssueReportItem,
   LanguageLimitOverride,
   ProblemCreatePayload,
   ProblemDetail,
   ProblemDifficulty,
+  ProblemListItem,
   ProblemListResponse,
   ProblemSample,
   ProblemStatementPayload,
@@ -236,6 +246,13 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
   const [formError, setFormError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  const governanceEnabled = isFeatureEnabled("problemGovernance");
+  const [promotionTarget, setPromotionTarget] = useState<ProblemListItem | null>(null);
+  const [proposalTarget, setProposalTarget] = useState<ProblemListItem | null>(null);
+  const [promotedProblems, setPromotedProblems] = useState<ProblemListItem[]>([]);
+  const [teachReports, setTeachReports] = useState<DataIssueReportItem[]>([]);
+  const [govBusyKey, setGovBusyKey] = useState<string | null>(null);
+
   const reqIdRef = useRef(0);
   const detailReqIdRef = useRef(0);
   const scopeEpochRef = useRef(0);
@@ -293,6 +310,10 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     setLoadedList(null);
     setEditorOpen(false);
     setBundleTargetCode(null);
+    setPromotionTarget(null);
+    setProposalTarget(null);
+    setPromotedProblems([]);
+    setTeachReports([]);
     resetEditorFields();
     setSubmitting(false);
     setError(null);
@@ -308,6 +329,10 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     setLoadedList(null);
     setEditorOpen(false);
     setBundleTargetCode(null);
+    setPromotionTarget(null);
+    setProposalTarget(null);
+    setPromotedProblems([]);
+    setTeachReports([]);
     resetEditorFields();
     setSubmitting(false);
     setError(null);
@@ -363,6 +388,20 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
         mode === "admin"
           ? await fetchAdminProblems(params, controller.signal)
           : await fetchTeachProblems(params, targetOrgId, controller.signal);
+      let nextPromoted: ProblemListItem[] = [];
+      let nextTeachReports: DataIssueReportItem[] = [];
+      if (mode === "teach" && governanceEnabled) {
+        const [promotedRes, reportsRes] = await Promise.all([
+          fetchTeachPromotedProblems({ page_size: 50 }, targetOrgId, controller.signal),
+          fetchTeachDataIssueReports(
+            { status: "open", page_size: 20 },
+            targetOrgId,
+            controller.signal,
+          ),
+        ]);
+        nextPromoted = promotedRes.items;
+        nextTeachReports = reportsRes.items;
+      }
       if (
         controller.signal.aborted ||
         reqId !== reqIdRef.current ||
@@ -371,6 +410,8 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
         return;
       }
       setLoadedList({ scopeKey, data: res });
+      setPromotedProblems(nextPromoted);
+      setTeachReports(nextTeachReports);
       setLoading(false);
     } catch (err: unknown) {
       if (
@@ -390,6 +431,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       setLoading(false);
     }
   }, [
+    governanceEnabled,
     missingDataOnly,
     mode,
     needsActingOrg,
@@ -984,6 +1026,74 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
         return;
       }
       setError(err instanceof Error ? err.message : "Action failed");
+    }
+  };
+
+  const handleAdminRejudge = async (problemCode: string) => {
+    const key = `rejudge:${problemCode}`;
+    setGovBusyKey(key);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await triggerAdminPracticeRejudge(problemCode);
+      setFeedback(
+        `Queued ${res.queued_count} practice submission(s) on low lane for ${res.problem_code} (bundle v${res.bundle_version}).`,
+      );
+    } catch (err: unknown) {
+      setError(
+        err instanceof ApiClientError
+          ? `${err.message} (${err.code})`
+          : "Failed to trigger practice rejudge",
+      );
+    } finally {
+      setGovBusyKey(null);
+    }
+  };
+
+  const handleAdminDemote = async (problemCode: string) => {
+    const key = `demote:${problemCode}`;
+    setGovBusyKey(key);
+    setError(null);
+    setFeedback(null);
+    try {
+      await demoteAdminProblem(problemCode);
+      setFeedback(`Demoted ${problemCode} back to org_only.`);
+      await loadList();
+    } catch (err: unknown) {
+      setError(
+        err instanceof ApiClientError
+          ? `${err.message} (${err.code})`
+          : "Failed to demote problem",
+      );
+    } finally {
+      setGovBusyKey(null);
+    }
+  };
+
+  const handleTeachReportTriage = async (
+    rep: DataIssueReportItem,
+    action: "downgrade" | "resolve" | "dismiss",
+  ) => {
+    const key = `teach-rep:${rep.id}`;
+    setGovBusyKey(key);
+    setError(null);
+    setFeedback(null);
+    try {
+      await triageTeachDataIssueReport(rep.id, action, null, targetOrgId);
+      setFeedback(
+        action === "downgrade"
+          ? `Downgraded ${rep.problem_code} to draft from report #${rep.id}.`
+          : `Marked report #${rep.id} as ${action === "resolve" ? "resolved" : "dismissed"}.`,
+      );
+      await loadList();
+    } catch (err: unknown) {
+      setError(
+        err instanceof ApiClientError
+          ? `${err.message} (${err.code})`
+          : "Failed to triage report",
+      );
+    } finally {
+      setGovBusyKey(null);
     }
   };
 
@@ -1918,6 +2028,45 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                             >
                               Edit
                             </button>
+                            {governanceEnabled &&
+                            mode === "teach" &&
+                            item.visibility === "org_only" &&
+                            item.status === "published" &&
+                            item.has_test_bundle ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                data-testid={`request-promotion-${item.problem_code}`}
+                                onClick={() => setPromotionTarget(item)}
+                              >
+                                Request Promotion
+                              </button>
+                            ) : null}
+                            {governanceEnabled && mode === "admin" && item.has_test_bundle ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={govBusyKey === `rejudge:${item.problem_code}`}
+                                data-testid={`rejudge-problem-${item.problem_code}`}
+                                onClick={() => void handleAdminRejudge(item.problem_code)}
+                              >
+                                Rejudge
+                              </button>
+                            ) : null}
+                            {governanceEnabled &&
+                            mode === "admin" &&
+                            item.visibility === "platform_public" &&
+                            item.origin_org_id !== null ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                disabled={govBusyKey === `demote:${item.problem_code}`}
+                                data-testid={`demote-problem-${item.problem_code}`}
+                                onClick={() => void handleAdminDemote(item.problem_code)}
+                              >
+                                Demote
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               className={`btn btn-sm ${
@@ -1938,6 +2087,195 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
               </div>
             )}
           </section>
+
+          {governanceEnabled && mode === "teach" ? (
+            <>
+              <section className="card" data-testid="teach-promoted-problems-section">
+                <div className="card-header-row">
+                  <h2 className="section-heading" style={{ marginBottom: 0 }}>
+                    Promoted Platform Public Problems ({promotedProblems.length})
+                  </h2>
+                  <span className="muted-note">
+                    Direct writes are managed by Platform Admin. Submit Edit Proposals for errata.
+                  </span>
+                </div>
+                {promotedProblems.length === 0 ? (
+                  <p className="muted-note">
+                    No organization problems have been promoted to Platform Public yet.
+                  </p>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Code</th>
+                          <th>Title</th>
+                          <th>Status</th>
+                          <th>Difficulty</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {promotedProblems.map((prob) => (
+                          <tr
+                            key={prob.id}
+                            data-testid={`teach-promoted-row-${prob.problem_code}`}
+                          >
+                            <td className="mono" style={{ fontWeight: 700 }}>
+                              {prob.problem_code}
+                            </td>
+                            <td>
+                              <Link href={`/problems/${prob.problem_code}`} className="text-link">
+                                {prob.title}
+                              </Link>
+                            </td>
+                            <td>
+                              <span
+                                className={`badge ${
+                                  prob.status === "published"
+                                    ? "badge-success"
+                                    : prob.status === "draft"
+                                      ? "badge-warning"
+                                      : ""
+                                }`}
+                              >
+                                {prob.status}
+                              </span>
+                            </td>
+                            <td>
+                              <span className="badge">{prob.difficulty}</span>
+                            </td>
+                            <td>
+                              <div className="row-actions">
+                                <Link
+                                  href={`/problems/${prob.problem_code}`}
+                                  className="btn btn-sm"
+                                >
+                                  View
+                                </Link>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-primary"
+                                  data-testid={`teach-propose-edit-${prob.problem_code}`}
+                                  onClick={() => setProposalTarget(prob)}
+                                >
+                                  Propose Edit
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              {teachReports.length > 0 ? (
+                <section className="card" data-testid="teach-data-reports-section">
+                  <div className="card-header-row">
+                    <h2 className="section-heading" style={{ marginBottom: 0 }}>
+                      Open Data Issue Reports ({teachReports.length})
+                    </h2>
+                  </div>
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>ID</th>
+                          <th>Problem</th>
+                          <th>Submission</th>
+                          <th>Reason</th>
+                          <th>Description</th>
+                          <th>Status</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {teachReports.map((rep) => (
+                          <tr key={rep.id} data-testid={`teach-report-row-${rep.id}`}>
+                            <td className="mono">#{rep.id}</td>
+                            <td className="mono">{rep.problem_code}</td>
+                            <td className="mono">#{rep.submission_id}</td>
+                            <td>
+                              <span className="badge badge-warning">
+                                {DATA_ISSUE_REASON_LABELS[rep.reason_category]}
+                              </span>
+                            </td>
+                            <td>{rep.description}</td>
+                            <td>
+                              <span className={`badge ${dataIssueStatusBadgeClass(rep.status)}`}>
+                                {rep.status}
+                              </span>
+                            </td>
+                            <td>
+                              <div className="row-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-danger"
+                                  disabled={govBusyKey === `teach-rep:${rep.id}`}
+                                  data-testid={`teach-downgrade-report-${rep.id}`}
+                                  onClick={() => void handleTeachReportTriage(rep, "downgrade")}
+                                >
+                                  Downgrade
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-primary"
+                                  disabled={govBusyKey === `teach-rep:${rep.id}`}
+                                  data-testid={`teach-resolve-report-${rep.id}`}
+                                  onClick={() => void handleTeachReportTriage(rep, "resolve")}
+                                >
+                                  Resolve
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={govBusyKey === `teach-rep:${rep.id}`}
+                                  data-testid={`teach-dismiss-report-${rep.id}`}
+                                  onClick={() => void handleTeachReportTriage(rep, "dismiss")}
+                                >
+                                  Dismiss
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              ) : null}
+            </>
+          ) : null}
+
+          <PromotionRequestModal
+            open={promotionTarget !== null}
+            problemCode={promotionTarget?.problem_code ?? ""}
+            problemTitle={promotionTarget?.title ?? ""}
+            actingOrgId={targetOrgId}
+            onClose={() => setPromotionTarget(null)}
+            onSubmitted={(req) => {
+              setFeedback(
+                `Submitted promotion request #${req.id} for ${req.problem_code} to Platform Admin.`,
+              );
+            }}
+          />
+
+          <EditProposalModal
+            open={proposalTarget !== null}
+            problemCode={proposalTarget?.problem_code ?? ""}
+            problemTitle={proposalTarget?.title ?? ""}
+            initialTimeLimitMs={proposalTarget?.time_limit_ms}
+            initialMemoryLimitKb={proposalTarget?.memory_limit_kb}
+            actingOrgId={targetOrgId}
+            onClose={() => setProposalTarget(null)}
+            onSubmitted={(prop) => {
+              setFeedback(
+                `Submitted edit proposal #${prop.id} ("${prop.summary}") for ${prop.problem_code}.`,
+              );
+            }}
+          />
         </>
       )}
     </div>

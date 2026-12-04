@@ -7,6 +7,11 @@ from app.models.attendance import (
 )
 from app.models.audit import AuditLog
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
+from app.models.governance import (
+    DataIssueReport,
+    ProblemEditProposal,
+    PromotionRequest,
+)
 from app.models.import_token import ImportApiToken
 from app.models.org_export import OrgExport
 from app.models.org_user import Organization, User
@@ -31,14 +36,17 @@ __all__ = [
     "ClassStudent",
     "ClassTeacher",
     "Classroom",
+    "DataIssueReport",
     "ImportApiToken",
     "MediaAsset",
     "NAMING_CONVENTION",
     "OrgExport",
     "Organization",
     "Problem",
+    "ProblemEditProposal",
     "ProblemStatement",
     "ProblemTopicTag",
+    "PromotionRequest",
     "Submission",
     "SubmissionDetail",
     "TestBundle",

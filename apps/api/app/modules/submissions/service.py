@@ -139,12 +139,13 @@ def submission_to_detail(
         username=username,
         display_name=display_name,
     )
+    is_pending = (not submission.is_terminal) and submission.status == "pending"
     return SubmissionDetailResponse(
         **summary.model_dump(),
         source_code=detail.source_code,
-        compile_output=detail.compile_output,
-        case_results=_parse_case_results(detail.case_results_json),
-        error_message=detail.error_message,
+        compile_output=None if is_pending else detail.compile_output,
+        case_results=[] if is_pending else _parse_case_results(detail.case_results_json),
+        error_message=None if is_pending else detail.error_message,
     )
 
 
@@ -224,13 +225,20 @@ def _mark_enqueue_failure_terminal(
     try:
         db.rollback()
         db.expire_all()
+        bind = db.get_bind()
+        is_mysql = bind is not None and bind.dialect.name == "mysql"
+        if is_mysql:
+            db.execute(
+                select(Problem.id)
+                .where(Problem.id == problem_id)
+                .with_for_update()
+            ).scalar_one_or_none()
         stmt = (
             select(Submission)
             .where(Submission.id == submission_id)
             .execution_options(populate_existing=True)
         )
-        bind = db.get_bind()
-        if bind is not None and bind.dialect.name == "mysql":
+        if is_mysql:
             stmt = stmt.with_for_update()
         sub = db.execute(stmt).scalar_one_or_none()
         if sub is None or sub.is_terminal:
