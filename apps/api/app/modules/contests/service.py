@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import logging
 import secrets
 import uuid
@@ -26,12 +27,21 @@ from app.models.contest import (
 from app.models.org_user import User, utc_now
 from app.models.problem import Problem, ProblemTopicTag, TestBundle
 from app.models.submission import Submission, SubmissionDetail
+from app.modules.audit.context import get_audit_request_context
 from app.modules.audit.recorder import emit_post_commit_audit, stage_audit_event
 from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.rbac import assert_same_org_or_404
 from app.modules.auth.types import AuthContext, OrgScopedAuthContext, Role, UserStatus
+from app.modules.contests.exam import (
+    count_unacknowledged_alerts,
+    ensure_student_exam_session_bound,
+    get_active_student_exam_lock,
+    parse_proctor_alerts,
+    session_prefix,
+)
 from app.modules.contests.schemas import (
+    ActiveExamLockResponse,
     ContestAnnouncementCreateRequest,
     ContestAnnouncementResponse,
     ContestConfigWarning,
@@ -46,6 +56,9 @@ from app.modules.contests.schemas import (
     ContestTargetClassResponse,
     ContestUpdateRequest,
     ContestWhitelistUserResponse,
+    ExamEnterResponse,
+    ProctorAlertResponse,
+    ProctorAlertsAcknowledgeResponse,
     StudentContestDetailResponse,
     StudentContestListResponse,
     StudentContestParticipantSummary,
@@ -55,6 +68,8 @@ from app.modules.contests.schemas import (
     TeachContestListResponse,
     TeachContestParticipantResponse,
     TeachContestProblemResponse,
+    TeachContestProctorParticipantResponse,
+    TeachContestProctorResponse,
     TeachContestSummaryResponse,
 )
 from app.modules.contests.scoring import (
@@ -457,6 +472,9 @@ def _build_teach_contest_summary(
     )
     announcements = _parse_announcements(contest.announcements_json)
     warnings = _build_contest_warnings(contest)
+    unack_alerts = sum(
+        count_unacknowledged_alerts(p.proctor_alerts_json) for p in participants
+    )
     return TeachContestSummaryResponse(
         id=contest.id,
         org_id=contest.org_id,
@@ -486,6 +504,7 @@ def _build_teach_contest_summary(
         active_participant_count=active_count,
         announcement_count=len(announcements),
         warning_count=len(warnings),
+        unacknowledged_alert_count=unack_alerts,
         server_time_utc=now,
         created_at=contest.created_at,
         updated_at=contest.updated_at,
@@ -591,6 +610,11 @@ def _build_teach_contest_detail(
                     submission_count=int(part.submission_count),
                 )
             )
+        parsed_alerts = [
+            ProctorAlertResponse(**item)
+            for item in parse_proctor_alerts(part.proctor_alerts_json)
+        ]
+        unack_count = sum(1 for item in parsed_alerts if item.acknowledged_at is None)
         participants_out.append(
             TeachContestParticipantResponse(
                 user_id=part.user_id,
@@ -604,6 +628,10 @@ def _build_teach_contest_detail(
                 penalty=int(part.penalty),
                 last_effective_at=part.last_effective_at,
                 problem_states=dict(part.problem_states_json or {}),
+                active_exam_ip=part.active_exam_ip,
+                active_exam_session_prefix=session_prefix(part.active_exam_session_id),
+                proctor_alerts=parsed_alerts,
+                unacknowledged_alert_count=unack_count,
                 joined_at=part.joined_at,
             )
         )
@@ -939,6 +967,9 @@ def create_contest(
     )
 
     teacher_class_ids = _get_teacher_class_ids(db, scoped)
+    effective_hide_standings = (
+        True if payload.is_exam_mode else bool(payload.hide_standings_from_students)
+    )
     contest = Contest(
         org_id=scoped.org_id,
         title=payload.title,
@@ -953,7 +984,7 @@ def create_contest(
         freeze_minutes_before_end=payload.freeze_minutes_before_end,
         upsolving_enabled=payload.upsolving_enabled,
         is_exam_mode=payload.is_exam_mode,
-        hide_standings_from_students=payload.hide_standings_from_students,
+        hide_standings_from_students=effective_hide_standings,
         disclose_exam_rank_to_students=payload.disclose_exam_rank_to_students,
         lock_workspace_tree=payload.lock_workspace_tree,
         single_device_lock=payload.single_device_lock,
@@ -1231,6 +1262,7 @@ def update_contest(
         contest.title = payload.title
     if "description" in fields:
         contest.description = payload.description
+    was_exam = bool(contest.is_exam_mode)
     contest.scoring_mode = next_scoring.value
     contest.enrollment_mode = next_enrollment.value
     contest.access_code = next_access_code
@@ -1240,7 +1272,9 @@ def update_contest(
     contest.is_exam_mode = next_exam
     if "upsolving_enabled" in fields and payload.upsolving_enabled is not None:
         contest.upsolving_enabled = bool(payload.upsolving_enabled)
-    if "hide_standings_from_students" in fields and payload.hide_standings_from_students is not None:
+    if next_exam:
+        contest.hide_standings_from_students = True
+    elif "hide_standings_from_students" in fields and payload.hide_standings_from_students is not None:
         contest.hide_standings_from_students = bool(payload.hide_standings_from_students)
     if (
         "disclose_exam_rank_to_students" in fields
@@ -1249,6 +1283,8 @@ def update_contest(
         contest.disclose_exam_rank_to_students = bool(payload.disclose_exam_rank_to_students)
     if "lock_workspace_tree" in fields and payload.lock_workspace_tree is not None:
         contest.lock_workspace_tree = bool(payload.lock_workspace_tree)
+    elif next_exam and not was_exam:
+        contest.lock_workspace_tree = True
     if "single_device_lock" in fields and payload.single_device_lock is not None:
         contest.single_device_lock = bool(payload.single_device_lock)
 
@@ -1619,6 +1655,8 @@ def publish_contest(
                 "Whitelist contest must include at least one active student before publishing",
             )
 
+    if contest.is_exam_mode:
+        contest.hide_standings_from_students = True
     contest.status = ContestStatus.SCHEDULED.value
     contest.updated_at = now
     db.commit()
@@ -1833,7 +1871,7 @@ def get_contest_standings(
             bool(contest.disclose_exam_rank_to_students)
             and phase in (EffectiveContestPhase.ENDED, EffectiveContestPhase.FINALIZED)
         )
-        if bool(contest.hide_standings_from_students) and not disclosed_post_exam:
+        if (bool(contest.hide_standings_from_students) or bool(contest.is_exam_mode)) and not disclosed_post_exam:
             raise ApiError(
                 403,
                 "EXAM_STANDINGS_HIDDEN",
@@ -2226,6 +2264,9 @@ def _build_student_contest_summary(
         upsolving_enabled=bool(contest.upsolving_enabled),
         is_exam_mode=bool(contest.is_exam_mode),
         hide_standings_from_students=bool(contest.hide_standings_from_students),
+        disclose_exam_rank_to_students=bool(contest.disclose_exam_rank_to_students),
+        lock_workspace_tree=bool(contest.lock_workspace_tree),
+        single_device_lock=bool(contest.single_device_lock),
         problem_count=len(contest.problem_links),
         is_enrolled=is_enrolled,
         enrolled_via=enrolled_via,
@@ -2475,6 +2516,9 @@ def get_student_contest_detail(
     *,
     ctx: AuthContext,
     contest_id: int,
+    redis_cache: Redis | None = None,
+    audit_recorder: AuditRecorder | None = None,
+    client_ip: str | None = None,
     now_utc: dt.datetime | None = None,
 ) -> StudentContestDetailResponse:
     now = _effective_now(now_utc)
@@ -2501,6 +2545,24 @@ def get_student_contest_detail(
         and contest.enrollment_mode != EnrollmentMode.ORG_OPEN.value
     ):
         raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+    if is_enrolled and ctx.actor_user.role == Role.STUDENT and contest.is_exam_mode and contest.single_device_lock:
+        bind_result = ensure_student_exam_session_bound(
+            db,
+            redis_cache=redis_cache,
+            ctx=ctx,
+            contest=contest,
+            enrolled_via=enrolled_via or EnrolledVia.CLASS,
+            client_ip=client_ip,
+            now_utc=now,
+            audit_recorder=audit_recorder,
+        )
+        if bind_result.session_bound:
+            contest = _load_contest_with_relations(db, contest_id)
+            assert contest is not None
+            is_enrolled, enrolled_via, participant = _resolve_student_enrollment(
+                db, ctx=ctx, contest=contest
+            )
 
     return _build_student_contest_detail(
         ctx,
@@ -2621,6 +2683,9 @@ def get_student_contest_problem(
     contest_id: int,
     label: str,
     testcases_dir: str | Path,
+    redis_cache: Redis | None = None,
+    audit_recorder: AuditRecorder | None = None,
+    client_ip: str | None = None,
     now_utc: dt.datetime | None = None,
 ) -> ContestProblemDetailResponse:
     now = _effective_now(now_utc)
@@ -2636,7 +2701,7 @@ def get_student_contest_problem(
     ):
         raise ApiError(404, "NOT_FOUND", "Contest not found")
 
-    is_enrolled, _enrolled_via, _participant = _resolve_student_enrollment(
+    is_enrolled, enrolled_via, _participant = _resolve_student_enrollment(
         db, ctx=ctx, contest=contest
     )
     if not is_enrolled:
@@ -2656,6 +2721,20 @@ def get_student_contest_problem(
             "CONTEST_NOT_STARTED",
             "Contest problems unlock when the contest starts",
         )
+
+    if ctx.actor_user.role == Role.STUDENT and contest.is_exam_mode and contest.single_device_lock:
+        ensure_student_exam_session_bound(
+            db,
+            redis_cache=redis_cache,
+            ctx=ctx,
+            contest=contest,
+            enrolled_via=enrolled_via or EnrolledVia.CLASS,
+            client_ip=client_ip,
+            now_utc=now,
+            audit_recorder=audit_recorder,
+        )
+        contest = _load_contest_with_relations(db, contest_id)
+        assert contest is not None
 
     normalized_label = label.strip().upper()
     if now >= contest.start_at:
@@ -2739,6 +2818,10 @@ def get_student_contest_problem(
         end_at=contest.end_at,
         server_time_utc=now,
         is_exam_mode=bool(contest.is_exam_mode),
+        hide_standings_from_students=bool(contest.hide_standings_from_students),
+        disclose_exam_rank_to_students=bool(contest.disclose_exam_rank_to_students),
+        lock_workspace_tree=bool(contest.lock_workspace_tree),
+        single_device_lock=bool(contest.single_device_lock),
         oi_blind_active=should_mask_oi_submission(
             contest, actor_role=ctx.actor_user.role, now_utc=now
         ),
@@ -2817,6 +2900,8 @@ def create_contest_submission(
     redis_cache: Redis,
     redis_mq: Redis,
     settings: Settings,
+    audit_recorder: AuditRecorder | None = None,
+    client_ip: str | None = None,
     now_utc: dt.datetime | None = None,
 ) -> SubmissionSummaryResponse:
     try:
@@ -2861,6 +2946,20 @@ def create_contest_submission(
         raise ApiError(409, "CONTEST_NOT_STARTED", "Contest has not started yet")
     if contest.status in (ContestStatus.ENDED.value, ContestStatus.FINALIZED.value) or now >= contest.end_at:
         raise ApiError(409, "CONTEST_ENDED", "Contest has ended; submissions are closed")
+
+    if ctx.actor_user.role == Role.STUDENT and contest.is_exam_mode and contest.single_device_lock:
+        ensure_student_exam_session_bound(
+            db,
+            redis_cache=redis_cache,
+            ctx=ctx,
+            contest=contest,
+            enrolled_via=enrolled_via or EnrolledVia.CLASS,
+            client_ip=client_ip,
+            now_utc=now,
+            audit_recorder=audit_recorder,
+        )
+        contest = _load_contest_with_relations(db, contest_id)
+        assert contest is not None
 
     normalized_label = label.strip().upper()
     _ensure_contest_problems_pinned(db, contest, testcases_dir=settings.testcases_dir, now=now)
@@ -2988,7 +3087,34 @@ def create_contest_submission(
                 source_code=payload.source_code,
             )
         )
+        exam_submission_audit: AuditEvent | None = None
+        if locked_contest.is_exam_mode:
+            req_ctx = get_audit_request_context()
+            resolved_ip = client_ip or req_ctx.ip_address
+            code_sha256 = hashlib.sha256(payload.source_code.encode("utf-8")).hexdigest()
+            exam_submission_audit = AuditEvent(
+                event_type="contest.submission_created",
+                actor_user_id=ctx.actor_user.id,
+                actor_username=ctx.actor_user.username,
+                actor_role=ctx.actor_user.role.value,
+                target_org_id=contest.org_id,
+                resource_type="submission",
+                resource_id=str(submission.id),
+                metadata={
+                    "submission_id": submission.id,
+                    "contest_id": contest.id,
+                    "problem_id": problem.id,
+                    "label": cp.label,
+                    "language": language,
+                    "code_sha256": code_sha256,
+                    "ip_address": resolved_ip,
+                    "user_agent": req_ctx.user_agent,
+                },
+            )
+            stage_audit_event(db, exam_submission_audit, audit_recorder=audit_recorder)
         db.commit()
+        if exam_submission_audit is not None and audit_recorder is not None:
+            emit_post_commit_audit(audit_recorder, exam_submission_audit)
     except Exception:
         db.rollback()
         if org_slot_acquired and fairness_org_id is not None:
@@ -3458,3 +3584,318 @@ def can_view_problem_via_started_contest(
         if is_enrolled:
             return True
     return False
+
+
+def get_active_exam_lock_status(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    now_utc: dt.datetime | None = None,
+) -> ActiveExamLockResponse:
+    now = _effective_now(now_utc)
+    lock = get_active_student_exam_lock(
+        db,
+        ctx,
+        now_utc=now,
+        require_workspace_lock=False,
+    )
+    if lock is None:
+        return ActiveExamLockResponse(
+            is_locked=False,
+            in_active_exam=False,
+            server_time_utc=now,
+        )
+    return ActiveExamLockResponse(
+        is_locked=bool(lock.lock_workspace_tree),
+        in_active_exam=True,
+        contest_id=lock.contest_id,
+        contest_title=lock.contest_title,
+        end_at=lock.end_at,
+        lock_workspace_tree=bool(lock.lock_workspace_tree),
+        single_device_lock=bool(lock.single_device_lock),
+        server_time_utc=now,
+    )
+
+
+def enter_contest(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    contest_id: int,
+    redis_cache: Redis | None,
+    audit_recorder: AuditRecorder | None = None,
+    client_ip: str | None = None,
+    now_utc: dt.datetime | None = None,
+) -> ExamEnterResponse:
+    now = _effective_now(now_utc)
+    org_id = ctx.effective_org_id
+    if org_id is None:
+        raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+    contest = _load_contest_with_relations(db, contest_id)
+    if (
+        contest is None
+        or contest.org_id != org_id
+        or contest.status == ContestStatus.DRAFT.value
+    ):
+        raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+    is_enrolled, enrolled_via, _participant = _resolve_student_enrollment(
+        db, ctx=ctx, contest=contest
+    )
+    if not is_enrolled:
+        if ctx.actor_user.role == Role.TEACHER:
+            raise ApiError(403, "FORBIDDEN", "You are not authorized to access this contest")
+        if contest.enrollment_mode == EnrollmentMode.ORG_OPEN.value:
+            raise ApiError(
+                403,
+                "CONTEST_REGISTRATION_REQUIRED",
+                "You must register for this contest before entering",
+            )
+        raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+    if now < contest.start_at and ctx.actor_user.role == Role.STUDENT:
+        raise ApiError(409, "CONTEST_NOT_STARTED", "Contest has not started yet")
+    if (
+        contest.status in (ContestStatus.ENDED.value, ContestStatus.FINALIZED.value)
+        or now >= contest.end_at
+    ) and ctx.actor_user.role == Role.STUDENT:
+        raise ApiError(409, "CONTEST_ENDED", "Contest has ended")
+
+    bind_result = ensure_student_exam_session_bound(
+        db,
+        redis_cache=redis_cache,
+        ctx=ctx,
+        contest=contest,
+        enrolled_via=enrolled_via or EnrolledVia.CLASS,
+        client_ip=client_ip,
+        now_utc=now,
+        audit_recorder=audit_recorder,
+    )
+    return ExamEnterResponse(
+        contest_id=contest.id,
+        is_exam_mode=bool(contest.is_exam_mode),
+        lock_workspace_tree=bool(contest.lock_workspace_tree),
+        single_device_lock=bool(contest.single_device_lock),
+        session_bound=bind_result.session_bound,
+        handover_detected=bind_result.handover_detected,
+        revoked_other_sessions=bind_result.revoked_other_sessions,
+        active_exam_ip=bind_result.active_exam_ip,
+        server_time_utc=now,
+    )
+
+
+def get_teach_contest_proctor(
+    db: Session,
+    *,
+    scoped: OrgScopedAuthContext,
+    contest_id: int,
+    now_utc: dt.datetime | None = None,
+) -> TeachContestProctorResponse:
+    now = _effective_now(now_utc)
+    contest, teacher_class_ids = _get_authorized_teach_contest(
+        db, scoped, contest_id, require_write=False
+    )
+    visible_student_ids = _restrict_student_ids_for_partial_teacher(
+        db, scoped, contest, teacher_class_ids
+    )
+    effective_status = derive_effective_contest_phase(
+        status=contest.status,
+        start_at=contest.start_at,
+        end_at=contest.end_at,
+        now_utc=now,
+    )
+
+    participants_by_uid: dict[int, TeachContestProctorParticipantResponse] = {}
+    for part in contest.participants:
+        uid = int(part.user_id)
+        if visible_student_ids is not None and uid not in visible_student_ids:
+            continue
+        user = part.user
+        parsed_alerts = [
+            ProctorAlertResponse(**item)
+            for item in parse_proctor_alerts(part.proctor_alerts_json)
+        ]
+        unack_count = sum(1 for item in parsed_alerts if item.acknowledged_at is None)
+        participants_by_uid[uid] = TeachContestProctorParticipantResponse(
+            user_id=uid,
+            username=user.username,
+            display_name=user.display_name,
+            enrolled_via=EnrolledVia(part.enrolled_via),
+            participation_status=ParticipationStatus(part.participation_status),
+            submission_count=int(part.submission_count),
+            score=int(part.score),
+            solved_count=int(part.solved_count),
+            penalty=int(part.penalty),
+            last_effective_at=part.last_effective_at,
+            problem_states=dict(part.problem_states_json or {}),
+            active_exam_ip=part.active_exam_ip,
+            active_exam_session_prefix=session_prefix(part.active_exam_session_id),
+            proctor_alerts=parsed_alerts,
+            unacknowledged_alert_count=unack_count,
+            joined_at=part.joined_at,
+        )
+
+    if contest.enrollment_mode == EnrollmentMode.CLASSES.value:
+        target_cids = {int(tc.class_id) for tc in contest.target_classes}
+        if scoped.actor_user.role == Role.TEACHER and target_cids and not target_cids.issubset(teacher_class_ids):
+            target_cids = target_cids & teacher_class_ids
+        if target_cids:
+            roster_rows = db.execute(
+                select(User.id, User.username, User.display_name)
+                .join(ClassStudent, ClassStudent.student_id == User.id)
+                .where(
+                    ClassStudent.org_id == contest.org_id,
+                    ClassStudent.class_id.in_(sorted(target_cids)),
+                    User.org_id == contest.org_id,
+                    User.role == Role.STUDENT.value,
+                    User.status == UserStatus.ACTIVE.value,
+                )
+                .distinct()
+            ).all()
+            for uid_raw, uname, dname in roster_rows:
+                uid = int(uid_raw)
+                if uid in participants_by_uid:
+                    continue
+                if visible_student_ids is not None and uid not in visible_student_ids:
+                    continue
+                participants_by_uid[uid] = TeachContestProctorParticipantResponse(
+                    user_id=uid,
+                    username=str(uname),
+                    display_name=str(dname),
+                    enrolled_via=EnrolledVia.CLASS,
+                    participation_status=ParticipationStatus.ENROLLED,
+                    submission_count=0,
+                    score=0,
+                    solved_count=0,
+                    penalty=0,
+                    last_effective_at=None,
+                    problem_states={},
+                    active_exam_ip=None,
+                    active_exam_session_prefix=None,
+                    proctor_alerts=[],
+                    unacknowledged_alert_count=0,
+                    joined_at=None,
+                )
+
+    participants_list = sorted(
+        participants_by_uid.values(),
+        key=lambda item: (
+            -item.unacknowledged_alert_count,
+            -len(item.proctor_alerts),
+            -item.score,
+            item.penalty,
+            item.username.lower(),
+        ),
+    )
+    active_count = sum(
+        1
+        for p in participants_list
+        if p.participation_status == ParticipationStatus.ACTIVE or p.submission_count > 0
+    )
+    total_alerts = sum(len(p.proctor_alerts) for p in participants_list)
+    unack_alerts = sum(p.unacknowledged_alert_count for p in participants_list)
+
+    return TeachContestProctorResponse(
+        contest_id=contest.id,
+        contest_title=contest.title,
+        scoring_mode=ScoringMode(contest.scoring_mode),
+        status=ContestStatus(contest.status),
+        effective_status=effective_status,
+        is_exam_mode=bool(contest.is_exam_mode),
+        hide_standings_from_students=bool(contest.hide_standings_from_students),
+        disclose_exam_rank_to_students=bool(contest.disclose_exam_rank_to_students),
+        lock_workspace_tree=bool(contest.lock_workspace_tree),
+        single_device_lock=bool(contest.single_device_lock),
+        total_participants=len(participants_list),
+        active_participants=active_count,
+        total_alerts=total_alerts,
+        unacknowledged_alerts=unack_alerts,
+        server_time_utc=now,
+        participants=participants_list,
+    )
+
+
+def acknowledge_contest_participant_alerts(
+    db: Session,
+    *,
+    scoped: OrgScopedAuthContext,
+    contest_id: int,
+    user_id: int,
+    audit_recorder: AuditRecorder | None = None,
+    now_utc: dt.datetime | None = None,
+) -> ProctorAlertsAcknowledgeResponse:
+    now = _effective_now(now_utc)
+    contest, teacher_class_ids = _get_authorized_teach_contest(
+        db, scoped, contest_id, require_write=False
+    )
+    visible_student_ids = _restrict_student_ids_for_partial_teacher(
+        db, scoped, contest, teacher_class_ids
+    )
+    if visible_student_ids is not None and user_id not in visible_student_ids:
+        raise ApiError(
+            403,
+            "FORBIDDEN",
+            "You are not authorized to manage proctor alerts for this student",
+        )
+
+    part_stmt = (
+        select(ContestParticipant)
+        .where(
+            ContestParticipant.contest_id == contest.id,
+            ContestParticipant.user_id == user_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    if is_mysql_session(db):
+        part_stmt = part_stmt.with_for_update()
+    participant = db.execute(part_stmt).scalar_one_or_none()
+    if participant is None:
+        raise ApiError(404, "NOT_FOUND", "Contest participant not found")
+
+    now_iso = f"{now.isoformat()}Z"
+    raw_alerts = [
+        dict(item)
+        for item in parse_proctor_alerts(participant.proctor_alerts_json)
+    ]
+    acknowledged_count = 0
+    for alert in raw_alerts:
+        if alert.get("acknowledged_at") is None:
+            alert["acknowledged_by"] = scoped.actor_user.id
+            alert["acknowledged_at"] = now_iso
+            acknowledged_count += 1
+
+    if acknowledged_count > 0:
+        participant.proctor_alerts_json = list(raw_alerts)
+        participant.updated_at = now
+
+        audit_event = _build_org_audit_event(
+            scoped,
+            native_event_type="contest.exam_alerts_acknowledged",
+            resource_type="contest_participant",
+            resource_id=f"{contest.id}:{user_id}",
+            action="acknowledge_exam_alerts",
+            metadata={
+                "contest_id": contest.id,
+                "participant_user_id": user_id,
+                "acknowledged_count": acknowledged_count,
+                "total_alerts": len(raw_alerts),
+            },
+        )
+        stage_audit_event(db, audit_event, audit_recorder=audit_recorder)
+        db.commit()
+        if audit_recorder is not None:
+            emit_post_commit_audit(audit_recorder, audit_event)
+    else:
+        db.rollback()
+
+    parsed_out = [ProctorAlertResponse(**item) for item in raw_alerts]
+    return ProctorAlertsAcknowledgeResponse(
+        contest_id=contest.id,
+        user_id=user_id,
+        acknowledged_count=acknowledged_count,
+        unacknowledged_alert_count=sum(
+            1 for item in parsed_out if item.acknowledged_at is None
+        ),
+        proctor_alerts=parsed_out,
+    )

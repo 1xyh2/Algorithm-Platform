@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import datetime as dt
+
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
+from app.core.clock import get_now
 from app.core.db import get_db
 from app.modules.auth.rbac import (
     get_auth_context,
@@ -31,11 +34,13 @@ def get_dashboard_home(
     request: Request,
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> DashboardHomeResponse:
     return build_dashboard_home(
         db,
         ctx=ctx,
         fortune_secret_salt=request.app.state.settings.fortune_secret_salt.get_secret_value(),
+        now_utc=now_utc,
     )
 
 

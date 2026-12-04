@@ -1,6 +1,7 @@
 import { readActingOrgId } from "@/lib/acting-org";
 import { AUTH_UNAUTHENTICATED_EVENT, ApiClientError, apiFetch } from "@/lib/api-client";
 import type {
+  ActiveExamLockResponse,
   ContestEnrollmentMode,
   ContestProblemNavItem,
   ContestRejudgeRequestPayload,
@@ -10,10 +11,13 @@ import type {
   ContestStandingsResponse,
   ContestStatus,
   ContestSubmissionListResponse,
+  ExamEnterResponse,
+  ProctorAlertsAcknowledgeResponse,
   StudentContestDetail,
   StudentContestListResponse,
   TeachContestDetail,
   TeachContestListResponse,
+  TeachContestProctorResponse,
 } from "@/lib/contest-domain";
 import type { SubmissionSummary } from "@/lib/submission-domain";
 import type { ProblemDetail } from "@/lib/types";
@@ -73,6 +77,10 @@ export interface ContestProblemDetailResponse {
   end_at: string;
   server_time_utc: string;
   is_exam_mode: boolean;
+  hide_standings_from_students?: boolean;
+  disclose_exam_rank_to_students?: boolean;
+  lock_workspace_tree?: boolean;
+  single_device_lock?: boolean;
   oi_blind_active: boolean;
   upsolving_enabled: boolean;
   label: string;
@@ -465,5 +473,48 @@ export function fetchStudentContestSubmissions(
   return apiFetch<ContestSubmissionListResponse>(
     `/api/v1/contests/${contestId}/submissions${suffix}`,
     { actingOrgId, signal },
+  );
+}
+
+export function fetchActiveExamLock(
+  signal?: AbortSignal,
+): Promise<ActiveExamLockResponse> {
+  return apiFetch<ActiveExamLockResponse>("/api/v1/contests/active-exam-lock", {
+    signal,
+  });
+}
+
+export function enterContest(
+  contestId: number,
+  actingOrgId?: number | null,
+): Promise<ExamEnterResponse> {
+  return apiFetch<ExamEnterResponse>(`/api/v1/contests/${contestId}/enter`, {
+    method: "POST",
+    actingOrgId,
+  });
+}
+
+export function fetchTeachContestProctor(
+  contestId: number,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<TeachContestProctorResponse> {
+  return apiFetch<TeachContestProctorResponse>(
+    `/api/v1/teach/contests/${contestId}/proctor`,
+    { actingOrgId, signal },
+  );
+}
+
+export function acknowledgeParticipantProctorAlerts(
+  contestId: number,
+  userId: number,
+  actingOrgId?: number | null,
+): Promise<ProctorAlertsAcknowledgeResponse> {
+  return apiFetch<ProctorAlertsAcknowledgeResponse>(
+    `/api/v1/teach/contests/${contestId}/participants/${userId}/acknowledge-alerts`,
+    {
+      method: "POST",
+      actingOrgId,
+    },
   );
 }

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models.attendance import AttendanceRecord, AttendanceSession
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
+from app.models.contest import Contest
 from app.models.org_user import Organization, User, utc_now
 from app.models.problem import Problem, ProblemStatement
 from app.models.submission import Submission, UserProblemStatus
@@ -32,6 +33,11 @@ from app.modules.auth.types import (
     Role,
     UserStatus,
 )
+from app.modules.contests.isolation import (
+    active_contest_submission_exclusion_clause,
+    get_unfinalized_contest_ids,
+)
+from app.modules.contests.scoring import should_mask_oi_submission
 from app.modules.homepages.judge_probe import probe_judge_engine
 from app.modules.homepages.schemas import (
     AdminHomeResponse,
@@ -201,13 +207,17 @@ def build_dashboard_home(
         elif st == "attempted":
             attempted_count += 1
 
+    unfinalized_contest_ids = get_unfinalized_contest_ids(db, org_id=ctx.effective_org_id)
+    total_sub_filters = [
+        Submission.user_id == ctx.actor_user.id,
+        or_(Submission.verdict.is_(None), Submission.verdict != "SE"),
+    ]
+    sub_exclusion = active_contest_submission_exclusion_clause(unfinalized_contest_ids)
+    if sub_exclusion is not None:
+        total_sub_filters.append(sub_exclusion)
+
     total_submissions = int(
-        db.execute(
-            select(func.count(Submission.id)).where(
-                Submission.user_id == ctx.actor_user.id,
-                or_(Submission.verdict.is_(None), Submission.verdict != "SE"),
-            )
-        ).scalar_one()
+        db.execute(select(func.count(Submission.id)).where(*total_sub_filters)).scalar_one()
     )
 
     recent_sub_rows = (
@@ -221,6 +231,22 @@ def build_dashboard_home(
         .scalars()
         .all()
     )
+    recent_contest_ids = sorted(
+        {
+            int(sub.context_id)
+            for sub in recent_sub_rows
+            if sub.context_type == "contest" and sub.context_id is not None
+        }
+    )
+    recent_contests: dict[int, Contest] = {}
+    if recent_contest_ids:
+        recent_contests = {
+            int(c.id): c
+            for c in db.execute(select(Contest).where(Contest.id.in_(recent_contest_ids)))
+            .scalars()
+            .all()
+        }
+
     recent_submissions: list[DashboardRecentSubmissionItem] = []
     for sub in recent_sub_rows:
         prob = sub.problem
@@ -235,6 +261,16 @@ def build_dashboard_home(
             raw_title,
             can_view_statement=can_view_stmt,
         )
+        contest = (
+            recent_contests.get(int(sub.context_id))
+            if sub.context_type == "contest" and sub.context_id is not None
+            else None
+        )
+        is_oi_blind = contest is not None and should_mask_oi_submission(
+            contest,
+            actor_role=ctx.actor_user.role,
+            now_utc=effective_now,
+        )
         recent_submissions.append(
             DashboardRecentSubmissionItem(
                 submission_id=sub.id,
@@ -246,13 +282,13 @@ def build_dashboard_home(
                 can_view_problem_statement=can_view_stmt,
                 language=sub.language,
                 status=sub.status,
-                verdict=sub.verdict,
-                raw_score=sub.raw_score,
-                max_score=sub.max_score,
-                time_ms=sub.time_ms,
-                memory_kb=sub.memory_kb,
-                passed_cases=sub.passed_cases,
-                total_cases=sub.total_cases,
+                verdict=None if is_oi_blind else sub.verdict,
+                raw_score=None if is_oi_blind else sub.raw_score,
+                max_score=None if is_oi_blind else sub.max_score,
+                time_ms=None if is_oi_blind else sub.time_ms,
+                memory_kb=None if is_oi_blind else sub.memory_kb,
+                passed_cases=0 if is_oi_blind else sub.passed_cases,
+                total_cases=0 if is_oi_blind else sub.total_cases,
                 created_at=sub.created_at,
             )
         )

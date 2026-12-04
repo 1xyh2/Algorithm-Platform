@@ -14,8 +14,10 @@ import {
   isAbortError,
 } from "@/lib/api-client";
 import {
+  acknowledgeParticipantProctorAlerts,
   extendTeachContest,
   fetchTeachContestDetail,
+  fetchTeachContestProctor,
   fetchTeachContestRejudgeStatus,
   fetchTeachContestSubmissions,
   postTeachContestAnnouncement,
@@ -34,9 +36,11 @@ import {
   defaultContestLabel,
   defaultWrongPenaltyForMode,
   formatContestTimestamp,
+  formatProctorAlertIpTransition,
   type ContestRejudgeStatusResponse,
   type ContestSubmissionItem,
   type TeachContestDetail,
+  type TeachContestProctorResponse,
 } from "@/lib/contest-domain";
 import {
   fetchSubmissionDetail,
@@ -70,6 +74,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
   const tz = actingOrg?.timezone ?? "Asia/Shanghai";
 
   const [contest, setContest] = useState<TeachContestDetail | null>(null);
+  const [proctor, setProctor] = useState<TeachContestProctorResponse | null>(null);
   const [submissions, setSubmissions] = useState<ContestSubmissionItem[]>([]);
   const [classes, setClasses] = useState<ClassDetail[]>([]);
   const [students, setStudents] = useState<OrgUserDetail[]>([]);
@@ -130,23 +135,32 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
     setLoading(true);
     setError(null);
     try {
-      const [detail, subResp, classList, studentList, teachProbResp, browseProbResp, rjStatus] =
-        await Promise.all([
-          fetchTeachContestDetail(contestId, targetOrgId, controller.signal),
-          fetchTeachContestSubmissions(
-            contestId,
-            { page: 1, pageSize: 100 },
-            targetOrgId,
-            controller.signal,
-          ),
-          fetchTeachClasses(targetOrgId, controller.signal),
-          fetchTeachOrgStudents(targetOrgId, controller.signal),
-          fetchTeachProblems({ page: 1, page_size: 100 }, targetOrgId, controller.signal),
-          fetchProblems({ page: 1, page_size: 100 }, targetOrgId, controller.signal),
-          fetchTeachContestRejudgeStatus(contestId, targetOrgId, controller.signal).catch(
-            () => null,
-          ),
-        ]);
+      const [
+        detail,
+        subResp,
+        classList,
+        studentList,
+        teachProbResp,
+        browseProbResp,
+        rjStatus,
+        proctorResp,
+      ] = await Promise.all([
+        fetchTeachContestDetail(contestId, targetOrgId, controller.signal),
+        fetchTeachContestSubmissions(
+          contestId,
+          { page: 1, pageSize: 100 },
+          targetOrgId,
+          controller.signal,
+        ),
+        fetchTeachClasses(targetOrgId, controller.signal),
+        fetchTeachOrgStudents(targetOrgId, controller.signal),
+        fetchTeachProblems({ page: 1, page_size: 100 }, targetOrgId, controller.signal),
+        fetchProblems({ page: 1, page_size: 100 }, targetOrgId, controller.signal),
+        fetchTeachContestRejudgeStatus(contestId, targetOrgId, controller.signal).catch(
+          () => null,
+        ),
+        fetchTeachContestProctor(contestId, targetOrgId, controller.signal).catch(() => null),
+      ]);
       if (controller.signal.aborted || reqId !== reqRef.current) {
         return;
       }
@@ -167,6 +181,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
       setStudents(studentList);
       setAvailableProblems(Array.from(merged.values()));
       setRejudgeStatus(rjStatus);
+      setProctor(proctorResp);
       if (!rejudgeProblemId && detail.problems.length > 0) {
         setRejudgeProblemId(String(detail.problems[0].problem_id));
       }
@@ -204,6 +219,74 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
     }, 2000);
     return () => window.clearInterval(timer);
   }, [contestId, loadAll, rejudgeStatus?.in_progress, targetOrgId]);
+
+  useEffect(() => {
+    if (!contest || (contest.effective_status !== "running" && !contest.is_exam_mode)) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void fetchTeachContestProctor(contestId, targetOrgId)
+        .then((nextProctor) => setProctor(nextProctor))
+        .catch(() => undefined);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [contest, contestId, targetOrgId]);
+
+  const handleToggleExamSetting = async (
+    field: "lock_workspace_tree" | "single_device_lock" | "disclose_exam_rank_to_students",
+  ) => {
+    if (!contest) {
+      return;
+    }
+    setBusyAction(field);
+    setError(null);
+    setFeedback(null);
+    try {
+      const nextVal = !contest[field];
+      const updated = await updateTeachContest(contestId, { [field]: nextVal }, targetOrgId);
+      syncFromDetail(updated);
+      const refreshedProctor = await fetchTeachContestProctor(contestId, targetOrgId).catch(
+        () => null,
+      );
+      if (refreshedProctor) {
+        setProctor(refreshedProctor);
+      }
+      const labels: Record<typeof field, string> = {
+        lock_workspace_tree: nextVal
+          ? "External Coding Workspace lock enabled."
+          : "External Coding Workspace lock disabled.",
+        single_device_lock: nextVal
+          ? "Single-device session handover enabled."
+          : "Single-device session handover disabled.",
+        disclose_exam_rank_to_students: nextVal
+          ? "Post-exam standings disclosure enabled for students."
+          : "Post-exam standings disclosure disabled for students.",
+      };
+      setFeedback(labels[field]);
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to update exam setting");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAcknowledgeAlerts = async (userId: number) => {
+    setBusyAction(`ack-${userId}`);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await acknowledgeParticipantProctorAlerts(contestId, userId, targetOrgId);
+      const nextProctor = await fetchTeachContestProctor(contestId, targetOrgId).catch(() => null);
+      if (nextProctor) {
+        setProctor(nextProctor);
+      }
+      setFeedback(`Acknowledged ${res.acknowledged_count} proctor alert(s).`);
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to acknowledge alerts");
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const handlePublish = async () => {
     setBusyAction("publish");
@@ -485,6 +568,21 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
             <span className="contest-mode-pill">{modeMeta.label}</span>
             <span className="contest-mode-pill">{enrollMeta.label}</span>
             {contest.is_exam_mode ? <span className="contest-exam-pill">Exam Mode</span> : null}
+            {contest.is_exam_mode && contest.lock_workspace_tree ? (
+              <span className="contest-mode-pill" data-testid="contest-workspace-lock-pill">
+                Workspace Locked
+              </span>
+            ) : null}
+            {contest.is_exam_mode && contest.single_device_lock ? (
+              <span className="contest-mode-pill" data-testid="contest-single-device-pill">
+                Single-Device Lock
+              </span>
+            ) : null}
+            {contest.is_exam_mode && contest.disclose_exam_rank_to_students ? (
+              <span className="contest-mode-pill" data-testid="contest-rank-disclosed-pill">
+                Post-Exam Rank Disclosed
+              </span>
+            ) : null}
             {contest.access_code ? (
               <span className="contest-mode-pill mono">Code: {contest.access_code}</span>
             ) : null}
@@ -517,6 +615,41 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
               data-testid="teach-unfreeze-btn"
             >
               {busyAction === "unfreeze" ? "Unfreezing..." : "Unfreeze Standings"}
+            </button>
+          ) : null}
+          {contest.is_exam_mode &&
+          contest.effective_status !== "ended" &&
+          contest.effective_status !== "finalized" ? (
+            <>
+              <button
+                type="button"
+                className={`btn btn-sm ${contest.lock_workspace_tree ? "btn-primary" : ""}`}
+                disabled={busyAction === "lock_workspace_tree"}
+                onClick={() => void handleToggleExamSetting("lock_workspace_tree")}
+                data-testid="contest-lock-workspace-toggle-btn"
+              >
+                Workspace Lock: {contest.lock_workspace_tree ? "ON" : "OFF"}
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${contest.single_device_lock ? "btn-primary" : ""}`}
+                disabled={busyAction === "single_device_lock"}
+                onClick={() => void handleToggleExamSetting("single_device_lock")}
+                data-testid="contest-single-device-toggle-btn"
+              >
+                Single-Device: {contest.single_device_lock ? "ON" : "OFF"}
+              </button>
+            </>
+          ) : null}
+          {contest.is_exam_mode ? (
+            <button
+              type="button"
+              className={`btn btn-sm ${contest.disclose_exam_rank_to_students ? "btn-primary" : ""}`}
+              disabled={busyAction === "disclose_exam_rank_to_students"}
+              onClick={() => void handleToggleExamSetting("disclose_exam_rank_to_students")}
+              data-testid="contest-disclose-rank-toggle-btn"
+            >
+              Disclose Rank: {contest.disclose_exam_rank_to_students ? "ON" : "OFF"}
             </button>
           ) : null}
           {contest.status !== "draft" ? (
@@ -941,6 +1074,158 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
               </button>
             </div>
           </form>
+        </section>
+      ) : null}
+
+      {proctor && (contest.status !== "draft" || contest.is_exam_mode) ? (
+        <section className="card section-stack" data-testid="teach-contest-proctor-panel">
+          <div className="asgn-header-row">
+            <div>
+              <h2 className="section-heading" style={{ margin: 0 }}>
+                Live Proctor Monitor ({proctor.active_participants}/{proctor.total_participants}{" "}
+                active)
+              </h2>
+              <span className="muted-note">
+                Live OI/exam participant verdicts, active device session bindings, and single-device
+                handover alerts.
+              </span>
+            </div>
+            <div className="row-actions">
+              <span
+                className={`contest-proctor-alert-pill${proctor.unacknowledged_alerts === 0 ? " acked" : ""}`}
+                data-testid="proctor-unacknowledged-count"
+              >
+                {proctor.unacknowledged_alerts} Unacknowledged Alert
+                {proctor.unacknowledged_alerts === 1 ? "" : "s"}
+              </span>
+            </div>
+          </div>
+
+          {proctor.participants.length === 0 ? (
+            <p className="muted-note">No participants enrolled yet.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Student</th>
+                    <th>Status</th>
+                    <th>Active Device</th>
+                    <th>Live Score &amp; Verdicts</th>
+                    <th>Handover Alerts</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {proctor.participants.map((p) => {
+                    const problemEntries = Object.entries(p.problem_states ?? {});
+                    return (
+                      <tr key={p.user_id} data-testid={`proctor-participant-row-${p.user_id}`}>
+                        <td>
+                          <strong>{p.display_name}</strong>{" "}
+                          <span className="muted-note mono">({p.username})</span>
+                        </td>
+                        <td className="mono">
+                          {p.participation_status} · {p.submission_count} sub
+                        </td>
+                        <td className="mono" data-testid={`proctor-device-${p.user_id}`}>
+                          {p.active_exam_ip || p.active_exam_session_prefix ? (
+                            <div>
+                              <div>{p.active_exam_ip ?? "unknown IP"}</div>
+                              {p.active_exam_session_prefix ? (
+                                <span className="muted-note">
+                                  sid {p.active_exam_session_prefix}…
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span className="muted-note">—</span>
+                          )}
+                        </td>
+                        <td>
+                          <div className="mono" style={{ fontWeight: 600, marginBottom: 4 }}>
+                            {p.score} pts · {p.solved_count} solved
+                          </div>
+                          {problemEntries.length > 0 ? (
+                            <div className="contest-proctor-verdict-row">
+                              {problemEntries.map(([lbl, st]) => {
+                                const solved = Boolean(st?.solved);
+                                const lastVerdict =
+                                  typeof st?.last_verdict === "string" ? st.last_verdict : null;
+                                const pScore = typeof st?.score === "number" ? st.score : 0;
+                                const attempts = typeof st?.attempts === "number" ? st.attempts : 0;
+                                return (
+                                  <span
+                                    key={lbl}
+                                    className={`contest-proctor-verdict-chip${solved ? " solved" : attempts > 0 ? " attempted" : ""}`}
+                                    data-testid={`proctor-verdict-${p.user_id}-${lbl}`}
+                                  >
+                                    {lbl}: {lastVerdict ?? (solved ? "AC" : "—")} ({pScore})
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <span className="muted-note">No submissions</span>
+                          )}
+                        </td>
+                        <td>
+                          {p.proctor_alerts.length === 0 ? (
+                            <span className="muted-note">None</span>
+                          ) : (
+                            <div>
+                              <span
+                                className={`contest-proctor-alert-pill${p.unacknowledged_alert_count === 0 ? " acked" : ""}`}
+                                data-testid={`proctor-alert-badge-${p.user_id}`}
+                              >
+                                {p.unacknowledged_alert_count > 0
+                                  ? `${p.unacknowledged_alert_count} Handover Alert${p.unacknowledged_alert_count === 1 ? "" : "s"}`
+                                  : `${p.proctor_alerts.length} Handover (Acknowledged)`}
+                              </span>
+                              <div className="contest-proctor-alert-list">
+                                {p.proctor_alerts.map((alert, idx) => (
+                                  <div
+                                    key={`${alert.switched_at}-${idx}`}
+                                    className={`contest-proctor-alert-item${alert.acknowledged_at ? " acked" : ""}`}
+                                    data-testid={`proctor-alert-item-${p.user_id}-${idx}`}
+                                  >
+                                    <div className="mono">
+                                      {formatProctorAlertIpTransition(alert)}
+                                    </div>
+                                    <div className="mono">
+                                      {formatContestTimestamp(alert.switched_at, tz)}
+                                      {alert.acknowledged_at ? " · Acked" : " · Unacked"}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {p.unacknowledged_alert_count > 0 ? (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={busyAction === `ack-${p.user_id}`}
+                              onClick={() => void handleAcknowledgeAlerts(p.user_id)}
+                              data-testid={`proctor-ack-btn-${p.user_id}`}
+                            >
+                              {busyAction === `ack-${p.user_id}`
+                                ? "Acknowledging..."
+                                : "Acknowledge Alerts"}
+                            </button>
+                          ) : (
+                            <span className="muted-note">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       ) : null}
 

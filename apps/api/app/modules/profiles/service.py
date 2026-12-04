@@ -32,6 +32,11 @@ from app.modules.auth.passwords import (
 )
 from app.modules.auth.schemas import UserSummaryResponse
 from app.modules.auth.types import ActorUser, AuthContext, Role, UserStatus
+from app.modules.contests.isolation import (
+    active_contest_submission_exclusion_clause,
+    get_unfinalized_contest_ids,
+)
+from app.modules.contests.scoring import should_mask_oi_submission
 from app.modules.orgs.schemas import ClassStatus
 from app.modules.orgs.validators import validate_preferred_language
 from app.modules.problems.service import (
@@ -79,7 +84,7 @@ from app.modules.profiles.schemas import (
 
 logger = logging.getLogger(__name__)
 
-_CACHE_SCHEMA_VERSION = 2
+_CACHE_SCHEMA_VERSION = 3
 _RECENT_SUBMISSIONS_LIMIT = 20
 
 
@@ -386,15 +391,19 @@ def _compute_base_profile_snapshot(
     heatmap_start_utc, _ = local_day_bounds_utc(heatmap_start_local, org_timezone)
     _, heatmap_end_utc = local_day_bounds_utc(today_local, org_timezone)
 
+    unfinalized_contest_ids = get_unfinalized_contest_ids(db, org_id=target.org_id)
+    heatmap_filters: list[Any] = [
+        Submission.user_id == target.id,
+        Submission.created_at >= heatmap_start_utc,
+        Submission.created_at < heatmap_end_utc,
+        or_(Submission.verdict.is_(None), Submission.verdict != "SE"),
+    ]
+    heatmap_exclusion = active_contest_submission_exclusion_clause(unfinalized_contest_ids)
+    if heatmap_exclusion is not None:
+        heatmap_filters.append(heatmap_exclusion)
+
     sub_ts_rows = (
-        db.execute(
-            select(Submission.created_at).where(
-                Submission.user_id == target.id,
-                Submission.created_at >= heatmap_start_utc,
-                Submission.created_at < heatmap_end_utc,
-                or_(Submission.verdict.is_(None), Submission.verdict != "SE"),
-            )
-        )
+        db.execute(select(Submission.created_at).where(*heatmap_filters))
         .scalars()
         .all()
     )
@@ -627,12 +636,10 @@ def _project_snapshot_for_viewer(
         )
         contest_id = item.get("context_id") if item.get("context_type") == "contest" else None
         contest = live_contests.get(int(contest_id)) if contest_id is not None else None
-        is_oi_blind = (
-            contest is not None
-            and ctx.actor_user.role == Role.STUDENT
-            and contest.scoring_mode == "oi"
-            and contest.status not in ("ended", "finalized")
-            and now_utc < contest.end_at
+        is_oi_blind = contest is not None and should_mask_oi_submission(
+            contest,
+            actor_role=ctx.actor_user.role,
+            now_utc=now_utc,
         )
         recent_items.append(
             ProfileRecentSubmissionItem(

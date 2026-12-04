@@ -7,6 +7,7 @@ import { useActingOrg } from "@/components/AppShell";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { ApiClientError, isAbortError } from "@/lib/api-client";
 import {
+  enterContest,
   fetchStudentContestDetail,
   fetchStudentContestSubmissions,
   registerStudentContest,
@@ -15,6 +16,7 @@ import {
   CONTEST_STATUS_META,
   ENROLLMENT_MODE_META,
   SCORING_MODE_META,
+  canStudentViewContestStandings,
   formatContestCountdown,
   formatContestTimestamp,
   isUpsolvingActive,
@@ -81,6 +83,16 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
         setNowMs(srv);
       }
       if (detail.is_enrolled) {
+        if (
+          user.role === "student" &&
+          detail.is_exam_mode &&
+          detail.effective_status === "running"
+        ) {
+          await enterContest(contestId, targetOrgId).catch(() => undefined);
+          if (controller.signal.aborted || reqId !== reqRef.current) {
+            return;
+          }
+        }
         const subResp = await fetchStudentContestSubmissions(
           contestId,
           { page: 1, pageSize: 50 },
@@ -107,7 +119,7 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
       );
       setLoading(false);
     }
-  }, [contestId, targetOrgId]);
+  }, [contestId, targetOrgId, user.role]);
 
   useEffect(() => {
     if (waitingForInitialOrg || switchingOrg) {
@@ -189,8 +201,7 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
   const modeMeta = SCORING_MODE_META[contest.scoring_mode];
   const enrollMeta = ENROLLMENT_MODE_META[contest.enrollment_mode];
   const upsolvingOpen = isUpsolvingActive(contest.effective_status, contest.upsolving_enabled);
-  const canViewStandings =
-    user.role !== "student" || !contest.hide_standings_from_students;
+  const canViewStandings = canStudentViewContestStandings(contest, user.role);
   const countdownText =
     contest.effective_status === "scheduled"
       ? `Starts in ${formatContestCountdown(contest.start_at, nowMs)}`
@@ -270,6 +281,21 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
             : ""}
         </p>
       </div>
+
+      {contest.is_exam_mode && contest.effective_status === "running" ? (
+        <div className="contest-exam-banner" data-testid="student-exam-mode-banner">
+          <div>
+            <strong>Exam Mode Active:</strong>{" "}
+            {contest.lock_workspace_tree
+              ? "External Coding Workspace is locked while this exam is running. "
+              : ""}
+            {contest.single_device_lock
+              ? "Single-device session handover is enforced (signing in on another device kicks out earlier sessions and alerts proctors). "
+              : ""}
+            Standings remain hidden during the exam.
+          </div>
+        </div>
+      ) : null}
 
       {upsolvingOpen ? (
         <div className="contest-upsolving-banner" data-testid="student-contest-upsolving-banner">

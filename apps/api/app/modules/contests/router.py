@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import get_now
 from app.core.config import Settings
 from app.core.db import get_db
+from app.modules.audit.context import extract_client_ip, get_audit_request_context
 from app.modules.auth.audit import AuditRecorder
 from app.modules.auth.rbac import (
     get_audit_recorder,
@@ -23,6 +24,7 @@ from app.modules.contests.rejudge import (
     trigger_contest_rejudge,
 )
 from app.modules.contests.schemas import (
+    ActiveExamLockResponse,
     ContestAnnouncementCreateRequest,
     ContestCreateRequest,
     ContestExtendRequest,
@@ -37,21 +39,28 @@ from app.modules.contests.schemas import (
     ContestTargetClassesPutRequest,
     ContestUpdateRequest,
     ContestWhitelistPutRequest,
+    ExamEnterResponse,
+    ProctorAlertsAcknowledgeResponse,
     StudentContestDetailResponse,
     StudentContestListResponse,
     TeachContestDetailResponse,
     TeachContestListResponse,
+    TeachContestProctorResponse,
 )
 from app.modules.contests.scoring import ContestStatus, ScoringMode
 from app.modules.contests.service import (
+    acknowledge_contest_participant_alerts,
     create_contest,
     create_contest_submission,
     create_upsolve_submission,
+    enter_contest,
     extend_contest,
+    get_active_exam_lock_status,
     get_contest_standings,
     get_student_contest_detail,
     get_student_contest_problem,
     get_teach_contest_detail,
+    get_teach_contest_proctor,
     list_student_contest_submissions,
     list_student_contests,
     list_teach_contest_submissions,
@@ -68,6 +77,18 @@ from app.modules.contests.service import (
 from app.modules.submissions.schemas import SubmissionCreateRequest, SubmissionSummaryResponse
 
 router = APIRouter(prefix="/api/v1", tags=["contests"])
+
+
+def _resolve_client_ip(request: Request, settings: Settings) -> str | None:
+    req_ctx = get_audit_request_context()
+    if req_ctx.ip_address:
+        return req_ctx.ip_address
+    peer_host = request.client.host if request.client is not None else None
+    return extract_client_ip(
+        peer_host,
+        request.headers,
+        forwarded_allow_ips=settings.forwarded_allow_ips,
+    )
 
 
 @router.post(
@@ -440,6 +461,46 @@ def get_teach_contest_submissions(
     )
 
 
+@router.get(
+    "/teach/contests/{contest_id}/proctor",
+    response_model=TeachContestProctorResponse,
+)
+def get_teach_contest_proctor_route(
+    contest_id: int,
+    scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
+    db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
+) -> TeachContestProctorResponse:
+    return get_teach_contest_proctor(
+        db,
+        scoped=scoped,
+        contest_id=contest_id,
+        now_utc=now_utc,
+    )
+
+
+@router.post(
+    "/teach/contests/{contest_id}/participants/{user_id}/acknowledge-alerts",
+    response_model=ProctorAlertsAcknowledgeResponse,
+)
+def post_teach_contest_acknowledge_alerts(
+    contest_id: int,
+    user_id: int,
+    scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
+) -> ProctorAlertsAcknowledgeResponse:
+    return acknowledge_contest_participant_alerts(
+        db,
+        scoped=scoped,
+        contest_id=contest_id,
+        user_id=user_id,
+        audit_recorder=audit_recorder,
+        now_utc=now_utc,
+    )
+
+
 @router.get("/contests", response_model=StudentContestListResponse)
 def get_student_contests(
     ctx: AuthContext = Depends(get_auth_context),
@@ -449,17 +510,55 @@ def get_student_contests(
     return list_student_contests(db, ctx=ctx, now_utc=now_utc)
 
 
-@router.get("/contests/{contest_id}", response_model=StudentContestDetailResponse)
-def get_student_contest(
-    contest_id: int,
+@router.get("/contests/active-exam-lock", response_model=ActiveExamLockResponse)
+def get_student_active_exam_lock(
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
     now_utc: dt.datetime = Depends(get_now),
+) -> ActiveExamLockResponse:
+    return get_active_exam_lock_status(db, ctx=ctx, now_utc=now_utc)
+
+
+@router.get("/contests/{contest_id}", response_model=StudentContestDetailResponse)
+def get_student_contest(
+    contest_id: int,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> StudentContestDetailResponse:
+    settings: Settings = request.app.state.settings
+    redis_cache = request.app.state.redis_clients.cache
     return get_student_contest_detail(
         db,
         ctx=ctx,
         contest_id=contest_id,
+        redis_cache=redis_cache,
+        audit_recorder=audit_recorder,
+        client_ip=_resolve_client_ip(request, settings),
+        now_utc=now_utc,
+    )
+
+
+@router.post("/contests/{contest_id}/enter", response_model=ExamEnterResponse)
+def post_student_contest_enter(
+    contest_id: int,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
+) -> ExamEnterResponse:
+    settings: Settings = request.app.state.settings
+    redis_cache = request.app.state.redis_clients.cache
+    return enter_contest(
+        db,
+        ctx=ctx,
+        contest_id=contest_id,
+        redis_cache=redis_cache,
+        audit_recorder=audit_recorder,
+        client_ip=_resolve_client_ip(request, settings),
         now_utc=now_utc,
     )
 
@@ -490,16 +589,21 @@ def get_contest_problem_detail(
     label: str,
     request: Request,
     ctx: AuthContext = Depends(get_auth_context),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
     now_utc: dt.datetime = Depends(get_now),
 ) -> ContestProblemDetailResponse:
     settings: Settings = request.app.state.settings
+    redis_cache = request.app.state.redis_clients.cache
     return get_student_contest_problem(
         db,
         ctx=ctx,
         contest_id=contest_id,
         label=label,
         testcases_dir=settings.testcases_dir,
+        redis_cache=redis_cache,
+        audit_recorder=audit_recorder,
+        client_ip=_resolve_client_ip(request, settings),
         now_utc=now_utc,
     )
 
@@ -515,6 +619,7 @@ def post_contest_problem_submission(
     payload: SubmissionCreateRequest,
     request: Request,
     ctx: AuthContext = Depends(get_auth_context),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
     now_utc: dt.datetime = Depends(get_now),
 ) -> SubmissionSummaryResponse:
@@ -529,6 +634,8 @@ def post_contest_problem_submission(
         redis_cache=redis_clients.cache,
         redis_mq=redis_clients.mq,
         settings=settings,
+        audit_recorder=audit_recorder,
+        client_ip=_resolve_client_ip(request, settings),
         now_utc=now_utc,
     )
 

@@ -13,12 +13,14 @@ import { ApiClientError, isAbortError } from "@/lib/api-client";
 import {
   createContestSubmission,
   createContestUpsolveSubmission,
+  enterContest,
   fetchContestProblemDetail,
   fetchStudentContestSubmissions,
   type ContestProblemDetailResponse,
 } from "@/lib/contest-api";
 import {
   SCORING_MODE_META,
+  canStudentViewContestStandings,
   formatContestCountdown,
   formatContestTimestamp,
   isUpsolvingActive,
@@ -184,6 +186,13 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
       ]);
       setDetail(probDetail);
       setSubmissions(subResp.items);
+      if (
+        user.role === "student" &&
+        probDetail.is_exam_mode &&
+        probDetail.effective_status === "running"
+      ) {
+        void enterContest(contestId, targetOrgId).catch(() => undefined);
+      }
       const srv = parseUtcIsoMs(probDetail.server_time_utc);
       if (!Number.isNaN(srv)) {
         setClockOffsetMs(srv - Date.now());
@@ -202,7 +211,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
       setError(err instanceof ApiClientError ? err.message : "Failed to load contest problem");
       setLoading(false);
     }
-  }, [contestId, customRunStdin, isSuperAdmin, loadingOrgs, normalizedLabel, switchingOrg, targetOrgId]);
+  }, [contestId, customRunStdin, isSuperAdmin, loadingOrgs, normalizedLabel, switchingOrg, targetOrgId, user.role]);
 
   useEffect(() => {
     void loadProblem();
@@ -221,6 +230,18 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
     }
     return detail.problem.statements.find((s) => s.samples.length > 0)?.samples ?? [];
   }, [detail]);
+
+  const isExamWorkspaceLocked = Boolean(
+    detail &&
+      user.role === "student" &&
+      detail.is_exam_mode &&
+      detail.lock_workspace_tree &&
+      detail.effective_status === "running",
+  );
+  const editorPolicyHooks = useMemo(
+    () => ({ isWorkspaceTreeLocked: isExamWorkspaceLocked }),
+    [isExamWorkspaceLocked],
+  );
 
   const handleCodeChange = (next: string) => {
     setSourceCode(next);
@@ -480,6 +501,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
   const canSubmit = detail.effective_status === "running" || isUpsolvingMode;
   const isSubmitting = subPhase.kind === "submitting" || subPhase.kind === "waiting";
   const isRunningCustom = customRunPhase.kind === "submitting" || customRunPhase.kind === "waiting";
+  const canViewStandings = canStudentViewContestStandings(detail, user.role);
 
   return (
     <div className="problem-split-shell" data-testid="contest-problem-view">
@@ -489,11 +511,14 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
             <Link href={`/contests/${contestId}`} className="btn btn-sm">
               ← {detail.contest_title}
             </Link>
-            <Link href={`/contests/${contestId}/standings`} className="btn btn-sm">
-              Standings
-            </Link>
+            {canViewStandings ? (
+              <Link href={`/contests/${contestId}/standings`} className="btn btn-sm">
+                Standings
+              </Link>
+            ) : null}
             <span className="contest-mode-pill">{modeMeta.shortLabel}</span>
             <span className="contest-mode-pill mono">Max {detail.max_score} pts</span>
+            {detail.is_exam_mode ? <span className="contest-exam-pill">Exam Mode</span> : null}
             {isUpsolvingMode ? (
               <span className="contest-upsolving-pill" data-testid="contest-problem-upsolving-pill">
                 Upsolving
@@ -544,6 +569,18 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
             </button>
           </div>
         </div>
+
+        {detail.is_exam_mode && detail.effective_status === "running" ? (
+          <div className="contest-exam-banner" data-testid="contest-problem-exam-banner">
+            <div>
+              <strong>Exam Mode Active:</strong>{" "}
+              {detail.lock_workspace_tree
+                ? "External Coding Workspace is locked while this exam runs; in-contest editing, Custom Run, and submissions remain available here."
+                : "Submissions are audited for proctoring review."}
+              {detail.single_device_lock ? " Single-device lock is active." : ""}
+            </div>
+          </div>
+        ) : null}
 
         {detail.oi_blind_active ? (
           <div className="contest-warning-box" data-testid="contest-oi-blind-banner">
@@ -710,6 +747,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
               language={language}
               modelPath={`contest-${contestId}-${detail.label}${WORKSPACE_LANGUAGES[language].extension}`}
               onChange={handleCodeChange}
+              policyHooks={editorPolicyHooks}
             />
           </div>
 

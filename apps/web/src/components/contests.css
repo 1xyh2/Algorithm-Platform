@@ -264,3 +264,88 @@
 .standings-cell-empty {
   color: #94a3b8;
 }
+
+.contest-exam-banner {
+  background: #fef2f2;
+  border: 1px solid #ef4444;
+  color: #991b1b;
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.contest-proctor-alert-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #f87171;
+}
+
+.contest-proctor-alert-pill.acked {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+.contest-proctor-alert-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.contest-proctor-alert-item {
+  font-size: 11.5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #fff5f5;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
+.contest-proctor-alert-item.acked {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  color: #64748b;
+}
+
+.contest-proctor-verdict-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.contest-proctor-verdict-chip {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+}
+
+.contest-proctor-verdict-chip.solved {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+
+.contest-proctor-verdict-chip.attempted {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}

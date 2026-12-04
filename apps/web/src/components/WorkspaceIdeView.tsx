@@ -4,9 +4,15 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { MonacoCodeEditor } from "@/components/MonacoCodeEditor";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
 import { WorkspaceEditorPane } from "@/components/WorkspaceEditorPane";
 import { ApiClientError, fetchProblemDetail, isAbortError } from "@/lib/api-client";
+import { fetchActiveExamLock } from "@/lib/contest-api";
+import {
+  extractExamWorkspaceLockFromPayload,
+  formatContestTimestamp,
+} from "@/lib/contest-domain";
 import type { ProblemDetail } from "@/lib/types";
 import {
   createWorkspaceFile,
@@ -82,14 +88,23 @@ function isFolderDescendant(
   return false;
 }
 
+interface ActiveWorkspaceExamLock {
+  contestId: number | null;
+  contestTitle: string | null;
+  endAt: string | null;
+  singleDeviceLock: boolean;
+}
+
 export function WorkspaceIdeView({
   initialFileId = null,
   policyHooks = DEFAULT_WORKSPACE_POLICY_HOOKS,
 }: WorkspaceIdeViewProps) {
-  const { user, actingOrgId } = useActingOrg();
+  const { user, actingOrg, actingOrgId } = useActingOrg();
   const isSuperAdmin = user.role === "super_admin";
+  const tz = actingOrg?.timezone ?? "Asia/Shanghai";
   const preferredLanguage = normalizeWorkspaceLanguage(user.preferred_language);
 
+  const [examLock, setExamLock] = useState<ActiveWorkspaceExamLock | null>(null);
   const [tree, setTree] = useState<WorkspaceTreePayload | null>(null);
   const [loadingTree, setLoadingTree] = useState(true);
   const [treeError, setTreeError] = useState<string | null>(null);
@@ -114,35 +129,81 @@ export function WorkspaceIdeView({
   const flushSaveRef = useRef<(() => Promise<WorkspaceFileDetail | null>) | null>(null);
   const fileLoadSeqRef = useRef(0);
 
-  const refreshTree = useCallback(async (signal?: AbortSignal): Promise<WorkspaceTreePayload | null> => {
-    try {
-      const nextTree = await fetchWorkspaceTree(signal);
-      setTree(nextTree);
-      setTreeError(null);
-      setExpandedFolders((prev) => {
-        const next = { ...prev };
-        for (const node of nextTree.nodes) {
-          if (node.node_type === "folder" && next[node.id] === undefined) {
-            next[node.id] = true;
+  const isTreeLocked = policyHooks.isWorkspaceTreeLocked || examLock !== null;
+  const effectivePolicyHooks = useMemo<WorkspacePolicyHooks>(
+    () => ({
+      ...policyHooks,
+      isWorkspaceTreeLocked: isTreeLocked,
+    }),
+    [isTreeLocked, policyHooks],
+  );
+
+  const refreshTree = useCallback(
+    async (signal?: AbortSignal): Promise<WorkspaceTreePayload | null> => {
+      try {
+        if (user.role === "student") {
+          const lockStatus = await fetchActiveExamLock(signal);
+          if (lockStatus.is_locked) {
+            setExamLock({
+              contestId: lockStatus.contest_id,
+              contestTitle: lockStatus.contest_title,
+              endAt: lockStatus.end_at,
+              singleDeviceLock: lockStatus.single_device_lock,
+            });
+            setTree(null);
+            setActiveFile(null);
+            setSelectedFileId(null);
+            setTreeError(null);
+            return null;
+          }
+          setExamLock(null);
+        }
+        const nextTree = await fetchWorkspaceTree(signal);
+        setExamLock(null);
+        setTree(nextTree);
+        setTreeError(null);
+        setExpandedFolders((prev) => {
+          const next = { ...prev };
+          for (const node of nextTree.nodes) {
+            if (node.node_type === "folder" && next[node.id] === undefined) {
+              next[node.id] = true;
+            }
+          }
+          return next;
+        });
+        return nextTree;
+      } catch (err: unknown) {
+        if (isAbortError(err)) {
+          return null;
+        }
+        if (err instanceof ApiClientError) {
+          const lockNotice = extractExamWorkspaceLockFromPayload(err.code, err.payload);
+          if (lockNotice) {
+            setExamLock({
+              contestId: lockNotice.contestId,
+              contestTitle: lockNotice.contestTitle,
+              endAt: lockNotice.endAt,
+              singleDeviceLock: false,
+            });
+            setTree(null);
+            setActiveFile(null);
+            setSelectedFileId(null);
+            setTreeError(null);
+            return null;
           }
         }
-        return next;
-      });
-      return nextTree;
-    } catch (err: unknown) {
-      if (isAbortError(err)) {
+        setTreeError(
+          err instanceof ApiClientError || err instanceof Error
+            ? err.message
+            : "Failed to load workspace tree",
+        );
         return null;
+      } finally {
+        setLoadingTree(false);
       }
-      setTreeError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to load workspace tree",
-      );
-      return null;
-    } finally {
-      setLoadingTree(false);
-    }
-  }, []);
+    },
+    [user.role],
+  );
 
   const openFileById = useCallback(async (nodeId: number, flushCurrent = true) => {
     if (flushCurrent && flushSaveRef.current) {
@@ -162,6 +223,22 @@ export function WorkspaceIdeView({
     } catch (err: unknown) {
       if (seq !== fileLoadSeqRef.current || isAbortError(err)) {
         return;
+      }
+      if (err instanceof ApiClientError) {
+        const lockNotice = extractExamWorkspaceLockFromPayload(err.code, err.payload);
+        if (lockNotice) {
+          setExamLock({
+            contestId: lockNotice.contestId,
+            contestTitle: lockNotice.contestTitle,
+            endAt: lockNotice.endAt,
+            singleDeviceLock: false,
+          });
+          setTree(null);
+          setActiveFile(null);
+          setSelectedFileId(null);
+          setFileError(null);
+          return;
+        }
       }
       setActiveFile(null);
       setFileError(
@@ -191,6 +268,50 @@ export function WorkspaceIdeView({
     });
     return () => controller.abort();
   }, [initialFileId, openFileById, refreshTree]);
+
+  useEffect(() => {
+    if (user.role !== "student") {
+      return;
+    }
+    let cancelled = false;
+    const checkLock = async () => {
+      try {
+        const lockStatus = await fetchActiveExamLock();
+        if (cancelled) {
+          return;
+        }
+        if (lockStatus.is_locked) {
+          setExamLock({
+            contestId: lockStatus.contest_id,
+            contestTitle: lockStatus.contest_title,
+            endAt: lockStatus.end_at,
+            singleDeviceLock: lockStatus.single_device_lock,
+          });
+          setTree(null);
+          setActiveFile(null);
+          setSelectedFileId(null);
+          setTreeError(null);
+        }
+      } catch {
+      }
+    };
+    const intervalId = window.setInterval(() => {
+      void checkLock();
+    }, 10000);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        void checkLock();
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [user.role]);
 
   const activeProblemCode = activeFile?.node.problem_code ?? null;
 
@@ -519,7 +640,7 @@ export function WorkspaceIdeView({
       const isExpanded = Boolean(expandedFolders[node.id]);
       const isSelected = !isFolder && selectedFileId === node.id;
       const folderDepth = isFolder ? depth + 1 : depth;
-      const canAddSubfolder = !policyHooks.isWorkspaceTreeLocked && folderDepth < WORKSPACE_MAX_FOLDER_DEPTH;
+      const canAddSubfolder = !isTreeLocked && folderDepth < WORKSPACE_MAX_FOLDER_DEPTH;
 
       return (
         <div key={node.id}>
@@ -554,7 +675,7 @@ export function WorkspaceIdeView({
               ) : null}
             </button>
 
-            {!policyHooks.isWorkspaceTreeLocked ? (
+            {!isTreeLocked ? (
               <div className="ws-tree-actions">
                 {isFolder ? (
                   <>
@@ -644,7 +765,11 @@ export function WorkspaceIdeView({
   const quota = tree?.quota;
 
   return (
-    <div className="ws-shell" data-testid="workspace-ide-view">
+    <div
+      className="ws-shell"
+      data-testid="workspace-ide-view"
+      data-tree-locked={isTreeLocked ? "true" : "false"}
+    >
       <div className="ws-topbar">
         <div className="ws-topbar-left">
           <h1 className="ws-title">Coding Workspace</h1>
@@ -656,7 +781,7 @@ export function WorkspaceIdeView({
           ) : null}
         </div>
         <div className="ws-topbar-right">
-          {!policyHooks.isWorkspaceTreeLocked ? (
+          {!isTreeLocked ? (
             <>
               <button
                 type="button"
@@ -687,6 +812,27 @@ export function WorkspaceIdeView({
         </div>
       </div>
 
+      {examLock ? (
+        <div className="ws-exam-lock-banner" role="status" data-testid="workspace-exam-lock-banner">
+          <div>
+            <strong>Exam Mode Workspace Lock Active:</strong>{" "}
+            {examLock.contestTitle
+              ? `You are currently in "${examLock.contestTitle}". `
+              : "You are currently in an active Exam Mode contest. "}
+            External workspace files are locked until the exam ends
+            {examLock.endAt ? ` (${formatContestTimestamp(examLock.endAt, tz)})` : ""}. Use the
+            in-contest editor and Custom Run inside your exam.
+          </div>
+          <Link
+            href={examLock.contestId ? `/contests/${examLock.contestId}` : "/contests"}
+            className="ws-btn ws-btn-primary"
+            data-testid="workspace-return-to-exam-link"
+          >
+            Return to Active Exam
+          </Link>
+        </div>
+      ) : null}
+
       {treeError ? (
         <div className="ws-error-bar" role="alert" data-testid="workspace-tree-error">
           {treeError}
@@ -695,103 +841,142 @@ export function WorkspaceIdeView({
 
       <div className="ws-body">
         <aside className="ws-sidebar" aria-label="Workspace file tree">
-          <div className="ws-sidebar-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarTab === "files"}
-              className={`ws-tab-btn${sidebarTab === "files" ? " active" : ""}`}
-              data-testid="workspace-tab-files"
-              onClick={() => setSidebarTab("files")}
-            >
-              Files ({tree?.quota.active_file_count ?? 0})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarTab === "trash"}
-              className={`ws-tab-btn${sidebarTab === "trash" ? " active" : ""}`}
-              data-testid="workspace-tab-trash"
-              onClick={() => setSidebarTab("trash")}
-            >
-              Trash ({tree?.trash.length ?? 0})
-            </button>
-          </div>
-
-          <div className="ws-tree-scroll">
-            {loadingTree ? (
-              <div style={{ padding: 12, color: "#94a3b8", fontSize: 12.5 }}>Loading files...</div>
-            ) : sidebarTab === "files" ? (
-              (tree?.nodes.length ?? 0) === 0 ? (
-                <div
-                  style={{ padding: 14, color: "#94a3b8", fontSize: 12.5 }}
-                  data-testid="workspace-tree-empty"
+          {examLock ? (
+            <div className="ws-exam-lock-sidebar" data-testid="workspace-tree-locked-panel">
+              <strong style={{ color: "#fecaca" }}>File Tree Locked</strong>
+              <p style={{ margin: 0, color: "#cbd5e1", lineHeight: 1.5 }}>
+                Browsing or editing external Coding Workspace files and Trash is disabled while your
+                Exam Mode contest is running.
+              </p>
+              <Link
+                href={examLock.contestId ? `/contests/${examLock.contestId}` : "/contests"}
+                className="ws-btn ws-btn-primary"
+              >
+                Go to Exam Problems
+              </Link>
+            </div>
+          ) : (
+            <>
+              <div className="ws-sidebar-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sidebarTab === "files"}
+                  className={`ws-tab-btn${sidebarTab === "files" ? " active" : ""}`}
+                  data-testid="workspace-tab-files"
+                  onClick={() => setSidebarTab("files")}
                 >
-                  No files yet. Create a file or start coding from any problem page.
-                </div>
-              ) : (
-                <div data-testid="workspace-file-tree">{renderTreeNodes(null, 0)}</div>
-              )
-            ) : (
-              <div data-testid="workspace-trash-list">
-                <div style={{ padding: "4px 6px 10px", fontSize: 11.5, color: "#94a3b8" }}>
-                  Trash items count toward your file and storage quota until purged or automatically
-                  removed after 30 days.
-                </div>
-                {trashRootItems.length === 0 ? (
-                  <div style={{ padding: 10, color: "#94a3b8", fontSize: 12.5 }}>
-                    Trash is empty.
+                  Files ({tree?.quota.active_file_count ?? 0})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sidebarTab === "trash"}
+                  className={`ws-tab-btn${sidebarTab === "trash" ? " active" : ""}`}
+                  data-testid="workspace-tab-trash"
+                  onClick={() => setSidebarTab("trash")}
+                >
+                  Trash ({tree?.trash.length ?? 0})
+                </button>
+              </div>
+
+              <div className="ws-tree-scroll">
+                {loadingTree ? (
+                  <div style={{ padding: 12, color: "#94a3b8", fontSize: 12.5 }}>
+                    Loading files...
                   </div>
-                ) : (
-                  trashRootItems.map((item) => (
+                ) : sidebarTab === "files" ? (
+                  (tree?.nodes.length ?? 0) === 0 ? (
                     <div
-                      key={item.id}
-                      className="ws-trash-card"
-                      data-testid={`ws-trash-item-${item.id}`}
-                      data-node-name={item.name}
+                      style={{ padding: 14, color: "#94a3b8", fontSize: 12.5 }}
+                      data-testid="workspace-tree-empty"
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <strong style={{ fontSize: 12.5, color: "#f1f5f9" }}>{item.name}</strong>
-                        <span className="ws-trash-meta">({item.node_type})</span>
-                      </div>
-                      <div className="ws-trash-meta mono">{item.path}</div>
-                      {item.deleted_at ? (
-                        <div className="ws-trash-meta">
-                          Deleted {new Date(item.deleted_at).toLocaleString()}
-                        </div>
-                      ) : null}
-                      {!policyHooks.isWorkspaceTreeLocked ? (
-                        <div style={{ display: "flex", gap: 6 }}>
-                          <button
-                            type="button"
-                            className="ws-btn"
-                            data-testid={`ws-trash-restore-${item.id}`}
-                            onClick={() => void handleRestore(item)}
-                          >
-                            Restore
-                          </button>
-                          <button
-                            type="button"
-                            className="ws-btn ws-btn-danger"
-                            data-testid={`ws-trash-purge-${item.id}`}
-                            onClick={() => {
-                              setModalError(null);
-                              setModal({ kind: "purge_confirm", node: item });
-                            }}
-                          >
-                            Purge Permanently
-                          </button>
-                        </div>
-                      ) : null}
+                      No files yet. Create a file or start coding from any problem page.
                     </div>
-                  ))
+                  ) : (
+                    <div data-testid="workspace-file-tree">{renderTreeNodes(null, 0)}</div>
+                  )
+                ) : (
+                  <div data-testid="workspace-trash-list">
+                    <div style={{ padding: "4px 6px 10px", fontSize: 11.5, color: "#94a3b8" }}>
+                      Trash items count toward your file and storage quota until purged or
+                      automatically removed after 30 days.
+                    </div>
+                    {trashRootItems.length === 0 ? (
+                      <div style={{ padding: 10, color: "#94a3b8", fontSize: 12.5 }}>
+                        Trash is empty.
+                      </div>
+                    ) : (
+                      trashRootItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="ws-trash-card"
+                          data-testid={`ws-trash-item-${item.id}`}
+                          data-node-name={item.name}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <strong style={{ fontSize: 12.5, color: "#f1f5f9" }}>
+                              {item.name}
+                            </strong>
+                            <span className="ws-trash-meta">({item.node_type})</span>
+                          </div>
+                          <div className="ws-trash-meta mono">{item.path}</div>
+                          {item.deleted_at ? (
+                            <div className="ws-trash-meta">
+                              Deleted {new Date(item.deleted_at).toLocaleString()}
+                            </div>
+                          ) : null}
+                          {!isTreeLocked ? (
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button
+                                type="button"
+                                className="ws-btn"
+                                data-testid={`ws-trash-restore-${item.id}`}
+                                onClick={() => void handleRestore(item)}
+                              >
+                                Restore
+                              </button>
+                              <button
+                                type="button"
+                                className="ws-btn ws-btn-danger"
+                                data-testid={`ws-trash-purge-${item.id}`}
+                                onClick={() => {
+                                  setModalError(null);
+                                  setModal({ kind: "purge_confirm", node: item });
+                                }}
+                              >
+                                Purge Permanently
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      ))
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
+            </>
+          )}
         </aside>
 
-        {loadingFile ? (
+        {examLock ? (
+          <div className="ws-editor-column" data-testid="workspace-exam-locked-editor">
+            <div className="ws-exam-lock-editor-header">
+              <span>External Workspace Editor Locked (Exam Mode)</span>
+              <span className="mono">403 EXAM_MODE_WORKSPACE_LOCKED</span>
+            </div>
+            <MonacoCodeEditor
+              value={
+                "// External Coding Workspace is locked while your Exam Mode contest is running.\n// Return to the active exam to write code, run Custom Run, and submit.\n"
+              }
+              language={preferredLanguage}
+              modelPath={`exam-locked-workspace${extensionForLanguage(preferredLanguage)}`}
+              readOnly={true}
+              onChange={() => undefined}
+              policyHooks={effectivePolicyHooks}
+            />
+          </div>
+        ) : loadingFile ? (
           <div className="ws-empty-state">Loading file...</div>
         ) : activeFile ? (
           <WorkspaceEditorPane
@@ -801,7 +986,7 @@ export function WorkspaceIdeView({
             problemSamples={boundProblemSamples}
             preferredLanguage={preferredLanguage}
             actingOrgId={isSuperAdmin ? actingOrgId : undefined}
-            policyHooks={policyHooks}
+            policyHooks={effectivePolicyHooks}
             flushSaveRef={flushSaveRef}
             onFileMaterialized={handleFileMaterialized}
             onFileUpdated={handleFileUpdated}
@@ -842,7 +1027,7 @@ export function WorkspaceIdeView({
               Organize solutions across folders (up to {WORKSPACE_MAX_FOLDER_DEPTH} levels deep) or
               open any problem statement to start coding with lazy file binding.
             </p>
-            {!policyHooks.isWorkspaceTreeLocked ? (
+            {!isTreeLocked ? (
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
                 <button
                   type="button"

@@ -24,6 +24,7 @@ import {
   CONTEST_STATUS_META,
   ENROLLMENT_MODE_META,
   SCORING_MODE_META,
+  applyExamModePreset,
   buildNonPrivateContestWarnings,
   defaultContestLabel,
   defaultWrongPenaltyForMode,
@@ -79,6 +80,9 @@ export function TeachContestsPanel() {
   const [freezeMinutes, setFreezeMinutes] = useState("0");
   const [isExamMode, setIsExamMode] = useState(false);
   const [hideStandings, setHideStandings] = useState(false);
+  const [lockWorkspaceTree, setLockWorkspaceTree] = useState(false);
+  const [singleDeviceLock, setSingleDeviceLock] = useState(false);
+  const [discloseExamRank, setDiscloseExamRank] = useState(false);
   const [selectedClassIds, setSelectedClassIds] = useState<number[]>([]);
   const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>([]);
   const [selectedProblems, setSelectedProblems] = useState<DraftContestProblem[]>([]);
@@ -170,14 +174,25 @@ export function TeachContestsPanel() {
   };
 
   const handleToggleExamMode = (checked: boolean) => {
-    setIsExamMode(checked);
-    if (checked) {
-      setHideStandings(true);
-      if (enrollmentMode === "org_open") {
-        setEnrollmentMode("classes");
-        setAccessCode("");
-      }
-    }
+    const next = applyExamModePreset(
+      {
+        isExamMode,
+        enrollmentMode,
+        accessCode,
+        hideStandingsFromStudents: hideStandings,
+        lockWorkspaceTree,
+        singleDeviceLock,
+        discloseExamRankToStudents: discloseExamRank,
+      },
+      checked,
+    );
+    setIsExamMode(next.isExamMode);
+    setEnrollmentMode(next.enrollmentMode);
+    setAccessCode(next.accessCode);
+    setHideStandings(next.hideStandingsFromStudents);
+    setLockWorkspaceTree(next.lockWorkspaceTree);
+    setSingleDeviceLock(next.singleDeviceLock);
+    setDiscloseExamRank(next.discloseExamRankToStudents);
   };
 
   const addProblem = (prob: ProblemListItem) => {
@@ -260,7 +275,10 @@ export function TeachContestsPanel() {
           end_at: endIso,
           freeze_minutes_before_end: freezeVal,
           is_exam_mode: isExamMode,
-          hide_standings_from_students: hideStandings,
+          hide_standings_from_students: isExamMode ? true : hideStandings,
+          lock_workspace_tree: isExamMode ? lockWorkspaceTree : false,
+          single_device_lock: isExamMode ? singleDeviceLock : false,
+          disclose_exam_rank_to_students: isExamMode ? discloseExamRank : false,
           problems: selectedProblems.map((item, idx) => ({
             problem_id: item.problem.id,
             label: item.label,
@@ -474,7 +492,7 @@ export function TeachContestsPanel() {
             />
           </div>
 
-          <div className="row-actions">
+          <div className="row-actions" style={{ flexWrap: "wrap", gap: 14 }}>
             <label className="row-actions" style={{ gap: 6 }}>
               <input
                 type="checkbox"
@@ -482,17 +500,49 @@ export function TeachContestsPanel() {
                 onChange={(event) => handleToggleExamMode(event.target.checked)}
                 data-testid="contest-exam-mode-checkbox"
               />
-              <span>Exam Mode (disables open registration &amp; hides standings)</span>
+              <span>Exam Mode (classes/whitelist only, hides standings, locks workspace by default)</span>
             </label>
             <label className="row-actions" style={{ gap: 6 }}>
               <input
                 type="checkbox"
-                checked={hideStandings}
+                checked={isExamMode ? true : hideStandings}
+                disabled={isExamMode}
                 onChange={(event) => setHideStandings(event.target.checked)}
                 data-testid="contest-hide-standings-checkbox"
               />
               <span>Hide Standings from Students</span>
             </label>
+            {isExamMode ? (
+              <>
+                <label className="row-actions" style={{ gap: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={lockWorkspaceTree}
+                    onChange={(event) => setLockWorkspaceTree(event.target.checked)}
+                    data-testid="contest-lock-workspace-checkbox"
+                  />
+                  <span>Lock External Coding Workspace</span>
+                </label>
+                <label className="row-actions" style={{ gap: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={singleDeviceLock}
+                    onChange={(event) => setSingleDeviceLock(event.target.checked)}
+                    data-testid="contest-single-device-checkbox"
+                  />
+                  <span>Single-Device Session Handover</span>
+                </label>
+                <label className="row-actions" style={{ gap: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={discloseExamRank}
+                    onChange={(event) => setDiscloseExamRank(event.target.checked)}
+                    data-testid="contest-disclose-rank-checkbox"
+                  />
+                  <span>Disclose Standings After Exam Ends</span>
+                </label>
+              </>
+            ) : null}
           </div>
 
           {enrollmentMode === "classes" ? (
@@ -732,6 +782,16 @@ export function TeachContestsPanel() {
                         {contest.is_exam_mode ? (
                           <span className="contest-exam-pill" style={{ marginLeft: 6 }}>
                             Exam
+                          </span>
+                        ) : null}
+                        {(contest.unacknowledged_alert_count ?? 0) > 0 ? (
+                          <span
+                            className="contest-proctor-alert-pill"
+                            style={{ marginLeft: 6 }}
+                            data-testid={`teach-contest-alert-count-${contest.id}`}
+                          >
+                            {contest.unacknowledged_alert_count} Alert
+                            {contest.unacknowledged_alert_count === 1 ? "" : "s"}
                           </span>
                         ) : null}
                       </td>
