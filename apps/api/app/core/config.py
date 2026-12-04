@@ -115,6 +115,9 @@ class Settings(BaseSettings):
     submission_sse_keepalive_seconds: float = Field(default=10.0, gt=0.1, le=60.0)
     submission_sse_timeout_seconds: float = Field(default=150.0, gt=1.0, le=300.0)
     counter_reconciliation_interval_seconds: float = Field(default=86400.0, gt=1.0, le=604800.0)
+    contest_lifecycle_interval_seconds: float = Field(default=5.0, gt=0.1, le=300.0)
+    contest_rejudge_poll_interval_seconds: float = Field(default=1.0, gt=0.1, le=60.0)
+    contest_rejudge_inflight_ttl_seconds: int = Field(default=300, ge=30, le=3600)
 
     llm_base_url: str | None = None
     llm_api_key: SecretStr | None = None

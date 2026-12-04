@@ -206,6 +206,17 @@ def transition_organization_status(
     db.commit()
     db.refresh(org)
 
+    cancelled_rejudge_jobs = 0
+    if new_status in (OrgStatus.SUSPENDED, OrgStatus.ARCHIVED):
+        from app.modules.contests.rejudge import cancel_pending_org_rejudge_backlog
+
+        cancelled_rejudge_jobs = cancel_pending_org_rejudge_backlog(
+            db,
+            redis_cache,
+            org_id=org.id,
+            reason=f"org_transition:{new_status.value}",
+        )
+
     revoked_sessions = 0
     revoked_users = 0
     if non_admin_user_ids:
@@ -256,6 +267,7 @@ def transition_organization_status(
                     **audit_event.metadata,
                     "revoked_sessions": revoked_sessions,
                     "revoked_users": revoked_users,
+                    "cancelled_rejudge_jobs": cancelled_rejudge_jobs,
                     "published_lifecycle_event": published,
                 },
             ),
@@ -268,6 +280,7 @@ def transition_organization_status(
         revoked_sessions=revoked_sessions,
         revoked_users=revoked_users,
         cancelled_testcase_gen_jobs=cancelled_jobs,
+        cancelled_rejudge_jobs=cancelled_rejudge_jobs,
         published_lifecycle_event=published,
     )
 

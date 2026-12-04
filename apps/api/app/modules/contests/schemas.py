@@ -221,6 +221,8 @@ class TeachContestProblemResponse(BaseModel):
     pinned_time_limit_ms: int | None = None
     pinned_memory_limit_kb: int | None = None
     pinned_at: dt.datetime | None = None
+    latest_bundle_version: int | None = None
+    update_available: bool = False
 
 
 class TeachContestParticipantResponse(BaseModel):
@@ -376,6 +378,7 @@ class ContestProblemDetailResponse(BaseModel):
     server_time_utc: dt.datetime
     is_exam_mode: bool
     oi_blind_active: bool
+    upsolving_enabled: bool = False
     label: str
     sort_order: int
     max_score: int
@@ -385,5 +388,114 @@ class ContestProblemDetailResponse(BaseModel):
     pinned_time_limit_ms: int | None = None
     pinned_memory_limit_kb: int | None = None
     pinned_at: dt.datetime | None = None
+    latest_bundle_version: int | None = None
+    update_available: bool = False
     problem: ProblemDetailResponse
     problem_nav: list[ContestProblemNavItem] = Field(default_factory=list)
+
+
+class ContestStandingsProblemColumnResponse(BaseModel):
+    problem_id: int
+    label: str
+    max_score: int
+    sort_order: int
+
+
+class ContestStandingsCellResponse(BaseModel):
+    problem_id: int
+    label: str
+    attempts: int
+    wrong_before_ac: int | None = None
+    solved: bool | None = None
+    score: int | None = None
+    max_score: int | None = None
+    penalty: int | None = None
+    first_ac_at: str | None = None
+    effective_submission_id: int | None = None
+    effective_at: str | None = None
+    last_verdict: str | None = None
+    pending_after_freeze: int = 0
+    blind_masked: bool = False
+
+
+class ContestStandingsRowResponse(BaseModel):
+    rank: int | None = None
+    user_id: int
+    username: str
+    display_name: str
+    participation_status: ParticipationStatus
+    submission_count: int
+    score: int | None = None
+    solved_count: int | None = None
+    penalty: int | None = None
+    last_effective_at: str | None = None
+    pending_after_freeze: int = 0
+    is_finalized: bool = False
+    blind_masked: bool = False
+    problems: dict[str, ContestStandingsCellResponse] = Field(default_factory=dict)
+
+
+class ContestStandingsResponse(BaseModel):
+    contest_id: int
+    contest_title: str
+    scoring_mode: ScoringMode
+    status: ContestStatus
+    effective_status: EffectiveContestPhase
+    standings_version: int
+    view_scope: Literal["live", "frozen", "oi_blind"]
+    is_frozen: bool
+    blind_masked: bool = False
+    start_at: str
+    end_at: str
+    freeze_minutes_before_end: int
+    freeze_at: str | None = None
+    unfrozen_at: str | None = None
+    is_finalized: bool = False
+    finalized_at: str | None = None
+    total_participants: int
+    server_time_utc: str
+    etag: str
+    problems: list[ContestStandingsProblemColumnResponse] = Field(default_factory=list)
+    rows: list[ContestStandingsRowResponse] = Field(default_factory=list)
+
+
+class ContestRejudgeRequest(BaseModel):
+    submission_ids: list[int] | None = Field(default=None, max_length=2000)
+    problem_id: int | None = Field(default=None, ge=1)
+    label: str | None = Field(default=None, max_length=8)
+    upgrade_pinned_bundle: bool = False
+
+    @field_validator("submission_ids")
+    @classmethod
+    def validate_submission_ids(cls, value: list[int] | None) -> list[int] | None:
+        if value is None:
+            return None
+        deduped = list(dict.fromkeys(int(sid) for sid in value))
+        if not deduped:
+            raise ValueError("submission_ids must not be empty when provided")
+        if any(sid <= 0 for sid in deduped):
+            raise ValueError("submission_ids must contain positive integers")
+        return deduped
+
+    @field_validator("label")
+    @classmethod
+    def validate_label(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value, 8)
+        return cleaned.upper() if cleaned is not None else None
+
+
+class ContestRejudgeResponse(BaseModel):
+    contest_id: int
+    upgraded_problem_ids: list[int] = Field(default_factory=list)
+    queued_count: int
+    submission_ids: list[int] = Field(default_factory=list)
+    org_pending_queue_length: int
+
+
+class ContestRejudgeStatusResponse(BaseModel):
+    contest_id: int
+    total_submissions: int
+    pending_count: int
+    queued_count: int
+    running_count: int
+    in_progress: bool

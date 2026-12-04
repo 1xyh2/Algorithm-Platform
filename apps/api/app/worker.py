@@ -26,6 +26,8 @@ from app.core.redis_clients import (
 )
 from app.modules.audit.recorder import DatabaseAuditRecorder
 from app.modules.auth.audit import AuditRecorder
+from app.modules.contests.lifecycle import run_contest_lifecycle_once
+from app.modules.contests.rejudge import drain_contest_rejudge_queues_once
 from app.modules.custom_runs.result_handler import make_custom_run_result_handler
 from app.modules.health.service import DependencyStatus, evaluate_readiness
 from app.modules.judge_transport.consumer import (
@@ -189,6 +191,16 @@ def build_default_worker_tasks(
             name="system_alert_evaluator",
             interval_seconds=settings.alert_eval_interval_seconds,
             run_once=_run_system_alert_evaluation,
+        ),
+        WorkerTask(
+            name="contest_lifecycle_manager",
+            interval_seconds=settings.contest_lifecycle_interval_seconds,
+            run_once=run_contest_lifecycle_once,
+        ),
+        WorkerTask(
+            name="contest_rejudge_dispatcher",
+            interval_seconds=settings.contest_rejudge_poll_interval_seconds,
+            run_once=drain_contest_rejudge_queues_once,
         ),
     ]
 
