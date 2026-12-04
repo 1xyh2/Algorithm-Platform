@@ -5,12 +5,12 @@ import logging
 from typing import Any, Literal
 
 from redis import Redis
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.clock import get_clock_now, normalize_utc_naive
 from app.core.config import Settings
-from app.models.classroom import ClassTeacher
+from app.models.classroom import ClassStudent, ClassTeacher
 from app.models.contest import Contest, ContestTargetClass
 from app.models.org_user import utc_now
 from app.models.problem import Problem
@@ -696,11 +696,14 @@ def list_problem_submissions(
                 .all()
             )
             hidden_for_teacher: set[int] = set()
+            partial_for_teacher: set[int] = set()
             for contest in unfinalized_contests:
                 target_cids = {int(tc.class_id) for tc in contest.target_classes}
                 if target_cids:
                     if not (target_cids & teacher_cids):
                         hidden_for_teacher.add(int(contest.id))
+                    elif not target_cids.issubset(teacher_cids):
+                        partial_for_teacher.add(int(contest.id))
                 elif contest.created_by != ctx.actor_user.id and not (
                     contest.enrollment_mode == "org_open" and contest.status != "draft"
                 ):
@@ -708,6 +711,27 @@ def list_problem_submissions(
             exclusion = active_contest_submission_exclusion_clause(hidden_for_teacher)
             if exclusion is not None:
                 filters.append(exclusion)
+            if partial_for_teacher:
+                allowed_student_ids = {
+                    int(sid)
+                    for sid in db.execute(
+                        select(ClassStudent.student_id).where(
+                            ClassStudent.org_id == ctx.effective_org_id,
+                            ClassStudent.class_id.in_(sorted(teacher_cids)),
+                        )
+                    )
+                    .scalars()
+                    .all()
+                }
+                allowed_student_ids.add(ctx.actor_user.id)
+                filters.append(
+                    or_(
+                        Submission.context_type != "contest",
+                        Submission.context_id.is_(None),
+                        Submission.context_id.not_in(sorted(partial_for_teacher)),
+                        Submission.user_id.in_(sorted(allowed_student_ids)),
+                    )
+                )
 
     total = int(
         db.execute(select(func.count(Submission.id)).where(*filters)).scalar_one()

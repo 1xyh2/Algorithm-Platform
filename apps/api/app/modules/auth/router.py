@@ -138,6 +138,7 @@ def login(
             user=user,
             new_session=session_rec,
             now_utc=now_utc,
+            session_ttl_seconds=settings.session_ttl_seconds,
             audit_recorder=audit_recorder,
         )
 

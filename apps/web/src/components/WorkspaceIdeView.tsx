@@ -224,6 +224,22 @@ export function WorkspaceIdeView({
       if (seq !== fileLoadSeqRef.current || isAbortError(err)) {
         return;
       }
+      if (err instanceof ApiClientError) {
+        const lockNotice = extractExamWorkspaceLockFromPayload(err.code, err.payload);
+        if (lockNotice) {
+          setExamLock({
+            contestId: lockNotice.contestId,
+            contestTitle: lockNotice.contestTitle,
+            endAt: lockNotice.endAt,
+            singleDeviceLock: false,
+          });
+          setTree(null);
+          setActiveFile(null);
+          setSelectedFileId(null);
+          setFileError(null);
+          return;
+        }
+      }
       setActiveFile(null);
       setFileError(
         err instanceof ApiClientError || err instanceof Error
@@ -252,6 +268,50 @@ export function WorkspaceIdeView({
     });
     return () => controller.abort();
   }, [initialFileId, openFileById, refreshTree]);
+
+  useEffect(() => {
+    if (user.role !== "student") {
+      return;
+    }
+    let cancelled = false;
+    const checkLock = async () => {
+      try {
+        const lockStatus = await fetchActiveExamLock();
+        if (cancelled) {
+          return;
+        }
+        if (lockStatus.is_locked) {
+          setExamLock({
+            contestId: lockStatus.contest_id,
+            contestTitle: lockStatus.contest_title,
+            endAt: lockStatus.end_at,
+            singleDeviceLock: lockStatus.single_device_lock,
+          });
+          setTree(null);
+          setActiveFile(null);
+          setSelectedFileId(null);
+          setTreeError(null);
+        }
+      } catch {
+      }
+    };
+    const intervalId = window.setInterval(() => {
+      void checkLock();
+    }, 10000);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        void checkLock();
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [user.role]);
 
   const activeProblemCode = activeFile?.node.problem_code ?? null;
 

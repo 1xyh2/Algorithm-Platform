@@ -18,7 +18,12 @@ from app.models.org_user import User, utc_now
 from app.modules.audit.recorder import emit_post_commit_audit, stage_audit_event
 from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
-from app.modules.auth.sessions import SessionRecord, get_session, revoke_all_user_sessions
+from app.modules.auth.sessions import (
+    SessionRecord,
+    ensure_session_record,
+    get_session,
+    revoke_all_user_sessions,
+)
 from app.modules.auth.types import AuthContext, Role
 from app.modules.contests.scoring import (
     ContestStatus,
@@ -555,6 +560,7 @@ def handle_student_login_exam_handover(
     user: User,
     new_session: SessionRecord,
     now_utc: dt.datetime,
+    session_ttl_seconds: int = 7 * 24 * 60 * 60,
     audit_recorder: AuditRecorder | None = None,
 ) -> int:
     if user.role != Role.STUDENT.value or user.org_id is None:
@@ -562,6 +568,8 @@ def handle_student_login_exam_handover(
 
     now = normalize_utc_naive(now_utc)
     org_id = int(user.org_id)
+    if is_mysql_session(db):
+        db.execute(select(User.id).where(User.id == user.id).with_for_update()).scalar_one_or_none()
     try:
         candidate_ids = [
             int(pid)
@@ -688,12 +696,13 @@ def handle_student_login_exam_handover(
         db.rollback()
         return 0
 
-    db.commit()
+    ensure_session_record(redis_cache, new_session, session_ttl_seconds)
     revoke_all_user_sessions(
         redis_cache,
         user.id,
         keep_session_id=new_session.session_id,
     )
+    db.commit()
     if audit_recorder is not None:
         for event in staged_events:
             emit_post_commit_audit(audit_recorder, event)

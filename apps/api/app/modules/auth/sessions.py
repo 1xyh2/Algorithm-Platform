@@ -99,6 +99,18 @@ def create_session(
     return record
 
 
+def ensure_session_record(
+    redis_cache: Redis,
+    record: SessionRecord,
+    ttl_seconds: int,
+) -> None:
+    pipe = redis_cache.pipeline(transaction=True)
+    pipe.set(session_key(record.session_id), record.to_json(), ex=ttl_seconds)
+    pipe.sadd(user_sessions_key(record.user_id), record.session_id)
+    pipe.expire(user_sessions_key(record.user_id), ttl_seconds)
+    pipe.execute()
+
+
 def get_session(redis_cache: Redis, session_id: str) -> SessionRecord | None:
     if not session_id:
         return None
