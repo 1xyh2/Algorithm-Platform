@@ -196,7 +196,7 @@ echo "=== 4. Issue real Import API Token, run alg-crawl convert + push, and veri
 BOOTSTRAP_ADMIN_USER="$(grep '^BOOTSTRAP_SUPER_ADMIN_USERNAME=' "$ENV_FILE" | cut -d= -f2-)"
 BOOTSTRAP_ADMIN_PASS="$(grep '^BOOTSTRAP_SUPER_ADMIN_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
 
-docker run --rm --name "${COMPOSE_PROJECT}-crawler-runner" \
+docker run --rm -i --name "${COMPOSE_PROJECT}-crawler-runner" \
   --network "${COMPOSE_PROJECT}_app" \
   -e API_BASE_URL="http://api:8000" \
   -e ADMIN_USER="$BOOTSTRAP_ADMIN_USER" \
@@ -312,7 +312,7 @@ with httpx.Client(base_url=api_url, timeout=30.0) as client:
             repush_data = json.loads(repush_rep.read_text(encoding="utf-8"))
             assert repush_data["updated"] == 1 and repush_data["failed"] == 0, repush_data
 
-    list_resp = client.get("/api/v1/problems", params={"page_size": 50})
+    list_resp = client.get("/api/v1/admin/problems", params={"page_size": 50})
     assert list_resp.status_code == 200, list_resp.text
     by_ext = {item["external_id"]: item for item in list_resp.json()["items"]}
     assert {"P1001", "1900A", "abc350_b"}.issubset(by_ext.keys()), by_ext.keys()
@@ -326,7 +326,7 @@ with httpx.Client(base_url=api_url, timeout=30.0) as client:
         ("abc350_b", "atcoder", "ja"),
     ):
         prob_id = by_ext[ext_id]["id"]
-        detail_resp = client.get(f"/api/v1/problems/{prob_id}")
+        detail_resp = client.get(f"/api/v1/admin/problems/{prob_id}")
         assert detail_resp.status_code == 200, detail_resp.text
         detail = detail_resp.json()
         assert detail["source_platform"] == expected_platform

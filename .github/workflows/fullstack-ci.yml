@@ -139,7 +139,9 @@ jobs:
 
           assert {"mysql_data", "redis_mq_data", "judge_testcases_data", "platform_assets_data", "judge_staging_data"} <= set(std.get("volumes", {}).keys())
           worker_tc = [v for v in std["services"]["api-worker"]["volumes"] if v.get("target") == "/data/testcases"]
-          assert len(worker_tc) == 1 and worker_tc[0].get("read_only") is True, f"api-worker /data/testcases must be read-only: {worker_tc}"
+          assert len(worker_tc) == 1 and not worker_tc[0].get("read_only"), f"api-worker /data/testcases must be read-write: {worker_tc}"
+          judge_tc = [v for v in std["services"]["judge-engine"]["volumes"] if v.get("target") == "/data/testcases"]
+          assert len(judge_tc) == 1 and judge_tc[0].get("read_only") is True, f"judge-engine /data/testcases must be read-only: {judge_tc}"
 
           assert std["services"]["api"]["environment"]["UVICORN_WORKERS"] == "4"
           assert cmp_cfg["services"]["api"]["environment"]["UVICORN_WORKERS"] == "2"

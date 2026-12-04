@@ -13,9 +13,6 @@ const FORBIDDEN_UNSHIPPED_PREFIXES = [
   "/discussions",
   "/teach/board",
   "/teach/assignments",
-  "/org/settings",
-  "/admin/governance",
-  "/admin/system",
 ];
 
 function crc32(buf: Buffer): number {

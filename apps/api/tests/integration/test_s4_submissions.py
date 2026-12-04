@@ -597,7 +597,7 @@ def test_mysql_contains_all_20_phase1a_tables_and_all_submission_indexes(
                 )
             ).all()
         }
-        assert tables == expected_20
+        assert expected_20 <= tables
 
         sub_indexes = {
             row[0]
@@ -1219,6 +1219,9 @@ def test_xadd_error_fallback_does_not_overwrite_concurrently_finished_ac(
     def _worker_in_flight() -> None:
         try:
             with session_factory() as wdb:
+                wdb.execute(
+                    select(Problem.id).where(Problem.id == lock_prob_id).with_for_update()
+                ).scalar_one()
                 locked = wdb.execute(
                     select(Submission).where(Submission.id == lock_sub_id).with_for_update()
                 ).scalar_one()

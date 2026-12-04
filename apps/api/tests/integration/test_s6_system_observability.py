@@ -266,6 +266,16 @@ def test_real_worker_alert_firing_cooldown_dedup_and_resolution() -> None:
     )
 
     _write_backup_status(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1), "snap-clean")
+    aged_ts = utc_now() - dt.timedelta(minutes=10)
+    with session_factory() as db:
+        db.query(Submission).filter(
+            Submission.is_terminal.is_(True),
+            Submission.verdict == "SE",
+        ).update(
+            {"created_at": aged_ts, "finished_at": aged_ts},
+            synchronize_session=False,
+        )
+        db.commit()
 
     with httpx.Client(timeout=10.0) as admin_client:
         _login(admin_client, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD)
@@ -285,6 +295,12 @@ def test_real_worker_alert_firing_cooldown_dedup_and_resolution() -> None:
             )
 
         _wait_until(_baseline_ok, timeout_seconds=20.0)
+        baseline_health = admin_client.get(f"{NGINX_URL}/api/v1/admin/system/health").json()
+        existing_5m_total = int(
+            baseline_health["subsystems"]["judge_engine"].get("submissions_5m_total", 0)
+        )
+        se_to_insert = max(2, int(existing_5m_total * 0.15) + 2)
+        total_to_insert = max(12, se_to_insert + 10)
         target_rules = {"backup_stale", "judge_dlq_growth", "judge_sandbox_unreachable_or_se_rate"}
         redis_cache.delete(*(f"ops:alerts:cooldown:{rule}" for rule in target_rules))
         _reset_webhook_events()
@@ -310,8 +326,8 @@ def test_real_worker_alert_firing_cooldown_dedup_and_resolution() -> None:
             db.add(problem)
             db.flush()
             now_naive = utc_now()
-            for idx in range(12):
-                verdict = "SE" if idx < 2 else "AC"
+            for idx in range(total_to_insert):
+                verdict = "SE" if idx < se_to_insert else "AC"
                 sub = Submission(
                     org_id=None,
                     user_id=admin_user.id,
