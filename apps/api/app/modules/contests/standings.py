@@ -246,7 +246,7 @@ def build_ranked_standings_rows(
                 ]
             row_last_eff = max(eff_ts_list) if eff_ts_list else None
             pending_total = sum(int(cell["pending_after_freeze"]) for cell in cells.values())
-            row_submission_count = int(rec.submission_count)
+            row_submission_count = sum(int(cell["attempts"]) for cell in cells.values())
 
         row_dict: dict[str, Any] = {
             "rank": None,
@@ -265,7 +265,7 @@ def build_ranked_standings_rows(
             "problems": cells,
         }
 
-        if rec.submission_count >= 1:
+        if row_submission_count >= 1:
             rank_key = _standings_rank_key(
                 mode,
                 score=row_score,

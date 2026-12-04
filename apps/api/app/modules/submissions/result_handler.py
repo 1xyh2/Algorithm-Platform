@@ -143,21 +143,29 @@ def recompute_problem_and_user_status(
             .with_for_update()
         ).scalar_one_or_none()
 
-    unfinalized_contest_ids = select(Contest.id).where(Contest.status != "finalized")
+    unfinalized_stmt = select(Contest.id).where(Contest.status != "finalized")
+    if is_mysql:
+        unfinalized_stmt = unfinalized_stmt.with_for_update(read=True)
+    unfinalized_contest_ids = [int(cid) for cid in db.execute(unfinalized_stmt).scalars().all()]
+
+    sub_filters: list[Any] = [
+        Submission.problem_id == problem_id,
+        Submission.is_terminal.is_(True),
+    ]
+    if unfinalized_contest_ids:
+        sub_filters.append(
+            or_(
+                Submission.context_type != "contest",
+                Submission.context_id.is_(None),
+                Submission.context_id.not_in(unfinalized_contest_ids),
+            )
+        )
     sub_rows_stmt = select(
         Submission.user_id,
         Submission.verdict,
         Submission.finished_at,
         Submission.created_at,
-    ).where(
-        Submission.problem_id == problem_id,
-        Submission.is_terminal.is_(True),
-        or_(
-            Submission.context_type != "contest",
-            Submission.context_id.is_(None),
-            Submission.context_id.not_in(unfinalized_contest_ids),
-        ),
-    )
+    ).where(*sub_filters)
     if is_mysql:
         sub_rows_stmt = sub_rows_stmt.with_for_update(read=True)
     terminal_rows = db.execute(sub_rows_stmt).all()

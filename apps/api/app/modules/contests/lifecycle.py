@@ -174,15 +174,14 @@ def finalize_contest_in_db(
     ):
         return False, []
 
-    pending_count = int(
-        db.execute(
-            select(func.count(Submission.id)).where(
-                Submission.context_type == "contest",
-                Submission.context_id == contest.id,
-                Submission.is_terminal.is_(False),
-            )
-        ).scalar_one()
+    pending_stmt = select(Submission.id).where(
+        Submission.context_type == "contest",
+        Submission.context_id == contest.id,
+        Submission.is_terminal.is_(False),
     )
+    if is_mysql_session(db):
+        pending_stmt = pending_stmt.with_for_update(read=True)
+    pending_count = len(db.execute(pending_stmt).scalars().all())
     if pending_count > 0:
         return False, []
 

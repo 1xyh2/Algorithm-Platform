@@ -2956,6 +2956,22 @@ def create_contest_submission(
     try:
         if fairness_org_id is not None:
             assert_org_active_for_execution(db, fairness_org_id, lock_share=True)
+        contest_lock_stmt = (
+            select(Contest)
+            .where(Contest.id == contest.id)
+            .execution_options(populate_existing=True)
+        )
+        if is_mysql_session(db):
+            contest_lock_stmt = contest_lock_stmt.with_for_update(read=True)
+        locked_contest = db.execute(contest_lock_stmt).scalar_one_or_none()
+        if (
+            locked_contest is None
+            or locked_contest.status in (ContestStatus.ENDED.value, ContestStatus.FINALIZED.value)
+            or now >= locked_contest.end_at
+        ):
+            raise ApiError(409, "CONTEST_ENDED", "Contest has ended; submissions are closed")
+        if now < locked_contest.start_at:
+            raise ApiError(409, "CONTEST_NOT_STARTED", "Contest has not started yet")
         _upsert_active_participant(
             db,
             contest_id=contest.id,

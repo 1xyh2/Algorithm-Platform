@@ -67,6 +67,26 @@ redis.call('SREM', orgs_key, org_id)
 return items
 """
 
+_SREM_IF_EMPTY_LUA = """
+local queue_key = KEYS[1]
+local orgs_key = KEYS[2]
+local org_id = ARGV[1]
+if redis.call('LLEN', queue_key) == 0 then
+  redis.call('SREM', orgs_key, org_id)
+  return 1
+end
+return 0
+"""
+
+
+def _remove_org_if_queue_empty(redis_cache: Redis, org_id: int) -> None:
+    queue_key = contest_rejudge_pending_key(org_id)
+    if getattr(redis_cache, "eval", None) is not None:
+        redis_cache.eval(_SREM_IF_EMPTY_LUA, 2, queue_key, REJUDGE_PENDING_ORGS_KEY, str(org_id))
+        return
+    if int(redis_cache.llen(queue_key) or 0) <= 0:
+        redis_cache.srem(REJUDGE_PENDING_ORGS_KEY, str(org_id))
+
 
 def contest_rejudge_pending_key(org_id: int) -> str:
     return f"rejudge:pending:{org_id}"
@@ -527,6 +547,7 @@ def get_contest_rejudge_status(
                 Submission.context_id == contest.id,
                 Submission.org_id == contest.org_id,
                 Submission.is_terminal.is_(False),
+                Submission.judge_job_id.like("sub_rj_%"),
             )
         ).scalar_one()
     )
@@ -601,6 +622,9 @@ def cancel_pending_org_rejudge_backlog(
         return 0
 
     restored_count = 0
+    restored_contest_ids: set[int] = set()
+    restored_participant_pairs: set[tuple[int, int]] = set()
+    restored_problem_users: dict[int, set[int]] = {}
     for raw in raw_items:
         try:
             parsed = json.loads(raw)
@@ -619,9 +643,66 @@ def cancel_pending_org_rejudge_backlog(
             previous_snapshot=parsed.get("previous_snapshot"),
         ):
             restored_count += 1
+            sub_row = db.execute(
+                select(Submission.context_id, Submission.user_id, Submission.problem_id).where(
+                    Submission.id == sub_id
+                )
+            ).one_or_none()
+            if sub_row is not None and sub_row[0] is not None:
+                cid = int(sub_row[0])
+                uid = int(sub_row[1])
+                pid = int(sub_row[2])
+                restored_contest_ids.add(cid)
+                restored_participant_pairs.add((cid, uid))
+                restored_problem_users.setdefault(pid, set()).add(uid)
 
     if restored_count > 0:
+        from app.modules.contests.aggregation import refresh_contest_participant_score
+        from app.modules.contests.lifecycle import finalize_contest_in_db
+        from app.modules.contests.standings import refresh_contest_standings_cache
+        from app.modules.profiles.cache import invalidate_profile_analytics_cache
+        from app.modules.submissions.result_handler import recompute_problem_and_user_status
+
+        now = normalize_utc_naive(utc_now())
+        for cid, uid in sorted(restored_participant_pairs):
+            refresh_contest_participant_score(db, contest_id=cid, user_id=uid, now=now)
         db.commit()
+
+        invalidated_users: set[int] = set()
+        for cid in sorted(restored_contest_ids):
+            finalized, affected_uids = finalize_contest_in_db(
+                db,
+                contest_id=cid,
+                now=now,
+                force_recompute=True,
+            )
+            if finalized:
+                db.commit()
+                invalidated_users.update(affected_uids)
+            else:
+                db.rollback()
+
+        if restored_problem_users:
+            for pid in sorted(restored_problem_users):
+                recompute_problem_and_user_status(
+                    db,
+                    problem_id=pid,
+                    user_ids=sorted(restored_problem_users[pid]),
+                    now=now,
+                )
+            db.commit()
+
+        if redis_cache is not None:
+            for cid in sorted(restored_contest_ids):
+                try:
+                    refresh_contest_standings_cache(db, redis_cache, cid)
+                except Exception:
+                    logger.warning(
+                        "failed to refresh contest standings cache after rejudge cancellation",
+                        extra={"contest_id": cid, "org_id": org_id},
+                    )
+            for uid in sorted(invalidated_users):
+                invalidate_profile_analytics_cache(redis_cache, uid)
     else:
         db.rollback()
 
@@ -667,7 +748,7 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
     for org_id in org_ids:
         queue_key = contest_rejudge_pending_key(org_id)
         if int(redis_cache.llen(queue_key) or 0) <= 0:
-            redis_cache.srem(REJUDGE_PENDING_ORGS_KEY, str(org_id))
+            _remove_org_if_queue_empty(redis_cache, org_id)
             continue
 
         with ctx.session_factory() as db:
@@ -719,7 +800,7 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
         while True:
             peeked_raw = redis_cache.lindex(queue_key, 0)
             if peeked_raw is None:
-                redis_cache.srem(REJUDGE_PENDING_ORGS_KEY, str(org_id))
+                _remove_org_if_queue_empty(redis_cache, org_id)
                 break
 
             peeked_text = _decode_str(peeked_raw)
@@ -753,7 +834,7 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
             popped_raw = redis_cache.lpop(queue_key)
             if popped_raw is None:
                 release_org_low_slot(redis_cache, job_id=job_id, org_id=org_id)
-                redis_cache.srem(REJUDGE_PENDING_ORGS_KEY, str(org_id))
+                _remove_org_if_queue_empty(redis_cache, org_id)
                 break
 
             popped_text = _decode_str(popped_raw)
@@ -762,17 +843,61 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
                 redis_cache.lpush(queue_key, popped_text)
                 continue
 
-            envelope: dict[str, Any] | None = None
             with ctx.session_factory() as db:
                 if not is_org_active_current_read(db, org_id):
                     release_org_low_slot(redis_cache, job_id=job_id, org_id=org_id)
-                    _restore_submission_from_snapshot(
+                    restored_popped = _restore_submission_from_snapshot(
                         db,
                         submission_id=sub_id,
                         expected_job_id=job_id,
                         previous_snapshot=descriptor.get("previous_snapshot"),
                     )
-                    db.commit()
+                    if restored_popped:
+                        from app.modules.contests.aggregation import refresh_contest_participant_score
+                        from app.modules.contests.lifecycle import finalize_contest_in_db
+                        from app.modules.contests.standings import refresh_contest_standings_cache
+                        from app.modules.profiles.cache import invalidate_profile_analytics_cache
+                        from app.modules.submissions.result_handler import recompute_problem_and_user_status
+
+                        now_restore = normalize_utc_naive(utc_now())
+                        sub_row = db.execute(
+                            select(Submission.user_id, Submission.problem_id).where(
+                                Submission.id == sub_id
+                            )
+                        ).one_or_none()
+                        if sub_row is not None:
+                            r_uid, r_pid = int(sub_row[0]), int(sub_row[1])
+                            refresh_contest_participant_score(
+                                db, contest_id=contest_id, user_id=r_uid, now=now_restore
+                            )
+                            db.commit()
+                            finalized, aff_uids = finalize_contest_in_db(
+                                db,
+                                contest_id=contest_id,
+                                now=now_restore,
+                                force_recompute=True,
+                            )
+                            if finalized:
+                                db.commit()
+                            else:
+                                db.rollback()
+                            recompute_problem_and_user_status(
+                                db,
+                                problem_id=r_pid,
+                                user_ids=[r_uid],
+                                now=now_restore,
+                            )
+                            db.commit()
+                            try:
+                                refresh_contest_standings_cache(db, redis_cache, contest_id)
+                            except Exception:
+                                pass
+                            for u in aff_uids:
+                                invalidate_profile_analytics_cache(redis_cache, u)
+                        else:
+                            db.commit()
+                    else:
+                        db.commit()
                     cancel_pending_org_rejudge_backlog(
                         db,
                         redis_cache,
@@ -838,24 +963,20 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
                     priority="low",
                     reply_to=ctx.settings.judge_result_stream,
                 )
+                try:
+                    enqueue_judge_job(redis_mq, STREAM_JOBS_LOW, envelope)
+                    dispatched_total += 1
+                except Exception:
+                    logger.exception(
+                        "failed to dispatch contest rejudge job to judge:jobs:low",
+                        extra={"org_id": org_id, "submission_id": sub_id, "judge_job_id": job_id},
+                    )
+                    release_org_low_slot(redis_cache, job_id=job_id, org_id=org_id)
+                    redis_cache.lpush(queue_key, popped_text)
+                    db.rollback()
+                    break
                 db.rollback()
 
-            if envelope is None:
-                continue
-
-            try:
-                enqueue_judge_job(redis_mq, STREAM_JOBS_LOW, envelope)
-                dispatched_total += 1
-            except Exception:
-                logger.exception(
-                    "failed to dispatch contest rejudge job to judge:jobs:low",
-                    extra={"org_id": org_id, "submission_id": sub_id, "judge_job_id": job_id},
-                )
-                release_org_low_slot(redis_cache, job_id=job_id, org_id=org_id)
-                redis_cache.lpush(queue_key, popped_text)
-                break
-
-        if int(redis_cache.llen(queue_key) or 0) <= 0:
-            redis_cache.srem(REJUDGE_PENDING_ORGS_KEY, str(org_id))
+        _remove_org_if_queue_empty(redis_cache, org_id)
 
     return dispatched_total
