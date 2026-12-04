@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
+import { TeachContestsPanel } from "@/components/TeachContestsPanel";
 import {
   ApiClientError,
   fetchProblems,
@@ -28,9 +29,13 @@ import {
 } from "@/lib/assignment-domain";
 import type { ClassDetail, OrgUserDetail, ProblemListItem } from "@/lib/types";
 import "./assignments.css";
+import "./contests.css";
 
 export function TeachAssignmentsView() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get("tab") === "contests" ? "contests" : "assignments";
+  const [sectionTab, setSectionTab] = useState<"assignments" | "contests">(initialTab);
   const { user, actingOrg, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
 
   const [assignments, setAssignments] = useState<TeachAssignmentSummary[]>([]);
@@ -238,7 +243,34 @@ export function TeachAssignmentsView() {
 
   return (
     <div className="section-stack" data-testid="teach-assignments-view">
-      <div className="page-header">
+      <div className="contest-tabs-bar" role="tablist" aria-label="Assignments and Contests">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionTab === "assignments"}
+          className={`btn btn-sm ${sectionTab === "assignments" ? "btn-primary" : ""}`}
+          data-testid="teach-tab-assignments"
+          onClick={() => setSectionTab("assignments")}
+        >
+          Assignments
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionTab === "contests"}
+          className={`btn btn-sm ${sectionTab === "contests" ? "btn-primary" : ""}`}
+          data-testid="teach-tab-contests"
+          onClick={() => setSectionTab("contests")}
+        >
+          Contests
+        </button>
+      </div>
+
+      {sectionTab === "contests" ? (
+        <TeachContestsPanel />
+      ) : (
+        <>
+          <div className="page-header">
         <div>
           <h1 className="page-title">Assignments</h1>
           <p className="page-subtitle">
@@ -580,6 +612,8 @@ export function TeachAssignmentsView() {
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

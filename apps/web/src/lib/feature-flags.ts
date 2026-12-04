@@ -17,7 +17,7 @@ export const PLATFORM_FEATURE_FLAGS: Readonly<PlatformFeatureFlags> = Object.fre
   problemGovernance: true,
   orgLifecycleExports: true,
   systemAlertingOps: true,
-  assignmentsAndContests: false,
+  assignmentsAndContests: true,
   teachingBoardLive: false,
   communityAndTemplates: false,
 });

@@ -42,9 +42,10 @@ export interface SubmissionSummary {
   memory_kb: number | null;
   raw_score: number | null;
   max_score: number | null;
-  passed_cases: number;
+  passed_cases: number | null;
   total_cases: number;
   is_terminal: boolean;
+  blind_masked?: boolean;
   created_at: string;
   finished_at: string | null;
 }
@@ -52,7 +53,7 @@ export interface SubmissionSummary {
 export interface SubmissionDetail extends SubmissionSummary {
   source_code: string;
   compile_output: string | null;
-  case_results: SubmissionCaseResult[];
+  case_results: SubmissionCaseResult[] | null;
   error_message: string | null;
 }
 
@@ -68,9 +69,10 @@ export interface SubmissionProgressPayload {
   submission_id: number;
   judge_job_id: string;
   status: SubmissionStatus;
-  passed_cases: number;
-  judged_cases: number;
+  passed_cases: number | null;
+  judged_cases: number | null;
   total_cases: number;
+  blind_masked?: boolean;
   case?: SubmissionCaseResult;
 }
 
