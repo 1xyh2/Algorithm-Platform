@@ -309,6 +309,7 @@ def create_promotion_request(
     payload: PromotionRequestCreateRequest,
     testcases_dir: str | Path,
     audit_recorder: AuditRecorder | None = None,
+    now_utc: dt.datetime | None = None,
 ) -> PromotionRequest:
     found = find_problem_by_id_or_code(db, id_or_code)
     if found is None or found.origin_org_id != scoped.org_id:
@@ -339,11 +340,16 @@ def create_promotion_request(
 
     verify_active_test_bundle_for_publish(db, problem, testcases_dir=testcases_dir)
 
-    if seams.is_problem_in_active_contest(db, problem.id):
+    if seams.is_problem_in_active_contest(
+        db,
+        problem.id,
+        include_scheduled=True,
+        now_utc=now_utc,
+    ):
         raise ApiError(
             409,
             "PROBLEM_IN_ACTIVE_CONTEST",
-            "Cannot request promotion while problem is referenced by an active contest",
+            "Cannot request promotion while problem is referenced by an upcoming or active contest",
         )
 
     existing_pending = db.execute(
@@ -495,6 +501,7 @@ def approve_promotion_request(
     payload: ReviewActionRequest,
     testcases_dir: str | Path,
     audit_recorder: AuditRecorder | None = None,
+    now_utc: dt.datetime | None = None,
 ) -> tuple[PromotionRequest, int]:
     req_stmt = select(PromotionRequest).where(PromotionRequest.id == request_id)
     if is_mysql_session(db):
@@ -530,11 +537,16 @@ def approve_promotion_request(
 
     verify_active_test_bundle_for_publish(db, problem, testcases_dir=testcases_dir)
 
-    if seams.is_problem_in_active_contest(db, problem.id):
+    if seams.is_problem_in_active_contest(
+        db,
+        problem.id,
+        include_scheduled=True,
+        now_utc=now_utc,
+    ):
         raise ApiError(
             409,
             "PROBLEM_IN_ACTIVE_CONTEST",
-            "Cannot promote problem while referenced by an active contest",
+            "Cannot promote problem while referenced by an upcoming or active contest",
         )
 
     if problem.source_platform is not None and problem.external_id is not None:
@@ -1218,6 +1230,7 @@ def demote_problem(
     payload: ProblemDemoteRequest,
     ctx: AuthContext | None = None,
     audit_recorder: AuditRecorder | None = None,
+    now_utc: dt.datetime | None = None,
 ) -> tuple[Problem, int]:
     found = find_problem_by_id_or_code(db, id_or_code)
     if found is None:
@@ -1255,7 +1268,7 @@ def demote_problem(
     if target_org is None:
         raise ApiError(404, "NOT_FOUND", "Target organization not found")
 
-    if seams.is_problem_in_active_contest(db, problem.id):
+    if seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc):
         raise ApiError(
             409,
             "PROBLEM_IN_ACTIVE_CONTEST",
@@ -1605,6 +1618,7 @@ def create_data_issue_report(
     id_or_code: str,
     payload: DataIssueReportCreateRequest,
     audit_recorder: AuditRecorder | None = None,
+    now_utc: dt.datetime | None = None,
 ) -> tuple[DataIssueReport, bool, int]:
     visible_problem = get_visible_problem_or_404(db, ctx, id_or_code)
     submission = get_visible_submission_or_404(
@@ -1697,7 +1711,7 @@ def create_data_issue_report(
         problem_status=problem.status,
         bundle_provenance=active_bundle.provenance,
         bundle_verified_by=active_bundle.verified_by,
-        in_active_contest=seams.is_problem_in_active_contest(db, problem.id),
+        in_active_contest=seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc),
         distinct_open_student_reporters=distinct_student_count,
     ):
         now = utc_now()
@@ -1827,6 +1841,7 @@ def triage_data_issue_report(
     payload: DataIssueResolutionRequest,
     scoped: OrgScopedAuthContext | None = None,
     audit_recorder: AuditRecorder | None = None,
+    now_utc: dt.datetime | None = None,
 ) -> tuple[DataIssueReport, str]:
     target_problem_id = db.execute(
         select(DataIssueReport.problem_id).where(DataIssueReport.id == report_id)
@@ -1872,7 +1887,7 @@ def triage_data_issue_report(
 
     previous_problem_status = problem.status
     if action == "downgrade":
-        if seams.is_problem_in_active_contest(db, problem.id):
+        if seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc):
             raise ApiError(
                 409,
                 "PROBLEM_IN_ACTIVE_CONTEST",

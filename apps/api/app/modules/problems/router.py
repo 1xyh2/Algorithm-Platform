@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import datetime as dt
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
+from app.core.clock import get_now
 from app.core.db import get_db
 from app.modules.audit.recorder import emit_post_commit_audit, stage_audit_event
 from app.modules.auth.audit import AuditEvent, AuditRecorder
@@ -170,6 +172,7 @@ def update_problem_direct(
     ctx: AuthContext = Depends(require_min_role(Role.TEACHER)),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
     try:
@@ -180,6 +183,7 @@ def update_problem_direct(
             problem=problem,
             commit=False,
             testcases_dir=request.app.state.settings.testcases_dir,
+            now_utc=now_utc,
         )
         is_cross_org_super_admin = ctx.is_super_admin and updated.origin_org_id is not None
         audit_event = AuditEvent(
@@ -300,6 +304,7 @@ def update_teach_problem(
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> ProblemDetailResponse:
     if payload.visibility == "platform_public" and not scoped.auth.is_super_admin:
         raise ApiError(
@@ -317,6 +322,7 @@ def update_teach_problem(
         problem=problem,
         origin_org_id=scoped.org_id,
         testcases_dir=request.app.state.settings.testcases_dir,
+        now_utc=now_utc,
     )
     _maybe_clear_warning_draft(request, updated.id, payload)
     record_org_audit(
@@ -336,11 +342,12 @@ def archive_teach_problem(
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(
         db, scoped.auth, id_or_code, require_org_id=scoped.org_id
     )
-    updated = archive_problem(db, problem)
+    updated = archive_problem(db, problem, now_utc=now_utc)
     record_org_audit(
         audit_recorder,
         scoped,
@@ -358,11 +365,12 @@ def restore_teach_problem(
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(
         db, scoped.auth, id_or_code, require_org_id=scoped.org_id
     )
-    updated = restore_problem(db, problem)
+    updated = restore_problem(db, problem, now_utc=now_utc)
     record_org_audit(
         audit_recorder,
         scoped,
@@ -482,6 +490,7 @@ def update_admin_problem(
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
     updated = create_or_update_problem(
@@ -490,6 +499,7 @@ def update_admin_problem(
         payload=payload,
         problem=problem,
         testcases_dir=request.app.state.settings.testcases_dir,
+        now_utc=now_utc,
     )
     _maybe_clear_warning_draft(request, updated.id, payload)
     audit_recorder.record(
@@ -513,9 +523,10 @@ def archive_admin_problem(
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
-    updated = archive_problem(db, problem)
+    updated = archive_problem(db, problem, now_utc=now_utc)
     audit_recorder.record(
         AuditEvent(
             event_type="problem.archived",
@@ -537,9 +548,10 @@ def restore_admin_problem(
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
-    updated = restore_problem(db, problem)
+    updated = restore_problem(db, problem, now_utc=now_utc)
     audit_recorder.record(
         AuditEvent(
             event_type="problem.restored",

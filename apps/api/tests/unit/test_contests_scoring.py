@@ -373,3 +373,220 @@ def test_ioi_best_score_wins_and_earliest_achieving_timestamp_tiebreak() -> None
     )
     ranked = rank_participants(ScoringMode.IOI, [(2, res_u2), (1, res_u1)])
     assert [(r.user_id, r.rank) for r in ranked] == [(1, 1), (2, 2)]
+
+
+def _make_sqlite_session():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.core.db import Base
+
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    return engine, sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+def test_governance_seams_active_contest_cross_org_and_gc_exemption() -> None:
+    from app.models import (
+        Contest,
+        ContestProblem,
+        Organization,
+        Problem,
+        TestBundle,
+        User,
+    )
+    from app.modules.governance import (
+        get_hidden_active_contest_ids,
+        has_cross_org_phase2_references,
+        is_problem_in_active_contest,
+        is_test_bundle_gc_exempt,
+    )
+
+    engine, session_factory = _make_sqlite_session()
+    try:
+        with session_factory() as db:
+            org_a = Organization(name="Org A", slug="org-a", timezone="Asia/Shanghai", status="active")
+            org_b = Organization(name="Org B", slug="org-b", timezone="Asia/Shanghai", status="active")
+            db.add_all([org_a, org_b])
+            db.flush()
+
+            teacher_a = User(
+                org_id=org_a.id,
+                username="teacher_a",
+                display_name="Teacher A",
+                password_hash="x",
+                role="teacher",
+                status="active",
+                must_change_password=False,
+            )
+            teacher_b = User(
+                org_id=org_b.id,
+                username="teacher_b",
+                display_name="Teacher B",
+                password_hash="x",
+                role="teacher",
+                status="active",
+                must_change_password=False,
+            )
+            db.add_all([teacher_a, teacher_b])
+            db.flush()
+
+            prob = Problem(
+                problem_code="P1001",
+                visibility="platform_public",
+                status="published",
+                origin_org_id=org_a.id,
+                created_by=teacher_a.id,
+                source_platform="local",
+                difficulty="medium",
+                time_limit_ms=1000,
+                memory_limit_kb=262144,
+            )
+            db.add(prob)
+            db.flush()
+
+            bundle_v1 = TestBundle(
+                problem_id=prob.id,
+                bundle_id="prob-1001",
+                version=1,
+                provenance="manual",
+                checker_type="standard",
+                testcase_count=2,
+                total_size_bytes=128,
+                manifest_sha256="a" * 64,
+                storage_path="prob-1001/1",
+                uploaded_by=teacher_a.id,
+            )
+            bundle_v2 = TestBundle(
+                problem_id=prob.id,
+                bundle_id="prob-1001",
+                version=2,
+                provenance="manual",
+                checker_type="standard",
+                testcase_count=2,
+                total_size_bytes=128,
+                manifest_sha256="b" * 64,
+                storage_path="prob-1001/2",
+                uploaded_by=teacher_a.id,
+            )
+            bundle_v3 = TestBundle(
+                problem_id=prob.id,
+                bundle_id="prob-1001",
+                version=3,
+                provenance="manual",
+                checker_type="standard",
+                testcase_count=2,
+                total_size_bytes=128,
+                manifest_sha256="c" * 64,
+                storage_path="prob-1001/3",
+                uploaded_by=teacher_a.id,
+            )
+            db.add_all([bundle_v1, bundle_v2, bundle_v3])
+            db.flush()
+            prob.active_test_bundle_id = bundle_v3.id
+
+            draft_contest = Contest(
+                org_id=org_a.id,
+                title="Draft Round",
+                created_by=teacher_a.id,
+                scoring_mode="cf",
+                enrollment_mode="org_open",
+                status="draft",
+                start_at=T0,
+                end_at=T_END,
+            )
+            db.add(draft_contest)
+            db.flush()
+            cp_a = ContestProblem(
+                contest_id=draft_contest.id,
+                problem_id=prob.id,
+                org_id=org_a.id,
+                label="A",
+                sort_order=0,
+                max_score=500,
+                wrong_penalty=50,
+            )
+            db.add(cp_a)
+            db.commit()
+
+            # Draft contest never blocks
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=False, now_utc=T0 + dt.timedelta(minutes=5)) is False
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=True, now_utc=T0 - dt.timedelta(minutes=5)) is False
+            assert get_hidden_active_contest_ids(db, org_a.id, now=T0 + dt.timedelta(minutes=5)) == set()
+
+            # Same-org contest is NOT a cross-org reference for org_a, IS for None
+            assert has_cross_org_phase2_references(db, prob.id, org_a.id) is False
+            assert has_cross_org_phase2_references(db, prob.id, None) is True
+
+            # Scheduled contest: before start blocks ONLY include_scheduled=True
+            draft_contest.status = "scheduled"
+            db.commit()
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=False, now_utc=T0 - dt.timedelta(minutes=1)) is False
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=True, now_utc=T0 - dt.timedelta(minutes=1)) is True
+            assert get_hidden_active_contest_ids(db, org_a.id, now=T0 - dt.timedelta(minutes=1)) == set()
+
+            # Scheduled contest during [start_at, end_at): blocks BOTH
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=False, now_utc=T0) is True
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=True, now_utc=T0) is True
+            assert get_hidden_active_contest_ids(db, org_a.id, now=T0) == {draft_contest.id}
+
+            # Scheduled contest at/after end_at: unblocks BOTH
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=False, now_utc=T_END) is False
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=True, now_utc=T_END) is False
+            assert get_hidden_active_contest_ids(db, org_a.id, now=T_END) == set()
+
+            # Explicit status='running' blocks both
+            draft_contest.status = "running"
+            db.commit()
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=False, now_utc=T_END + dt.timedelta(minutes=5)) is True
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=True, now_utc=T_END + dt.timedelta(minutes=5)) is True
+
+            # Ended / finalized unblock both
+            draft_contest.status = "ended"
+            db.commit()
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=False, now_utc=T0 + dt.timedelta(minutes=5)) is False
+            assert is_problem_in_active_contest(db, prob.id, include_scheduled=True, now_utc=T0 + dt.timedelta(minutes=5)) is False
+
+            # GC exemption: active v3 is exempt, unpinned v1/v2 are not
+            assert is_test_bundle_gc_exempt(db, "prob-1001", 3) is True
+            assert is_test_bundle_gc_exempt(db, "prob-1001", 2) is False
+            assert is_test_bundle_gc_exempt(db, "prob-1001", 1) is False
+
+            # Pin v1 on contest problem -> v1 becomes GC exempt while v2 remains non-exempt
+            cp_a.pinned_bundle_id = "prob-1001"
+            cp_a.pinned_bundle_version = 1
+            cp_a.pinned_at = T0
+            db.commit()
+            assert is_test_bundle_gc_exempt(db, "prob-1001", 1) is True
+            assert is_test_bundle_gc_exempt(db, "prob-1001", 2) is False
+            assert is_test_bundle_gc_exempt(db, "prob-1001", 3) is True
+
+            # Cross-org contest in Org B triggers has_cross_org_phase2_references for org_a
+            contest_b = Contest(
+                org_id=org_b.id,
+                title="Org B Round",
+                created_by=teacher_b.id,
+                scoring_mode="icpc",
+                enrollment_mode="org_open",
+                status="draft",
+                start_at=T0,
+                end_at=T_END,
+            )
+            db.add(contest_b)
+            db.flush()
+            db.add(
+                ContestProblem(
+                    contest_id=contest_b.id,
+                    problem_id=prob.id,
+                    org_id=org_b.id,
+                    label="A",
+                    sort_order=0,
+                    max_score=100,
+                    wrong_penalty=20,
+                )
+            )
+            db.commit()
+            assert has_cross_org_phase2_references(db, prob.id, org_a.id) is True
+    finally:
+        engine.dispose()
+

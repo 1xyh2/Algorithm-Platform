@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import datetime as dt
+
 from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy.orm import Session
 
+from app.core.clock import get_now
 from app.core.config import Settings
 from app.core.db import get_db
 from app.core.redis_clients import RedisClients
@@ -77,6 +80,7 @@ def submit_teach_promotion_request(
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> PromotionRequestResponse:
     settings: Settings = request.app.state.settings
     req = create_promotion_request(
@@ -86,6 +90,7 @@ def submit_teach_promotion_request(
         payload=payload or PromotionRequestCreateRequest(),
         testcases_dir=settings.testcases_dir,
         audit_recorder=audit_recorder,
+        now_utc=now_utc,
     )
     return promotion_request_to_response(req)
 
@@ -183,6 +188,7 @@ def approve_admin_promotion_request(
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> PromotionRequestResponse:
     settings: Settings = request.app.state.settings
     req, _bundle_bytes = approve_promotion_request(
@@ -192,6 +198,7 @@ def approve_admin_promotion_request(
         payload=payload or ReviewActionRequest(),
         testcases_dir=settings.testcases_dir,
         audit_recorder=audit_recorder,
+        now_utc=now_utc,
     )
     return promotion_request_to_response(req)
 
@@ -397,6 +404,7 @@ def demote_admin_problem(
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> ProblemDetailResponse:
     req_payload = payload or ProblemDemoteRequest()
     updated, _bundle_bytes = demote_problem(
@@ -405,6 +413,7 @@ def demote_admin_problem(
         payload=req_payload,
         ctx=ctx,
         audit_recorder=audit_recorder,
+        now_utc=now_utc,
     )
     return problem_to_detail(updated)
 
@@ -465,6 +474,7 @@ def submit_data_issue_report(
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> DataIssueReportCreateResponse:
     report, auto_downgraded, distinct_students = create_data_issue_report(
         db,
@@ -472,6 +482,7 @@ def submit_data_issue_report(
         id_or_code=id_or_code,
         payload=payload,
         audit_recorder=audit_recorder,
+        now_utc=now_utc,
     )
     return data_issue_report_to_create_response(
         report,
@@ -490,6 +501,7 @@ def _handle_triage(
     report_id: int,
     action: DataIssueTriageAction,
     payload: DataIssueResolutionRequest | None,
+    now_utc: dt.datetime | None = None,
 ) -> DataIssueReportResponse:
     report, _previous_problem_status = triage_data_issue_report(
         db,
@@ -501,6 +513,7 @@ def _handle_triage(
         payload=payload or DataIssueResolutionRequest(),
         scoped=scoped,
         audit_recorder=audit_recorder,
+        now_utc=now_utc,
     )
     return data_issue_report_to_response(report)
 
@@ -540,6 +553,7 @@ def downgrade_admin_data_issue_report(
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> DataIssueReportResponse:
     return _handle_triage(
         db,
@@ -550,6 +564,7 @@ def downgrade_admin_data_issue_report(
         report_id=report_id,
         action="downgrade",
         payload=payload,
+        now_utc=now_utc,
     )
 
 
@@ -633,6 +648,7 @@ def downgrade_org_data_issue_report(
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> DataIssueReportResponse:
     return _handle_triage(
         db,
@@ -643,6 +659,7 @@ def downgrade_org_data_issue_report(
         report_id=report_id,
         action="downgrade",
         payload=payload,
+        now_utc=now_utc,
     )
 
 
@@ -726,6 +743,7 @@ def downgrade_teach_data_issue_report(
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> DataIssueReportResponse:
     return _handle_triage(
         db,
@@ -736,6 +754,7 @@ def downgrade_teach_data_issue_report(
         report_id=report_id,
         action="downgrade",
         payload=payload,
+        now_utc=now_utc,
     )
 
 

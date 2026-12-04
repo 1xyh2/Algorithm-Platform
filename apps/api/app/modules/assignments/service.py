@@ -1267,7 +1267,11 @@ def get_assignment_cell_submissions(
         scoped.org_id,
         now=now,
     )
-    problem_in_active_contest = governance_seams.is_problem_in_active_contest(db, problem.id)
+    problem_in_active_contest = governance_seams.is_problem_in_active_contest(
+        db,
+        problem.id,
+        now_utc=now,
+    )
 
     submissions = (
         db.execute(

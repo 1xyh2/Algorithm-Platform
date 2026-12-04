@@ -5,13 +5,53 @@ import datetime as dt
 from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import normalize_utc_naive
 from app.models.assignment import Assignment, AssignmentProblem
-from app.models.org_user import User
+from app.models.contest import Contest, ContestProblem
+from app.models.org_user import User, utc_now
+from app.models.problem import Problem, TestBundle
 from app.models.submission import Submission
 
 
-def is_problem_in_active_contest(db: Session, problem_id: int) -> bool:
-    return False
+def _resolve_now(now_utc: dt.datetime | None) -> dt.datetime:
+    return normalize_utc_naive(now_utc) if now_utc is not None else normalize_utc_naive(utc_now())
+
+
+def is_problem_in_active_contest(
+    db: Session,
+    problem_id: int,
+    *,
+    include_scheduled: bool = False,
+    now_utc: dt.datetime | None = None,
+) -> bool:
+    now = _resolve_now(now_utc)
+    if include_scheduled:
+        phase_clause = or_(
+            Contest.status == "running",
+            and_(
+                Contest.status.in_(("scheduled", "running")),
+                Contest.end_at > now,
+            ),
+        )
+    else:
+        phase_clause = or_(
+            Contest.status == "running",
+            and_(
+                Contest.status == "scheduled",
+                Contest.start_at <= now,
+                Contest.end_at > now,
+            ),
+        )
+
+    stmt = (
+        select(ContestProblem.id)
+        .join(Contest, Contest.id == ContestProblem.contest_id)
+        .where(
+            ContestProblem.problem_id == problem_id,
+            phase_clause,
+        )
+    )
+    return bool(db.execute(select(exists(stmt))).scalar())
 
 
 def get_hidden_active_contest_ids(
@@ -19,7 +59,25 @@ def get_hidden_active_contest_ids(
     org_id: int,
     now: dt.datetime | None = None,
 ) -> set[int]:
-    return set()
+    resolved_now = _resolve_now(now)
+    rows = (
+        db.execute(
+            select(Contest.id).where(
+                Contest.org_id == org_id,
+                or_(
+                    Contest.status == "running",
+                    and_(
+                        Contest.status == "scheduled",
+                        Contest.start_at <= resolved_now,
+                        Contest.end_at > resolved_now,
+                    ),
+                ),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {int(cid) for cid in rows}
 
 
 def has_cross_org_phase2_references(
@@ -34,7 +92,17 @@ def has_cross_org_phase2_references(
     )
     if origin_org_id is not None:
         assignment_ref = assignment_ref.where(Assignment.org_id != origin_org_id)
-    return bool(db.execute(select(exists(assignment_ref))).scalar())
+    if bool(db.execute(select(exists(assignment_ref))).scalar()):
+        return True
+
+    contest_ref = (
+        select(ContestProblem.id)
+        .join(Contest, Contest.id == ContestProblem.contest_id)
+        .where(ContestProblem.problem_id == problem_id)
+    )
+    if origin_org_id is not None:
+        contest_ref = contest_ref.where(Contest.org_id != origin_org_id)
+    return bool(db.execute(select(exists(contest_ref))).scalar())
 
 
 def has_cross_org_problem_references(
@@ -65,3 +133,26 @@ def has_cross_org_problem_references(
     if db.execute(stmt.limit(1)).scalar_one_or_none() is not None:
         return True
     return bool(has_cross_org_phase2_references(db, problem_id, origin_org_id))
+
+
+def is_test_bundle_gc_exempt(
+    db: Session,
+    bundle_id: str,
+    version: int,
+) -> bool:
+    active_stmt = (
+        select(Problem.id)
+        .join(TestBundle, TestBundle.id == Problem.active_test_bundle_id)
+        .where(
+            TestBundle.bundle_id == bundle_id,
+            TestBundle.version == version,
+        )
+    )
+    if bool(db.execute(select(exists(active_stmt))).scalar()):
+        return True
+
+    pinned_stmt = select(ContestProblem.id).where(
+        ContestProblem.pinned_bundle_id == bundle_id,
+        ContestProblem.pinned_bundle_version == version,
+    )
+    return bool(db.execute(select(exists(pinned_stmt))).scalar())

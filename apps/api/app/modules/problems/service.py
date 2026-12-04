@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import os
@@ -777,6 +778,7 @@ def create_or_update_problem(
     origin_org_id: int | None = None,
     commit: bool = True,
     testcases_dir: str | Path | None = None,
+    now_utc: dt.datetime | None = None,
 ) -> Problem:
     if problem is None:
         if not isinstance(payload, ProblemCreateRequest):
@@ -885,7 +887,7 @@ def create_or_update_problem(
             )
         if (
             payload.visibility != previous_visibility
-            and governance_seams.is_problem_in_active_contest(db, problem.id)
+            and governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc)
         ):
             raise ApiError(
                 409,
@@ -928,7 +930,7 @@ def create_or_update_problem(
         if (
             payload.status != problem.status
             and payload.status in ("archived", "draft")
-            and governance_seams.is_problem_in_active_contest(db, problem.id)
+            and governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc)
         ):
             raise ApiError(
                 409,
@@ -1048,8 +1050,13 @@ def create_or_update_problem(
     return _reload_problem_fresh(db, problem)
 
 
-def archive_problem(db: Session, problem: Problem) -> Problem:
-    if governance_seams.is_problem_in_active_contest(db, problem.id):
+def archive_problem(
+    db: Session,
+    problem: Problem,
+    *,
+    now_utc: dt.datetime | None = None,
+) -> Problem:
+    if governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc):
         raise ApiError(
             409,
             "PROBLEM_IN_ACTIVE_CONTEST",
@@ -1060,8 +1067,13 @@ def archive_problem(db: Session, problem: Problem) -> Problem:
     return _reload_problem_fresh(db, problem)
 
 
-def restore_problem(db: Session, problem: Problem) -> Problem:
-    if governance_seams.is_problem_in_active_contest(db, problem.id):
+def restore_problem(
+    db: Session,
+    problem: Problem,
+    *,
+    now_utc: dt.datetime | None = None,
+) -> Problem:
+    if governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc):
         raise ApiError(
             409,
             "PROBLEM_IN_ACTIVE_CONTEST",
