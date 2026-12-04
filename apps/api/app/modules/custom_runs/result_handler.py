@@ -19,6 +19,7 @@ from app.modules.custom_runs.store import (
 )
 from app.modules.judge_transport.consumer import ResultHandler
 from app.modules.judge_transport.contract import JudgeResultEvent
+from app.modules.orgs.quotas import release_org_judge_slot
 
 logger = logging.getLogger(__name__)
 
@@ -30,14 +31,22 @@ def apply_custom_run_result(
     result_ttl_seconds: int = 1800,
 ) -> CustomRunRecord | None:
     existing = load_custom_run_record(redis_cache, event.job_id)
+    is_terminal_event = event.is_final or event.event_type == "finished"
     if existing is None:
+        if is_terminal_event:
+            try:
+                release_org_judge_slot(redis_cache, job_id=event.job_id, org_id=None)
+            except Exception:
+                logger.warning(
+                    "failed to release org judge inflight slot for missing custom run",
+                    extra={"job_id": event.job_id},
+                )
         logger.warning(
             "custom run cache record missing for judge result",
             extra={"job_id": event.job_id, "event_type": event.event_type},
         )
         return None
 
-    is_terminal_event = event.is_final or event.event_type == "finished"
     if not is_terminal_event:
         if existing.status == "queued":
             running_record = replace(existing, status="running")
@@ -82,6 +91,17 @@ def apply_custom_run_result(
         user_id=existing.user_id,
         job_id=existing.job_id,
     )
+    try:
+        release_org_judge_slot(
+            redis_cache,
+            job_id=existing.job_id,
+            org_id=existing.org_id,
+        )
+    except Exception:
+        logger.warning(
+            "failed to release org judge inflight slot for custom run",
+            extra={"job_id": existing.job_id, "org_id": existing.org_id},
+        )
     if not written:
         return load_custom_run_record(redis_cache, event.job_id)
 

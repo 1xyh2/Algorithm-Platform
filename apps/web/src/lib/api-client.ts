@@ -2,6 +2,7 @@ import { clearActingOrgId, readActingOrgId } from "@/lib/acting-org";
 import type {
   ActingOrg,
   AdminContextResponse,
+  AuditLogListResponse,
   BulkStudentImportResponse,
   ChangePasswordResponse,
   CheckerMode,
@@ -15,8 +16,14 @@ import type {
   MediaAssetUploadResponse,
   MemberActionResponse,
   MeResponse,
+  OrganizationDetail,
+  OrganizationQuotas,
+  OrganizationStatusTransition,
   OrganizationSummary,
   OrgContextResponse,
+  OrgExportListResponse,
+  OrgExportSummary,
+  OrgStatus,
   OrgUserDetail,
   PasswordResetReceipt,
   ProblemCreatePayload,
@@ -38,6 +45,7 @@ import type {
   TopicTagSummary,
   TranslationStatusResponse,
   TriggerTestcaseGenPayload,
+  UpdateOrganizationQuotasPayload,
   UserSummary,
 } from "@/lib/types";
 
@@ -175,8 +183,73 @@ export function fetchMe(): Promise<MeResponse> {
   return apiFetch<MeResponse>("/api/v1/auth/me");
 }
 
-export function fetchAdminOrganizations(signal?: AbortSignal): Promise<OrganizationSummary[]> {
-  return apiFetch<OrganizationSummary[]>("/api/v1/admin/organizations", { signal });
+export function fetchAdminOrganizations(
+  signalOrOptions?: AbortSignal | { includeArchived?: boolean; signal?: AbortSignal },
+): Promise<OrganizationSummary[]> {
+  let includeArchived = false;
+  let signal: AbortSignal | undefined;
+  if (signalOrOptions) {
+    if ("aborted" in signalOrOptions) {
+      signal = signalOrOptions;
+    } else {
+      includeArchived = Boolean(signalOrOptions.includeArchived);
+      signal = signalOrOptions.signal;
+    }
+  }
+  const qs = includeArchived ? "?include_archived=true" : "";
+  return apiFetch<OrganizationSummary[]>(`/api/v1/admin/organizations${qs}`, {
+    includeStoredActingOrg: false,
+    signal,
+  });
+}
+
+export function fetchAdminOrganizationDetail(
+  orgId: number,
+  signal?: AbortSignal,
+): Promise<OrganizationDetail> {
+  return apiFetch<OrganizationDetail>(`/api/v1/admin/organizations/${orgId}`, {
+    includeStoredActingOrg: false,
+    signal,
+  });
+}
+
+export function updateAdminOrganizationStatus(
+  orgId: number,
+  payload: { status: OrgStatus; reason?: string | null },
+): Promise<OrganizationStatusTransition> {
+  return apiFetch<OrganizationStatusTransition>(`/api/v1/admin/organizations/${orgId}/status`, {
+    method: "POST",
+    body: payload,
+    includeStoredActingOrg: false,
+  });
+}
+
+export function fetchAdminOrganizationQuotas(
+  orgId: number,
+  signal?: AbortSignal,
+): Promise<OrganizationQuotas> {
+  return apiFetch<OrganizationQuotas>(`/api/v1/admin/organizations/${orgId}/quotas`, {
+    includeStoredActingOrg: false,
+    signal,
+  });
+}
+
+export function updateAdminOrganizationQuotas(
+  orgId: number,
+  payload: UpdateOrganizationQuotasPayload,
+): Promise<OrganizationQuotas> {
+  return apiFetch<OrganizationQuotas>(`/api/v1/admin/organizations/${orgId}/quotas`, {
+    method: "PATCH",
+    body: payload,
+    includeStoredActingOrg: false,
+  });
+}
+
+export function fetchOrgQuotas(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<OrganizationQuotas> {
+  return apiFetch<OrganizationQuotas>("/api/v1/org/quotas", { actingOrgId, signal });
 }
 
 export function createAdminOrganization(payload: {
@@ -1270,5 +1343,176 @@ export function triggerAdminProblemTranslation(
       includeStoredActingOrg: false,
       signal,
     },
+  );
+}
+
+export interface AuditLogQueryParams {
+  acting_org_id?: number | null;
+  actor_user_id?: number | null;
+  action?: string;
+  target_type?: string;
+  target_id?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  page_size?: number;
+}
+
+function buildAuditQueryString(params: AuditLogQueryParams = {}, includeOrgFilter = true): string {
+  const qs = new URLSearchParams();
+  if (includeOrgFilter && params.acting_org_id) {
+    qs.set("acting_org_id", String(params.acting_org_id));
+  }
+  if (params.actor_user_id) {
+    qs.set("actor_user_id", String(params.actor_user_id));
+  }
+  if (params.action && params.action.trim()) {
+    qs.set("action", params.action.trim());
+  }
+  if (params.target_type && params.target_type.trim()) {
+    qs.set("target_type", params.target_type.trim());
+  }
+  if (params.target_id && params.target_id.trim()) {
+    qs.set("target_id", params.target_id.trim());
+  }
+  if (params.from && params.from.trim()) {
+    qs.set("from", params.from.trim());
+  }
+  if (params.to && params.to.trim()) {
+    qs.set("to", params.to.trim());
+  }
+  if (params.page) {
+    qs.set("page", String(params.page));
+  }
+  if (params.page_size) {
+    qs.set("page_size", String(params.page_size));
+  }
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+export function fetchAdminAuditLogs(
+  params: AuditLogQueryParams = {},
+  signal?: AbortSignal,
+): Promise<AuditLogListResponse> {
+  return apiFetch<AuditLogListResponse>(
+    `/api/v1/admin/audit-logs${buildAuditQueryString(params, true)}`,
+    { includeStoredActingOrg: false, signal },
+  );
+}
+
+export function buildAdminAuditLogsCsvUrl(params: AuditLogQueryParams = {}): string {
+  const { page: _page, page_size: _pageSize, ...exportParams } = params;
+  return `/api/v1/admin/audit-logs/export.csv${buildAuditQueryString(exportParams, true)}`;
+}
+
+export function fetchOrgAuditLogs(
+  params: AuditLogQueryParams = {},
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<AuditLogListResponse> {
+  return apiFetch<AuditLogListResponse>(
+    `/api/v1/org/audit-logs${buildAuditQueryString(params, false)}`,
+    { actingOrgId, signal },
+  );
+}
+
+export function fetchOrgExports(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<OrgExportListResponse> {
+  return apiFetch<OrgExportListResponse>("/api/v1/org/exports", { actingOrgId, signal });
+}
+
+export function createOrgExport(
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<OrgExportSummary> {
+  return apiFetch<OrgExportSummary>("/api/v1/org/exports", {
+    method: "POST",
+    actingOrgId,
+    signal,
+  });
+}
+
+export function fetchAdminOrgExports(
+  orgId: number,
+  signal?: AbortSignal,
+): Promise<OrgExportListResponse> {
+  return apiFetch<OrgExportListResponse>(`/api/v1/admin/organizations/${orgId}/exports`, {
+    includeStoredActingOrg: false,
+    signal,
+  });
+}
+
+export function createAdminOrgExport(
+  orgId: number,
+  signal?: AbortSignal,
+): Promise<OrgExportSummary> {
+  return apiFetch<OrgExportSummary>(`/api/v1/admin/organizations/${orgId}/exports`, {
+    method: "POST",
+    includeStoredActingOrg: false,
+    signal,
+  });
+}
+
+async function downloadAuthenticatedZip(
+  path: string,
+  fallbackFilename: string,
+  actingOrgId?: number | null,
+): Promise<{ blob: Blob; filename: string }> {
+  const headers = new Headers();
+  const resolvedActingOrgId = actingOrgId !== undefined ? actingOrgId : readActingOrgId();
+  if (resolvedActingOrgId !== null) {
+    headers.set("X-Acting-Org-Id", String(resolvedActingOrgId));
+  }
+  const response = await fetch(path, {
+    method: "GET",
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    let code = `HTTP_${response.status}`;
+    let detail = `Download failed (${response.status})`;
+    try {
+      const parsed = (await response.json()) as Record<string, unknown>;
+      if (typeof parsed.code === "string" && parsed.code) {
+        code = parsed.code;
+      }
+      if (typeof parsed.detail === "string" && parsed.detail) {
+        detail = parsed.detail;
+      }
+    } catch {
+      detail = `Download failed (${response.status})`;
+    }
+    throw new ApiClientError(response.status, code, detail);
+  }
+  const cd = response.headers.get("content-disposition") || "";
+  const match = cd.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+  const blob = await response.blob();
+  return { blob, filename };
+}
+
+export function downloadOrgExportZip(
+  publicId: string,
+  actingOrgId?: number | null,
+): Promise<{ blob: Blob; filename: string }> {
+  return downloadAuthenticatedZip(
+    `/api/v1/org/exports/${encodeURIComponent(publicId)}/download`,
+    `org-export-${publicId.slice(0, 8)}.zip`,
+    actingOrgId,
+  );
+}
+
+export function downloadAdminOrgExportZip(
+  orgId: number,
+  publicId: string,
+): Promise<{ blob: Blob; filename: string }> {
+  return downloadAuthenticatedZip(
+    `/api/v1/admin/organizations/${orgId}/exports/${encodeURIComponent(publicId)}/download`,
+    `org-export-${orgId}-${publicId.slice(0, 8)}.zip`,
+    null,
   );
 }

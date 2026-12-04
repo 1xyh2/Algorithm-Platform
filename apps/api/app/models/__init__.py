@@ -5,8 +5,10 @@ from app.models.attendance import (
     AttendanceSession,
     UserDailyCheckin,
 )
+from app.models.audit import AuditLog
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
 from app.models.import_token import ImportApiToken
+from app.models.org_export import OrgExport
 from app.models.org_user import Organization, User
 from app.models.problem import (
     MediaAsset,
@@ -24,6 +26,7 @@ __all__ = [
     "AttendanceAuditLog",
     "AttendanceRecord",
     "AttendanceSession",
+    "AuditLog",
     "Base",
     "ClassStudent",
     "ClassTeacher",
@@ -31,6 +34,7 @@ __all__ = [
     "ImportApiToken",
     "MediaAsset",
     "NAMING_CONVENTION",
+    "OrgExport",
     "Organization",
     "Problem",
     "ProblemStatement",

@@ -680,7 +680,7 @@ def create_test_bundle_for_problem(
     spec: ValidatedBundleSpec,
     testcases_dir: str | Path,
     commit: bool = True,
-    charge_org_storage: bool = False,
+    charge_org_storage: bool = True,
 ) -> tuple[TestBundle, MaterializedBundle]:
     lock_stmt = select(Problem).where(Problem.id == problem.id)
     bind = db.get_bind()

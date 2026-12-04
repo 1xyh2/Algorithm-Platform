@@ -15,6 +15,7 @@ from app.modules.auth.errors import ApiError
 from app.modules.auth.types import AuthContext
 from app.modules.importer.bundles import BundleValidationError, validate_bundle_segment
 from app.modules.judge_transport.contract import MAX_SOURCE_CODE_BYTES
+from app.modules.orgs.quotas import assert_org_active_for_execution
 from app.modules.testcase_gen.domain import (
     ACTIVE_JOB_STATUSES,
     DEFAULT_CASE_COUNT,
@@ -122,6 +123,10 @@ def trigger_testcase_gen_job(
     payload: TestcaseGenTriggerRequest,
     settings: Settings,
 ) -> TestcaseGenJob:
+    job_org_id = problem.origin_org_id if problem.visibility != "platform_public" else None
+    if job_org_id is not None:
+        assert_org_active_for_execution(db, job_org_id)
+
     active = db.execute(
         select(TestcaseGenJob.id)
         .where(
@@ -337,6 +342,10 @@ def make_auto_generate_tests_hook(
     def _hook(db: Session, problem: Problem, ctx: AuthContext) -> None:
         if not settings.is_llm_configured():
             return
+        job_org_id = problem.origin_org_id if problem.visibility != "platform_public" else None
+        if job_org_id is not None:
+            assert_org_active_for_execution(db, job_org_id)
+
         active = db.execute(
             select(TestcaseGenJob.id)
             .where(

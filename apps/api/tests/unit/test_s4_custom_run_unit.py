@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, cast
 
 import anyio
 import pytest
@@ -150,6 +150,27 @@ def test_verdict_mapping_and_job_id_validation() -> None:
     assert is_valid_job_id("") is False
 
 
+class _FakeOrgDb:
+    def __init__(self, status: str = "active", max_concurrent_submissions: int | None = 30) -> None:
+        from app.models.org_user import Organization
+
+        self._org = Organization(
+            id=1,
+            name="Alpha",
+            slug="alpha",
+            timezone="Asia/Shanghai",
+            status=status,
+            max_concurrent_submissions=max_concurrent_submissions,
+        )
+
+    def get(self, model: Any, pk: Any) -> Any:
+        from app.models.org_user import Organization
+
+        if model is Organization and pk == self._org.id:
+            return self._org
+        return None
+
+
 class _InMemoryCacheRedis:
     def __init__(self) -> None:
         self.kv: dict[str, tuple[str, int | None]] = {}
@@ -164,11 +185,36 @@ class _InMemoryCacheRedis:
         item = self.kv.get(key)
         return item[0] if item is not None else None
 
+    def delete(self, key: str) -> int:
+        return 1 if self.kv.pop(key, None) is not None else 0
+
     def publish(self, channel: str, payload: str) -> int:
         self.published.append((channel, payload))
         return 1
 
     def eval(self, script: str, numkeys: int, *args: Any) -> Any:
+        if "counter_key" in script and "INCR" in script:
+            counter_key, job_key = str(args[0]), str(args[1])
+            limit, org_id, ttl = int(args[2]), str(args[3]), int(args[4])
+            if job_key in self.kv:
+                return [1, max(0, int(self.get(counter_key) or "0"))]
+            cur = max(0, int(self.get(counter_key) or "0"))
+            if limit >= 0 and cur >= limit:
+                return [0, cur]
+            nxt = cur + 1
+            self.kv[counter_key] = (str(nxt), ttl)
+            self.kv[job_key] = (org_id, ttl)
+            return [1, nxt]
+        if "counter_key" in script and "DECR" in script:
+            counter_key, job_key = str(args[0]), str(args[1])
+            if self.kv.pop(job_key, None) is None:
+                return [0, max(0, int(self.get(counter_key) or "0"))]
+            nxt = int(self.get(counter_key) or "0") - 1
+            if nxt <= 0:
+                self.kv.pop(counter_key, None)
+                return [1, 0]
+            self.kv[counter_key] = (str(nxt), None)
+            return [1, nxt]
         if "ZREMRANGEBYSCORE" in script:
             inflight_key = str(args[0])
             job_id = str(args[2])
@@ -339,7 +385,7 @@ def test_create_custom_run_reads_problem_orm_limit_overrides_and_caps(
     monkeypatch.setattr(cr_service, "get_visible_problem_or_404", lambda _db, _ctx, _ref: problem)
 
     resp = create_custom_run(
-        None,  # type: ignore[arg-type]
+        cast(Any, _FakeOrgDb()),
         _student_ctx(user_id=55, org_id=1),
         CustomRunCreateRequest(
             language="python3",
@@ -367,7 +413,7 @@ def test_create_custom_run_rolls_back_lock_when_mq_xadd_fails(sample_settings: S
 
     with pytest.raises(ConnectionError):
         create_custom_run(
-            None,  # type: ignore[arg-type]
+            cast(Any, _FakeOrgDb()),
             _student_ctx(user_id=55, org_id=1),
             CustomRunCreateRequest(
                 language="python3",
@@ -381,6 +427,7 @@ def test_create_custom_run_rolls_back_lock_when_mq_xadd_fails(sample_settings: S
 
     assert cache.rollback_calls == 1
     assert cache.get(custom_run_inflight_key(55)) is None
+    assert cache.get("org:judge:inflight:1") is None
 
 
 def test_sse_cached_terminal_event_streams_immediately_with_unbuffered_headers(

@@ -15,7 +15,7 @@ export const PLATFORM_FEATURE_FLAGS: Readonly<PlatformFeatureFlags> = Object.fre
   aiBilingualTranslation: true,
   importApiTokens: true,
   problemGovernance: false,
-  orgLifecycleExports: false,
+  orgLifecycleExports: true,
   systemAlertingOps: false,
   assignmentsAndContests: false,
   teachingBoardLive: false,

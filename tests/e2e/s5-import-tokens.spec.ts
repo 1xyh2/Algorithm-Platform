@@ -103,7 +103,6 @@ test("Org Admin issues Import API Token, pushes problem via Bearer endpoint, ver
     "/contests",
     "/templates",
     "/discussions",
-    "/org/settings",
   ]) {
     await expect(page.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
   }

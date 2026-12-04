@@ -11,6 +11,9 @@ from app.core.db import create_db_engine, create_session_factory
 from app.core.logging import configure_logging
 from app.core.redis_clients import create_async_redis_cache, create_redis_clients
 from app.modules.attendance.router import router as attendance_router
+from app.modules.audit.context import AuditContextMiddleware
+from app.modules.audit.recorder import DatabaseAuditRecorder
+from app.modules.audit.router import router as audit_router
 from app.modules.auth.audit import StructuredLogAuditRecorder
 from app.modules.auth.context_router import router as rbac_context_router
 from app.modules.auth.errors import register_api_error_handlers
@@ -24,6 +27,7 @@ from app.modules.health.router import router as health_router
 from app.modules.homepages.router import router as homepages_router
 from app.modules.import_tokens.router import router as import_tokens_router
 from app.modules.importer.router import router as importer_router
+from app.modules.org_exports.router import router as org_exports_router
 from app.modules.orgs.admin_router import router as admin_orgs_router
 from app.modules.orgs.org_router import router as org_provisioning_router
 from app.modules.orgs.teach_router import router as teach_classes_router
@@ -61,7 +65,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.session_factory = session_factory
         app.state.redis_clients = redis_clients
         app.state.async_redis_cache = async_redis_cache
-        app.state.audit_recorder = StructuredLogAuditRecorder()
+        app.state.audit_recorder = DatabaseAuditRecorder(
+            session_factory=session_factory,
+            redactor=redactor,
+        )
         app.state.asset_storage = AssetStorage(resolved_settings.assets_dir)
 
         logger.info(
@@ -93,11 +100,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_api_error_handlers(app)
     app.add_middleware(SessionCookieRefreshMiddleware)
     app.add_middleware(MustChangePasswordMiddleware)
+    app.add_middleware(AuditContextMiddleware)
     app.include_router(health_router)
     app.include_router(auth_router)
     app.include_router(rbac_context_router)
+    app.include_router(audit_router)
     app.include_router(admin_orgs_router)
     app.include_router(org_provisioning_router)
+    app.include_router(org_exports_router)
     app.include_router(teach_classes_router)
     app.include_router(media_assets_router)
     app.include_router(topic_tags_router)

@@ -9,17 +9,22 @@ from app.models.org_user import Organization, User
 from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.rbac import get_audit_recorder, require_super_admin
-from app.modules.auth.types import AuthContext, Role, UserStatus
+from app.modules.auth.types import AuthContext, OrgStatus, Role, UserStatus
 from app.modules.orgs.schemas import (
     CreateOrgAdminRequest,
     CreateOrganizationRequest,
     CreateOrganizationResponse,
     MemberActionResponse,
     OptionalResetPasswordRequest,
+    OrganizationDetailResponse,
+    OrganizationQuotasResponse,
+    OrganizationStatusTransitionResponse,
     OrganizationSummaryResponse,
     PasswordResetReceiptResponse,
     ProvisionedUserResponse,
+    UpdateOrganizationQuotasRequest,
     UpdateOrganizationRequest,
+    UpdateOrganizationStatusRequest,
     UpdateUserRequest,
     UserSummaryResponse,
 )
@@ -28,9 +33,13 @@ from app.modules.orgs.service import (
     build_single_credential_receipt,
     create_organization_with_initial_admin,
     create_user_in_org,
+    org_to_detail_response,
+    org_to_quotas_response,
     org_to_summary,
     reset_user_password_with_receipt,
     set_user_status,
+    transition_organization_status,
+    update_organization_quotas,
     user_to_summary,
 )
 from app.modules.orgs.validators import validate_org_name, validate_timezone
@@ -75,10 +84,14 @@ def _get_org_admin_or_404(db: Session, user_id: int) -> tuple[User, Organization
 
 @router.get("/organizations", response_model=list[OrganizationSummaryResponse])
 def list_admin_organizations(
+    include_archived: bool = Query(default=False),
     _ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> list[OrganizationSummaryResponse]:
-    orgs = db.execute(select(Organization).order_by(Organization.id.asc())).scalars().all()
+    stmt = select(Organization).order_by(Organization.id.asc())
+    if not include_archived:
+        stmt = stmt.where(Organization.status != OrgStatus.ARCHIVED.value)
+    orgs = db.execute(stmt).scalars().all()
     return [org_to_summary(org) for org in orgs]
 
 
@@ -129,16 +142,107 @@ def create_admin_organization(
     )
 
 
-@router.get("/organizations/{org_id}", response_model=OrganizationSummaryResponse)
+@router.get("/organizations/{org_id}", response_model=OrganizationDetailResponse)
 def get_admin_organization(
     org_id: int,
+    request: Request,
     _ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
-) -> OrganizationSummaryResponse:
+) -> OrganizationDetailResponse:
     org = db.get(Organization, org_id)
     if org is None:
         raise ApiError(404, "NOT_FOUND", "Organization not found")
-    return org_to_summary(org)
+    return org_to_detail_response(db, request.app.state.redis_clients.cache, org)
+
+
+@router.post(
+    "/organizations/{org_id}/status",
+    response_model=OrganizationStatusTransitionResponse,
+)
+def update_admin_organization_status(
+    org_id: int,
+    payload: UpdateOrganizationStatusRequest,
+    request: Request,
+    ctx: AuthContext = Depends(require_super_admin),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    db: Session = Depends(get_db),
+) -> OrganizationStatusTransitionResponse:
+    result = transition_organization_status(
+        db,
+        request.app.state.redis_clients.cache,
+        org_id=org_id,
+        new_status=payload.status,
+        reason=payload.reason,
+    )
+    _record_admin_audit(
+        audit_recorder,
+        ctx,
+        event_type="org.status_changed",
+        target_org_id=org_id,
+        resource_type="organization",
+        resource_id=org_id,
+        metadata={
+            "org_slug": result.organization.slug,
+            "previous_status": result.previous_status.value,
+            "status": result.status.value,
+            "reason": payload.reason,
+            "revoked_sessions": result.revoked_sessions,
+            "revoked_users": result.revoked_users,
+            "cancelled_testcase_gen_jobs": result.cancelled_testcase_gen_jobs,
+            "published_lifecycle_event": result.published_lifecycle_event,
+        },
+    )
+    return result
+
+
+@router.get(
+    "/organizations/{org_id}/quotas",
+    response_model=OrganizationQuotasResponse,
+)
+def get_admin_organization_quotas(
+    org_id: int,
+    request: Request,
+    _ctx: AuthContext = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> OrganizationQuotasResponse:
+    org = db.get(Organization, org_id)
+    if org is None:
+        raise ApiError(404, "NOT_FOUND", "Organization not found")
+    return org_to_quotas_response(db, request.app.state.redis_clients.cache, org)
+
+
+@router.patch(
+    "/organizations/{org_id}/quotas",
+    response_model=OrganizationQuotasResponse,
+)
+def patch_admin_organization_quotas(
+    org_id: int,
+    payload: UpdateOrganizationQuotasRequest,
+    request: Request,
+    ctx: AuthContext = Depends(require_super_admin),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    db: Session = Depends(get_db),
+) -> OrganizationQuotasResponse:
+    quotas, previous, updated = update_organization_quotas(
+        db,
+        request.app.state.redis_clients.cache,
+        org_id=org_id,
+        payload=payload,
+    )
+    _record_admin_audit(
+        audit_recorder,
+        ctx,
+        event_type="org.quotas_updated",
+        target_org_id=org_id,
+        resource_type="organization",
+        resource_id=org_id,
+        metadata={
+            "org_slug": quotas.org_slug,
+            "previous": previous,
+            "updated": updated,
+        },
+    )
+    return quotas
 
 
 @router.patch("/organizations/{org_id}", response_model=OrganizationSummaryResponse)

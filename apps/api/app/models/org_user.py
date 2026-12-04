@@ -84,6 +84,8 @@ class Organization(Base):
     max_classes: Mapped[int | None] = mapped_column(UNSIGNED_INT, nullable=True)
     max_storage_bytes: Mapped[int | None] = mapped_column(UNSIGNED_BIGINT, nullable=True)
     max_daily_judge_submissions: Mapped[int | None] = mapped_column(UNSIGNED_INT, nullable=True)
+    max_concurrent_submissions: Mapped[int | None] = mapped_column(UNSIGNED_INT, nullable=True)
+    max_low_inflight: Mapped[int | None] = mapped_column(UNSIGNED_INT, nullable=True)
     storage_used_bytes: Mapped[int] = mapped_column(
         UNSIGNED_BIGINT,
         nullable=False,

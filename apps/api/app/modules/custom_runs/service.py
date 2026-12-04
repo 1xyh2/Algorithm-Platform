@@ -35,6 +35,12 @@ from app.modules.judge_transport import (
     enqueue_judge_job,
     generate_job_id,
 )
+from app.modules.orgs.quotas import (
+    acquire_org_judge_slot,
+    assert_org_active_for_execution,
+    judge_concurrency_exceeded_error,
+    release_org_judge_slot,
+)
 from app.modules.problems.service import get_visible_problem_or_404
 
 logger = logging.getLogger(__name__)
@@ -108,6 +114,7 @@ def create_custom_run(
     except CustomRunValidationError as exc:
         raise ApiError(exc.status_code, exc.code, exc.detail) from exc
 
+    active_org = assert_org_active_for_execution(db, ctx.effective_org_id)
     problem = _resolve_optional_problem(db, ctx, payload)
     limits = resolve_custom_run_limits(
         language=language,
@@ -120,6 +127,20 @@ def create_custom_run(
     )
 
     job_id = generate_job_id("custom_run")
+    fairness_org_id = active_org.id if active_org is not None else None
+    org_slot_acquired = False
+    if active_org is not None:
+        slot = acquire_org_judge_slot(
+            redis_cache,
+            org_id=active_org.id,
+            job_id=job_id,
+            max_concurrent=active_org.max_concurrent_submissions,
+            ttl_seconds=settings.org_judge_inflight_ttl_seconds,
+        )
+        if not slot.allowed:
+            raise judge_concurrency_exceeded_error()
+        org_slot_acquired = True
+
     admission = acquire_custom_run_admission(
         redis_cache,
         user_id=ctx.actor_user.id,
@@ -130,6 +151,18 @@ def create_custom_run(
         cooldown_seconds=settings.custom_run_cooldown_seconds,
     )
     if not admission.allowed:
+        if org_slot_acquired and fairness_org_id is not None:
+            try:
+                release_org_judge_slot(
+                    redis_cache,
+                    org_id=fairness_org_id,
+                    job_id=job_id,
+                )
+            except Exception:
+                logger.warning(
+                    "failed to release org judge slot after custom run admission rejection",
+                    extra={"job_id": job_id, "org_id": fairness_org_id},
+                )
         raise _admission_error(admission.reason, admission.retry_after_seconds)
 
     record = CustomRunRecord(
@@ -162,6 +195,18 @@ def create_custom_run(
         )
         enqueue_judge_job(redis_mq, STREAM_JOBS_HIGH, envelope)
     except Exception:
+        if org_slot_acquired and fairness_org_id is not None:
+            try:
+                release_org_judge_slot(
+                    redis_cache,
+                    org_id=fairness_org_id,
+                    job_id=job_id,
+                )
+            except Exception:
+                logger.exception(
+                    "failed to release org judge slot after custom run enqueue error",
+                    extra={"job_id": job_id, "org_id": fairness_org_id},
+                )
         try:
             rollback_custom_run_admission(
                 redis_cache,

@@ -34,6 +34,19 @@ from app.models.problem import (
 )
 
 
+TESTCASE_GEN_RUNNING_STATUSES: frozenset[str] = frozenset(
+    {
+        "analyzing",
+        "generating_solution",
+        "verifying_samples",
+        "generating_inputs",
+        "cross_checking",
+        "generating_outputs",
+        "materializing",
+    }
+)
+
+
 class TestcaseGenJob(Base):
     __test__ = False
     __tablename__ = "testcase_gen_jobs"

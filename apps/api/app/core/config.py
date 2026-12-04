@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     testcases_dir: str = "/data/testcases"
     assets_dir: str = "/data/assets"
     staging_dir: str = "/data/staging"
+    exports_dir: str = "/data/exports"
+
+    org_export_ttl_hours: int = Field(default=24, ge=1, le=720)
+    org_export_poll_interval_seconds: float = Field(default=2.0, gt=0.1, le=60.0)
+    org_export_gc_interval_seconds: float = Field(default=3600.0, gt=1.0, le=86400.0)
+    org_judge_inflight_ttl_seconds: int = Field(default=180, ge=10, le=3600)
 
     asset_max_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
     asset_upload_rate_limit: int = Field(default=30, ge=1, le=10000)

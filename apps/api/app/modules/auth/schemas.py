@@ -81,6 +81,8 @@ class OrganizationSummaryResponse(ActingOrgResponse):
     max_classes: int | None = None
     max_storage_bytes: int | None = None
     max_daily_judge_submissions: int | None = None
+    max_concurrent_submissions: int | None = None
+    max_low_inflight: int | None = None
     storage_used_bytes: int = 0
 
 

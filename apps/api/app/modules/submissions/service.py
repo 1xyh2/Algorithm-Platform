@@ -19,6 +19,12 @@ from app.modules.judge_transport import (
     enqueue_judge_job,
     generate_job_id,
 )
+from app.modules.orgs.quotas import (
+    acquire_org_judge_slot,
+    assert_org_active_for_execution,
+    judge_concurrency_exceeded_error,
+    release_org_judge_slot,
+)
 from app.modules.problems.limits import compute_effective_limits
 from app.modules.problems.service import (
     can_edit_problem,
@@ -268,7 +274,14 @@ def create_submission(
     except SubmissionValidationError as exc:
         raise ApiError(exc.status_code, exc.code, exc.detail) from exc
 
+    active_org = assert_org_active_for_execution(db, ctx.effective_org_id)
     problem = _resolve_problem_in_scope_or_404(db, ctx, problem_id_or_code)
+    if (
+        problem.visibility != "platform_public"
+        and problem.origin_org_id is not None
+        and problem.origin_org_id != ctx.effective_org_id
+    ):
+        assert_org_active_for_execution(db, problem.origin_org_id)
 
     if ctx.actor_user.role == Role.STUDENT:
         if problem.status != "published":
@@ -298,6 +311,20 @@ def create_submission(
     )
 
     judge_job_id = generate_job_id("submission")
+    fairness_org_id = active_org.id if active_org is not None else None
+    org_slot_acquired = False
+    if active_org is not None:
+        slot = acquire_org_judge_slot(
+            redis_cache,
+            org_id=active_org.id,
+            job_id=judge_job_id,
+            max_concurrent=active_org.max_concurrent_submissions,
+            ttl_seconds=settings.org_judge_inflight_ttl_seconds,
+        )
+        if not slot.allowed:
+            raise judge_concurrency_exceeded_error()
+        org_slot_acquired = True
+
     rate_result = acquire_submission_rate_limit(
         redis_cache,
         user_id=ctx.actor_user.id,
@@ -307,6 +334,18 @@ def create_submission(
         cooldown_seconds=settings.submission_cooldown_seconds,
     )
     if not rate_result.allowed:
+        if org_slot_acquired and fairness_org_id is not None:
+            try:
+                release_org_judge_slot(
+                    redis_cache,
+                    org_id=fairness_org_id,
+                    job_id=judge_job_id,
+                )
+            except Exception:
+                logger.warning(
+                    "failed to release org judge slot after user rate-limit rejection",
+                    extra={"judge_job_id": judge_job_id, "org_id": fairness_org_id},
+                )
         raise _rate_limit_error(rate_result.reason, rate_result.retry_after_seconds)
 
     now = utc_now()
@@ -339,6 +378,18 @@ def create_submission(
         db.commit()
     except Exception:
         db.rollback()
+        if org_slot_acquired and fairness_org_id is not None:
+            try:
+                release_org_judge_slot(
+                    redis_cache,
+                    org_id=fairness_org_id,
+                    job_id=judge_job_id,
+                )
+            except Exception:
+                logger.exception(
+                    "failed to release org judge slot after DB error",
+                    extra={"judge_job_id": judge_job_id, "org_id": fairness_org_id},
+                )
         try:
             rollback_submission_rate_limit(
                 redis_cache,
@@ -377,6 +428,18 @@ def create_submission(
                 "problem_id": problem_id,
             },
         )
+        if org_slot_acquired and fairness_org_id is not None:
+            try:
+                release_org_judge_slot(
+                    redis_cache,
+                    org_id=fairness_org_id,
+                    job_id=judge_job_id,
+                )
+            except Exception:
+                logger.exception(
+                    "failed to release org judge slot after enqueue error",
+                    extra={"judge_job_id": judge_job_id, "org_id": fairness_org_id},
+                )
         _mark_enqueue_failure_terminal(db, submission_id, problem_id)
         try:
             invalidate_profile_analytics_cache(redis_cache, ctx.actor_user.id)

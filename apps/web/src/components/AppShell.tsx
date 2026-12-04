@@ -97,7 +97,14 @@ export function AppShell({ user, children, fullBleed = false }: AppShellProps) {
       credentials: "include",
       cache: "no-store",
       signal: controller.signal,
-    }).catch(() => {});
+    })
+      .then((res) => {
+        if (!controller.signal.aborted && res.status === 401) {
+          clearActingOrgId();
+          window.location.assign("/login");
+        }
+      })
+      .catch(() => {});
     return () => controller.abort();
   }, [user.id, pathname]);
 

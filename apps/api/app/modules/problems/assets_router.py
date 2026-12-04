@@ -19,6 +19,7 @@ from app.modules.auth.rbac import (
     require_min_role,
 )
 from app.modules.auth.types import AuthContext, Role
+from app.modules.orgs.quotas import enforce_and_charge_org_storage
 from app.modules.problems.asset_storage import AssetStorage
 from app.modules.problems.media_validation import (
     ALLOWED_IMAGE_MIME_TYPES,
@@ -149,6 +150,14 @@ async def upload_media_asset(
         detected = detect_allowed_image_magic(payload, max_bytes=settings.asset_max_bytes)
     except ValueError as exc:
         raise ApiError(400, "INVALID_IMAGE_FORMAT", str(exc)) from exc
+
+    if ctx.effective_org_id is not None:
+        enforce_and_charge_org_storage(
+            db,
+            org_id=ctx.effective_org_id,
+            delta_bytes=detected.size_bytes,
+            charge=False,
+        )
 
     allowed, retry_after = _check_upload_rate_limit(
         redis_cache,

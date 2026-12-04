@@ -14,6 +14,7 @@ from app.models.problem import Problem
 from app.models.submission import Submission, SubmissionDetail, UserProblemStatus
 from app.modules.judge_transport.consumer import ResultHandler
 from app.modules.judge_transport.contract import JudgeResultEvent
+from app.modules.orgs.quotas import release_org_judge_slot
 from app.modules.submissions.domain import (
     compute_next_user_problem_status,
     compute_score_pair,
@@ -223,12 +224,28 @@ def _apply_progress_event(
     return True
 
 
+def _release_org_slot_safely(
+    redis_cache: Redis,
+    *,
+    job_id: str,
+    org_id: int | None,
+) -> None:
+    try:
+        release_org_judge_slot(redis_cache, job_id=job_id, org_id=org_id)
+    except Exception:
+        logger.warning(
+            "failed to release org judge inflight slot for submission",
+            extra={"judge_job_id": job_id, "org_id": org_id},
+        )
+
+
 def _apply_terminal_event(
     session_factory: sessionmaker[Session],
     redis_cache: Redis,
     event: JudgeResultEvent,
 ) -> bool:
     post_commit_user_id: int | None = None
+    post_commit_org_id: int | None = None
     post_commit_submission_id: int | None = None
     post_commit_payload: dict[str, Any] | None = None
     verdict = normalize_submission_verdict(event.verdict)
@@ -240,8 +257,10 @@ def _apply_terminal_event(
                 "submission record missing for terminal judge event",
                 extra={"job_id": event.job_id, "verdict": verdict},
             )
+            _release_org_slot_safely(redis_cache, job_id=event.job_id, org_id=None)
             return True
 
+        post_commit_org_id = submission.org_id
         if submission.is_terminal:
             db.rollback()
             logger.info(
@@ -253,6 +272,7 @@ def _apply_terminal_event(
                     "ignored_verdict": verdict,
                 },
             )
+            _release_org_slot_safely(redis_cache, job_id=event.job_id, org_id=post_commit_org_id)
             return True
 
         cases_dicts = [c.to_dict() for c in event.cases]
@@ -345,6 +365,8 @@ def _apply_terminal_event(
                 "total_cases": total_cases,
             },
         )
+
+    _release_org_slot_safely(redis_cache, job_id=event.job_id, org_id=post_commit_org_id)
 
     if post_commit_user_id is not None:
         try:

@@ -11,8 +11,9 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.core.config import Settings
-from app.models.org_user import utc_now
+from app.models.org_user import Organization, utc_now
 from app.models.testcase_gen import TestcaseGenJob
+from app.modules.auth.types import OrgStatus
 from app.modules.testcase_gen.batch_runner import BatchRunClient
 from app.modules.testcase_gen.domain import RUNNING_JOB_STATUSES
 from app.modules.testcase_gen.executor import TestcaseGenExecutor
@@ -109,7 +110,6 @@ class TestcaseGenWorkerPool:
             return 0
 
         max_global = self._settings.testgen_max_concurrency
-        default_org_cap = self._settings.testgen_default_org_max_low_inflight
 
         claimed_ids: list[int] = []
         with self._lock:
@@ -163,13 +163,44 @@ class TestcaseGenWorkerPool:
                 .all()
             )
 
+            queued_org_ids = {job.org_id for job in queued_jobs if job.org_id is not None}
+            org_policies: dict[int, tuple[str, int | None]] = {}
+            if queued_org_ids:
+                policy_rows = db.execute(
+                    select(
+                        Organization.id,
+                        Organization.status,
+                        Organization.max_low_inflight,
+                    ).where(Organization.id.in_(tuple(queued_org_ids)))
+                ).all()
+                for oid, ostatus, ocap in policy_rows:
+                    org_policies[int(oid)] = (str(ostatus), int(ocap) if ocap is not None else None)
+
             for job in queued_jobs:
                 if len(claimed_ids) >= available_slots:
                     break
                 if job.id in active_ids:
                     continue
-                if job.org_id is not None and org_active_counts[job.org_id] >= default_org_cap:
-                    continue
+                if job.org_id is not None:
+                    policy = org_policies.get(job.org_id)
+                    if policy is None or policy[0] != OrgStatus.ACTIVE.value:
+                        now = utc_now()
+                        db.execute(
+                            update(TestcaseGenJob)
+                            .where(TestcaseGenJob.id == job.id, TestcaseGenJob.status == "queued")
+                            .values(
+                                status="cancelled",
+                                error_code="ORG_INACTIVE",
+                                error_message="Cancelled because organization is not active",
+                                finished_at=now,
+                                updated_at=now,
+                            )
+                        )
+                        db.commit()
+                        continue
+                    org_cap = policy[1]
+                    if org_cap is not None and org_active_counts[job.org_id] >= org_cap:
+                        continue
 
                 now = utc_now()
                 initial_status = _initial_running_status(job.mode)
@@ -204,6 +235,7 @@ class TestcaseGenWorkerPool:
             settings=ctx.settings,
             session_factory=ctx.session_factory,
             batch_client=batch_client,
+            audit_recorder=getattr(ctx, "audit_recorder", None),
             stop_event=self._stop_event,
         )
 
@@ -215,8 +247,8 @@ class TestcaseGenWorkerPool:
                 self._inflight_job_ids.add(job_id)
                 future = self._pool.submit(executor.execute_job, job_id)
                 self._futures.add(future)
-                future.add_done_callback(lambda fut, jid=job_id: self._on_job_done(jid, fut))
                 dispatched += 1
+            future.add_done_callback(lambda fut, jid=job_id: self._on_job_done(jid, fut))
 
         return dispatched
 

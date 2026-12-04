@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from sqlalchemy import and_, delete, exists, func, inspect as sa_inspect, or_, select, text, update
+from sqlalchemy import and_, case, delete, exists, func, inspect as sa_inspect, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -29,6 +29,7 @@ from app.models.problem import (
 from app.models.submission import UserProblemStatus
 from app.modules.auth.errors import ApiError
 from app.modules.auth.types import AuthContext, Role
+from app.modules.orgs.quotas import enforce_and_charge_org_storage
 from app.modules.problems.limits import compute_all_effective_limits
 from app.modules.problems.markdown_validation import (
     build_ngram_boolean_query,
@@ -460,10 +461,11 @@ def attach_problem_assets(
 
     for org_id, delta_bytes in org_storage_deltas.items():
         if delta_bytes > 0:
-            db.execute(
-                update(Organization)
-                .where(Organization.id == org_id)
-                .values(storage_used_bytes=Organization.storage_used_bytes + delta_bytes)
+            enforce_and_charge_org_storage(
+                db,
+                org_id=org_id,
+                delta_bytes=delta_bytes,
+                charge=True,
             )
 
     return pending_to_attach
@@ -862,6 +864,9 @@ def create_or_update_problem(
     if not isinstance(payload, ProblemUpdateRequest):
         raise TypeError("ProblemUpdateRequest required when updating a problem")
 
+    previous_visibility = problem.visibility
+    previous_origin_org_id = problem.origin_org_id
+
     if payload.visibility is not None:
         if payload.visibility == "platform_public" and not ctx.is_super_admin:
             raise ApiError(
@@ -923,6 +928,39 @@ def create_or_update_problem(
 
     try:
         db.flush()
+        was_org_scoped = (
+            previous_visibility != "platform_public" and previous_origin_org_id is not None
+        )
+        is_org_scoped = (
+            problem.visibility != "platform_public" and problem.origin_org_id is not None
+        )
+        if was_org_scoped != is_org_scoped:
+            bundle_bytes = int(
+                db.execute(
+                    select(func.coalesce(func.sum(TestBundle.total_size_bytes), 0)).where(
+                        TestBundle.problem_id == problem.id
+                    )
+                ).scalar_one()
+            )
+            if bundle_bytes > 0:
+                if was_org_scoped and previous_origin_org_id is not None:
+                    db.execute(
+                        update(Organization)
+                        .where(Organization.id == previous_origin_org_id)
+                        .values(
+                            storage_used_bytes=case(
+                                (Organization.storage_used_bytes >= bundle_bytes, Organization.storage_used_bytes - bundle_bytes),
+                                else_=0,
+                            )
+                        )
+                    )
+                elif is_org_scoped and problem.origin_org_id is not None:
+                    enforce_and_charge_org_storage(
+                        db,
+                        org_id=problem.origin_org_id,
+                        delta_bytes=bundle_bytes,
+                        charge=True,
+                    )
         if resolved_tags is not None:
             _replace_problem_tags(db, problem.id, resolved_tags)
         if payload.statements is not None:

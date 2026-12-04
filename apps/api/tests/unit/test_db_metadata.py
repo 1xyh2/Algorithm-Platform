@@ -11,12 +11,14 @@ from app.models import (
     AttendanceAuditLog,
     AttendanceRecord,
     AttendanceSession,
+    AuditLog,
     Classroom,
     ClassStudent,
     ClassTeacher,
     ImportApiToken,
     MediaAsset,
     Organization,
+    OrgExport,
     Problem,
     ProblemStatement,
     ProblemTopicTag,
@@ -80,6 +82,7 @@ def test_org_and_user_models_registered_with_expected_constraints() -> None:
     users = User.__table__
 
     assert orgs.primary_key.name == "pk_organizations"
+    assert {"max_concurrent_submissions", "max_low_inflight"} <= set(orgs.columns.keys())
     assert {c.name for c in orgs.constraints if isinstance(c, UniqueConstraint)} == {
         "uq_organizations_slug"
     }
@@ -321,8 +324,8 @@ def test_workspace_models_registered_with_expected_constraints() -> None:
     assert fk.ondelete == "CASCADE"
 
 
-def test_s5_testcase_gen_complete_22_table_schema() -> None:
-    expected_22_tables = {
+def test_s6_governance_complete_24_table_schema() -> None:
+    expected_24_tables = {
         "organizations",
         "users",
         "classes",
@@ -345,9 +348,54 @@ def test_s5_testcase_gen_complete_22_table_schema() -> None:
         "user_problem_status",
         "import_api_tokens",
         "testcase_gen_jobs",
+        "audit_logs",
+        "org_exports",
     }
-    assert set(Base.metadata.tables.keys()) == expected_22_tables
-    assert len(Base.metadata.tables) == 22
+    assert set(Base.metadata.tables.keys()) == expected_24_tables
+    assert len(Base.metadata.tables) == 24
+
+    audit_tbl = AuditLog.__table__
+    assert audit_tbl.primary_key.name == "pk_audit_logs"
+    assert audit_tbl.columns["acting_org_id"].nullable is True
+    assert audit_tbl.columns["target_type"].nullable is True
+    assert audit_tbl.columns["target_id"].nullable is True
+    assert audit_tbl.columns["ip_address"].nullable is True
+    assert audit_tbl.columns["user_agent"].nullable is True
+    assert {fk.name for fk in audit_tbl.foreign_key_constraints} == {
+        "fk_audit_logs_actor_user_id_users",
+        "fk_audit_logs_acting_org_id_organizations",
+    }
+    for fk in audit_tbl.foreign_key_constraints:
+        assert fk.ondelete == "RESTRICT"
+    assert {ix.name for ix in audit_tbl.indexes} == {
+        "ix_audit_logs_acting_org_id_created_at",
+        "ix_audit_logs_actor_user_id_created_at",
+        "ix_audit_logs_action_created_at",
+        "ix_audit_logs_target_type_target_id",
+    }
+
+    exports_tbl = OrgExport.__table__
+    assert exports_tbl.primary_key.name == "pk_org_exports"
+    assert exports_tbl.columns["file_rel_path"].nullable is True
+    assert exports_tbl.columns["size_bytes"].nullable is True
+    assert exports_tbl.columns["sha256"].nullable is True
+    assert exports_tbl.columns["expires_at"].nullable is True
+    assert {c.name for c in exports_tbl.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_org_exports_public_id"
+    }
+    assert {c.name for c in exports_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_org_exports_status_valid"
+    }
+    assert {fk.name for fk in exports_tbl.foreign_key_constraints} == {
+        "fk_org_exports_org_id_organizations",
+        "fk_org_exports_requested_by_users",
+    }
+    for fk in exports_tbl.foreign_key_constraints:
+        assert fk.ondelete == "RESTRICT"
+    assert {ix.name for ix in exports_tbl.indexes} == {
+        "ix_org_exports_org_id_created_at",
+        "ix_org_exports_status_expires_at",
+    }
 
     gen_jobs = TestcaseGenJob.__table__
     assert gen_jobs.primary_key.name == "pk_testcase_gen_jobs"

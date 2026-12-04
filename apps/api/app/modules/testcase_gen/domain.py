@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from app.models.testcase_gen import TESTCASE_GEN_RUNNING_STATUSES
 from app.modules.importer.bundles import MAX_BUNDLE_FILE_BYTES, MAX_BUNDLE_TOTAL_BYTES
 from app.modules.llm.errors import LLM_INVALID_RESPONSE, LlmGatewayError
 from app.modules.llm.parsing import extract_code_block, extract_json_object
@@ -32,19 +33,8 @@ CaseTier = Literal["small", "edge", "large"]
 TESTCASE_GEN_MODES: frozenset[str] = frozenset(
     {"ai_auto", "manual_generator", "manual_inputs"}
 )
-ACTIVE_JOB_STATUSES: frozenset[str] = frozenset(
-    {
-        "queued",
-        "analyzing",
-        "generating_solution",
-        "verifying_samples",
-        "generating_inputs",
-        "cross_checking",
-        "generating_outputs",
-        "materializing",
-    }
-)
-RUNNING_JOB_STATUSES: frozenset[str] = ACTIVE_JOB_STATUSES - {"queued"}
+RUNNING_JOB_STATUSES: frozenset[str] = TESTCASE_GEN_RUNNING_STATUSES
+ACTIVE_JOB_STATUSES: frozenset[str] = RUNNING_JOB_STATUSES | {"queued"}
 TERMINAL_JOB_STATUSES: frozenset[str] = frozenset(
     {"succeeded", "halted_spj_required", "failed", "cancelled"}
 )

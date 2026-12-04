@@ -183,6 +183,27 @@ def parse_import_zip_bytes(raw_bytes: bytes) -> ParsedImportPackage:
                 testcase_entries.append(ZipEntry(rel_path=rel_tc, data=entry.data))
 
     if problems_json_bytes is None:
+        nested_problems = [
+            ZipEntry(rel_path=entry.rel_path[len("problems/") :], data=entry.data)
+            for entry in normalized
+            if entry.rel_path.startswith("problems/")
+        ]
+        if any(e.rel_path == "problems.json" for e in nested_problems):
+            assets_by_rel_path = {}
+            testcase_entries = []
+            for entry in nested_problems:
+                if entry.rel_path == "problems.json":
+                    problems_json_bytes = entry.data
+                elif entry.rel_path.startswith("assets/"):
+                    rel_asset = entry.rel_path[len("assets/") :]
+                    if rel_asset:
+                        assets_by_rel_path[rel_asset] = entry.data
+                elif entry.rel_path.startswith("testcases/"):
+                    rel_tc = entry.rel_path[len("testcases/") :]
+                    if rel_tc:
+                        testcase_entries.append(ZipEntry(rel_path=rel_tc, data=entry.data))
+
+    if problems_json_bytes is None:
         raise ImportEnvelopeError(
             "MISSING_PROBLEMS_JSON",
             "Import ZIP archive must contain problems.json",

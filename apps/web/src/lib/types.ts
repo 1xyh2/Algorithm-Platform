@@ -31,7 +31,102 @@ export interface OrganizationSummary extends ActingOrg {
   max_classes: number | null;
   max_storage_bytes: number | null;
   max_daily_judge_submissions: number | null;
+  max_concurrent_submissions: number | null;
+  max_low_inflight: number | null;
   storage_used_bytes: number;
+}
+
+export interface OrganizationDetail extends OrganizationSummary {
+  students_count: number;
+  teachers_count: number;
+  classes_count: number;
+  active_judge_inflight: number;
+  active_low_inflight: number;
+}
+
+export interface OrganizationQuotas {
+  org_id: number;
+  org_name: string;
+  org_slug: string;
+  org_status: OrgStatus;
+  max_students: number | null;
+  max_teachers: number | null;
+  max_classes: number | null;
+  max_storage_bytes: number | null;
+  max_concurrent_submissions: number | null;
+  max_low_inflight: number | null;
+  students_count: number;
+  teachers_count: number;
+  classes_count: number;
+  storage_used_bytes: number;
+  active_judge_inflight: number;
+  active_low_inflight: number;
+}
+
+export interface UpdateOrganizationQuotasPayload {
+  max_students?: number | null;
+  max_teachers?: number | null;
+  max_classes?: number | null;
+  max_storage_bytes?: number | null;
+  max_concurrent_submissions?: number | null;
+  max_low_inflight?: number | null;
+}
+
+export interface OrganizationStatusTransition {
+  organization: OrganizationSummary;
+  previous_status: OrgStatus;
+  status: OrgStatus;
+  revoked_sessions: number;
+  revoked_users: number;
+  cancelled_testcase_gen_jobs: number;
+  published_lifecycle_event: boolean;
+}
+
+export type OrgExportStatus = "queued" | "running" | "ready" | "failed" | "expired";
+
+export interface OrgExportSummary {
+  id: number;
+  public_id: string;
+  org_id: number;
+  requested_by: number;
+  requested_by_username: string | null;
+  status: OrgExportStatus;
+  size_bytes: number | null;
+  sha256: string | null;
+  error_message: string | null;
+  expires_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export interface OrgExportListResponse {
+  items: OrgExportSummary[];
+}
+
+export interface AuditLogItem {
+  id: number;
+  actor_user_id: number;
+  actor_username: string | null;
+  actor_display_name: string | null;
+  actor_role: string;
+  acting_org_id: number | null;
+  acting_org_name: string | null;
+  acting_org_slug: string | null;
+  action: string;
+  target_type: string | null;
+  target_id: string | null;
+  summary_json: Record<string, unknown>;
+  ip_address: string | null;
+  user_agent: string | null;
+  created_at: string;
+}
+
+export interface AuditLogListResponse {
+  items: AuditLogItem[];
+  total: number;
+  page: number;
+  page_size: number;
 }
 
 export interface LoginResponse {

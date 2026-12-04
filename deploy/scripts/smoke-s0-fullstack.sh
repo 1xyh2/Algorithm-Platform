@@ -371,7 +371,7 @@ echo "=== 2. Static Compose preset validation (standard, compact, --profile prox
 STATIC_ENV="$TMP_ROOT/static.env"
 ENV_FILE="$STATIC_ENV" ENV_EXAMPLE_FILE="$REPO_ROOT/.env.example" \
   "$REPO_ROOT/deploy/scripts/init-env.sh" >/dev/null
-unset REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN JUDGE_TESTCASES_DIR PLATFORM_ASSETS_DIR JUDGE_STAGING_VOLUME \
+unset REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN JUDGE_TESTCASES_DIR PLATFORM_ASSETS_DIR JUDGE_STAGING_VOLUME PLATFORM_EXPORTS_DIR \
   JUDGE_SLOTS JUDGE_SANDBOX_PARALLELISM \
   MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD MYSQL_ROOT_PASSWORD REDIS_CACHE_PASSWORD \
   SESSION_SECRET_SALT FORTUNE_SECRET_SALT API_HOST_PORT WEB_HOST_PORT NGINX_LISTEN_ADDR NGINX_HTTP_PORT \
@@ -425,12 +425,13 @@ for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
     assert set(services["redis-mq"]["networks"].keys()) == {"judge-mq"}
     assert set(services["judge-engine"]["networks"].keys()) == {"judge-mq", "judge-internal"}
 
-    assert {"mysql_data", "redis_mq_data", "judge_testcases_data", "platform_assets_data", "judge_staging_data"} <= set(cfg.get("volumes", {}).keys())
+    assert {"mysql_data", "redis_mq_data", "judge_testcases_data", "platform_assets_data", "judge_staging_data", "platform_exports_data"} <= set(cfg.get("volumes", {}).keys())
     api_vols = {v["target"]: v for v in services["api"]["volumes"]}
     for target, want_src in (
         ("/data/testcases", "judge_testcases_data"),
         ("/data/assets", "platform_assets_data"),
         ("/data/staging", "judge_staging_data"),
+        ("/data/exports", "platform_exports_data"),
     ):
         assert api_vols[target]["type"] == "volume" and api_vols[target]["source"] == want_src, api_vols[target]
         assert not api_vols[target].get("read_only"), api_vols[target]
@@ -438,6 +439,7 @@ for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
     assert not worker_vols["/data/testcases"].get("read_only"), worker_vols["/data/testcases"]
     assert not worker_vols["/data/assets"].get("read_only"), worker_vols["/data/assets"]
     assert not worker_vols["/data/staging"].get("read_only"), worker_vols["/data/staging"]
+    assert not worker_vols["/data/exports"].get("read_only"), worker_vols["/data/exports"]
     judge_vols = {v["target"]: v for v in services["judge-engine"]["volumes"]}
     assert judge_vols["/data/testcases"].get("read_only") is True, judge_vols["/data/testcases"]
 
@@ -508,14 +510,14 @@ docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" -f "$REPO_ROOT/d
   run --rm --no-deps api python -c '
 import os, pathlib
 assert os.getuid() == 65532 and os.getgid() == 65532, f"unexpected uid:gid {os.getuid()}:{os.getgid()}"
-for d in ("/data/testcases", "/data/assets", "/data/staging"):
+for d in ("/data/testcases", "/data/assets", "/data/staging", "/data/exports"):
     st = os.stat(d)
     assert st.st_uid == 65532 and st.st_gid == 65532, f"{d}: owner={st.st_uid}:{st.st_gid}"
     p = pathlib.Path(d) / ".cold-boot-probe"
     p.write_text("cold-boot-ok\n", encoding="utf-8")
     assert p.read_text(encoding="utf-8") == "cold-boot-ok\n"
     p.unlink()
-print("[PASS] Cold-boot named volumes (/data/testcases, /data/assets, /data/staging) writable by UID 65532:65532")
+print("[PASS] Cold-boot named volumes (/data/testcases, /data/assets, /data/staging, /data/exports) writable by UID 65532:65532")
 '
 
 docker compose -p "$STD_PROJECT" --env-file "$TMP_ROOT/std.env" --profile proxy \
@@ -576,7 +578,7 @@ assert inspected["api"]["HostConfig"]["PortBindings"]["8000/tcp"] == [{"HostIp":
 assert inspected["web"]["HostConfig"]["PortBindings"]["3000/tcp"] == [{"HostIp": "127.0.0.1", "HostPort": web_port}]
 
 api_mounts = {m["Destination"]: m for m in inspected["api"]["Mounts"]}
-for dest in ("/data/testcases", "/data/assets", "/data/staging"):
+for dest in ("/data/testcases", "/data/assets", "/data/staging", "/data/exports"):
     assert api_mounts[dest]["RW"] is True, api_mounts[dest]
     assert api_mounts[dest]["Type"] == "volume", api_mounts[dest]
 
@@ -584,6 +586,7 @@ worker_mounts = {m["Destination"]: m["RW"] for m in inspected["api-worker"]["Mou
 assert worker_mounts.get("/data/testcases") is True, f"api-worker /data/testcases must be read-write for Phase 1B bundle materialization: {worker_mounts}"
 assert worker_mounts.get("/data/assets") is True
 assert worker_mounts.get("/data/staging") is True
+assert worker_mounts.get("/data/exports") is True
 
 assert not inspected["web"]["Mounts"], f"web must not mount data volumes: {inspected['web']['Mounts']}"
 print("[PASS] Standard live HostConfig limits, loopback-only bindings, zero internal ports, logging, and least-privilege mounts verified")

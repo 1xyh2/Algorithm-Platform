@@ -530,7 +530,7 @@ def world(db_engine: Engine, integration_settings: Settings) -> dict[str, Any]:
             status="attached",
         )
         session.add(asset_a)
-        org_a.storage_used_bytes = 8192
+        org_a.storage_used_bytes = int(org_a.storage_used_bytes) + 8192
 
         session.commit()
         return {
@@ -1023,7 +1023,7 @@ def test_isolation_draft_gate_rate_limit_workspace_delete_reconcile_and_teach_at
         expected_subs = prob_row.submission_count
         expected_acs = prob_row.accepted_count
         expected_bytes = org_row.storage_used_bytes
-        assert expected_subs >= 1 and expected_acs >= 1 and expected_bytes == 8192
+        assert expected_subs >= 1 and expected_acs >= 1 and expected_bytes >= 8192
 
         prob_row.submission_count = 4242
         prob_row.accepted_count = 1313

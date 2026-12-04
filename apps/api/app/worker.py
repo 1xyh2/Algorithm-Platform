@@ -23,12 +23,19 @@ from app.core.redis_clients import (
     create_redis_clients,
     create_redis_mq_consumer_client,
 )
+from app.modules.audit.recorder import DatabaseAuditRecorder
+from app.modules.auth.audit import AuditRecorder
 from app.modules.custom_runs.result_handler import make_custom_run_result_handler
 from app.modules.health.service import DependencyStatus, evaluate_readiness
 from app.modules.judge_transport.consumer import (
     JudgeResultConsumer,
     ResultDispatcher,
     ResultHandler,
+)
+from app.modules.org_exports.service import (
+    purge_expired_org_exports,
+    run_org_exports_builder_once,
+    run_org_exports_gc_once,
 )
 from app.modules.problems.asset_gc import (
     run_orphan_asset_gc_once,
@@ -58,6 +65,7 @@ __all__ = [
     "build_default_result_dispatcher",
     "build_default_worker_tasks",
     "main",
+    "purge_expired_org_exports",
     "purge_expired_staging_dirs",
     "purge_expired_trash_nodes",
     "reconcile_platform_counters",
@@ -74,6 +82,7 @@ class WorkerContext:
     session_factory: sessionmaker[Session]
     redis_clients: RedisClients
     redactor: Redactor
+    audit_recorder: AuditRecorder | None = None
 
 
 @dataclass(frozen=True)
@@ -137,6 +146,16 @@ def build_default_worker_tasks(
             interval_seconds=settings.translate_poll_interval_seconds,
             run_once=_run_translation_dispatch,
         ),
+        WorkerTask(
+            name="org_exports_builder",
+            interval_seconds=settings.org_export_poll_interval_seconds,
+            run_once=run_org_exports_builder_once,
+        ),
+        WorkerTask(
+            name="org_exports_gc",
+            interval_seconds=settings.org_export_gc_interval_seconds,
+            run_once=run_org_exports_gc_once,
+        ),
     ]
 
 
@@ -186,12 +205,17 @@ class WorkerRuntime:
         self._db_engine = create_db_engine(settings)
         self._session_factory = create_session_factory(self._db_engine)
         self._redis_clients = create_redis_clients(settings)
+        self._audit_recorder = DatabaseAuditRecorder(
+            session_factory=self._session_factory,
+            redactor=self._redactor,
+        )
         self._context = WorkerContext(
             settings=settings,
             db_engine=self._db_engine,
             session_factory=self._session_factory,
             redis_clients=self._redis_clients,
             redactor=self._redactor,
+            audit_recorder=self._audit_recorder,
         )
         self._stop_event = threading.Event()
         self._testcase_gen_pool = (

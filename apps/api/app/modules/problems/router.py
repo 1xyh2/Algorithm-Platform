@@ -6,12 +6,12 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.modules.auth.audit import AuditRecorder
+from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.rbac import (
     get_audit_recorder,
     get_auth_context,
-    record_super_admin_org_write,
+    record_org_audit,
     require_min_role,
     require_org_scope,
     require_super_admin,
@@ -217,9 +217,10 @@ def create_teach_problem(
         payload=payload,
         origin_org_id=scoped.org_id,
     )
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="problem.created",
         resource_type="problem",
         resource_id=problem.problem_code,
         action="create_problem",
@@ -267,9 +268,10 @@ def update_teach_problem(
         testcases_dir=request.app.state.settings.testcases_dir,
     )
     _maybe_clear_warning_draft(request, updated.id, payload)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="problem.updated",
         resource_type="problem",
         resource_id=updated.problem_code,
         action="update_problem",
@@ -288,9 +290,10 @@ def archive_teach_problem(
         db, scoped.auth, id_or_code, require_org_id=scoped.org_id
     )
     updated = archive_problem(db, problem)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="problem.archived",
         resource_type="problem",
         resource_id=updated.problem_code,
         action="archive_problem",
@@ -309,9 +312,10 @@ def restore_teach_problem(
         db, scoped.auth, id_or_code, require_org_id=scoped.org_id
     )
     updated = restore_problem(db, problem)
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="problem.restored",
         resource_type="problem",
         resource_id=updated.problem_code,
         action="restore_problem",
@@ -335,9 +339,10 @@ def publish_teach_problem(
         problem,
         testcases_dir=request.app.state.settings.testcases_dir,
     )
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="problem.published",
         resource_type="problem",
         resource_id=updated.problem_code,
         action="publish_problem",
@@ -384,6 +389,7 @@ def create_admin_problem(
     payload: ProblemCreateRequest,
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
 ) -> ProblemDetailResponse:
     origin_org = None if payload.visibility == "platform_public" else ctx.effective_org_id
     problem = create_or_update_problem(
@@ -391,6 +397,18 @@ def create_admin_problem(
         ctx=ctx,
         payload=payload,
         origin_org_id=origin_org,
+    )
+    audit_recorder.record(
+        AuditEvent(
+            event_type="problem.created",
+            actor_user_id=ctx.actor_user.id,
+            actor_username=ctx.actor_user.username,
+            actor_role=ctx.actor_user.role.value,
+            target_org_id=problem.origin_org_id,
+            resource_type="problem",
+            resource_id=problem.problem_code,
+            metadata={"visibility": problem.visibility},
+        )
     )
     return problem_to_detail(problem)
 
@@ -412,6 +430,7 @@ def update_admin_problem(
     request: Request,
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
     updated = create_or_update_problem(
@@ -422,6 +441,18 @@ def update_admin_problem(
         testcases_dir=request.app.state.settings.testcases_dir,
     )
     _maybe_clear_warning_draft(request, updated.id, payload)
+    audit_recorder.record(
+        AuditEvent(
+            event_type="problem.updated",
+            actor_user_id=ctx.actor_user.id,
+            actor_username=ctx.actor_user.username,
+            actor_role=ctx.actor_user.role.value,
+            target_org_id=updated.origin_org_id,
+            resource_type="problem",
+            resource_id=updated.problem_code,
+            metadata={"visibility": updated.visibility, "status": updated.status},
+        )
+    )
     return problem_to_detail(updated)
 
 
@@ -430,9 +461,23 @@ def archive_admin_problem(
     id_or_code: str,
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
-    return problem_to_detail(archive_problem(db, problem))
+    updated = archive_problem(db, problem)
+    audit_recorder.record(
+        AuditEvent(
+            event_type="problem.archived",
+            actor_user_id=ctx.actor_user.id,
+            actor_username=ctx.actor_user.username,
+            actor_role=ctx.actor_user.role.value,
+            target_org_id=updated.origin_org_id,
+            resource_type="problem",
+            resource_id=updated.problem_code,
+            metadata={"visibility": updated.visibility},
+        )
+    )
+    return problem_to_detail(updated)
 
 
 @router.post("/api/v1/admin/problems/{id_or_code}/restore", response_model=ProblemDetailResponse)
@@ -440,9 +485,23 @@ def restore_admin_problem(
     id_or_code: str,
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
-    return problem_to_detail(restore_problem(db, problem))
+    updated = restore_problem(db, problem)
+    audit_recorder.record(
+        AuditEvent(
+            event_type="problem.restored",
+            actor_user_id=ctx.actor_user.id,
+            actor_username=ctx.actor_user.username,
+            actor_role=ctx.actor_user.role.value,
+            target_org_id=updated.origin_org_id,
+            resource_type="problem",
+            resource_id=updated.problem_code,
+            metadata={"visibility": updated.visibility},
+        )
+    )
+    return problem_to_detail(updated)
 
 
 @router.post("/api/v1/admin/problems/{id_or_code}/publish", response_model=ProblemDetailResponse)
@@ -451,12 +510,24 @@ def publish_admin_problem(
     request: Request,
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
 ) -> ProblemDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
-    return problem_to_detail(
-        publish_problem(
-            db,
-            problem,
-            testcases_dir=request.app.state.settings.testcases_dir,
+    updated = publish_problem(
+        db,
+        problem,
+        testcases_dir=request.app.state.settings.testcases_dir,
+    )
+    audit_recorder.record(
+        AuditEvent(
+            event_type="problem.published",
+            actor_user_id=ctx.actor_user.id,
+            actor_username=ctx.actor_user.username,
+            actor_role=ctx.actor_user.role.value,
+            target_org_id=updated.origin_org_id,
+            resource_type="problem",
+            resource_id=updated.problem_code,
+            metadata={"visibility": updated.visibility},
         )
     )
+    return problem_to_detail(updated)

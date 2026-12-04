@@ -13,6 +13,7 @@ from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.rbac import (
     get_audit_recorder,
+    record_org_audit,
     record_super_admin_org_write,
     require_org_scope,
     require_super_admin,
@@ -399,9 +400,10 @@ async def import_teach_problems(
         on_auto_generate_tests=make_auto_generate_tests_hook(settings),
         on_auto_translate=make_auto_translate_hook(settings, request.app.state.redis_clients),
     )
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="problem.imported",
         resource_type="problem_import",
         resource_id=f"org-{scoped.org_id}",
         action="import_problems",
@@ -420,6 +422,7 @@ async def import_admin_problems(
     request: Request,
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
 ) -> ProblemImportReportResponse:
     parsed_req = await parse_import_request(request)
     on_conflict = resolve_on_conflict(parsed_req.on_conflict, parsed_req.package.envelope_on_conflict)
@@ -449,7 +452,7 @@ async def import_admin_problems(
         origin_org_id = ctx.effective_org_id
 
     settings: Settings = request.app.state.settings
-    return execute_problem_import(
+    report = execute_problem_import(
         db,
         ctx=ctx,
         package=parsed_req.package,
@@ -466,6 +469,25 @@ async def import_admin_problems(
         on_auto_generate_tests=make_auto_generate_tests_hook(settings),
         on_auto_translate=make_auto_translate_hook(settings, request.app.state.redis_clients),
     )
+    audit_recorder.record(
+        AuditEvent(
+            event_type="problem.imported",
+            actor_user_id=ctx.actor_user.id,
+            actor_username=ctx.actor_user.username,
+            actor_role=ctx.actor_user.role.value,
+            target_org_id=origin_org_id,
+            resource_type="problem_import",
+            resource_id=f"org-{origin_org_id}" if origin_org_id is not None else "platform",
+            metadata={
+                "visibility": chosen_visibility,
+                "created": report.created,
+                "updated": report.updated,
+                "skipped": report.skipped,
+                "failed": report.failed,
+            },
+        )
+    )
+    return report
 
 
 @router.get(
@@ -534,9 +556,10 @@ async def upload_teach_problem_test_bundle(
     except (ZipSafetyError, BundleValidationError) as exc:
         raise raise_api_error_from_bundle_exc(exc) from exc
 
-    record_super_admin_org_write(
+    record_org_audit(
         audit_recorder,
         scoped,
+        native_event_type="test_bundle.uploaded",
         resource_type="test_bundle",
         resource_id=f"{bundle.bundle_id}/v{bundle.version}",
         action="upload_test_bundle",
@@ -632,6 +655,7 @@ async def upload_admin_problem_test_bundle(
     spj_source: str | None = Form(default=None),
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
 ) -> TestBundleDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
     spec = await _parse_bundle_upload(
@@ -660,6 +684,18 @@ async def upload_admin_problem_test_bundle(
     except (ZipSafetyError, BundleValidationError) as exc:
         raise raise_api_error_from_bundle_exc(exc) from exc
 
+    audit_recorder.record(
+        AuditEvent(
+            event_type="test_bundle.uploaded",
+            actor_user_id=ctx.actor_user.id,
+            actor_username=ctx.actor_user.username,
+            actor_role=ctx.actor_user.role.value,
+            target_org_id=problem.origin_org_id,
+            resource_type="test_bundle",
+            resource_id=f"{bundle.bundle_id}/v{bundle.version}",
+            metadata={"problem_code": problem.problem_code, "testcase_count": bundle.testcase_count},
+        )
+    )
     return bundle_to_detail_response(problem, bundle, materialized)
 
 

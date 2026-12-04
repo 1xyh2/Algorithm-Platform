@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import datetime as dt
+import json
+import logging
 from collections import defaultdict
 from collections.abc import Sequence
 
@@ -9,7 +12,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
-from app.models.org_user import Organization, User
+from app.models.org_user import Organization, User, utc_now
+from app.models.testcase_gen import TestcaseGenJob
 from app.modules.auth.errors import ApiError
 from app.modules.auth.passwords import hash_password, validate_password_policy
 from app.modules.auth.rbac import assert_same_org_or_404
@@ -20,6 +24,18 @@ from app.modules.orgs.bulk_import import (
     BulkImportFormatError,
     parse_student_import_file,
     validate_student_import_rows,
+)
+from app.modules.orgs.quotas import (
+    DEFAULT_MAX_CLASSES,
+    DEFAULT_MAX_CONCURRENT_SUBMISSIONS,
+    DEFAULT_MAX_LOW_INFLIGHT,
+    DEFAULT_MAX_STORAGE_BYTES,
+    DEFAULT_MAX_STUDENTS,
+    DEFAULT_MAX_TEACHERS,
+    ORG_LIFECYCLE_EVENTS_CHANNEL,
+    enforce_entity_quota,
+    lock_organization,
+    read_org_live_usage,
 )
 from app.modules.orgs.receipts import CredentialReceiptEntry, render_credentials_csv
 from app.modules.orgs.schemas import (
@@ -32,8 +48,12 @@ from app.modules.orgs.schemas import (
     ClassTeacherMemberResponse,
     CredentialReceiptItem,
     CredentialReceiptResponse,
+    OrganizationDetailResponse,
+    OrganizationQuotasResponse,
+    OrganizationStatusTransitionResponse,
     OrgUserDetailResponse,
     PasswordResetReceiptResponse,
+    UpdateOrganizationQuotasRequest,
 )
 from app.modules.orgs.validators import (
     generate_temporary_password,
@@ -45,7 +65,8 @@ from app.modules.orgs.validators import (
     validate_timezone,
     validate_username,
 )
-from app.modules.profiles.cache import invalidate_profile_analytics_cache
+
+logger = logging.getLogger(__name__)
 
 
 def org_to_summary(org: Organization) -> OrganizationSummaryResponse:
@@ -60,8 +81,184 @@ def org_to_summary(org: Organization) -> OrganizationSummaryResponse:
         max_classes=org.max_classes,
         max_storage_bytes=org.max_storage_bytes,
         max_daily_judge_submissions=org.max_daily_judge_submissions,
+        max_concurrent_submissions=org.max_concurrent_submissions,
+        max_low_inflight=org.max_low_inflight,
         storage_used_bytes=org.storage_used_bytes,
     )
+
+
+def org_to_quotas_response(
+    db: Session,
+    redis_cache: Redis | None,
+    org: Organization,
+) -> OrganizationQuotasResponse:
+    usage = read_org_live_usage(db, redis_cache, org)
+    return OrganizationQuotasResponse(
+        org_id=org.id,
+        org_name=org.name,
+        org_slug=org.slug,
+        org_status=OrgStatus(org.status),
+        max_students=org.max_students,
+        max_teachers=org.max_teachers,
+        max_classes=org.max_classes,
+        max_storage_bytes=org.max_storage_bytes,
+        max_concurrent_submissions=org.max_concurrent_submissions,
+        max_low_inflight=org.max_low_inflight,
+        students_count=usage.students_count,
+        teachers_count=usage.teachers_count,
+        classes_count=usage.classes_count,
+        storage_used_bytes=usage.storage_used_bytes,
+        active_judge_inflight=usage.active_judge_inflight,
+        active_low_inflight=usage.active_low_inflight,
+    )
+
+
+def org_to_detail_response(
+    db: Session,
+    redis_cache: Redis | None,
+    org: Organization,
+) -> OrganizationDetailResponse:
+    summary = org_to_summary(org)
+    usage = read_org_live_usage(db, redis_cache, org)
+    return OrganizationDetailResponse(
+        **summary.model_dump(),
+        students_count=usage.students_count,
+        teachers_count=usage.teachers_count,
+        classes_count=usage.classes_count,
+        active_judge_inflight=usage.active_judge_inflight,
+        active_low_inflight=usage.active_low_inflight,
+    )
+
+
+def transition_organization_status(
+    db: Session,
+    redis_cache: Redis,
+    *,
+    org_id: int,
+    new_status: OrgStatus,
+    reason: str | None = None,
+) -> OrganizationStatusTransitionResponse:
+    org = lock_organization(db, org_id)
+    if org is None:
+        raise ApiError(404, "NOT_FOUND", "Organization not found")
+
+    previous_status = OrgStatus(org.status)
+    org.status = new_status.value
+    cleaned_reason = reason.strip() if isinstance(reason, str) and reason.strip() else None
+
+    cancelled_jobs = 0
+    non_admin_user_ids: list[int] = []
+    if new_status in (OrgStatus.SUSPENDED, OrgStatus.ARCHIVED):
+        now = utc_now()
+        cancel_res = db.execute(
+            update(TestcaseGenJob)
+            .where(
+                TestcaseGenJob.org_id == org.id,
+                TestcaseGenJob.status == "queued",
+            )
+            .values(
+                status="cancelled",
+                error_code="ORG_INACTIVE",
+                error_message=f"Cancelled because organization transitioned to '{new_status.value}'",
+                finished_at=now,
+                updated_at=now,
+            )
+        )
+        cancelled_jobs = int(cancel_res.rowcount or 0)
+        non_admin_user_ids = [
+            int(uid)
+            for uid in db.execute(
+                select(User.id).where(
+                    User.org_id == org.id,
+                    User.role != Role.SUPER_ADMIN.value,
+                )
+            )
+            .scalars()
+            .all()
+        ]
+
+    db.commit()
+    db.refresh(org)
+
+    revoked_sessions = 0
+    revoked_users = 0
+    if non_admin_user_ids:
+        for uid in non_admin_user_ids:
+            count = revoke_all_user_sessions(redis_cache, uid)
+            revoked_sessions += count
+            if count > 0:
+                revoked_users += 1
+        from app.modules.profiles.cache import invalidate_profile_analytics_cache_many
+
+        invalidate_profile_analytics_cache_many(redis_cache, non_admin_user_ids)
+
+    event_payload = {
+        "event_type": "org.status_changed",
+        "org_id": org.id,
+        "org_slug": org.slug,
+        "previous_status": previous_status.value,
+        "status": new_status.value,
+        "disconnect_websockets": new_status in (OrgStatus.SUSPENDED, OrgStatus.ARCHIVED),
+        "reason": cleaned_reason,
+        "occurred_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+    }
+    published = False
+    try:
+        redis_cache.publish(
+            ORG_LIFECYCLE_EVENTS_CHANNEL,
+            json.dumps(event_payload, separators=(",", ":")),
+        )
+        published = True
+    except Exception:
+        logger.warning(
+            "failed to publish org lifecycle event to redis pubsub",
+            extra={"org_id": org.id, "status": new_status.value},
+        )
+
+    return OrganizationStatusTransitionResponse(
+        organization=org_to_summary(org),
+        previous_status=previous_status,
+        status=new_status,
+        revoked_sessions=revoked_sessions,
+        revoked_users=revoked_users,
+        cancelled_testcase_gen_jobs=cancelled_jobs,
+        published_lifecycle_event=published,
+    )
+
+
+def update_organization_quotas(
+    db: Session,
+    redis_cache: Redis | None,
+    *,
+    org_id: int,
+    payload: UpdateOrganizationQuotasRequest,
+) -> tuple[OrganizationQuotasResponse, dict[str, int | None], dict[str, int | None]]:
+    quota_fields = (
+        "max_students",
+        "max_teachers",
+        "max_classes",
+        "max_storage_bytes",
+        "max_concurrent_submissions",
+        "max_low_inflight",
+    )
+    provided = [field for field in quota_fields if field in payload.model_fields_set]
+    if not provided:
+        raise ApiError(400, "EMPTY_UPDATE", "At least one quota field must be provided")
+
+    org = lock_organization(db, org_id)
+    if org is None:
+        raise ApiError(404, "NOT_FOUND", "Organization not found")
+
+    previous: dict[str, int | None] = {field: getattr(org, field) for field in provided}
+    updated: dict[str, int | None] = {}
+    for field in provided:
+        val = getattr(payload, field)
+        setattr(org, field, val)
+        updated[field] = val
+
+    db.commit()
+    db.refresh(org)
+    return org_to_quotas_response(db, redis_cache, org), previous, updated
 
 
 def user_to_summary(user: User, org_name: str | None) -> UserSummaryResponse:
@@ -190,6 +387,12 @@ def create_organization_with_initial_admin(
         slug=clean_slug,
         timezone=clean_tz,
         status=OrgStatus.ACTIVE.value,
+        max_students=DEFAULT_MAX_STUDENTS,
+        max_teachers=DEFAULT_MAX_TEACHERS,
+        max_classes=DEFAULT_MAX_CLASSES,
+        max_storage_bytes=DEFAULT_MAX_STORAGE_BYTES,
+        max_concurrent_submissions=DEFAULT_MAX_CONCURRENT_SUBMISSIONS,
+        max_low_inflight=DEFAULT_MAX_LOW_INFLIGHT,
     )
     try:
         db.add(org)
@@ -276,17 +479,21 @@ def create_user_in_org(
             target_classes.append(cls)
 
     pw_hash = hash_password(temp_password)
-    user = User(
-        org_id=org_id,
-        username=clean_username,
-        display_name=clean_display,
-        password_hash=pw_hash,
-        role=role.value,
-        status=UserStatus.ACTIVE.value,
-        must_change_password=True,
-        preferred_language="cpp20",
-    )
     try:
+        if role == Role.STUDENT:
+            enforce_entity_quota(db, org_id=org_id, kind="students", incoming_count=1)
+        elif role == Role.TEACHER:
+            enforce_entity_quota(db, org_id=org_id, kind="teachers", incoming_count=1)
+        user = User(
+            org_id=org_id,
+            username=clean_username,
+            display_name=clean_display,
+            password_hash=pw_hash,
+            role=role.value,
+            status=UserStatus.ACTIVE.value,
+            must_change_password=True,
+            preferred_language="cpp20",
+        )
         db.add(user)
         db.flush()
         for cls in target_classes:
@@ -298,6 +505,9 @@ def create_user_in_org(
                 )
             )
         db.commit()
+    except ApiError:
+        db.rollback()
+        raise
     except IntegrityError:
         db.rollback()
         raise ApiError(409, "USERNAME_TAKEN", f"Username '{clean_username}' is already taken") from None
@@ -325,6 +535,8 @@ def apply_user_updates(
         raise ApiError(400, "INVALID_USER_INPUT", str(exc)) from None
     db.commit()
     db.refresh(user)
+    from app.modules.profiles.cache import invalidate_profile_analytics_cache
+
     invalidate_profile_analytics_cache(redis_cache, user.id)
     return user
 
@@ -377,6 +589,8 @@ def set_user_status(
     revoked = 0
     if new_status == UserStatus.DISABLED:
         revoked = revoke_all_user_sessions(redis_cache, user.id)
+    from app.modules.profiles.cache import invalidate_profile_analytics_cache
+
     invalidate_profile_analytics_cache(redis_cache, user.id)
     return user, revoked
 
@@ -645,32 +859,37 @@ def create_classroom(
     for sid in unique_student_ids:
         validate_enrollable_student(db, sid, org_id)
 
-    cls = Classroom(
-        org_id=org_id,
-        name=clean_name,
-        status=ClassStatus.ACTIVE.value,
-    )
-    db.add(cls)
-    db.flush()
+    try:
+        enforce_entity_quota(db, org_id=org_id, kind="classes", incoming_count=1)
+        cls = Classroom(
+            org_id=org_id,
+            name=clean_name,
+            status=ClassStatus.ACTIVE.value,
+        )
+        db.add(cls)
+        db.flush()
 
-    for tid in all_teacher_ids:
-        db.add(
-            ClassTeacher(
-                class_id=cls.id,
-                teacher_id=tid,
-                org_id=org_id,
-                is_lead=(lead_teacher_id is not None and tid == lead_teacher_id),
+        for tid in all_teacher_ids:
+            db.add(
+                ClassTeacher(
+                    class_id=cls.id,
+                    teacher_id=tid,
+                    org_id=org_id,
+                    is_lead=(lead_teacher_id is not None and tid == lead_teacher_id),
+                )
             )
-        )
-    for sid in unique_student_ids:
-        db.add(
-            ClassStudent(
-                class_id=cls.id,
-                student_id=sid,
-                org_id=org_id,
+        for sid in unique_student_ids:
+            db.add(
+                ClassStudent(
+                    class_id=cls.id,
+                    student_id=sid,
+                    org_id=org_id,
+                )
             )
-        )
-    db.commit()
+        db.commit()
+    except ApiError:
+        db.rollback()
+        raise
     db.refresh(cls)
     return cls
 
@@ -807,9 +1026,7 @@ def bulk_import_students_into_class(
         ).scalars().all()
         existing_usernames_lower = {u.lower() for u in existing_rows}
 
-    created_items: list[CredentialReceiptItem] = []
-    receipt_entries: list[CredentialReceiptEntry] = []
-
+    pending_rows = []
     for row in validation.valid_rows:
         if row.username.lower() in existing_usernames_lower:
             errors.append(
@@ -820,8 +1037,36 @@ def bulk_import_students_into_class(
                 )
             )
             continue
+        pending_rows.append(row)
 
-        pw_hash = hash_password(row.temporary_password)
+    if pending_rows:
+        enforce_entity_quota(
+            db,
+            org_id=cls.org_id,
+            kind="students",
+            incoming_count=len(pending_rows),
+            lock_org=False,
+        )
+
+    hashed_rows = [(row, hash_password(row.temporary_password)) for row in pending_rows]
+
+    created_items: list[CredentialReceiptItem] = []
+    receipt_entries: list[CredentialReceiptEntry] = []
+
+    if hashed_rows:
+        try:
+            enforce_entity_quota(
+                db,
+                org_id=cls.org_id,
+                kind="students",
+                incoming_count=len(hashed_rows),
+                lock_org=True,
+            )
+        except ApiError:
+            db.rollback()
+            raise
+
+    for row, pw_hash in hashed_rows:
         try:
             with db.begin_nested():
                 student = User(

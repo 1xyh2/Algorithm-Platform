@@ -49,6 +49,7 @@ class TranslationWorkerPool:
             settings=ctx.settings,
             session_factory=ctx.session_factory,
             redis_cache=ctx.redis_clients.cache,
+            audit_recorder=getattr(ctx, "audit_recorder", None),
             stop_event=self._stop_event,
         )
 
