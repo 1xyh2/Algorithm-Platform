@@ -109,6 +109,10 @@ class HttpMetricsStore:
         self._fallback_duration_buckets: dict[tuple[str, str, str], int] = {}
         self._fallback_duration_sum: dict[tuple[str, str], float] = {}
         self._fallback_duration_count: dict[tuple[str, str], int] = {}
+        self._last_redis_requests: dict[tuple[str, str, str], int] = {}
+        self._last_redis_duration_buckets: dict[tuple[str, str, str], int] = {}
+        self._last_redis_duration_sum: dict[tuple[str, str], float] = {}
+        self._last_redis_duration_count: dict[tuple[str, str], int] = {}
 
     def _record_local(
         self,
@@ -231,18 +235,23 @@ class HttpMetricsStore:
 
         try:
             pipe = target_redis.pipeline(transaction=True)
+            req_key = (norm_method, norm_path, norm_status)
             pipe.hincrby(
                 self._requests_key,
                 _encode_metric_field(norm_method, norm_path, norm_status),
                 1,
             )
+            matched_bounds: list[str] = []
             for bound in self._buckets:
                 if elapsed <= bound:
+                    label_bound = _format_number(bound)
+                    matched_bounds.append(label_bound)
                     pipe.hincrby(
                         self._buckets_key,
-                        _encode_metric_field(norm_method, norm_path, _format_number(bound)),
+                        _encode_metric_field(norm_method, norm_path, label_bound),
                         1,
                     )
+            matched_bounds.append("+Inf")
             pipe.hincrby(
                 self._buckets_key,
                 _encode_metric_field(norm_method, norm_path, "+Inf"),
@@ -258,7 +267,35 @@ class HttpMetricsStore:
                 _encode_metric_field(norm_method, norm_path),
                 1,
             )
-            pipe.execute()
+            results = pipe.execute()
+            if isinstance(results, list) and len(results) == 3 + len(matched_bounds):
+                with self._lock:
+                    try:
+                        req_total = int(results[0])
+                        self._last_redis_requests[req_key] = max(
+                            self._last_redis_requests.get(req_key, 0),
+                            req_total,
+                        )
+                        for idx, bound_label in enumerate(matched_bounds, start=1):
+                            b_key = (norm_method, norm_path, bound_label)
+                            b_total = int(results[idx])
+                            self._last_redis_duration_buckets[b_key] = max(
+                                self._last_redis_duration_buckets.get(b_key, 0),
+                                b_total,
+                            )
+                        dur_key = (norm_method, norm_path)
+                        sum_total = float(results[1 + len(matched_bounds)])
+                        cnt_total = int(results[2 + len(matched_bounds)])
+                        self._last_redis_duration_sum[dur_key] = max(
+                            self._last_redis_duration_sum.get(dur_key, 0.0),
+                            sum_total,
+                        )
+                        self._last_redis_duration_count[dur_key] = max(
+                            self._last_redis_duration_count.get(dur_key, 0),
+                            cnt_total,
+                        )
+                    except (TypeError, ValueError):
+                        pass
         except Exception:
             self._record_local(norm_method, norm_path, norm_status, elapsed)
 
@@ -333,12 +370,35 @@ class HttpMetricsStore:
         snapshot = self._read_from_redis(target_redis) if target_redis is not None else None
         if snapshot is None:
             with self._lock:
-                requests_map = dict(self._fallback_requests)
-                buckets_map = dict(self._fallback_duration_buckets)
-                sums_map = dict(self._fallback_duration_sum)
-                counts_map = dict(self._fallback_duration_count)
+                requests_map = dict(self._last_redis_requests)
+                for k, v in self._fallback_requests.items():
+                    requests_map[k] = requests_map.get(k, 0) + v
+                buckets_map = dict(self._last_redis_duration_buckets)
+                for k, v in self._fallback_duration_buckets.items():
+                    buckets_map[k] = buckets_map.get(k, 0) + v
+                sums_map = dict(self._last_redis_duration_sum)
+                for k, v in self._fallback_duration_sum.items():
+                    sums_map[k] = sums_map.get(k, 0.0) + v
+                counts_map = dict(self._last_redis_duration_count)
+                for k, v in self._fallback_duration_count.items():
+                    counts_map[k] = counts_map.get(k, 0) + v
         else:
             requests_map, buckets_map, sums_map, counts_map = snapshot
+            with self._lock:
+                for k, v in requests_map.items():
+                    self._last_redis_requests[k] = max(self._last_redis_requests.get(k, 0), v)
+                for k, v in buckets_map.items():
+                    self._last_redis_duration_buckets[k] = max(
+                        self._last_redis_duration_buckets.get(k, 0), v
+                    )
+                for k, v in sums_map.items():
+                    self._last_redis_duration_sum[k] = max(
+                        self._last_redis_duration_sum.get(k, 0.0), v
+                    )
+                for k, v in counts_map.items():
+                    self._last_redis_duration_count[k] = max(
+                        self._last_redis_duration_count.get(k, 0), v
+                    )
 
         requests_snap = sorted(requests_map.items())
         duration_keys = sorted(counts_map.keys())

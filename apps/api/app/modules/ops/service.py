@@ -77,7 +77,7 @@ from app.modules.ops.webhook import (
 logger = logging.getLogger(__name__)
 
 _HTTP_PROBE_TIMEOUT_SECONDS = 2.0
-DEFAULT_WEBHOOK_EXECUTOR_WORKERS = 2
+DEFAULT_WEBHOOK_EXECUTOR_WORKERS = 1
 DEFAULT_WEBHOOK_MAX_PENDING = 32
 
 

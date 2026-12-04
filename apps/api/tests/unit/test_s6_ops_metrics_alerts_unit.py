@@ -63,6 +63,19 @@ from app.modules.ops.webhook import (
 from app.worker import build_default_worker_tasks
 
 
+@pytest.fixture(autouse=True)
+def _mock_healthy_disk_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+    from collections import namedtuple
+
+    usage_cls = namedtuple("usage", ["total", "used", "free"])
+    monkeypatch.setattr(
+        shutil,
+        "disk_usage",
+        lambda _path: usage_cls(100_000_000_000, 40_000_000_000, 60_000_000_000),
+    )
+
+
 def _stream_id_tuple(entry_id: str) -> tuple[int, int]:
     parts = entry_id.split("-", 1)
     ms = int(parts[0]) if parts[0].isdigit() else 0
@@ -1622,3 +1635,114 @@ def test_admin_system_endpoints_auth_metrics_and_test_webhook_audit(
         )
         assert len(rows) == 2
         assert rows[-1].summary_json["delivered"] is False
+
+
+def test_http_metrics_store_stays_monotonic_across_transient_redis_outage() -> None:
+    shared_redis: Any = FakeRedis()
+    broken_redis: Any = FakeRedis()
+
+    def _fail_pipeline(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("redis temporarily unreachable")
+
+    broken_redis.pipeline = _fail_pipeline
+
+    store_a = HttpMetricsStore(service_name="api", redis_cache=shared_redis)
+    store_b = HttpMetricsStore(service_name="api", redis_cache=shared_redis)
+
+    for _ in range(10):
+        store_a.observe_http_request(method="GET", path="/healthz", status_code=200, duration_seconds=0.01)
+        store_b.observe_http_request(method="GET", path="/healthz", status_code=200, duration_seconds=0.01)
+
+    text_ok = "\n".join(store_a.render_lines(shared_redis))
+    assert 'platform_http_requests_total{service="api",method="GET",path="/healthz",status="200"} 20' in text_ok
+    text_ok_b = "\n".join(store_b.render_lines(shared_redis))
+    assert 'platform_http_requests_total{service="api",method="GET",path="/healthz",status="200"} 20' in text_ok_b
+
+    store_a.observe_http_request(
+        method="GET",
+        path="/healthz",
+        status_code=200,
+        duration_seconds=0.02,
+        redis_cache=broken_redis,
+    )
+    outage_a = "\n".join(store_a.render_lines(broken_redis))
+    outage_b = "\n".join(store_b.render_lines(broken_redis))
+    assert 'platform_http_requests_total{service="api",method="GET",path="/healthz",status="200"} 21' in outage_a
+    assert 'platform_http_requests_total{service="api",method="GET",path="/healthz",status="200"} 20' in outage_b
+
+    recovered_a = "\n".join(store_a.render_lines(shared_redis))
+    recovered_b = "\n".join(store_b.render_lines(shared_redis))
+    assert 'platform_http_requests_total{service="api",method="GET",path="/healthz",status="200"} 21' in recovered_a
+    assert 'platform_http_requests_total{service="api",method="GET",path="/healthz",status="200"} 21' in recovered_b
+
+
+def test_webhook_dispatcher_default_preserves_fifo_order_when_firing_retries(
+    base_env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for k, v in base_env.items():
+        monkeypatch.setenv(k, v)
+    settings = Settings()
+    redactor = Redactor(settings.secret_values())
+    fake_cache: Any = FakeRedis()
+    delivered_events: list[str] = []
+    firing_attempts = 0
+
+    def _ordered_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal firing_attempts
+        payload = json.loads(request.content.decode("utf-8"))
+        event_type = str(payload["event_type"])
+        if event_type == "firing" and firing_attempts == 0:
+            firing_attempts += 1
+            time.sleep(0.05)
+            return httpx.Response(503, json={"error": "temporary"})
+        delivered_events.append(event_type)
+        return httpx.Response(200, json={"ok": True})
+
+    transport = httpx.MockTransport(_ordered_handler)
+    dispatcher = AlertWebhookDispatcher()
+    try:
+        firing_note = WebhookNotification(
+            event_type="firing",
+            severity="critical",
+            rule="judge_dlq_growth",
+            title="DLQ",
+            summary="dlq grew",
+            timestamp="2026-12-04T12:00:00Z",
+        )
+        resolved_note = WebhookNotification(
+            event_type="resolved",
+            severity="critical",
+            rule="judge_dlq_growth",
+            title="DLQ",
+            summary="dlq cleared",
+            timestamp="2026-12-04T12:00:05Z",
+        )
+        f1 = dispatcher.submit(
+            url="http://127.0.0.1:9099/hook",
+            webhook_format="json",
+            notification=firing_note,
+            settings=settings,
+            redactor=redactor,
+            redis_cache=fake_cache,
+            transport=transport,
+            backoff_seconds=0.05,
+        )
+        f2 = dispatcher.submit(
+            url="http://127.0.0.1:9099/hook",
+            webhook_format="json",
+            notification=resolved_note,
+            settings=settings,
+            redactor=redactor,
+            redis_cache=fake_cache,
+            transport=transport,
+            backoff_seconds=0.05,
+        )
+        assert f1 is not None and f2 is not None
+        r1 = f1.result(timeout=5.0)
+        r2 = f2.result(timeout=5.0)
+        assert r1 is not None and r1.ok is True and r1.attempts == 2
+        assert r2 is not None and r2.ok is True and r2.attempts == 1
+        assert delivered_events == ["firing", "resolved"]
+    finally:
+        dispatcher.shutdown(wait=True)
