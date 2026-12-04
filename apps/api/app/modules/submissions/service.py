@@ -17,8 +17,11 @@ from app.models.problem import Problem
 from app.models.submission import Submission, SubmissionDetail
 from app.modules.auth.errors import ApiError
 from app.modules.auth.types import AuthContext, Role
+from app.modules.contests.isolation import (
+    active_contest_submission_exclusion_clause,
+    get_unfinalized_contest_ids,
+)
 from app.modules.contests.scoring import should_mask_oi_submission
-from app.modules.governance import seams as governance_seams
 from app.modules.judge_transport import (
     STREAM_JOBS_NORMAL,
     build_submission_job_envelope,
@@ -659,18 +662,52 @@ def list_problem_submissions(
             filters.append(Submission.user_id == ctx.actor_user.id)
 
     if ctx.actor_user.role == Role.STUDENT and ctx.actor_user.org_id is not None:
-        hidden_contest_ids = governance_seams.get_hidden_active_contest_ids(
+        unfinalized_ids = get_unfinalized_contest_ids(
             db,
-            ctx.actor_user.org_id,
-            now=resolved_now,
+            org_id=ctx.actor_user.org_id,
         )
-        if hidden_contest_ids:
-            filters.append(
-                ~(
-                    (Submission.context_type == "contest")
-                    & (Submission.context_id.in_(hidden_contest_ids))
+        exclusion = active_contest_submission_exclusion_clause(unfinalized_ids)
+        if exclusion is not None:
+            filters.append(exclusion)
+    elif ctx.actor_user.role == Role.TEACHER and scope == "org" and ctx.effective_org_id is not None:
+        unfinalized_ids = get_unfinalized_contest_ids(
+            db,
+            org_id=ctx.effective_org_id,
+        )
+        if unfinalized_ids:
+            teacher_cids = {
+                int(cid)
+                for cid in db.execute(
+                    select(ClassTeacher.class_id).where(
+                        ClassTeacher.org_id == ctx.effective_org_id,
+                        ClassTeacher.teacher_id == ctx.actor_user.id,
+                    )
                 )
+                .scalars()
+                .all()
+            }
+            unfinalized_contests = (
+                db.execute(
+                    select(Contest)
+                    .options(selectinload(Contest.target_classes))
+                    .where(Contest.id.in_(sorted(unfinalized_ids)))
+                )
+                .scalars()
+                .all()
             )
+            hidden_for_teacher: set[int] = set()
+            for contest in unfinalized_contests:
+                target_cids = {int(tc.class_id) for tc in contest.target_classes}
+                if target_cids:
+                    if not (target_cids & teacher_cids):
+                        hidden_for_teacher.add(int(contest.id))
+                elif contest.created_by != ctx.actor_user.id and not (
+                    contest.enrollment_mode == "org_open" and contest.status != "draft"
+                ):
+                    hidden_for_teacher.add(int(contest.id))
+            exclusion = active_contest_submission_exclusion_clause(hidden_for_teacher)
+            if exclusion is not None:
+                filters.append(exclusion)
 
     total = int(
         db.execute(select(func.count(Submission.id)).where(*filters)).scalar_one()

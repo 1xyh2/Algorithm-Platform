@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from redis import Redis
-from sqlalchemy import case, func, or_, select, text, update
+from sqlalchemy import case, func, select, text, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
@@ -17,6 +17,10 @@ from app.models.org_user import utc_now
 from app.models.problem import Problem
 from app.models.submission import Submission, SubmissionDetail, UserProblemStatus
 from app.modules.contests.aggregation import refresh_contest_participant_score
+from app.modules.contests.isolation import (
+    active_contest_submission_exclusion_clause,
+    get_unfinalized_contest_ids,
+)
 from app.modules.contests.scoring import ContestStatus
 from app.modules.contests.standings import refresh_contest_standings_cache_from_factory
 from app.modules.judge_transport.consumer import ResultHandler
@@ -143,25 +147,15 @@ def recompute_problem_and_user_status(
             .with_for_update()
         ).scalar_one_or_none()
 
-    unfinalized_contest_ids = [
-        int(cid)
-        for cid in db.execute(select(Contest.id).where(Contest.status != "finalized"))
-        .scalars()
-        .all()
-    ]
+    unfinalized_contest_ids = get_unfinalized_contest_ids(db)
 
     sub_filters: list[Any] = [
         Submission.problem_id == problem_id,
         Submission.is_terminal.is_(True),
     ]
-    if unfinalized_contest_ids:
-        sub_filters.append(
-            or_(
-                Submission.context_type != "contest",
-                Submission.context_id.is_(None),
-                Submission.context_id.not_in(unfinalized_contest_ids),
-            )
-        )
+    exclusion = active_contest_submission_exclusion_clause(unfinalized_contest_ids)
+    if exclusion is not None:
+        sub_filters.append(exclusion)
     sub_rows_stmt = select(
         Submission.user_id,
         Submission.verdict,

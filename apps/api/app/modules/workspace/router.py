@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import datetime as dt
+
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
+from app.core.clock import get_now
 from app.core.db import get_db
 from app.modules.auth.rbac import get_auth_context
 from app.modules.auth.types import AuthContext
+from app.modules.contests.exam import enforce_workspace_not_exam_locked
 from app.modules.workspace.schemas import (
     WorkspaceEnsureProblemFileRequest,
     WorkspaceFileCreateRequest,
@@ -38,7 +42,20 @@ from app.modules.workspace.service import (
     soft_delete_node,
 )
 
-router = APIRouter(prefix="/api/v1/workspace", tags=["workspace"])
+
+def require_workspace_unlocked(
+    ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
+) -> None:
+    enforce_workspace_not_exam_locked(db, ctx, now_utc=now_utc)
+
+
+router = APIRouter(
+    prefix="/api/v1/workspace",
+    tags=["workspace"],
+    dependencies=[Depends(require_workspace_unlocked)],
+)
 
 
 @router.get("/tree", response_model=WorkspaceTreeResponse)

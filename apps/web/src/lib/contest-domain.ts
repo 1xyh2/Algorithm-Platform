@@ -61,6 +61,39 @@ export interface TeachContestProblem {
   update_available: boolean;
 }
 
+export interface ProctorAlert {
+  switched_at: string;
+  old_ip: string | null;
+  new_ip: string | null;
+  old_session_prefix: string | null;
+  new_session_prefix: string | null;
+  acknowledged_by: number | null;
+  acknowledged_at: string | null;
+}
+
+export interface ActiveExamLockResponse {
+  is_locked: boolean;
+  in_active_exam: boolean;
+  contest_id: number | null;
+  contest_title: string | null;
+  end_at: string | null;
+  lock_workspace_tree: boolean;
+  single_device_lock: boolean;
+  server_time_utc: string;
+}
+
+export interface ExamEnterResponse {
+  contest_id: number;
+  is_exam_mode: boolean;
+  lock_workspace_tree: boolean;
+  single_device_lock: boolean;
+  session_bound: boolean;
+  handover_detected: boolean;
+  revoked_other_sessions: number;
+  active_exam_ip: string | null;
+  server_time_utc: string;
+}
+
 export interface TeachContestParticipant {
   user_id: number;
   username: string;
@@ -73,7 +106,57 @@ export interface TeachContestParticipant {
   penalty: number;
   last_effective_at: string | null;
   problem_states: Record<string, Record<string, unknown>>;
+  active_exam_ip?: string | null;
+  active_exam_session_prefix?: string | null;
+  proctor_alerts?: ProctorAlert[];
+  unacknowledged_alert_count?: number;
   joined_at: string;
+}
+
+export interface TeachContestProctorParticipant {
+  user_id: number;
+  username: string;
+  display_name: string;
+  enrolled_via: ContestEnrolledVia;
+  participation_status: ContestParticipationStatus;
+  submission_count: number;
+  score: number;
+  solved_count: number;
+  penalty: number;
+  last_effective_at: string | null;
+  problem_states: Record<string, Record<string, unknown>>;
+  active_exam_ip: string | null;
+  active_exam_session_prefix: string | null;
+  proctor_alerts: ProctorAlert[];
+  unacknowledged_alert_count: number;
+  joined_at: string | null;
+}
+
+export interface TeachContestProctorResponse {
+  contest_id: number;
+  contest_title: string;
+  scoring_mode: ContestScoringMode;
+  status: ContestStatus;
+  effective_status: ContestStatus;
+  is_exam_mode: boolean;
+  hide_standings_from_students: boolean;
+  disclose_exam_rank_to_students: boolean;
+  lock_workspace_tree: boolean;
+  single_device_lock: boolean;
+  total_participants: number;
+  active_participants: number;
+  total_alerts: number;
+  unacknowledged_alerts: number;
+  server_time_utc: string;
+  participants: TeachContestProctorParticipant[];
+}
+
+export interface ProctorAlertsAcknowledgeResponse {
+  contest_id: number;
+  user_id: number;
+  acknowledged_count: number;
+  unacknowledged_alert_count: number;
+  proctor_alerts: ProctorAlert[];
 }
 
 export interface TeachContestSummary {
@@ -105,6 +188,7 @@ export interface TeachContestSummary {
   active_participant_count: number;
   announcement_count: number;
   warning_count: number;
+  unacknowledged_alert_count?: number;
   server_time_utc: string;
   created_at: string;
   updated_at: string;
@@ -141,6 +225,9 @@ export interface StudentContestSummary {
   upsolving_enabled: boolean;
   is_exam_mode: boolean;
   hide_standings_from_students: boolean;
+  disclose_exam_rank_to_students?: boolean;
+  lock_workspace_tree?: boolean;
+  single_device_lock?: boolean;
   problem_count: number;
   is_enrolled: boolean;
   enrolled_via: ContestEnrolledVia | null;
@@ -605,4 +692,99 @@ export function formatStandingsCountdown(
     return "Finalized";
   }
   return "Ended · Finalizing";
+}
+
+export interface ExamModePresetState {
+  isExamMode: boolean;
+  enrollmentMode: ContestEnrollmentMode;
+  accessCode: string;
+  hideStandingsFromStudents: boolean;
+  lockWorkspaceTree: boolean;
+  singleDeviceLock: boolean;
+  discloseExamRankToStudents: boolean;
+}
+
+export function applyExamModePreset(
+  current: ExamModePresetState,
+  nextIsExamMode: boolean,
+): ExamModePresetState {
+  if (!nextIsExamMode) {
+    return {
+      ...current,
+      isExamMode: false,
+      lockWorkspaceTree: false,
+      singleDeviceLock: false,
+      discloseExamRankToStudents: false,
+    };
+  }
+  return {
+    ...current,
+    isExamMode: true,
+    enrollmentMode: current.enrollmentMode === "org_open" ? "classes" : current.enrollmentMode,
+    accessCode: current.enrollmentMode === "org_open" ? "" : current.accessCode,
+    hideStandingsFromStudents: true,
+    lockWorkspaceTree: current.isExamMode ? current.lockWorkspaceTree : true,
+  };
+}
+
+export function canStudentViewContestStandings(
+  contest: {
+    is_exam_mode: boolean;
+    hide_standings_from_students?: boolean;
+    disclose_exam_rank_to_students?: boolean;
+    effective_status: ContestStatus;
+  },
+  role: string,
+): boolean {
+  if (role !== "student") {
+    return true;
+  }
+  const hidden = Boolean(contest.hide_standings_from_students) || contest.is_exam_mode;
+  if (!hidden) {
+    return true;
+  }
+  return Boolean(
+    contest.disclose_exam_rank_to_students &&
+      (contest.effective_status === "ended" || contest.effective_status === "finalized"),
+  );
+}
+
+export function countUnacknowledgedProctorAlerts(
+  alerts: ReadonlyArray<ProctorAlert> | null | undefined,
+): number {
+  if (!alerts || alerts.length === 0) {
+    return 0;
+  }
+  return alerts.filter((item) => item.acknowledged_at === null).length;
+}
+
+export function formatProctorAlertIpTransition(alert: ProctorAlert): string {
+  const fromIp = alert.old_ip && alert.old_ip.trim() ? alert.old_ip : "unknown";
+  const toIp = alert.new_ip && alert.new_ip.trim() ? alert.new_ip : "unknown";
+  return `${fromIp} -> ${toIp}`;
+}
+
+export interface ExamWorkspaceLockNotice {
+  contestId: number | null;
+  contestTitle: string | null;
+  endAt: string | null;
+}
+
+export function extractExamWorkspaceLockFromPayload(
+  code: string | undefined,
+  payload: Record<string, unknown> | undefined,
+): ExamWorkspaceLockNotice | null {
+  if (code !== "EXAM_MODE_WORKSPACE_LOCKED") {
+    return null;
+  }
+  const rawCid = payload?.contest_id;
+  const contestId =
+    typeof rawCid === "number" && Number.isFinite(rawCid) ? rawCid : null;
+  const contestTitle =
+    typeof payload?.contest_title === "string" && payload.contest_title.trim()
+      ? payload.contest_title
+      : null;
+  const endAt =
+    typeof payload?.end_at === "string" && payload.end_at.trim() ? payload.end_at : null;
+  return { contestId, contestTitle, endAt };
 }

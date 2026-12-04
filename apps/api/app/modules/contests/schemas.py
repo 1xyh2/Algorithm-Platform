@@ -104,6 +104,14 @@ class ContestCreateRequest(BaseModel):
     def validate_access_code(cls, value: str | None) -> str | None:
         return _strip_optional(value, 64)
 
+    @model_validator(mode="after")
+    def apply_exam_mode_defaults(self) -> ContestCreateRequest:
+        if self.is_exam_mode:
+            self.hide_standings_from_students = True
+            if "lock_workspace_tree" not in self.model_fields_set:
+                self.lock_workspace_tree = True
+        return self
+
 
 class ContestUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
@@ -225,6 +233,16 @@ class TeachContestProblemResponse(BaseModel):
     update_available: bool = False
 
 
+class ProctorAlertResponse(BaseModel):
+    switched_at: str
+    old_ip: str | None = None
+    new_ip: str | None = None
+    old_session_prefix: str | None = None
+    new_session_prefix: str | None = None
+    acknowledged_by: int | None = None
+    acknowledged_at: str | None = None
+
+
 class TeachContestParticipantResponse(BaseModel):
     user_id: int
     username: str
@@ -237,6 +255,10 @@ class TeachContestParticipantResponse(BaseModel):
     penalty: int
     last_effective_at: dt.datetime | None = None
     problem_states: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    active_exam_ip: str | None = None
+    active_exam_session_prefix: str | None = None
+    proctor_alerts: list[ProctorAlertResponse] = Field(default_factory=list)
+    unacknowledged_alert_count: int = 0
     joined_at: dt.datetime
 
 
@@ -269,6 +291,7 @@ class TeachContestSummaryResponse(BaseModel):
     active_participant_count: int
     announcement_count: int
     warning_count: int
+    unacknowledged_alert_count: int = 0
     server_time_utc: dt.datetime
     created_at: dt.datetime
     updated_at: dt.datetime
@@ -317,6 +340,9 @@ class StudentContestSummaryResponse(BaseModel):
     upsolving_enabled: bool
     is_exam_mode: bool
     hide_standings_from_students: bool
+    disclose_exam_rank_to_students: bool = False
+    lock_workspace_tree: bool = False
+    single_device_lock: bool = False
     problem_count: int
     is_enrolled: bool
     enrolled_via: EnrolledVia | None = None
@@ -377,6 +403,10 @@ class ContestProblemDetailResponse(BaseModel):
     end_at: dt.datetime
     server_time_utc: dt.datetime
     is_exam_mode: bool
+    hide_standings_from_students: bool = False
+    disclose_exam_rank_to_students: bool = False
+    lock_workspace_tree: bool = False
+    single_device_lock: bool = False
     oi_blind_active: bool
     upsolving_enabled: bool = False
     label: str
@@ -499,3 +529,72 @@ class ContestRejudgeStatusResponse(BaseModel):
     queued_count: int
     running_count: int
     in_progress: bool
+
+
+class ActiveExamLockResponse(BaseModel):
+    is_locked: bool
+    in_active_exam: bool
+    contest_id: int | None = None
+    contest_title: str | None = None
+    end_at: dt.datetime | None = None
+    lock_workspace_tree: bool = False
+    single_device_lock: bool = False
+    server_time_utc: dt.datetime
+
+
+class ExamEnterResponse(BaseModel):
+    contest_id: int
+    is_exam_mode: bool
+    lock_workspace_tree: bool
+    single_device_lock: bool
+    session_bound: bool
+    handover_detected: bool
+    revoked_other_sessions: int
+    active_exam_ip: str | None = None
+    server_time_utc: dt.datetime
+
+
+class TeachContestProctorParticipantResponse(BaseModel):
+    user_id: int
+    username: str
+    display_name: str
+    enrolled_via: EnrolledVia
+    participation_status: ParticipationStatus
+    submission_count: int
+    score: int
+    solved_count: int
+    penalty: int
+    last_effective_at: dt.datetime | None = None
+    problem_states: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    active_exam_ip: str | None = None
+    active_exam_session_prefix: str | None = None
+    proctor_alerts: list[ProctorAlertResponse] = Field(default_factory=list)
+    unacknowledged_alert_count: int = 0
+    joined_at: dt.datetime | None = None
+
+
+class TeachContestProctorResponse(BaseModel):
+    contest_id: int
+    contest_title: str
+    scoring_mode: ScoringMode
+    status: ContestStatus
+    effective_status: EffectiveContestPhase
+    is_exam_mode: bool
+    hide_standings_from_students: bool
+    disclose_exam_rank_to_students: bool
+    lock_workspace_tree: bool
+    single_device_lock: bool
+    total_participants: int
+    active_participants: int
+    total_alerts: int
+    unacknowledged_alerts: int
+    server_time_utc: dt.datetime
+    participants: list[TeachContestProctorParticipantResponse] = Field(default_factory=list)
+
+
+class ProctorAlertsAcknowledgeResponse(BaseModel):
+    contest_id: int
+    user_id: int
+    acknowledged_count: int
+    unacknowledged_alert_count: int
+    proctor_alerts: list[ProctorAlertResponse] = Field(default_factory=list)

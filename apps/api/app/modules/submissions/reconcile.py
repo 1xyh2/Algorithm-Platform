@@ -4,13 +4,16 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, case, func, not_, select, text, update
+from sqlalchemy import and_, case, func, select, text, update
 from sqlalchemy.orm import Session
 
-from app.models.contest import Contest
 from app.models.org_user import Organization
 from app.models.problem import MediaAsset, Problem, TestBundle
 from app.models.submission import Submission
+from app.modules.contests.isolation import (
+    active_contest_submission_exclusion_clause,
+    get_unfinalized_contest_ids,
+)
 
 if TYPE_CHECKING:
     from app.worker import WorkerContext
@@ -56,25 +59,14 @@ def reconcile_platform_counters(db: Session) -> ReconciliationReport:
             db.rollback()
             continue
 
-        unfinalized_contest_ids = [
-            int(cid)
-            for cid in db.execute(
-                select(Contest.id).where(Contest.status != "finalized")
-            ).scalars().all()
-        ]
+        unfinalized_contest_ids = get_unfinalized_contest_ids(db)
         counts_filters = [
             Submission.problem_id == problem_id,
             Submission.is_terminal.is_(True),
         ]
-        if unfinalized_contest_ids:
-            counts_filters.append(
-                not_(
-                    and_(
-                        Submission.context_type == "contest",
-                        Submission.context_id.in_(unfinalized_contest_ids),
-                    )
-                )
-            )
+        exclusion = active_contest_submission_exclusion_clause(unfinalized_contest_ids)
+        if exclusion is not None:
+            counts_filters.append(exclusion)
         counts_stmt = select(
             func.coalesce(
                 func.sum(case((Submission.is_terminal.is_(True), 1), else_=0)),

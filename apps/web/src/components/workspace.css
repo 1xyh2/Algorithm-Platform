@@ -1195,3 +1195,39 @@
   border-color: var(--danger-border);
   color: var(--danger);
 }
+
+.ws-exam-lock-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: #450a0a;
+  border-bottom: 1px solid #ef4444;
+  color: #fee2e2;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.ws-exam-lock-sidebar {
+  padding: 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: #cbd5e1;
+  font-size: 12.5px;
+}
+
+.ws-exam-lock-editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: #111827;
+  border-bottom: 1px solid #1e293b;
+  color: #fecaca;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}

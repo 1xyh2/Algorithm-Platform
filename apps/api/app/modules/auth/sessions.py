@@ -48,31 +48,48 @@ def _utc_iso_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _normalize_ip(ip_address: str | None) -> str | None:
+    if not isinstance(ip_address, str):
+        return None
+    cleaned = ip_address.strip()
+    if not cleaned:
+        return None
+    return cleaned[:64]
+
+
 @dataclass(frozen=True)
 class SessionRecord:
     session_id: str
     user_id: int
     created_at: str
     last_seen_at: str
+    ip_address: str | None = None
 
     def to_json(self) -> str:
-        return json.dumps(
-            {
-                "user_id": self.user_id,
-                "created_at": self.created_at,
-                "last_seen_at": self.last_seen_at,
-            },
-            separators=(",", ":"),
-        )
+        payload: dict[str, object] = {
+            "user_id": self.user_id,
+            "created_at": self.created_at,
+            "last_seen_at": self.last_seen_at,
+        }
+        if self.ip_address is not None:
+            payload["ip_address"] = self.ip_address
+        return json.dumps(payload, separators=(",", ":"))
 
 
-def create_session(redis_cache: Redis, user_id: int, ttl_seconds: int) -> SessionRecord:
+def create_session(
+    redis_cache: Redis,
+    user_id: int,
+    ttl_seconds: int,
+    *,
+    ip_address: str | None = None,
+) -> SessionRecord:
     now = _utc_iso_now()
     record = SessionRecord(
         session_id=generate_session_id(),
         user_id=user_id,
         created_at=now,
         last_seen_at=now,
+        ip_address=_normalize_ip(ip_address),
     )
     pipe = redis_cache.pipeline(transaction=True)
     pipe.set(session_key(record.session_id), record.to_json(), ex=ttl_seconds)
@@ -93,6 +110,7 @@ def get_session(redis_cache: Redis, session_id: str) -> SessionRecord | None:
         user_id = int(data["user_id"])
         created_at = str(data["created_at"])
         last_seen_at = str(data.get("last_seen_at", created_at))
+        ip_address = _normalize_ip(data.get("ip_address"))
     except (ValueError, KeyError, TypeError):
         return None
     if not redis_cache.sismember(user_sessions_key(user_id), session_id):
@@ -102,6 +120,7 @@ def get_session(redis_cache: Redis, session_id: str) -> SessionRecord | None:
         user_id=user_id,
         created_at=created_at,
         last_seen_at=last_seen_at,
+        ip_address=ip_address,
     )
 
 
@@ -109,14 +128,18 @@ def refresh_session_ttl(
     redis_cache: Redis,
     record: SessionRecord,
     ttl_seconds: int,
+    *,
+    ip_address: str | None = None,
 ) -> SessionRecord | None:
     if ttl_seconds <= 0:
         return None
+    resolved_ip = _normalize_ip(ip_address) if ip_address is not None else record.ip_address
     refreshed = SessionRecord(
         session_id=record.session_id,
         user_id=record.user_id,
         created_at=record.created_at,
         last_seen_at=_utc_iso_now(),
+        ip_address=resolved_ip,
     )
     updated = redis_cache.eval(
         _REFRESH_SESSION_LUA,
