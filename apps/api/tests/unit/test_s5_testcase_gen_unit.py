@@ -662,3 +662,117 @@ def test_executor_enforces_storage_quota_and_keeps_draft(
         assert refreshed_prob.status == "draft"
         assert refreshed_prob.active_test_bundle_id is None
         assert db.execute(select(TestBundle)).scalars().all() == []
+
+
+def test_case_plan_matches_half_up_rounding_across_all_counts() -> None:
+    plan_10 = build_case_plan(10)
+    assert sum(1 for c in plan_10 if c.tier == "small") == 3
+    assert sum(1 for c in plan_10 if c.tier == "edge") == 3
+    assert sum(1 for c in plan_10 if c.tier == "large") == 4
+
+    plan_20 = build_case_plan(20)
+    assert sum(1 for c in plan_20 if c.tier == "small") == 5
+    assert sum(1 for c in plan_20 if c.tier == "edge") == 5
+    assert sum(1 for c in plan_20 if c.tier == "large") == 10
+
+    for n in range(1, 51):
+        plan = build_case_plan(n)
+        assert len(plan) == n
+        if n >= 3:
+            expected_small = max(1, (n + 2) // 4)
+            expected_edge = expected_small
+            if expected_small + expected_edge >= n:
+                expected_edge = max(1, n - expected_small - 1)
+            expected_large = n - expected_small - expected_edge
+            assert sum(1 for c in plan if c.tier == "small") == expected_small
+            assert sum(1 for c in plan if c.tier == "edge") == expected_edge
+            assert sum(1 for c in plan if c.tier == "large") == expected_large
+
+
+def test_worker_pool_recovers_orphaned_and_stale_running_jobs(
+    tmp_path: Path,
+    sample_settings: Settings,
+) -> None:
+    import datetime as dt
+    import types
+
+    from typing import cast
+
+    from app.models.org_user import utc_now
+    from app.modules.testcase_gen.worker_runner import TestcaseGenWorkerPool
+    from app.worker import WorkerContext
+
+    settings, sf, org_id, teacher_id, prob_id = _setup_sqlite_problem(tmp_path, sample_settings)
+    with sf() as db:
+        orphan1 = TestcaseGenJob(
+            job_uuid="orphan-1",
+            problem_id=prob_id,
+            org_id=org_id,
+            triggered_by=teacher_id,
+            mode="ai_auto",
+            status="generating_solution",
+            target_case_count=4,
+        )
+        orphan2 = TestcaseGenJob(
+            job_uuid="orphan-2",
+            problem_id=prob_id,
+            org_id=org_id,
+            triggered_by=teacher_id,
+            mode="ai_auto",
+            status="materializing",
+            target_case_count=4,
+        )
+        db.add_all([orphan1, orphan2])
+        db.commit()
+
+    pool = TestcaseGenWorkerPool(settings=settings, stale_timeout_seconds=60)
+    try:
+        fake_ctx = cast(
+            WorkerContext,
+            types.SimpleNamespace(
+                settings=settings,
+                session_factory=sf,
+                redis_clients=None,
+            ),
+        )
+        dispatched = pool.poll_and_dispatch_once(fake_ctx)
+        assert dispatched == 0
+
+        with sf() as db:
+            jobs = {j.job_uuid: j for j in db.execute(select(TestcaseGenJob)).scalars().all()}
+            assert jobs["orphan-1"].status == "failed"
+            assert jobs["orphan-1"].error_code == "WORKER_INTERRUPTED"
+            assert jobs["orphan-2"].status == "failed"
+            assert jobs["orphan-2"].error_code == "WORKER_INTERRUPTED"
+
+            stale_later = TestcaseGenJob(
+                job_uuid="stale-later",
+                problem_id=prob_id,
+                org_id=org_id,
+                triggered_by=teacher_id,
+                mode="ai_auto",
+                status="generating_outputs",
+                target_case_count=4,
+                updated_at=utc_now() - dt.timedelta(seconds=120),
+            )
+            fresh_running = TestcaseGenJob(
+                job_uuid="fresh-running",
+                problem_id=prob_id,
+                org_id=org_id,
+                triggered_by=teacher_id,
+                mode="ai_auto",
+                status="verifying_samples",
+                target_case_count=4,
+                updated_at=utc_now(),
+            )
+            db.add_all([stale_later, fresh_running])
+            db.commit()
+
+        pool.poll_and_dispatch_once(fake_ctx)
+        with sf() as db:
+            jobs = {j.job_uuid: j for j in db.execute(select(TestcaseGenJob)).scalars().all()}
+            assert jobs["stale-later"].status == "failed"
+            assert jobs["stale-later"].error_code == "WORKER_INTERRUPTED"
+            assert jobs["fresh-running"].status == "verifying_samples"
+    finally:
+        pool.shutdown(wait=True)

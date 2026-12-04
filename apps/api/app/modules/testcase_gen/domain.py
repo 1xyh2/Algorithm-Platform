@@ -172,8 +172,8 @@ def build_case_plan(
     elif target_case_count == 2:
         tiers = ["small", "large"]
     else:
-        small_cnt = max(1, int(round(target_case_count * 0.25)))
-        edge_cnt = max(1, int(round(target_case_count * 0.25)))
+        small_cnt = max(1, (target_case_count + 2) // 4)
+        edge_cnt = max(1, (target_case_count + 2) // 4)
         if small_cnt + edge_cnt >= target_case_count:
             edge_cnt = max(1, target_case_count - small_cnt - 1)
         large_cnt = target_case_count - small_cnt - edge_cnt

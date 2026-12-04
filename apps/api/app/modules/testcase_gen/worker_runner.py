@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import threading
 from collections import defaultdict
@@ -36,9 +37,16 @@ class TestcaseGenWorkerPool:
         *,
         settings: Settings,
         stop_event: threading.Event | None = None,
+        stale_timeout_seconds: int | None = None,
     ) -> None:
         self._settings = settings
         self._stop_event = stop_event or threading.Event()
+        self._stale_timeout_seconds = (
+            stale_timeout_seconds
+            if stale_timeout_seconds is not None
+            else max(600, settings.testgen_batch_wait_timeout_seconds * 2)
+        )
+        self._startup_recovered = False
         self._lock = threading.Lock()
         self._inflight_job_ids: set[int] = set()
         self._futures: set[Future[None]] = set()
@@ -58,6 +66,44 @@ class TestcaseGenWorkerPool:
                 extra={"job_id": job_id, "error": str(exc)},
             )
 
+    def _recover_stale_running_jobs(
+        self,
+        db: object,
+        *,
+        local_inflight: set[int],
+        startup: bool,
+    ) -> int:
+        from sqlalchemy.orm import Session
+
+        assert isinstance(db, Session)
+        now = utc_now()
+        stmt = update(TestcaseGenJob).where(
+            TestcaseGenJob.status.in_(tuple(RUNNING_JOB_STATUSES))
+        )
+        if local_inflight:
+            stmt = stmt.where(TestcaseGenJob.id.not_in(tuple(local_inflight)))
+        if not startup:
+            cutoff = now - dt.timedelta(seconds=self._stale_timeout_seconds)
+            stmt = stmt.where(TestcaseGenJob.updated_at < cutoff)
+
+        result = db.execute(
+            stmt.values(
+                status="failed",
+                error_code="WORKER_INTERRUPTED",
+                error_message="Worker restarted or timed out while job was running",
+                finished_at=now,
+                updated_at=now,
+            )
+        )
+        recovered = int(result.rowcount or 0)
+        if recovered > 0:
+            db.commit()
+            logger.warning(
+                "recovered stale running testcase_gen jobs",
+                extra={"recovered_count": recovered, "startup": startup},
+            )
+        return recovered
+
     def poll_and_dispatch_once(self, ctx: WorkerContext) -> int:
         if self._stop_event.is_set():
             return 0
@@ -68,12 +114,23 @@ class TestcaseGenWorkerPool:
         claimed_ids: list[int] = []
         with self._lock:
             local_inflight = set(self._inflight_job_ids)
+            is_startup = not self._startup_recovered
 
-        if len(local_inflight) >= max_global:
+        if len(local_inflight) >= max_global and not is_startup:
             return 0
 
         with ctx.session_factory() as db:
             try:
+                self._recover_stale_running_jobs(
+                    db,
+                    local_inflight=local_inflight,
+                    startup=is_startup,
+                )
+                if is_startup:
+                    with self._lock:
+                        self._startup_recovered = True
+                if len(local_inflight) >= max_global:
+                    return 0
                 active_rows = db.execute(
                     select(TestcaseGenJob.id, TestcaseGenJob.org_id).where(
                         TestcaseGenJob.status.in_(tuple(RUNNING_JOB_STATUSES))

@@ -298,20 +298,35 @@ def cancel_testcase_gen_job(
     problem: Problem,
     job_uuid: str,
 ) -> tuple[TestcaseGenJob, bool]:
-    job = get_testcase_gen_job_or_404(db, problem=problem, job_uuid=job_uuid)
+    cleaned = job_uuid.strip()
+    job = db.execute(
+        select(TestcaseGenJob)
+        .where(
+            TestcaseGenJob.problem_id == problem.id,
+            TestcaseGenJob.job_uuid == cleaned,
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+    if job is None:
+        raise ApiError(
+            404,
+            "TESTCASE_GEN_JOB_NOT_FOUND",
+            "Test case generation job not found",
+        )
     if job.status == "cancelled":
-        return job, False
+        return get_testcase_gen_job_or_404(db, problem=problem, job_uuid=job.job_uuid), False
     if job.status in TERMINAL_JOB_STATUSES:
         raise ApiError(
             409,
             "JOB_ALREADY_TERMINAL",
             f"Cannot cancel job in terminal status '{job.status}'",
         )
+    now = utc_now()
     job.status = "cancelled"
     job.error_code = "CANCELLED"
     job.error_message = "Cancelled by user"
-    job.finished_at = utc_now()
-    job.updated_at = utc_now()
+    job.finished_at = now
+    job.updated_at = now
     db.commit()
     return get_testcase_gen_job_or_404(db, problem=problem, job_uuid=job.job_uuid), True
 
