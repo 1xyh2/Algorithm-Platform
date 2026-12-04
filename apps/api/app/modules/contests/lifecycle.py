@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from redis import Redis
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
@@ -151,6 +151,7 @@ def finalize_contest_in_db(
     now: dt.datetime,
     force_recompute: bool = False,
     contest_already_locked: bool = False,
+    backfill_counters: bool = True,
 ) -> tuple[bool, list[int]]:
     from app.modules.submissions.result_handler import recompute_problem_and_user_status
 
@@ -380,23 +381,79 @@ def finalize_contest_in_db(
     contest.updated_at = resolved_now
     db.flush()
 
-    problem_ids_to_backfill = sorted(
-        {int(cp.problem_id) for cp in cp_rows} | set(submitters_by_problem.keys())
-    )
-    for pid in problem_ids_to_backfill:
+    if backfill_counters:
+        problem_ids_to_backfill = sorted(
+            {int(cp.problem_id) for cp in cp_rows} | set(submitters_by_problem.keys())
+        )
+        for pid in problem_ids_to_backfill:
+            target_uids = sorted(submitters_by_problem.get(pid, set()))
+            if not target_uids and not force_recompute:
+                continue
+            recompute_problem_and_user_status(
+                db,
+                problem_id=pid,
+                user_ids=target_uids,
+                fallback_org_by_user={uid: contest.org_id for uid in target_uids},
+                now=resolved_now,
+            )
+
+    participant_uids = sorted({int(p.user_id) for p in participants})
+    return True, participant_uids
+
+
+def backfill_contest_problem_counters(
+    db: Session,
+    *,
+    contest_id: int,
+    now: dt.datetime,
+    force_recompute: bool = False,
+) -> None:
+    from app.modules.submissions.result_handler import recompute_problem_and_user_status
+
+    resolved_now = normalize_utc_naive(now)
+    is_mysql = is_mysql_session(db)
+    db.rollback()
+    contest = db.get(Contest, contest_id)
+    if contest is None:
+        db.rollback()
+        return
+    org_id = int(contest.org_id)
+    cp_problem_ids = {
+        int(pid)
+        for pid in db.execute(
+            select(ContestProblem.problem_id).where(ContestProblem.contest_id == contest_id)
+        )
+        .scalars()
+        .all()
+    }
+    sub_pairs = db.execute(
+        select(Submission.problem_id, Submission.user_id).where(
+            Submission.context_type == "contest",
+            Submission.context_id == contest_id,
+            Submission.is_terminal.is_(True),
+        )
+    ).all()
+    submitters_by_problem: dict[int, set[int]] = defaultdict(set)
+    for pid, uid in sub_pairs:
+        submitters_by_problem[int(pid)].add(int(uid))
+    db.rollback()
+
+    problem_ids = sorted(cp_problem_ids | set(submitters_by_problem.keys()))
+    for pid in problem_ids:
         target_uids = sorted(submitters_by_problem.get(pid, set()))
         if not target_uids and not force_recompute:
             continue
+        db.rollback()
+        if is_mysql:
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
         recompute_problem_and_user_status(
             db,
             problem_id=pid,
             user_ids=target_uids,
-            fallback_org_by_user={uid: contest.org_id for uid in target_uids},
+            fallback_org_by_user={uid: org_id for uid in target_uids},
             now=resolved_now,
         )
-
-    participant_uids = sorted({int(p.user_id) for p in participants})
-    return True, participant_uids
+        db.commit()
 
 
 def finalize_contest(
@@ -412,12 +469,19 @@ def finalize_contest(
         contest_id=contest_id,
         now=now,
         force_recompute=force_recompute,
+        backfill_counters=False,
     )
     if not changed:
         db.rollback()
         return False
 
     db.commit()
+    backfill_contest_problem_counters(
+        db,
+        contest_id=contest_id,
+        now=now,
+        force_recompute=force_recompute,
+    )
     invalidate_profile_analytics_cache_many(redis_cache, participant_uids)
     refresh_contest_standings_cache(db, redis_cache, contest_id)
     return True

@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from redis import Redis
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
@@ -143,10 +143,12 @@ def recompute_problem_and_user_status(
             .with_for_update()
         ).scalar_one_or_none()
 
-    unfinalized_stmt = select(Contest.id).where(Contest.status != "finalized")
-    if is_mysql:
-        unfinalized_stmt = unfinalized_stmt.with_for_update(read=True)
-    unfinalized_contest_ids = [int(cid) for cid in db.execute(unfinalized_stmt).scalars().all()]
+    unfinalized_contest_ids = [
+        int(cid)
+        for cid in db.execute(select(Contest.id).where(Contest.status != "finalized"))
+        .scalars()
+        .all()
+    ]
 
     sub_filters: list[Any] = [
         Submission.problem_id == problem_id,
@@ -166,8 +168,6 @@ def recompute_problem_and_user_status(
         Submission.finished_at,
         Submission.created_at,
     ).where(*sub_filters)
-    if is_mysql:
-        sub_rows_stmt = sub_rows_stmt.with_for_update(read=True)
     terminal_rows = db.execute(sub_rows_stmt).all()
 
     total_cnt = len(terminal_rows)
@@ -564,6 +564,9 @@ def _apply_terminal_event(
             detail.case_results_json = cases_dicts
             detail.error_message = event.error
 
+        post_commit_backfill_contest_id: int | None = None
+        post_commit_backfill_force: bool = False
+        post_commit_recompute_single: tuple[int, int, int | None] | None = None
         if submission.context_type == "contest":
             db.flush()
             if submission.context_id is not None:
@@ -587,12 +590,10 @@ def _apply_terminal_event(
                         ContestStatus.FINALIZED.value,
                     ):
                         if contest_row.status == ContestStatus.FINALIZED.value:
-                            recompute_problem_and_user_status(
-                                db,
-                                problem_id=submission.problem_id,
-                                user_ids=[submission.user_id],
-                                fallback_org_by_user={submission.user_id: submission.org_id},
-                                now=finished_at,
+                            post_commit_recompute_single = (
+                                int(submission.problem_id),
+                                int(submission.user_id),
+                                submission.org_id,
                             )
                         remaining_pending = int(
                             db.execute(
@@ -614,9 +615,13 @@ def _apply_terminal_event(
                                     contest_row.status == ContestStatus.FINALIZED.value
                                 ),
                                 contest_already_locked=True,
+                                backfill_counters=False,
                             )
                             if changed:
                                 post_commit_extra_user_ids = part_uids
+                                post_commit_backfill_contest_id = cid
+                                post_commit_backfill_force = True
+                                post_commit_recompute_single = None
         elif rejudge:
             db.flush()
             recompute_problem_and_user_status(
@@ -658,6 +663,30 @@ def _apply_terminal_event(
             }
 
         db.commit()
+
+        if submission.context_type == "contest" and submission.context_id is not None:
+            if post_commit_backfill_contest_id is not None:
+                from app.modules.contests.lifecycle import backfill_contest_problem_counters
+
+                backfill_contest_problem_counters(
+                    db,
+                    contest_id=post_commit_backfill_contest_id,
+                    now=finished_at,
+                    force_recompute=post_commit_backfill_force,
+                )
+            elif post_commit_recompute_single is not None:
+                b_pid, b_uid, b_org = post_commit_recompute_single
+                bind = db.get_bind()
+                if bind is not None and bind.dialect.name == "mysql":
+                    db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+                recompute_problem_and_user_status(
+                    db,
+                    problem_id=b_pid,
+                    user_ids=[b_uid],
+                    fallback_org_by_user={b_uid: b_org},
+                    now=finished_at,
+                )
+                db.commit()
 
         logger.info(
             "submission terminal result persisted",

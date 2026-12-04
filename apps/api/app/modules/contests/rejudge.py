@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from redis import Redis
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session, selectinload
 
@@ -77,6 +77,33 @@ if redis.call('LLEN', queue_key) == 0 then
 end
 return 0
 """
+
+_REQUEUE_FRONT_WITH_ORG_LUA = """
+local queue_key = KEYS[1]
+local orgs_key = KEYS[2]
+local item = ARGV[1]
+local org_id = ARGV[2]
+redis.call('LPUSH', queue_key, item)
+redis.call('SADD', orgs_key, org_id)
+return 1
+"""
+
+
+def _requeue_front_with_org(redis_cache: Redis, org_id: int, item_text: str) -> None:
+    queue_key = contest_rejudge_pending_key(org_id)
+    if getattr(redis_cache, "eval", None) is not None:
+        redis_cache.eval(
+            _REQUEUE_FRONT_WITH_ORG_LUA,
+            2,
+            queue_key,
+            REJUDGE_PENDING_ORGS_KEY,
+            item_text,
+            str(org_id),
+        )
+        return
+    redis_cache.lpush(queue_key, item_text)
+    if hasattr(redis_cache, "sadd"):
+        redis_cache.sadd(REJUDGE_PENDING_ORGS_KEY, str(org_id))
 
 
 def _remove_org_if_queue_empty(redis_cache: Redis, org_id: int) -> None:
@@ -657,40 +684,58 @@ def cancel_pending_org_rejudge_backlog(
                 restored_problem_users.setdefault(pid, set()).add(uid)
 
     if restored_count > 0:
+        db.commit()
+
         from app.modules.contests.aggregation import refresh_contest_participant_score
-        from app.modules.contests.lifecycle import finalize_contest_in_db
+        from app.modules.contests.lifecycle import (
+            backfill_contest_problem_counters,
+            finalize_contest_in_db,
+        )
         from app.modules.contests.standings import refresh_contest_standings_cache
         from app.modules.profiles.cache import invalidate_profile_analytics_cache
         from app.modules.submissions.result_handler import recompute_problem_and_user_status
 
         now = normalize_utc_naive(utc_now())
+        is_mysql = is_mysql_session(db)
         for cid, uid in sorted(restored_participant_pairs):
             refresh_contest_participant_score(db, contest_id=cid, user_id=uid, now=now)
         db.commit()
 
         invalidated_users: set[int] = set()
+        finalized_cids: set[int] = set()
         for cid in sorted(restored_contest_ids):
             finalized, affected_uids = finalize_contest_in_db(
                 db,
                 contest_id=cid,
                 now=now,
                 force_recompute=True,
+                backfill_counters=False,
             )
             if finalized:
                 db.commit()
+                finalized_cids.add(cid)
                 invalidated_users.update(affected_uids)
+                backfill_contest_problem_counters(
+                    db,
+                    contest_id=cid,
+                    now=now,
+                    force_recompute=True,
+                )
             else:
                 db.rollback()
 
         if restored_problem_users:
             for pid in sorted(restored_problem_users):
+                db.rollback()
+                if is_mysql:
+                    db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
                 recompute_problem_and_user_status(
                     db,
                     problem_id=pid,
                     user_ids=sorted(restored_problem_users[pid]),
                     now=now,
                 )
-            db.commit()
+                db.commit()
 
         if redis_cache is not None:
             for cid in sorted(restored_contest_ids):
@@ -840,7 +885,7 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
             popped_text = _decode_str(popped_raw)
             if popped_text != peeked_text:
                 release_org_low_slot(redis_cache, job_id=job_id, org_id=org_id)
-                redis_cache.lpush(queue_key, popped_text)
+                _requeue_front_with_org(redis_cache, org_id, popped_text)
                 continue
 
             with ctx.session_factory() as db:
@@ -853,13 +898,18 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
                         previous_snapshot=descriptor.get("previous_snapshot"),
                     )
                     if restored_popped:
+                        db.commit()
                         from app.modules.contests.aggregation import refresh_contest_participant_score
-                        from app.modules.contests.lifecycle import finalize_contest_in_db
+                        from app.modules.contests.lifecycle import (
+                            backfill_contest_problem_counters,
+                            finalize_contest_in_db,
+                        )
                         from app.modules.contests.standings import refresh_contest_standings_cache
                         from app.modules.profiles.cache import invalidate_profile_analytics_cache
                         from app.modules.submissions.result_handler import recompute_problem_and_user_status
 
                         now_restore = normalize_utc_naive(utc_now())
+                        is_mysql = is_mysql_session(db)
                         sub_row = db.execute(
                             select(Submission.user_id, Submission.problem_id).where(
                                 Submission.id == sub_id
@@ -876,11 +926,21 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
                                 contest_id=contest_id,
                                 now=now_restore,
                                 force_recompute=True,
+                                backfill_counters=False,
                             )
                             if finalized:
                                 db.commit()
+                                backfill_contest_problem_counters(
+                                    db,
+                                    contest_id=contest_id,
+                                    now=now_restore,
+                                    force_recompute=True,
+                                )
                             else:
                                 db.rollback()
+                            db.rollback()
+                            if is_mysql:
+                                db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
                             recompute_problem_and_user_status(
                                 db,
                                 problem_id=r_pid,
@@ -894,8 +954,6 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
                                 pass
                             for u in aff_uids:
                                 invalidate_profile_analytics_cache(redis_cache, u)
-                        else:
-                            db.commit()
                     else:
                         db.commit()
                     cancel_pending_org_rejudge_backlog(
@@ -972,7 +1030,7 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
                         extra={"org_id": org_id, "submission_id": sub_id, "judge_job_id": job_id},
                     )
                     release_org_low_slot(redis_cache, job_id=job_id, org_id=org_id)
-                    redis_cache.lpush(queue_key, popped_text)
+                    _requeue_front_with_org(redis_cache, org_id, popped_text)
                     db.rollback()
                     break
                 db.rollback()
