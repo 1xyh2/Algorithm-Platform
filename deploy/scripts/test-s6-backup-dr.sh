@@ -862,6 +862,88 @@ grep -q "backup cycle completed" "$LOCK_RUN1_LOG" || fail "Run 1 missing complet
 [[ -z "$(find "$LOCK_TMP" -mindepth 1 -maxdepth 1)" ]] || fail "Run 1 left temp dir behind in TMPDIR"
 pass "Verified concurrent --once fails flock without deleting Run 1 temp SQL dump and Run 1 completes cleanly"
 
+PARENT_BIN="$TMP_ROOT/stub-parent-bin"
+PARENT_BACKUPS="$TMP_ROOT/reg-parent-backups"
+PARENT_TMP="$TMP_ROOT/reg-parent-tmp"
+PARENT_ASSETS="$TMP_ROOT/reg-parent-assets"
+mkdir -p "$PARENT_BIN" "$PARENT_BACKUPS" "$PARENT_TMP" "$PARENT_ASSETS"
+chmod 0777 "$PARENT_BACKUPS" "$PARENT_TMP"
+dd if=/dev/urandom of="${PARENT_ASSETS}/unchanged-8m.bin" bs=1M count=8 status=none
+cat > "$PARENT_BIN/mysqldump" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+for arg in "$@"; do
+  case "$arg" in
+    --result-file=*) out="${arg#--result-file=}" ;;
+  esac
+done
+printf 'SELECT 1;\n' > "$out"
+EOF
+chmod 0755 "$PARENT_BIN/mysqldump"
+
+cat > "$PARENT_BIN/restic" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "backup" ]]; then
+  /usr/bin/restic "$@" | tee /backups/last-restic-backup.jsonl
+  exit "${PIPESTATUS[0]}"
+fi
+exec /usr/bin/restic "$@"
+EOF
+chmod 0755 "$PARENT_BIN/restic"
+
+parent_snap1_id=""
+for parent_round in 1 2; do
+  PARENT_LOG="$TMP_ROOT/reg-parent-run-${parent_round}.log"
+  docker run --rm \
+    -e "PATH=/stub-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    -e "TMPDIR=/work-tmp" \
+    -e "MYSQL_HOST=mysql" \
+    -e "MYSQL_DATABASE=algorithm_platform" \
+    -e "MYSQL_USER=algo_app" \
+    -e "MYSQL_PASSWORD=parent-db-pw" \
+    -e "RESTIC_REPOSITORY=/backups/restic-repo" \
+    -e "RESTIC_PASSWORD=parent-restic-pw" \
+    -v "${PARENT_BIN}:/stub-bin:ro" \
+    -v "${PARENT_BACKUPS}:/backups:rw" \
+    -v "${PARENT_TMP}:/work-tmp:rw" \
+    -v "${DUMMY_TC_DIR}:/data/testcases:ro" \
+    -v "${PARENT_ASSETS}:/data/assets:ro" \
+    "$BACKUP_IMAGE" --once >"$PARENT_LOG" 2>&1
+  audit_backup_json_logs "parent-reuse-run-${parent_round}" "$PARENT_LOG"
+  grep -q "backup cycle completed" "$PARENT_LOG" || fail "Parent reuse run ${parent_round} did not complete"
+  [[ -z "$(find "$PARENT_TMP" -mindepth 1 -maxdepth 1)" ]] || fail "Parent reuse run ${parent_round} left temp dir behind"
+  cp "${PARENT_BACKUPS}/last-restic-backup.jsonl" "$TMP_ROOT/reg-parent-summary-${parent_round}.jsonl"
+  if [[ "$parent_round" == "1" ]]; then
+    parent_snap1_id="$(jq -r 'select(.msg == "restic snapshot created") | .snapshot_id // empty' "$PARENT_LOG" | tail -n 1)"
+  fi
+done
+
+parent_snaps_json="$(docker run --rm \
+  --entrypoint restic \
+  -e "RESTIC_REPOSITORY=/backups/restic-repo" \
+  -e "RESTIC_PASSWORD=parent-restic-pw" \
+  -v "${PARENT_BACKUPS}:/backups:ro" \
+  "$BACKUP_IMAGE" --no-lock snapshots --json)"
+python3 - "$parent_snap1_id" "$parent_snaps_json" "$TMP_ROOT/reg-parent-summary-2.jsonl" <<'PY'
+import json, sys
+snap1_id = sys.argv[1]
+snaps = sorted(json.loads(sys.argv[2]), key=lambda s: s["time"])
+assert snap1_id, "missing round 1 snapshot_id"
+assert len(snaps) >= 1, f"expected >=1 snapshot, got {len(snaps)}"
+latest = snaps[-1]
+assert "/work-tmp/alg-backup-dump/algorithm_platform.sql" in latest.get("paths", []), f"unexpected snapshot paths: {latest.get('paths')}"
+assert str(latest.get("parent", "")).startswith(snap1_id), f"expected snapshot 2 parent to start with {snap1_id}, got {latest.get('parent')}"
+with open(sys.argv[3], "r", encoding="utf-8") as fh:
+    events = [json.loads(line) for line in fh if line.strip()]
+summary = [e for e in events if e.get("message_type") == "summary"][-1]
+assert summary["files_new"] == 0, f"expected 0 new files on round 2, got {summary}"
+assert summary["files_unmodified"] >= 2, f"expected >=2 unmodified files (reused from parent), got {summary}"
+assert summary["data_added"] < 100_000, f"expected small incremental data_added, got {summary}"
+PY
+pass "Verified consecutive backup cycles keep deterministic dump path, link restic parent snapshot, and skip re-reading unchanged assets"
+
 echo "=== 7. Run verify-backup.sh restore drill end to end (primary volume, remote copy, and failing volume cleanup) ==="
 vols_before_drill="$TMP_ROOT/vols-before-drill.txt"
 vols_after_pass="$TMP_ROOT/vols-after-pass.txt"

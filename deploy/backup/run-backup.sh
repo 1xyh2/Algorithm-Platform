@@ -24,6 +24,7 @@ STOP_SIGNAL_CODE=143
 SLEEP_PID=""
 ACTIVE_CHILD_PID=""
 WORK_DIR=""
+DUMP_STAGE_DIR=""
 
 redact_text() {
   local text="${1:-}"
@@ -61,6 +62,10 @@ cleanup_work_dir() {
     rm -rf "$WORK_DIR"
   fi
   WORK_DIR=""
+  if [[ -n "${DUMP_STAGE_DIR:-}" && -d "$DUMP_STAGE_DIR" ]]; then
+    rm -rf "$DUMP_STAGE_DIR"
+  fi
+  DUMP_STAGE_DIR=""
 }
 
 terminate_active_child() {
@@ -390,6 +395,16 @@ _run_backup_locked() {
     return 1
   fi
 
+  # Deterministic SQL dump staging path (safe because flock -n 9 is already held)
+  # so restic sees identical target paths across cycles and matches the parent snapshot.
+  DUMP_STAGE_DIR="${TMPDIR:-/tmp}/alg-backup-dump"
+  rm -rf "$DUMP_STAGE_DIR"
+  if ! mkdir -p "$DUMP_STAGE_DIR" || ! chmod 700 "$DUMP_STAGE_DIR"; then
+    cleanup_work_dir
+    log_json "error" "failed to prepare backup dump directory"
+    return 1
+  fi
+
   if ! ensure_restic_repo; then
     cleanup_work_dir
     if [[ "$STOP_REQUESTED" -ne 0 ]]; then
@@ -399,7 +414,7 @@ _run_backup_locked() {
     return 1
   fi
 
-  local dump_file="${WORK_DIR}/${MYSQL_DATABASE}.sql"
+  local dump_file="${DUMP_STAGE_DIR}/${MYSQL_DATABASE}.sql"
   local err_file err_out
   err_file="$(mktemp "${WORK_DIR}/backup-step-err.XXXXXX")" || {
     cleanup_work_dir
