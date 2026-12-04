@@ -594,6 +594,11 @@ def test_assignment_service_rbac_dynamic_roster_seams_and_constraints(
         assert [p.problem_id for p in reordered.problems] == [p_org.id, p_pub.id]
         assert [p.sort_order for p in reordered.problems] == [0, 1]
 
+        with pytest.raises(ApiError) as exc_no_class:
+            publish_assignment(db, scoped=t1_ctx, assignment_id=created.id, now_utc=t0)
+        assert exc_no_class.value.status_code == 422
+        assert exc_no_class.value.code == "ASSIGNMENT_NO_CLASS_TARGETS"
+
         with pytest.raises(ApiError) as exc_unassigned_cls:
             replace_assignment_targets(
                 db,
@@ -626,6 +631,18 @@ def test_assignment_service_rbac_dynamic_roster_seams_and_constraints(
         published = publish_assignment(db, scoped=t1_ctx, assignment_id=created.id, now_utc=t0)
         assert published.status == AssignmentStatus.PUBLISHED
         assert published.published_at == t0
+
+        with pytest.raises(ApiError) as exc_clear_classes:
+            replace_assignment_targets(
+                db,
+                scoped=t1_ctx,
+                assignment_id=created.id,
+                class_ids=[],
+                student_ids=[student_a3.id],
+                now_utc=t0,
+            )
+        assert exc_clear_classes.value.status_code == 422
+        assert exc_clear_classes.value.code == "ASSIGNMENT_NO_CLASS_TARGETS"
 
         db.add(ClassStudent(class_id=cls_a1.id, student_id=student_a2.id, org_id=org_a.id))
         db.add_all(
@@ -796,6 +813,41 @@ def test_assignment_service_rbac_dynamic_roster_seams_and_constraints(
             db, ctx=stu_a2_ctx, assignment_id=created.id, now_utc=due
         )
         assert [p.problem_code for p in stu_detail.problems] == ["P1002", "P1001"]
+
+        p_org.visibility = "private"
+        db.commit()
+        stu_detail_after_priv = get_student_assignment_detail(
+            db, ctx=stu_a2_ctx, assignment_id=created.id, now_utc=due
+        )
+        assert [p.problem_code for p in stu_detail_after_priv.problems] == ["P1001"]
+        assert stu_detail_after_priv.progress.total_problems == 1
+        stu_list_after_priv = list_student_assignments(db, ctx=stu_a2_ctx, now_utc=due)
+        created_summary = next(item for item in stu_list_after_priv.items if item.id == created.id)
+        assert created_summary.progress.total_problems == 1
+        p_org.visibility = "org_only"
+        db.commit()
+
+        db.query(ClassTeacher).filter(
+            ClassTeacher.class_id == cls_a1.id,
+            ClassTeacher.teacher_id == teacher_a1.id,
+        ).delete()
+        db.commit()
+        with pytest.raises(ApiError) as exc_removed_matrix:
+            get_assignment_matrix(db, scoped=t1_ctx, assignment_id=created.id)
+        assert exc_removed_matrix.value.status_code == 403
+        with pytest.raises(ApiError) as exc_removed_drill:
+            get_assignment_cell_submissions(
+                db,
+                scoped=t1_ctx,
+                assignment_id=created.id,
+                student_id=student_a1.id,
+                problem_id=p_pub.id,
+                now_utc=t0 + dt.timedelta(hours=1),
+            )
+        assert exc_removed_drill.value.status_code == 403
+        assert list_teach_assignments(db, scoped=t1_ctx).items == []
+        db.add(ClassTeacher(class_id=cls_a1.id, teacher_id=teacher_a1.id, org_id=org_a.id, is_lead=True))
+        db.commit()
 
         assert governance_seams.has_cross_org_phase2_references(db, p_pub.id, org_a.id) is False
         assert governance_seams.has_cross_org_phase2_references(db, p_pub.id, None) is True

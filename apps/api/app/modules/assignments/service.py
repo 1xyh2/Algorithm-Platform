@@ -6,7 +6,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import cast
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.clock import normalize_optional_utc_naive, normalize_utc_naive
@@ -133,23 +133,24 @@ def _assert_teach_assignment_access(
     }
     is_creator = assignment.created_by == scoped.actor_user.id
 
-    if not require_write:
-        if is_creator or bool(target_class_ids & teacher_class_ids):
+    if target_class_ids:
+        if not require_write:
+            if bool(target_class_ids & teacher_class_ids):
+                return teacher_class_ids
+            raise ApiError(403, "FORBIDDEN", "You are not authorized to access this assignment")
+        if target_class_ids.issubset(teacher_class_ids):
             return teacher_class_ids
+        raise ApiError(
+            403,
+            "FORBIDDEN",
+            "You cannot modify an assignment targeting classes you are not assigned to",
+        )
+
+    if is_creator and assignment.status == AssignmentStatus.DRAFT.value:
+        return teacher_class_ids
+
+    if not require_write:
         raise ApiError(403, "FORBIDDEN", "You are not authorized to access this assignment")
-
-    if is_creator:
-        if target_class_ids and not target_class_ids.issubset(teacher_class_ids):
-            raise ApiError(
-                403,
-                "FORBIDDEN",
-                "You cannot modify an assignment targeting classes you are not assigned to",
-            )
-        return teacher_class_ids
-
-    if target_class_ids and target_class_ids.issubset(teacher_class_ids):
-        return teacher_class_ids
-
     raise ApiError(403, "FORBIDDEN", "You are not authorized to modify this assignment")
 
 
@@ -282,10 +283,11 @@ def _compute_teacher_matrix_scope(
         for t in assignment.targets
         if t.target_type == AssignmentTargetType.CLASS.value and t.class_id is not None
     }
-    is_creator = assignment.created_by == scoped.actor_user.id
-    if is_creator or target_class_ids.issubset(teacher_class_ids):
-        return None, True
-    return teacher_class_ids, False
+    if target_class_ids:
+        if target_class_ids.issubset(teacher_class_ids):
+            return None, True
+        return teacher_class_ids, False
+    return teacher_class_ids, bool(teacher_class_ids)
 
 
 def _assignment_targets_to_response(
@@ -639,6 +641,17 @@ def list_teach_assignments(
         stmt = stmt.where(class_target_exists)
 
     if scoped.actor_user.role == Role.TEACHER:
+        any_class_target_exists = exists(
+            select(AssignmentTarget.id).where(
+                AssignmentTarget.assignment_id == Assignment.id,
+                AssignmentTarget.target_type == AssignmentTargetType.CLASS.value,
+            )
+        )
+        own_untargeted_draft = and_(
+            Assignment.created_by == scoped.actor_user.id,
+            Assignment.status == AssignmentStatus.DRAFT.value,
+            ~any_class_target_exists,
+        )
         if teacher_class_ids:
             teacher_target_exists = exists(
                 select(AssignmentTarget.id).where(
@@ -647,14 +660,9 @@ def list_teach_assignments(
                     AssignmentTarget.class_id.in_(teacher_class_ids),
                 )
             )
-            stmt = stmt.where(
-                or_(
-                    Assignment.created_by == scoped.actor_user.id,
-                    teacher_target_exists,
-                )
-            )
+            stmt = stmt.where(or_(teacher_target_exists, own_untargeted_draft))
         else:
-            stmt = stmt.where(Assignment.created_by == scoped.actor_user.id)
+            stmt = stmt.where(own_untargeted_draft)
 
     assignments = db.execute(stmt).scalars().all()
     items: list[TeachAssignmentSummaryResponse] = []
@@ -805,6 +813,12 @@ def replace_assignment_targets(
     )
     if assignment.status == AssignmentStatus.ARCHIVED.value:
         raise ApiError(409, "ASSIGNMENT_ARCHIVED", "Archived assignments cannot be modified")
+    if assignment.status == AssignmentStatus.PUBLISHED.value and not class_ids:
+        raise ApiError(
+            422,
+            "ASSIGNMENT_NO_CLASS_TARGETS",
+            "Published assignment must target at least one class",
+        )
 
     now = _effective_now(now_utc)
     _validate_and_replace_targets(
@@ -875,6 +889,17 @@ def publish_assignment(
             "PROBLEM_NOT_VISIBLE",
             "All problems in a published assignment must be visible to students in this organization",
             extra={"invalid_problem_ids": invisible_ids},
+        )
+
+    has_class_target = any(
+        t.target_type == AssignmentTargetType.CLASS.value and t.class_id is not None
+        for t in assignment.targets
+    )
+    if not has_class_target:
+        raise ApiError(
+            422,
+            "ASSIGNMENT_NO_CLASS_TARGETS",
+            "Assignment must target at least one class before publishing",
         )
 
     now = _effective_now(now_utc)
@@ -1282,7 +1307,9 @@ def list_student_assignments(
     assignments = (
         db.execute(
             select(Assignment)
-            .options(selectinload(Assignment.problem_links))
+            .options(
+                selectinload(Assignment.problem_links).selectinload(AssignmentProblem.problem)
+            )
             .where(
                 Assignment.org_id == org_id,
                 Assignment.status == AssignmentStatus.PUBLISHED.value,
@@ -1313,6 +1340,12 @@ def list_student_assignments(
 
     items: list[StudentAssignmentSummaryResponse] = []
     for asgn in assignments:
+        visible_links = [
+            link
+            for link in asgn.problem_links
+            if link.problem.status == "published"
+            and _is_problem_student_visible_in_org(link.problem, org_id)
+        ]
         cell_statuses = [
             derive_assignment_cell_status(
                 status_map.get((student_id, link.problem_id)),
@@ -1320,7 +1353,7 @@ def list_student_assignments(
                 due_at=asgn.due_at,
                 hard_deadline=bool(asgn.hard_deadline),
             )
-            for link in asgn.problem_links
+            for link in visible_links
         ]
         progress = compute_assignment_progress(cell_statuses)
         is_overdue = asgn.due_at is not None and now > normalize_utc_naive(asgn.due_at)
@@ -1379,10 +1412,15 @@ def get_student_assignment_detail(
     if assignment is None:
         raise ApiError(404, "NOT_FOUND", "Assignment not found")
 
-    ordered_links = sorted(
-        assignment.problem_links,
-        key=lambda link: (link.sort_order, link.problem_id),
-    )
+    ordered_links = [
+        link
+        for link in sorted(
+            assignment.problem_links,
+            key=lambda link: (link.sort_order, link.problem_id),
+        )
+        if link.problem.status == "published"
+        and _is_problem_student_visible_in_org(link.problem, org_id)
+    ]
     problem_ids = [link.problem_id for link in ordered_links]
     status_map = _fetch_user_problem_status_map(
         db,
