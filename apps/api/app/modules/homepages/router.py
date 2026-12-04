@@ -49,16 +49,18 @@ def get_teach_home(
     class_id: int | None = Query(default=None, ge=1),
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> TeachHomeResponse:
-    return build_teach_home(db, scoped=scoped, class_id=class_id)
+    return build_teach_home(db, scoped=scoped, class_id=class_id, now_utc=now_utc)
 
 
 @router.get("/org", response_model=OrgHomeResponse)
 def get_org_home(
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.ORG_ADMIN)),
     db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> OrgHomeResponse:
-    return build_org_home(db, scoped=scoped)
+    return build_org_home(db, scoped=scoped, now_utc=now_utc)
 
 
 @router.get("/admin", response_model=AdminHomeResponse)

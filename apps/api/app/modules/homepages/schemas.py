@@ -60,6 +60,31 @@ class DashboardRecentSubmissionItem(BaseModel):
     created_at: dt.datetime
 
 
+class DashboardAssignmentItem(BaseModel):
+    assignment_id: int
+    title: str
+    due_at: dt.datetime | None = None
+    hard_deadline: bool = False
+    is_overdue: bool = False
+    completed_on_time: int = 0
+    completed_late: int = 0
+    total_problems: int = 0
+    completion_rate: float = 0.0
+
+
+class DashboardContestItem(BaseModel):
+    contest_id: int
+    title: str
+    scoring_mode: str
+    effective_phase: str
+    start_at: dt.datetime
+    end_at: dt.datetime
+    is_exam_mode: bool = False
+    is_enrolled: bool = False
+    single_device_lock: bool = False
+    lock_workspace_tree: bool = False
+
+
 class DashboardHomeResponse(BaseModel):
     daily_checkin: DailyCheckinStatusResponse
     active_attendance_sessions: list[ActiveAttendanceSessionResponse]
@@ -68,6 +93,9 @@ class DashboardHomeResponse(BaseModel):
         default_factory=DashboardPracticeSummary
     )
     recent_submissions: list[DashboardRecentSubmissionItem] = Field(default_factory=list)
+    upcoming_assignments: list[DashboardAssignmentItem] = Field(default_factory=list)
+    upcoming_contests: list[DashboardContestItem] = Field(default_factory=list)
+    server_time_utc: dt.datetime | None = None
 
 
 class TeachClassOption(BaseModel):
@@ -111,6 +139,28 @@ class TeachProblemQueueSummary(BaseModel):
     items: list[HomeProblemSummaryItem]
 
 
+class TeachHomeAssignmentItem(BaseModel):
+    assignment_id: int
+    title: str
+    due_at: dt.datetime | None = None
+    hard_deadline: bool = False
+    problem_count: int = 0
+    target_student_count: int = 0
+    avg_completion_rate: float = 0.0
+
+
+class TeachHomeContestItem(BaseModel):
+    contest_id: int
+    title: str
+    scoring_mode: str
+    effective_phase: str
+    start_at: dt.datetime
+    end_at: dt.datetime
+    is_exam_mode: bool = False
+    participant_count: int = 0
+    unacknowledged_alert_count: int = 0
+
+
 class StudentNeedingAttentionItem(BaseModel):
     student_id: int
     username: str
@@ -120,6 +170,7 @@ class StudentNeedingAttentionItem(BaseModel):
     recent_submissions_7d: int
     absent_latest_closed_session: bool
     latest_closed_session_id: int | None = None
+    overdue_assignment_count: int = 0
     reasons: list[str]
 
 
@@ -134,6 +185,9 @@ class TeachHomeResponse(BaseModel):
     today_attendance: TeachTodayAttendanceSummary
     problem_queue: TeachProblemQueueSummary
     students_needing_attention: list[StudentNeedingAttentionItem]
+    ongoing_assignments: list[TeachHomeAssignmentItem] = Field(default_factory=list)
+    active_contests: list[TeachHomeContestItem] = Field(default_factory=list)
+    server_time_utc: dt.datetime | None = None
 
 
 class OrgAttendanceSummary(BaseModel):
@@ -161,6 +215,10 @@ class OrgHomeResponse(BaseModel):
     active_student_count: int
     total_student_count: int
     attendance_summary: OrgAttendanceSummary
+    active_assignments_count: int = 0
+    active_contests_count: int = 0
+    running_contests_count: int = 0
+    finalized_contests_count: int = 0
 
 
 class JudgeLanguageSummary(BaseModel):

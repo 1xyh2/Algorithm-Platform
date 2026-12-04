@@ -285,6 +285,151 @@ def summarize_attendance_entries(
 
 
 @dataclass(frozen=True)
+class RawContestParticipationData:
+    contest_id: int
+    title: str
+    scoring_mode: str
+    start_at: str
+    final_score: int
+    solved_count: int
+    penalty: int
+    final_rank: int
+    total_participants: int
+    is_exam_mode: bool
+    disclose_exam_rank_to_students: bool
+    proctor_alert_count: int
+
+
+@dataclass(frozen=True)
+class ProjectedContestHistoryData:
+    contest_id: int
+    title: str
+    scoring_mode: str
+    start_at: str
+    final_score: int
+    solved_count: int
+    penalty: int
+    final_rank: int | None
+    total_participants: int
+    percentile: float | None
+    is_exam_mode: bool
+    rank_hidden: bool
+    proctor_alert_count: int | None
+
+
+@dataclass(frozen=True)
+class ProjectedPercentileTrendPoint:
+    contest_id: int
+    title: str
+    start_at: str
+    final_rank: int
+    total_participants: int
+    percentile: float
+
+
+@dataclass(frozen=True)
+class RawExamProctorAlertData:
+    contest_id: int
+    contest_title: str
+    switched_at: str
+    old_ip: str | None
+    new_ip: str | None
+    acknowledged_by: int | None
+    acknowledged_at: str | None
+
+
+def compute_contest_percentile(
+    final_rank: int | None,
+    total_participants: int | None,
+) -> float | None:
+    if (
+        final_rank is None
+        or total_participants is None
+        or final_rank < 1
+        or total_participants < 1
+    ):
+        return None
+    return round((final_rank / total_participants) * 100.0, 1)
+
+
+def project_contest_history_and_trend(
+    entries: Sequence[RawContestParticipationData],
+    *,
+    viewer_is_student: bool,
+) -> tuple[list[ProjectedContestHistoryData], list[ProjectedPercentileTrendPoint]]:
+    ordered_desc = sorted(
+        entries,
+        key=lambda item: (item.start_at, item.contest_id),
+        reverse=True,
+    )
+    history: list[ProjectedContestHistoryData] = []
+    trend_candidates: list[ProjectedPercentileTrendPoint] = []
+
+    for entry in ordered_desc:
+        rank_hidden = bool(
+            viewer_is_student
+            and entry.is_exam_mode
+            and not entry.disclose_exam_rank_to_students
+        )
+        computed_percentile = compute_contest_percentile(
+            entry.final_rank,
+            entry.total_participants,
+        )
+        final_rank = None if rank_hidden else entry.final_rank
+        percentile = None if rank_hidden else computed_percentile
+        proctor_alert_count = None if viewer_is_student else entry.proctor_alert_count
+
+        history.append(
+            ProjectedContestHistoryData(
+                contest_id=entry.contest_id,
+                title=entry.title,
+                scoring_mode=entry.scoring_mode,
+                start_at=entry.start_at,
+                final_score=entry.final_score,
+                solved_count=entry.solved_count,
+                penalty=entry.penalty,
+                final_rank=final_rank,
+                total_participants=entry.total_participants,
+                percentile=percentile,
+                is_exam_mode=entry.is_exam_mode,
+                rank_hidden=rank_hidden,
+                proctor_alert_count=proctor_alert_count,
+            )
+        )
+        if not rank_hidden and final_rank is not None and percentile is not None:
+            trend_candidates.append(
+                ProjectedPercentileTrendPoint(
+                    contest_id=entry.contest_id,
+                    title=entry.title,
+                    start_at=entry.start_at,
+                    final_rank=final_rank,
+                    total_participants=entry.total_participants,
+                    percentile=percentile,
+                )
+            )
+
+    trend_asc = sorted(
+        trend_candidates,
+        key=lambda item: (item.start_at, item.contest_id),
+    )
+    return history, trend_asc
+
+
+def project_exam_proctor_alerts(
+    alerts: Sequence[RawExamProctorAlertData],
+    *,
+    viewer_is_student: bool,
+) -> list[RawExamProctorAlertData] | None:
+    if viewer_is_student:
+        return None
+    return sorted(
+        alerts,
+        key=lambda item: (item.switched_at, item.contest_id),
+        reverse=True,
+    )
+
+
+@dataclass(frozen=True)
 class CsvRecentSubmissionRow:
     submission_id: int
     problem_code: str

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import datetime as dt
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from app.modules.attendance.domain import AttendanceRecordStatus
 from app.modules.auth.schemas import UserSummaryResponse
@@ -107,6 +108,60 @@ class ProfileRecentSubmissionItem(BaseModel):
     created_at: dt.datetime
 
 
+class ProfileContestHistoryItem(BaseModel):
+    contest_id: int
+    title: str
+    scoring_mode: str
+    start_at: dt.datetime
+    final_score: int
+    solved_count: int
+    penalty: int
+    final_rank: int | None = None
+    total_participants: int
+    percentile: float | None = None
+    is_exam_mode: bool = False
+    rank_hidden: bool = False
+    proctor_alert_count: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if self.proctor_alert_count is None:
+            data.pop("proctor_alert_count", None)
+        return data
+
+
+class ProfilePercentileTrendPoint(BaseModel):
+    contest_id: int
+    title: str
+    start_at: dt.datetime
+    final_rank: int
+    total_participants: int
+    percentile: float
+
+
+class ProfileAssignmentProgressItem(BaseModel):
+    assignment_id: int
+    title: str
+    due_at: dt.datetime | None = None
+    hard_deadline: bool = False
+    is_overdue: bool = False
+    completed_on_time: int = 0
+    completed_late: int = 0
+    total_problems: int = 0
+    completion_rate: float = 0.0
+
+
+class ProfileExamProctorAlertItem(BaseModel):
+    contest_id: int
+    contest_title: str
+    switched_at: str
+    old_ip: str | None = None
+    new_ip: str | None = None
+    acknowledged_by: int | None = None
+    acknowledged_at: str | None = None
+
+
 class ProfileAnalyticsResponse(BaseModel):
     user_id: int
     username: str
@@ -126,6 +181,17 @@ class ProfileAnalyticsResponse(BaseModel):
     attendance: ProfileAttendanceOverview
     practice: ProfilePracticeOverview
     recent_submissions: list[ProfileRecentSubmissionItem]
+    contest_history: list[ProfileContestHistoryItem] = Field(default_factory=list)
+    percentile_trend: list[ProfilePercentileTrendPoint] = Field(default_factory=list)
+    assignment_progress: list[ProfileAssignmentProgressItem] = Field(default_factory=list)
+    exam_proctor_alerts: list[ProfileExamProctorAlertItem] | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if self.exam_proctor_alerts is None:
+            data.pop("exam_proctor_alerts", None)
+        return data
 
 
 class SelfProfileUpdateRequest(BaseModel):
