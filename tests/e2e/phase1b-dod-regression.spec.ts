@@ -737,6 +737,19 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
     expect(zipBytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
     expect(zipBytes.includes(Buffer.from("password_hash"))).toBe(false);
 
+    const exportListResp = await orgAdminPage.request.get("/api/v1/org/exports");
+    expect(exportListResp.status()).toBe(200);
+    const exportListJson = (await exportListResp.json()) as {
+      items: Array<{ status: string; finished_at: string | null; expires_at: string | null }>;
+    };
+    const readyExport = exportListJson.items.find((item) => item.status === "ready");
+    expect(readyExport).toBeTruthy();
+    expect(readyExport!.finished_at).toBeTruthy();
+    expect(readyExport!.expires_at).toBeTruthy();
+    const exportTtlMs =
+      Date.parse(readyExport!.expires_at!) - Date.parse(readyExport!.finished_at!);
+    expect(exportTtlMs).toBe(24 * 60 * 60 * 1000);
+
     // S6: Super Admin suspends org -> active student kicked out immediately
     await stu1Page.goto("/dashboard");
     await expect(stu1Page).toHaveURL(/\/dashboard$/);

@@ -595,6 +595,38 @@ def test_phase1b_complete_cross_organization_404_matrix(phase1b_matrix_env: dict
         assert rep_list_b.status_code == 200
         assert all(item["id"] != org_a_report_id for item in rep_list_b.json()["items"])
 
+        exports_list_b = c_oab.request("GET", "/api/v1/org/exports")
+        assert exports_list_b.status_code == 200, exports_list_b.text
+        for item in exports_list_b.json()["items"]:
+            assert item["public_id"] != org_a_export_id, f"Org B exports leaked Org A export: {item}"
+            assert item["org_id"] == org_b_id, f"Org B exports leaked foreign org_id: {item}"
+
+        exports_list_super_b = c_super.request("GET", "/api/v1/org/exports", headers=org_b_hdr)
+        assert exports_list_super_b.status_code == 200, exports_list_super_b.text
+        for item in exports_list_super_b.json()["items"]:
+            assert item["public_id"] != org_a_export_id
+            assert item["org_id"] == org_b_id
+
+        tokens_list_b = c_oab.request("GET", "/api/v1/org/import-tokens")
+        assert tokens_list_b.status_code == 200, tokens_list_b.text
+        assert all(item["id"] != org_a_token_id for item in tokens_list_b.json()["items"])
+
+        teach_promo_list_b = c_tb.request("GET", "/api/v1/teach/promotion-requests?page_size=100")
+        assert teach_promo_list_b.status_code == 200, teach_promo_list_b.text
+        assert all(item["id"] != org_a_promo_id for item in teach_promo_list_b.json()["items"])
+
+        teach_prop_list_b = c_tb.request("GET", "/api/v1/teach/edit-proposals?page_size=100")
+        assert teach_prop_list_b.status_code == 200, teach_prop_list_b.text
+        assert all(item["id"] != org_a_proposal_id for item in teach_prop_list_b.json()["items"])
+
+        teach_rep_list_b = c_tb.request("GET", "/api/v1/teach/data-issue-reports?page_size=100")
+        assert teach_rep_list_b.status_code == 200, teach_rep_list_b.text
+        assert all(item["id"] != org_a_report_id for item in teach_rep_list_b.json()["items"])
+
+        teach_promoted_b = c_tb.request("GET", "/api/v1/teach/promoted-problems?page_size=100")
+        assert teach_promoted_b.status_code == 200, teach_promoted_b.text
+        assert all(item["code"] != org_a_promoted_code for item in teach_promoted_b.json()["items"])
+
         esc_resp = httpx.post(
             f"{_api_base_url()}/api/v1/import/problems?visibility=platform_public",
             headers={"Authorization": f"Bearer {org_b_token_plain}"},

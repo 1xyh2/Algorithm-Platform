@@ -451,10 +451,10 @@ for f in "$REPO_ROOT"/deploy/scripts/*.sh "$REPO_ROOT/deploy/backup/run-backup.s
 done
 pass "All deploy/scripts/*.sh and deploy/backup/run-backup.sh passed bash -n"
 
-if git -C "$REPO_ROOT" rev-parse --verify "${BASE_IMMUTABLE_REF}^{commit}" >/dev/null 2>&1; then
-  boundary_diff="$(git -C "$REPO_ROOT" diff "$BASE_IMMUTABLE_REF" -- services/judge-engine apps/api/alembic/versions)"
-  [[ -z "$boundary_diff" ]] || fail "Forbidden diff detected in services/judge-engine or apps/api/alembic/versions:\n$boundary_diff"
-fi
+git -C "$REPO_ROOT" rev-parse --verify "${BASE_IMMUTABLE_REF}^{commit}" >/dev/null 2>&1 \
+  || fail "Required immutable baseline commit not found: $BASE_IMMUTABLE_REF"
+boundary_diff="$(git -C "$REPO_ROOT" diff "$BASE_IMMUTABLE_REF" -- services/judge-engine apps/api/alembic/versions)"
+[[ -z "$boundary_diff" ]] || fail "Forbidden diff detected in services/judge-engine or apps/api/alembic/versions:\n$boundary_diff"
 boundary_untracked="$(git -C "$REPO_ROOT" status --porcelain -- services/judge-engine apps/api/alembic/versions)"
 [[ -z "$boundary_untracked" ]] || fail "Modified/untracked files in services/judge-engine or apps/api/alembic/versions: $boundary_untracked"
 pass "Hard boundaries confirmed: zero diff in services/judge-engine/ and apps/api/alembic/versions/"
@@ -806,12 +806,13 @@ echo "--- 3c. Live tools/crawlers Bearer push suite across Luogu, Codeforces, an
 BOOTSTRAP_ADMIN_USER="$(grep '^BOOTSTRAP_SUPER_ADMIN_USERNAME=' "$TMP_ROOT/std.env" | cut -d= -f2-)"
 BOOTSTRAP_ADMIN_PASS="$(grep '^BOOTSTRAP_SUPER_ADMIN_PASSWORD=' "$TMP_ROOT/std.env" | cut -d= -f2-)"
 
-docker run --rm --name "${STD_PROJECT}-crawler-live" \
+CRAWLER_LIVE_OUT="$TMP_ROOT/crawler-live.out"
+docker run --rm -i --name "${STD_PROJECT}-crawler-live" \
   --network "${STD_PROJECT}_edge" \
   -e API_BASE_URL="http://nginx:80" \
   -e ADMIN_USER="$BOOTSTRAP_ADMIN_USER" \
   -e ADMIN_PASS="$BOOTSTRAP_ADMIN_PASS" \
-  "$CRAWLER_IMAGE" python - <<'PY'
+  "$CRAWLER_IMAGE" python - <<'PY' | tee "$CRAWLER_LIVE_OUT"
 import json, os, pathlib, re, shutil, subprocess, tempfile
 import httpx
 
@@ -883,14 +884,16 @@ with httpx.Client(base_url=api_url, timeout=30.0) as client:
             push_data = json.loads(push_rep.read_text(encoding="utf-8"))
             assert push_data["created"] == 1 and push_data["failed"] == 0, push_data
 
-    list_resp = client.get("/api/v1/problems", params={"page_size": 100})
-    assert list_resp.status_code == 200
+    list_resp = client.get("/api/v1/admin/problems", params={"page_size": 100})
+    assert list_resp.status_code == 200, list_resp.text
     by_ext = {item["external_id"]: item for item in list_resp.json()["items"]}
     assert {"P1001", "1900A", "abc350_b"}.issubset(by_ext.keys()), by_ext.keys()
 
     asset_url_re = re.compile(r"/api/v1/assets/[0-9a-fA-F-]+")
     for ext_id in ("P1001", "1900A", "abc350_b"):
-        detail = client.get(f"/api/v1/problems/{by_ext[ext_id]['id']}").json()
+        detail_resp = client.get(f"/api/v1/admin/problems/{by_ext[ext_id]['id']}")
+        assert detail_resp.status_code == 200, detail_resp.text
+        detail = detail_resp.json()
         asset_urls = asset_url_re.findall(detail["statements"][0]["description_md"])
         assert asset_urls, f"Missing rewritten asset URL for {ext_id}"
         for ap in asset_urls:
@@ -899,6 +902,8 @@ with httpx.Client(base_url=api_url, timeout=30.0) as client:
 
 print("[PASS] Live tools/crawlers Bearer push verified behind Nginx across Luogu, Codeforces, and AtCoder")
 PY
+grep -Fq "[PASS] Live tools/crawlers Bearer push verified behind Nginx across Luogu, Codeforces, and AtCoder" "$CRAWLER_LIVE_OUT" \
+  || fail "Live tools/crawlers Bearer push script did not produce completion marker"
 pass "Standard preset: live tools/crawlers Bearer push suite passed behind Nginx"
 
 echo "--- 3d. Run Playwright Phase 1A + Phase 1B DoD Regression Suites behind Nginx ---"
@@ -995,7 +1000,7 @@ docker volume ls -q | sort > "$TMP_ROOT/volumes-after-drill.txt"
 if ! diff -u "$TMP_ROOT/volumes-before-drill.txt" "$TMP_ROOT/volumes-after-drill.txt"; then
   fail "verify-backup.sh leaked anonymous Docker volume(s)!"
 fi
-grep -q 'total_tables=27' "$VERIFY_BACKUP_OUT" || fail "verify-backup.sh did not verify exact restored total_tables=27"
+grep -Eq '(^|[^0-9])total_tables=27([^0-9]|$)' "$VERIFY_BACKUP_OUT" || fail "verify-backup.sh did not verify exact restored total_tables=27"
 pass "Standard preset: backup --once ($REAL_BACKUP_SNAP_ID_2) + verify-backup.sh restore drill passed (27 tables, SHA-256 verified, 0 leaked volumes)"
 
 echo "--- 3f. Run full real-container pytest integration suite (Phase 1A + Phase 1B + complete 404 matrices) ---"
