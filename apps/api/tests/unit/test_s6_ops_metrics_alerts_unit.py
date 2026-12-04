@@ -4,6 +4,8 @@ import datetime as dt
 import io
 import json
 import logging
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from redis.exceptions import ResponseError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -26,8 +29,10 @@ from app.modules.auth.rbac import require_super_admin
 from app.modules.auth.types import ActorUser, AuthContext, Role, UserStatus
 from app.modules.ops.domain import (
     ALERT_RULE_SPECS,
+    OPS_ALERT_ACTIVE_PREFIX,
     OPS_ALERT_COOLDOWN_PREFIX,
     OPS_ALERT_SNAPSHOT_KEY,
+    OPS_METRICS_ALERT_WEBHOOK_KEY,
     AlertEvalContext,
     BackupFreshnessData,
     DiskUsageHealthData,
@@ -41,13 +46,13 @@ from app.modules.ops.domain import (
 )
 from app.modules.ops.metrics import (
     PROMETHEUS_CONTENT_TYPE,
-    ApiMetricsCollector,
+    HttpMetricsStore,
     record_ai_testgen_metric,
     record_ai_translation_metric,
     record_judge_verdict_metric,
     render_prometheus_metrics,
 )
-from app.modules.ops.service import evaluate_and_dispatch_alerts
+from app.modules.ops.service import AlertWebhookDispatcher, evaluate_and_dispatch_alerts
 from app.modules.ops.webhook import (
     WebhookNotification,
     WebhookValidationError,
@@ -58,6 +63,43 @@ from app.modules.ops.webhook import (
 from app.worker import build_default_worker_tasks
 
 
+def _stream_id_tuple(entry_id: str) -> tuple[int, int]:
+    parts = entry_id.split("-", 1)
+    ms = int(parts[0]) if parts[0].isdigit() else 0
+    seq = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+    return (ms, seq)
+
+
+class _FakeRedisPipeline:
+    def __init__(self, redis_client: FakeRedis) -> None:
+        self._client = redis_client
+        self._ops: list[tuple[str, tuple[Any, ...]]] = []
+
+    def hincrby(self, key: str, field: str, amount: int = 1) -> _FakeRedisPipeline:
+        self._ops.append(("hincrby", (key, field, amount)))
+        return self
+
+    def hincrbyfloat(self, key: str, field: str, amount: float = 1.0) -> _FakeRedisPipeline:
+        self._ops.append(("hincrbyfloat", (key, field, amount)))
+        return self
+
+    def hgetall(self, key: str) -> _FakeRedisPipeline:
+        self._ops.append(("hgetall", (key,)))
+        return self
+
+    def execute(self) -> list[Any]:
+        results: list[Any] = []
+        for op, args in self._ops:
+            if op == "hincrby":
+                results.append(self._client.hincrby(*args))
+            elif op == "hincrbyfloat":
+                results.append(self._client.hincrbyfloat(*args))
+            elif op == "hgetall":
+                results.append(self._client.hgetall(*args))
+        self._ops.clear()
+        return results
+
+
 class FakeRedis:
     def __init__(
         self,
@@ -66,16 +108,21 @@ class FakeRedis:
         maxmemory: int = 512_000_000,
         evicted_keys: int = 0,
         now_fn: Any = None,
+        support_entries_added: bool = True,
     ) -> None:
+        self._lock = threading.Lock()
         self._kv: dict[str, tuple[str, float | None]] = {}
-        self._hashes: dict[str, dict[str, int]] = {}
+        self._hashes: dict[str, dict[str, int | float]] = {}
         self._streams: dict[str, list[tuple[str, dict[str, str]]]] = {}
+        self._stream_entries_added: dict[str, int] = {}
+        self._stream_last_generated_id: dict[str, str] = {}
         self._groups: dict[str, list[dict[str, Any]]] = {}
         self._pending: dict[str, list[dict[str, Any]]] = {}
         self.used_memory = used_memory
         self.maxmemory = maxmemory
         self.evicted_keys = evicted_keys
         self._now_fn = now_fn or (lambda: dt.datetime.now(dt.timezone.utc).timestamp())
+        self._support_entries_added = support_entries_added
 
     def _now(self) -> float:
         return float(self._now_fn())
@@ -87,6 +134,10 @@ class FakeRedis:
 
     def ping(self) -> bool:
         return True
+
+    def pipeline(self, transaction: bool = True) -> _FakeRedisPipeline:
+        _ = transaction
+        return _FakeRedisPipeline(self)
 
     def info(self, section: str | None = None) -> dict[str, Any]:
         if section == "memory":
@@ -100,9 +151,10 @@ class FakeRedis:
         }
 
     def get(self, key: str) -> str | None:
-        self._prune(key)
-        entry = self._kv.get(key)
-        return entry[0] if entry is not None else None
+        with self._lock:
+            self._prune(key)
+            entry = self._kv.get(key)
+            return entry[0] if entry is not None else None
 
     def set(
         self,
@@ -112,41 +164,55 @@ class FakeRedis:
         ex: int | None = None,
         nx: bool = False,
     ) -> bool:
-        self._prune(key)
-        if nx and key in self._kv:
-            return False
-        expires_at = (self._now() + ex) if ex is not None else None
-        self._kv[key] = (str(value), expires_at)
-        return True
+        with self._lock:
+            self._prune(key)
+            if nx and key in self._kv:
+                return False
+            expires_at = (self._now() + ex) if ex is not None else None
+            self._kv[key] = (str(value), expires_at)
+            return True
 
     def exists(self, key: str) -> int:
-        self._prune(key)
-        return 1 if key in self._kv else 0
+        with self._lock:
+            self._prune(key)
+            return 1 if key in self._kv else 0
 
     def delete(self, *keys: str) -> int:
-        removed = 0
-        for key in keys:
-            if key in self._kv:
-                self._kv.pop(key, None)
-                removed += 1
-        return removed
+        with self._lock:
+            removed = 0
+            for key in keys:
+                if key in self._kv:
+                    self._kv.pop(key, None)
+                    removed += 1
+            return removed
 
     def ttl(self, key: str) -> int:
-        self._prune(key)
-        entry = self._kv.get(key)
-        if entry is None:
-            return -2
-        if entry[1] is None:
-            return -1
-        return max(0, int(entry[1] - self._now()))
+        with self._lock:
+            self._prune(key)
+            entry = self._kv.get(key)
+            if entry is None:
+                return -2
+            if entry[1] is None:
+                return -1
+            return max(0, int(entry[1] - self._now()))
 
     def hincrby(self, key: str, field: str, amount: int = 1) -> int:
-        bucket = self._hashes.setdefault(key, {})
-        bucket[field] = bucket.get(field, 0) + amount
-        return bucket[field]
+        with self._lock:
+            bucket = self._hashes.setdefault(key, {})
+            nxt = int(bucket.get(field, 0)) + amount
+            bucket[field] = nxt
+            return nxt
+
+    def hincrbyfloat(self, key: str, field: str, amount: float = 1.0) -> float:
+        with self._lock:
+            bucket = self._hashes.setdefault(key, {})
+            nxt = float(bucket.get(field, 0.0)) + float(amount)
+            bucket[field] = nxt
+            return nxt
 
     def hgetall(self, key: str) -> dict[str, str]:
-        return {k: str(v) for k, v in self._hashes.get(key, {}).items()}
+        with self._lock:
+            return {k: str(v) for k, v in self._hashes.get(key, {}).items()}
 
     def incrby(self, key: str, amount: int = 1) -> int:
         cur = int(self.get(key) or "0")
@@ -154,8 +220,24 @@ class FakeRedis:
         self.set(key, str(nxt))
         return nxt
 
-    def add_stream_entry(self, stream: str, entry_id: str, fields: dict[str, str] | None = None) -> None:
-        self._streams.setdefault(stream, []).append((entry_id, fields or {"payload": "{}"}))
+    def add_stream_entry(
+        self,
+        stream: str,
+        entry_id: str,
+        fields: dict[str, str] | None = None,
+        *,
+        maxlen: int | None = None,
+    ) -> None:
+        with self._lock:
+            entries = self._streams.setdefault(stream, [])
+            entries.append((entry_id, fields or {"payload": "{}"}))
+            if maxlen is not None and maxlen >= 0 and len(entries) > maxlen:
+                if maxlen > 0:
+                    del entries[:-maxlen]
+                else:
+                    entries.clear()
+            self._stream_entries_added[stream] = self._stream_entries_added.get(stream, 0) + 1
+            self._stream_last_generated_id[stream] = entry_id
 
     def set_stream_group(
         self,
@@ -167,21 +249,38 @@ class FakeRedis:
         last_delivered_id: str = "0-0",
         pel: list[dict[str, Any]] | None = None,
     ) -> None:
-        self._groups[stream] = [
-            {
-                "name": name,
-                "pending": pending,
-                "lag": lag,
-                "last-delivered-id": last_delivered_id,
-            }
-        ]
-        self._pending[stream] = pel or []
+        with self._lock:
+            self._groups[stream] = [
+                {
+                    "name": name,
+                    "pending": pending,
+                    "lag": lag,
+                    "last-delivered-id": last_delivered_id,
+                }
+            ]
+            self._pending[stream] = pel or []
 
     def xlen(self, stream: str) -> int:
-        return len(self._streams.get(stream, []))
+        with self._lock:
+            return len(self._streams.get(stream, []))
+
+    def xinfo_stream(self, stream: str) -> dict[str, Any]:
+        with self._lock:
+            if stream not in self._streams:
+                raise ResponseError("ERR no such key")
+            entries = self._streams[stream]
+            info: dict[str, Any] = {
+                "length": len(entries),
+                "last-generated-id": self._stream_last_generated_id.get(stream, "0-0"),
+                "last-entry": entries[-1] if entries else None,
+            }
+            if self._support_entries_added:
+                info["entries-added"] = self._stream_entries_added.get(stream, len(entries))
+            return info
 
     def xinfo_groups(self, stream: str) -> list[dict[str, Any]]:
-        return list(self._groups.get(stream, []))
+        with self._lock:
+            return list(self._groups.get(stream, []))
 
     def xpending_range(
         self,
@@ -192,7 +291,8 @@ class FakeRedis:
         max: str = "+",
         count: int = 1,
     ) -> list[dict[str, Any]]:
-        return list(self._pending.get(stream, []))[:count]
+        with self._lock:
+            return list(self._pending.get(stream, []))[:count]
 
     def xrange(
         self,
@@ -202,10 +302,27 @@ class FakeRedis:
         max: str = "+",
         count: int | None = None,
     ) -> list[tuple[str, dict[str, str]]]:
-        entries = list(self._streams.get(stream, []))
+        with self._lock:
+            entries = list(self._streams.get(stream, []))
         if min.startswith("("):
-            after_id = min[1:]
-            entries = [e for e in entries if e[0] > after_id]
+            after_tuple = _stream_id_tuple(min[1:])
+            entries = [e for e in entries if _stream_id_tuple(e[0]) > after_tuple]
+        elif min != "-":
+            min_tuple = _stream_id_tuple(min)
+            entries = [e for e in entries if _stream_id_tuple(e[0]) >= min_tuple]
+        if count is not None:
+            entries = entries[:count]
+        return entries
+
+    def xrevrange(
+        self,
+        stream: str,
+        *,
+        max: str = "+",
+        min: str = "-",
+        count: int | None = None,
+    ) -> list[tuple[str, dict[str, str]]]:
+        entries = list(reversed(self.xrange(stream, min=min, max=max)))
         if count is not None:
             entries = entries[:count]
         return entries
@@ -503,14 +620,123 @@ def test_validate_webhook_url_accepts_http_and_https(valid_url: str) -> None:
         "gopher://127.0.0.1:6379/_INFO",
         "javascript:alert(1)",
         "http://user:pass@example.com/hook",
+        "http://169.254.169.254/latest/meta-data",
         "http://169.254.169.254/latest/meta-data/",
+        "http://169.254.10.20/hook",
+        "http://[::ffff:169.254.169.254]/",
+        "http://[fe80::1]/hook",
+        "http://[fd00:0ec2::254]/latest/meta-data/",
+        "http://0.0.0.0/hook",
+        "http://[::]/hook",
+        "http://224.0.0.1/hook",
         "http://metadata.google.internal/computeMetadata/v1/",
+        "http://metadata.google.internal./computeMetadata/v1/",
+        "http://example.com:badport/hook",
+        "http://example.com:99999/hook",
+        "http://example.com:0/hook",
+        "http://[::1/hook",
         "http://example.com/hook\nX-Injected: 1",
     ],
 )
 def test_validate_webhook_url_rejects_unsafe_schemes_and_hosts(bad_url: str) -> None:
+    assert not issubclass(WebhookValidationError, ValueError)
     with pytest.raises(WebhookValidationError):
         validate_webhook_url(bad_url)
+
+
+def test_validate_webhook_url_blocks_dns_resolving_to_link_local_metadata() -> None:
+    with pytest.raises(WebhookValidationError):
+        validate_webhook_url(
+            "http://internal-alias.example/hook",
+            resolver=lambda _host, _port: ["169.254.169.254"],
+        )
+    with pytest.raises(WebhookValidationError):
+        validate_webhook_url(
+            "http://internal-v6.example/hook",
+            resolver=lambda _host, _port: ["fe80::1"],
+        )
+    assert (
+        validate_webhook_url(
+            "http://mock-webhook:9099/hook",
+            resolver=lambda _host, _port: ["172.18.0.5"],
+        )
+        == "http://mock-webhook:9099/hook"
+    )
+
+
+@pytest.mark.parametrize(
+    ("webhook_format", "response_body", "expected_error_token"),
+    [
+        ("feishu", {"code": 9499, "msg": "bad request"}, "9499"),
+        ("feishu", {"StatusCode": 19024, "StatusMessage": "Key Words Not In Content"}, "19024"),
+        ("dingtalk", {"errcode": 310000, "errmsg": "keywords not in content"}, "310000"),
+        ("wecom", {"errcode": 93000, "errmsg": "invalid webhook url"}, "93000"),
+    ],
+)
+def test_provider_http_200_application_error_codes_fail_delivery(
+    webhook_format: Any,
+    response_body: dict[str, Any],
+    expected_error_token: str,
+) -> None:
+    calls = {"count": 0}
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(200, json=response_body)
+
+    res = send_webhook_notification(
+        url="http://127.0.0.1:9099/hook",
+        webhook_format=webhook_format,
+        notification=WebhookNotification(
+            event_type="test",
+            severity="info",
+            rule="test_webhook",
+            title="Test",
+            summary="Checking provider error detection",
+            timestamp="2026-12-04T12:00:00Z",
+        ),
+        max_retries=2,
+        backoff_seconds=0.0,
+        transport=httpx.MockTransport(_handler),
+    )
+    assert res.ok is False
+    assert res.status_code == 200
+    assert res.attempts == 1
+    assert calls["count"] == 1
+    assert res.error is not None and expected_error_token in res.error
+
+
+@pytest.mark.parametrize(
+    ("webhook_format", "response"),
+    [
+        ("feishu", httpx.Response(200, json={"code": 0, "msg": "success"})),
+        ("feishu", httpx.Response(200, text="")),
+        ("dingtalk", httpx.Response(200, json={"errcode": 0, "errmsg": "ok"})),
+        ("wecom", httpx.Response(200, json={"errcode": 0, "errmsg": "ok"})),
+    ],
+)
+def test_provider_http_200_success_codes_succeed(
+    webhook_format: Any,
+    response: httpx.Response,
+) -> None:
+    res = send_webhook_notification(
+        url="http://127.0.0.1:9099/hook",
+        webhook_format=webhook_format,
+        notification=WebhookNotification(
+            event_type="test",
+            severity="info",
+            rule="test_webhook",
+            title="Test",
+            summary="Checking provider success",
+            timestamp="2026-12-04T12:00:00Z",
+        ),
+        max_retries=0,
+        backoff_seconds=0.0,
+        transport=httpx.MockTransport(lambda _req: response),
+    )
+    assert res.ok is True
+    assert res.status_code == 200
+    assert res.error is None
 
 
 def test_webhook_retries_bounded_and_redacts_secret_url_in_logs(
@@ -618,102 +844,588 @@ def test_evaluator_loop_tracks_deltas_sustained_backlog_cooldown_and_resolution(
 
     probe_transport = httpx.MockTransport(_probe_handler)
     webhook_transport = httpx.MockTransport(_webhook_handler)
+    dispatcher = AlertWebhookDispatcher(max_workers=2, max_pending=16)
+    try:
+        r1 = evaluate_and_dispatch_alerts(
+            settings=settings,
+            db_engine=engine,
+            redis_cache=fake_cache,
+            redis_mq=fake_mq,
+            redactor=redactor,
+            now=clock[0],
+            probe_transport=probe_transport,
+            webhook_transport=webhook_transport,
+            webhook_backoff_seconds=0.0,
+            webhook_dispatcher=dispatcher,
+        )
+        r1.wait_for_dispatches(timeout=5.0)
+        assert r1.evicted_keys_delta == 0
+        assert r1.dlq_delta == 0
+        assert delivered_payloads == []
+        assert fake_cache.get(OPS_ALERT_SNAPSHOT_KEY) is not None
 
-    r1 = evaluate_and_dispatch_alerts(
-        settings=settings,
-        db_engine=engine,
-        redis_cache=fake_cache,
-        redis_mq=fake_mq,
-        redactor=redactor,
-        now=clock[0],
-        probe_transport=probe_transport,
-        webhook_transport=webhook_transport,
-        webhook_backoff_seconds=0.0,
-    )
-    assert r1.evicted_keys_delta == 0
-    assert r1.dlq_delta == 0
-    assert delivered_payloads == []
-    assert fake_cache.get(OPS_ALERT_SNAPSHOT_KEY) is not None
+        fake_cache.evicted_keys = 8
+        fake_mq.add_stream_entry("judge:jobs:dlq", "1700000000000-0")
+        fake_mq.set_stream_group("judge:jobs:normal", pending=10, lag=50)
+        backup_file.write_text(
+            json.dumps({"completed_at": "2026-12-02T00:00:00Z", "snapshot_id": "snap-stale"}),
+            encoding="utf-8",
+        )
+        clock[0] += dt.timedelta(seconds=30)
 
-    fake_cache.evicted_keys = 8
-    fake_mq.add_stream_entry("judge:jobs:dlq", "1700000000000-0")
-    fake_mq.set_stream_group("judge:jobs:normal", pending=10, lag=50)
-    backup_file.write_text(
-        json.dumps({"completed_at": "2026-12-02T00:00:00Z", "snapshot_id": "snap-stale"}),
+        r2 = evaluate_and_dispatch_alerts(
+            settings=settings,
+            db_engine=engine,
+            redis_cache=fake_cache,
+            redis_mq=fake_mq,
+            redactor=redactor,
+            now=clock[0],
+            probe_transport=probe_transport,
+            webhook_transport=webhook_transport,
+            webhook_backoff_seconds=0.0,
+            webhook_dispatcher=dispatcher,
+        )
+        r2.wait_for_dispatches(timeout=5.0)
+        firing_r2 = {a.rule for a in r2.alerts if a.status == "firing"}
+        assert {"redis_cache_evictions", "judge_dlq_growth", "backup_stale"} <= firing_r2
+        assert "judge_normal_backlog" not in firing_r2
+        assert len(delivered_payloads) == 3
+        assert fake_cache.ttl(f"{OPS_ALERT_COOLDOWN_PREFIX}backup_stale") > 0
+
+        delivered_payloads.clear()
+        fake_mq.add_stream_entry("judge:jobs:dlq", "1700000001000-0")
+        clock[0] += dt.timedelta(seconds=125)
+
+        r3 = evaluate_and_dispatch_alerts(
+            settings=settings,
+            db_engine=engine,
+            redis_cache=fake_cache,
+            redis_mq=fake_mq,
+            redactor=redactor,
+            now=clock[0],
+            probe_transport=probe_transport,
+            webhook_transport=webhook_transport,
+            webhook_backoff_seconds=0.0,
+            webhook_dispatcher=dispatcher,
+        )
+        r3.wait_for_dispatches(timeout=5.0)
+        assert "backup_stale" in r3.suppressed_rules
+        assert "judge_dlq_growth" in r3.suppressed_rules
+        firing_r3 = {a.rule for a in r3.alerts if a.status == "firing"}
+        assert "judge_normal_backlog" in firing_r3
+        event_map = {(p["rule"], p["event_type"]) for p in delivered_payloads}
+        assert ("judge_normal_backlog", "firing") in event_map
+        assert ("redis_cache_evictions", "resolved") in event_map
+        assert ("backup_stale", "firing") not in event_map
+        assert ("judge_dlq_growth", "firing") not in event_map
+
+        delivered_payloads.clear()
+        backup_file.write_text(
+            json.dumps({"completed_at": "2026-12-04T11:30:00Z", "snapshot_id": "snap-new"}),
+            encoding="utf-8",
+        )
+        fake_mq.set_stream_group("judge:jobs:normal", pending=0, lag=0)
+        clock[0] += dt.timedelta(seconds=30)
+
+        r4 = evaluate_and_dispatch_alerts(
+            settings=settings,
+            db_engine=engine,
+            redis_cache=fake_cache,
+            redis_mq=fake_mq,
+            redactor=redactor,
+            now=clock[0],
+            probe_transport=probe_transport,
+            webhook_transport=webhook_transport,
+            webhook_backoff_seconds=0.0,
+            webhook_dispatcher=dispatcher,
+        )
+        r4.wait_for_dispatches(timeout=5.0)
+        resolved_rules = {p["rule"] for p in delivered_payloads if p["event_type"] == "resolved"}
+        assert {"backup_stale", "judge_dlq_growth", "judge_normal_backlog"} <= resolved_rules
+        assert fake_cache.ttl(f"{OPS_ALERT_COOLDOWN_PREFIX}backup_stale") > 0
+        assert all(a.status == "ok" for a in r4.alerts)
+    finally:
+        dispatcher.shutdown(wait=True)
+
+
+def test_slow_webhook_does_not_block_alert_evaluator(
+    base_env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backups_dir = tmp_path / "backups"
+    backups_dir.mkdir()
+    (backups_dir / "last_success.json").write_text(
+        json.dumps({"completed_at": "2026-12-01T00:00:00Z", "snapshot_id": "snap-stale"}),
         encoding="utf-8",
     )
-    clock[0] += dt.timedelta(seconds=30)
+    for k, v in base_env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("BACKUPS_DIR", str(backups_dir))
+    monkeypatch.setenv("DATA_DISK_PATH", str(tmp_path))
+    monkeypatch.setenv("BACKUP_ALERT_ENABLED", "true")
+    monkeypatch.setenv("BACKUP_MAX_AGE_HOURS", "26")
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", "http://127.0.0.1:9099/slow-hook")
+    monkeypatch.setenv("ALERT_WEBHOOK_FORMAT", "json")
 
-    r2 = evaluate_and_dispatch_alerts(
-        settings=settings,
-        db_engine=engine,
-        redis_cache=fake_cache,
-        redis_mq=fake_mq,
-        redactor=redactor,
-        now=clock[0],
-        probe_transport=probe_transport,
-        webhook_transport=webhook_transport,
-        webhook_backoff_seconds=0.0,
+    settings = Settings()
+    redactor = Redactor(settings.secret_values())
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+
+    clock_now = dt.datetime(2026, 12, 4, 12, 0, 0, tzinfo=dt.timezone.utc)
+    fake_cache: Any = FakeRedis(now_fn=lambda: clock_now.timestamp())
+    fake_mq: Any = FakeRedis(now_fn=lambda: clock_now.timestamp())
+    delivered: list[dict[str, Any]] = []
+    started_event = threading.Event()
+
+    def _probe_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/readyz":
+            return httpx.Response(200, json={"status": "ready", "dependencies": {"judge_sandbox": {"status": "ok"}}})
+        if request.url.path == "/v1/languages":
+            return httpx.Response(200, json={"languages": []})
+        return httpx.Response(404)
+
+    def _slow_webhook_handler(request: httpx.Request) -> httpx.Response:
+        started_event.set()
+        time.sleep(1.5)
+        delivered.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"ok": True})
+
+    dispatcher = AlertWebhookDispatcher(max_workers=2, max_pending=8)
+    try:
+        t0 = time.monotonic()
+        res = evaluate_and_dispatch_alerts(
+            settings=settings,
+            db_engine=engine,
+            redis_cache=fake_cache,
+            redis_mq=fake_mq,
+            redactor=redactor,
+            now=clock_now,
+            probe_transport=httpx.MockTransport(_probe_handler),
+            webhook_transport=httpx.MockTransport(_slow_webhook_handler),
+            webhook_backoff_seconds=0.0,
+            webhook_dispatcher=dispatcher,
+        )
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.2, f"evaluate_and_dispatch_alerts blocked for {elapsed:.3f}s"
+        assert len(res.dispatched) == 1
+        assert started_event.wait(timeout=1.0)
+        assert delivered == []
+
+        outcomes = res.wait_for_dispatches(timeout=5.0)
+        assert len(outcomes) == 1
+        assert outcomes[0][2] is not None and outcomes[0][2].ok is True
+        assert len(delivered) == 1
+        assert delivered[0]["rule"] == "backup_stale"
+    finally:
+        dispatcher.shutdown(wait=True)
+
+
+def test_webhook_dispatcher_drops_when_pending_queue_is_full(
+    base_env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for k, v in base_env.items():
+        monkeypatch.setenv(k, v)
+    settings = Settings()
+    redactor = Redactor(settings.secret_values())
+    fake_cache: Any = FakeRedis()
+    release_event = threading.Event()
+    entered_event = threading.Event()
+
+    def _blocking_handler(_request: httpx.Request) -> httpx.Response:
+        entered_event.set()
+        release_event.wait(timeout=5.0)
+        return httpx.Response(200, json={"ok": True})
+
+    transport = httpx.MockTransport(_blocking_handler)
+    note = WebhookNotification(
+        event_type="firing",
+        severity="critical",
+        rule="backup_stale",
+        title="Backup Stale",
+        summary="stale",
+        timestamp="2026-12-04T12:00:00Z",
     )
-    firing_r2 = {a.rule for a in r2.alerts if a.status == "firing"}
-    assert {"redis_cache_evictions", "judge_dlq_growth", "backup_stale"} <= firing_r2
-    assert "judge_normal_backlog" not in firing_r2
-    assert len(delivered_payloads) == 3
-    assert fake_cache.ttl(f"{OPS_ALERT_COOLDOWN_PREFIX}backup_stale") > 0
+    dispatcher = AlertWebhookDispatcher(max_workers=1, max_pending=2)
+    try:
+        f1 = dispatcher.submit(
+            url="http://127.0.0.1:9099/hook",
+            webhook_format="json",
+            notification=note,
+            settings=settings,
+            redactor=redactor,
+            redis_cache=fake_cache,
+            transport=transport,
+            backoff_seconds=0.0,
+        )
+        assert f1 is not None
+        assert entered_event.wait(timeout=2.0)
+        f2 = dispatcher.submit(
+            url="http://127.0.0.1:9099/hook",
+            webhook_format="json",
+            notification=note,
+            settings=settings,
+            redactor=redactor,
+            redis_cache=fake_cache,
+            transport=transport,
+            backoff_seconds=0.0,
+        )
+        assert f2 is not None
+        f3 = dispatcher.submit(
+            url="http://127.0.0.1:9099/hook",
+            webhook_format="json",
+            notification=note,
+            settings=settings,
+            redactor=redactor,
+            redis_cache=fake_cache,
+            transport=transport,
+            backoff_seconds=0.0,
+        )
+        assert f3 is None
+        assert fake_cache.hgetall(OPS_METRICS_ALERT_WEBHOOK_KEY).get("json:dropped") == "1"
+        release_event.set()
+        assert f1.result(timeout=5.0) is not None
+        assert f2.result(timeout=5.0) is not None
+    finally:
+        release_event.set()
+        dispatcher.shutdown(wait=True)
 
-    delivered_payloads.clear()
-    fake_mq.add_stream_entry("judge:jobs:dlq", "1700000001000-0")
-    clock[0] += dt.timedelta(seconds=125)
 
-    r3 = evaluate_and_dispatch_alerts(
-        settings=settings,
-        db_engine=engine,
-        redis_cache=fake_cache,
-        redis_mq=fake_mq,
-        redactor=redactor,
-        now=clock[0],
-        probe_transport=probe_transport,
-        webhook_transport=webhook_transport,
-        webhook_backoff_seconds=0.0,
-    )
-    assert "backup_stale" in r3.suppressed_rules
-    assert "judge_dlq_growth" in r3.suppressed_rules
-    firing_r3 = {a.rule for a in r3.alerts if a.status == "firing"}
-    assert "judge_normal_backlog" in firing_r3
-    event_map = {(p["rule"], p["event_type"]) for p in delivered_payloads}
-    assert ("judge_normal_backlog", "firing") in event_map
-    assert ("redis_cache_evictions", "resolved") in event_map
-    assert ("backup_stale", "firing") not in event_map
-    assert ("judge_dlq_growth", "firing") not in event_map
-
-    delivered_payloads.clear()
+def test_flapping_rule_preserves_cooldown_across_recovery(
+    base_env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [dt.datetime(2026, 12, 4, 12, 0, 0, tzinfo=dt.timezone.utc)]
+    backups_dir = tmp_path / "backups"
+    backups_dir.mkdir()
+    backup_file = backups_dir / "last_success.json"
     backup_file.write_text(
-        json.dumps({"completed_at": "2026-12-04T11:30:00Z", "snapshot_id": "snap-new"}),
+        json.dumps({"completed_at": "2026-12-04T10:00:00Z", "snapshot_id": "snap-ok"}),
         encoding="utf-8",
     )
-    fake_mq.set_stream_group("judge:jobs:normal", pending=0, lag=0)
-    clock[0] += dt.timedelta(seconds=30)
 
-    r4 = evaluate_and_dispatch_alerts(
-        settings=settings,
-        db_engine=engine,
-        redis_cache=fake_cache,
-        redis_mq=fake_mq,
-        redactor=redactor,
-        now=clock[0],
-        probe_transport=probe_transport,
-        webhook_transport=webhook_transport,
-        webhook_backoff_seconds=0.0,
+    for k, v in base_env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("BACKUPS_DIR", str(backups_dir))
+    monkeypatch.setenv("DATA_DISK_PATH", str(tmp_path))
+    monkeypatch.setenv("BACKUP_ALERT_ENABLED", "true")
+    monkeypatch.setenv("BACKUP_MAX_AGE_HOURS", "26")
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", "http://127.0.0.1:9099/hook")
+    monkeypatch.setenv("ALERT_WEBHOOK_FORMAT", "json")
+    monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "900")
+
+    settings = Settings()
+    redactor = Redactor(settings.secret_values())
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    fake_cache: Any = FakeRedis(now_fn=lambda: clock[0].timestamp())
+    fake_mq: Any = FakeRedis(now_fn=lambda: clock[0].timestamp())
+    delivered: list[dict[str, Any]] = []
+
+    def _probe_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/readyz":
+            return httpx.Response(200, json={"status": "ready", "dependencies": {"judge_sandbox": {"status": "ok"}}})
+        return httpx.Response(200, json={"languages": []})
+
+    def _webhook_handler(request: httpx.Request) -> httpx.Response:
+        delivered.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"ok": True})
+
+    probe_transport = httpx.MockTransport(_probe_handler)
+    webhook_transport = httpx.MockTransport(_webhook_handler)
+    dispatcher = AlertWebhookDispatcher(max_workers=2, max_pending=16)
+
+    def _tick() -> Any:
+        res = evaluate_and_dispatch_alerts(
+            settings=settings,
+            db_engine=engine,
+            redis_cache=fake_cache,
+            redis_mq=fake_mq,
+            redactor=redactor,
+            now=clock[0],
+            probe_transport=probe_transport,
+            webhook_transport=webhook_transport,
+            webhook_backoff_seconds=0.0,
+            webhook_dispatcher=dispatcher,
+        )
+        res.wait_for_dispatches(timeout=5.0)
+        return res
+
+    try:
+        _tick()
+        assert delivered == []
+
+        backup_file.write_text(
+            json.dumps({"completed_at": "2026-12-01T00:00:00Z", "snapshot_id": "snap-stale-1"}),
+            encoding="utf-8",
+        )
+        clock[0] += dt.timedelta(seconds=30)
+        r_fire1 = _tick()
+        assert [(p["rule"], p["event_type"]) for p in delivered] == [("backup_stale", "firing")]
+        assert fake_cache.ttl(f"{OPS_ALERT_COOLDOWN_PREFIX}backup_stale") > 0
+        assert {a.rule: a for a in r_fire1.alerts}["backup_stale"].status == "firing"
+
+        delivered.clear()
+        backup_file.write_text(
+            json.dumps({"completed_at": "2026-12-04T11:30:00Z", "snapshot_id": "snap-ok-1"}),
+            encoding="utf-8",
+        )
+        clock[0] += dt.timedelta(seconds=30)
+        r_ok1 = _tick()
+        assert [(p["rule"], p["event_type"]) for p in delivered] == [("backup_stale", "resolved")]
+        assert fake_cache.ttl(f"{OPS_ALERT_COOLDOWN_PREFIX}backup_stale") > 0
+        ok_item = {a.rule: a for a in r_ok1.alerts}["backup_stale"]
+        assert ok_item.status == "ok"
+        assert ok_item.cooldown_active is True
+
+        delivered.clear()
+        backup_file.write_text(
+            json.dumps({"completed_at": "2026-12-01T00:00:00Z", "snapshot_id": "snap-stale-2"}),
+            encoding="utf-8",
+        )
+        clock[0] += dt.timedelta(seconds=60)
+        r_fire2 = _tick()
+        assert delivered == []
+        assert "backup_stale" in r_fire2.suppressed_rules
+        flap_item = {a.rule: a for a in r_fire2.alerts}["backup_stale"]
+        assert flap_item.status == "firing"
+        assert flap_item.cooldown_active is True
+        assert fake_cache.exists(f"{OPS_ALERT_ACTIVE_PREFIX}backup_stale") == 1
+
+        delivered.clear()
+        backup_file.write_text(
+            json.dumps({"completed_at": "2026-12-04T11:45:00Z", "snapshot_id": "snap-ok-2"}),
+            encoding="utf-8",
+        )
+        clock[0] += dt.timedelta(seconds=30)
+        r_ok2 = _tick()
+        assert delivered == []
+        assert {a.rule: a for a in r_ok2.alerts}["backup_stale"].status == "ok"
+        assert fake_cache.exists(f"{OPS_ALERT_ACTIVE_PREFIX}backup_stale") == 0
+
+        delivered.clear()
+        backup_file.write_text(
+            json.dumps({"completed_at": "2026-12-01T00:00:00Z", "snapshot_id": "snap-stale-3"}),
+            encoding="utf-8",
+        )
+        clock[0] += dt.timedelta(seconds=900)
+        r_fire3 = _tick()
+        assert [(p["rule"], p["event_type"]) for p in delivered] == [("backup_stale", "firing")]
+        assert "backup_stale" not in r_fire3.suppressed_rules
+        assert {a.rule: a for a in r_fire3.alerts}["backup_stale"].status == "firing"
+    finally:
+        dispatcher.shutdown(wait=True)
+
+
+@pytest.mark.parametrize("support_entries_added", [True, False])
+def test_dlq_first_tick_baseline_and_maxlen_trimmed_growth(
+    base_env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    support_entries_added: bool,
+) -> None:
+    clock = [dt.datetime(2026, 12, 4, 12, 0, 0, tzinfo=dt.timezone.utc)]
+    backups_dir = tmp_path / "backups"
+    backups_dir.mkdir()
+    (backups_dir / "last_success.json").write_text(
+        json.dumps({"completed_at": "2026-12-04T11:00:00Z", "snapshot_id": "snap-ok"}),
+        encoding="utf-8",
     )
-    resolved_rules = {p["rule"] for p in delivered_payloads if p["event_type"] == "resolved"}
-    assert {"backup_stale", "judge_dlq_growth", "judge_normal_backlog"} <= resolved_rules
-    assert fake_cache.ttl(f"{OPS_ALERT_COOLDOWN_PREFIX}backup_stale") == -2
-    assert all(a.status == "ok" for a in r4.alerts)
+    for k, v in base_env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("BACKUPS_DIR", str(backups_dir))
+    monkeypatch.setenv("DATA_DISK_PATH", str(tmp_path))
+    monkeypatch.setenv("BACKUP_ALERT_ENABLED", "true")
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", "http://127.0.0.1:9099/hook")
+    monkeypatch.setenv("ALERT_WEBHOOK_FORMAT", "json")
+
+    settings = Settings()
+    redactor = Redactor(settings.secret_values())
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+
+    fake_cache: Any = FakeRedis(evicted_keys=42, now_fn=lambda: clock[0].timestamp())
+    fake_mq: Any = FakeRedis(
+        now_fn=lambda: clock[0].timestamp(),
+        support_entries_added=support_entries_added,
+    )
+    fake_mq.add_stream_entry("judge:jobs:dlq", "1700000000001-0", maxlen=2)
+    fake_mq.add_stream_entry("judge:jobs:dlq", "1700000000002-0", maxlen=2)
+    assert fake_mq.xlen("judge:jobs:dlq") == 2
+
+    delivered: list[dict[str, Any]] = []
+
+    def _probe_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/readyz":
+            return httpx.Response(200, json={"status": "ready", "dependencies": {"judge_sandbox": {"status": "ok"}}})
+        return httpx.Response(200, json={"languages": []})
+
+    def _webhook_handler(request: httpx.Request) -> httpx.Response:
+        delivered.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"ok": True})
+
+    dispatcher = AlertWebhookDispatcher(max_workers=2, max_pending=8)
+    try:
+        r1 = evaluate_and_dispatch_alerts(
+            settings=settings,
+            db_engine=engine,
+            redis_cache=fake_cache,
+            redis_mq=fake_mq,
+            redactor=redactor,
+            now=clock[0],
+            probe_transport=httpx.MockTransport(_probe_handler),
+            webhook_transport=httpx.MockTransport(_webhook_handler),
+            webhook_backoff_seconds=0.0,
+            webhook_dispatcher=dispatcher,
+        )
+        r1.wait_for_dispatches(timeout=5.0)
+        assert r1.dlq_delta == 0
+        assert r1.evicted_keys_delta == 0
+        assert {a.rule: a for a in r1.alerts}["judge_dlq_growth"].status == "ok"
+        assert {a.rule: a for a in r1.alerts}["redis_cache_evictions"].status == "ok"
+        assert delivered == []
+
+        fake_mq.add_stream_entry("judge:jobs:dlq", "1700000000003-0", maxlen=2)
+        assert fake_mq.xlen("judge:jobs:dlq") == 2
+        clock[0] += dt.timedelta(seconds=30)
+
+        r2 = evaluate_and_dispatch_alerts(
+            settings=settings,
+            db_engine=engine,
+            redis_cache=fake_cache,
+            redis_mq=fake_mq,
+            redactor=redactor,
+            now=clock[0],
+            probe_transport=httpx.MockTransport(_probe_handler),
+            webhook_transport=httpx.MockTransport(_webhook_handler),
+            webhook_backoff_seconds=0.0,
+            webhook_dispatcher=dispatcher,
+        )
+        r2.wait_for_dispatches(timeout=5.0)
+        assert r2.dlq_delta == 1
+        dlq_alert = {a.rule: a for a in r2.alerts}["judge_dlq_growth"]
+        assert dlq_alert.status == "firing"
+        assert dlq_alert.severity == "critical"
+        assert [(p["rule"], p["event_type"]) for p in delivered] == [("judge_dlq_growth", "firing")]
+    finally:
+        dispatcher.shutdown(wait=True)
+
+
+def test_http_metrics_store_aggregates_across_workers_via_redis() -> None:
+    shared_cache: Any = FakeRedis()
+    worker_a = HttpMetricsStore(service_name="api", redis_cache=shared_cache)
+    worker_b = HttpMetricsStore(service_name="api", redis_cache=shared_cache)
+    worker_proc = HttpMetricsStore(service_name="api-worker", redis_cache=shared_cache)
+
+    worker_a.observe_http_request(
+        method="GET",
+        path="/api/v1/healthz",
+        status_code=200,
+        duration_seconds=0.004,
+    )
+    worker_a.observe_http_request(
+        method="GET",
+        path="/api/v1/healthz",
+        status_code=200,
+        duration_seconds=0.020,
+    )
+    worker_b.observe_http_request(
+        method="GET",
+        path="/api/v1/healthz",
+        status_code=200,
+        duration_seconds=0.080,
+    )
+    worker_b.observe_http_request(
+        method="POST",
+        path="/api/v1/submissions",
+        status_code=201,
+        duration_seconds=0.300,
+    )
+    worker_proc.observe_http_request(
+        method="GET",
+        path="/readyz",
+        status_code=200,
+        duration_seconds=0.008,
+    )
+
+    rendered_a = "\n".join(worker_a.render_lines())
+    rendered_b = "\n".join(worker_b.render_lines())
+    assert rendered_a == rendered_b
+    assert (
+        'platform_http_requests_total{service="api",method="GET",path="/api/v1/healthz",status="200"} 3'
+        in rendered_a
+    )
+    assert (
+        'platform_http_requests_total{service="api",method="POST",path="/api/v1/submissions",status="201"} 1'
+        in rendered_a
+    )
+    assert (
+        'platform_http_request_duration_seconds_bucket{service="api",method="GET",path="/api/v1/healthz",le="0.005"} 1'
+        in rendered_a
+    )
+    assert (
+        'platform_http_request_duration_seconds_bucket{service="api",method="GET",path="/api/v1/healthz",le="0.025"} 2'
+        in rendered_a
+    )
+    assert (
+        'platform_http_request_duration_seconds_bucket{service="api",method="GET",path="/api/v1/healthz",le="0.1"} 3'
+        in rendered_a
+    )
+    assert (
+        'platform_http_request_duration_seconds_bucket{service="api",method="GET",path="/api/v1/healthz",le="+Inf"} 3'
+        in rendered_a
+    )
+    assert (
+        'platform_http_request_duration_seconds_count{service="api",method="GET",path="/api/v1/healthz"} 3'
+        in rendered_a
+    )
+    assert 'service="api-worker"' not in rendered_a
+
+    rendered_worker = "\n".join(worker_proc.render_lines())
+    assert (
+        'platform_http_requests_total{service="api-worker",method="GET",path="/readyz",status="200"} 1'
+        in rendered_worker
+    )
+    assert 'service="api"' not in rendered_worker
+
+
+def test_http_metrics_store_falls_back_in_process_and_flushes_on_recovery() -> None:
+    class _FailingRedis:
+        def pipeline(self, transaction: bool = True) -> Any:
+            _ = transaction
+            raise RuntimeError("redis unavailable")
+
+    store = HttpMetricsStore(service_name="api")
+    store.observe_http_request(
+        method="GET",
+        path="/api/v1/healthz",
+        status_code=200,
+        duration_seconds=0.015,
+        redis_cache=_FailingRedis(),
+    )
+    fallback_text = "\n".join(store.render_lines(redis_cache=_FailingRedis()))
+    assert (
+        'platform_http_requests_total{service="api",method="GET",path="/api/v1/healthz",status="200"} 1'
+        in fallback_text
+    )
+
+    recovered_cache: Any = FakeRedis()
+    peer_store = HttpMetricsStore(service_name="api", redis_cache=recovered_cache)
+    recovered_text = "\n".join(store.render_lines(redis_cache=recovered_cache))
+    peer_text = "\n".join(peer_store.render_lines())
+    assert recovered_text == peer_text
+    assert (
+        'platform_http_requests_total{service="api",method="GET",path="/api/v1/healthz",status="200"} 1'
+        in peer_text
+    )
 
 
 def test_prometheus_metrics_rendering_and_ws_4408_stub() -> None:
     fake_cache: Any = FakeRedis()
-    collector = ApiMetricsCollector()
+    collector = HttpMetricsStore(service_name="api", redis_cache=fake_cache)
     collector.observe_http_request(method="GET", path="/api/v1/healthz", status_code=200, duration_seconds=0.012)
     record_judge_verdict_metric(fake_cache, "AC")
     record_judge_verdict_metric(fake_cache, "SE")
@@ -726,8 +1438,8 @@ def test_prometheus_metrics_rendering_and_ws_4408_stub() -> None:
         http_collector=collector,
         worker_heartbeat_age_seconds=1.5,
     )
-    assert 'platform_http_requests_total{method="GET",path="/api/v1/healthz",status="200"} 1' in text
-    assert 'platform_http_request_duration_seconds_bucket{method="GET",path="/api/v1/healthz",le="+Inf"} 1' in text
+    assert 'platform_http_requests_total{service="api",method="GET",path="/api/v1/healthz",status="200"} 1' in text
+    assert 'platform_http_request_duration_seconds_bucket{service="api",method="GET",path="/api/v1/healthz",le="+Inf"} 1' in text
     assert 'platform_judge_verdicts_total{verdict="AC"} 1' in text
     assert 'platform_judge_verdicts_total{verdict="SE"} 1' in text
     assert 'platform_ai_testgen_jobs_total{status="succeeded"} 1' in text
@@ -825,13 +1537,19 @@ def test_admin_system_endpoints_auth_metrics_and_test_webhook_audit(
     assert unconfigured.status_code == 400
     assert unconfigured.json()["code"] == "ALERT_WEBHOOK_NOT_CONFIGURED"
 
-    bad_scheme_settings = settings.model_copy(
-        update={"alert_webhook_url": SecretStr("file:///etc/passwd")}
-    )
-    app.state.settings = bad_scheme_settings
-    invalid_resp = client.post("/api/v1/admin/system/alerts/test-webhook")
-    assert invalid_resp.status_code == 422
-    assert invalid_resp.json()["code"] == "INVALID_ALERT_WEBHOOK_URL"
+    for bad_url in (
+        "file:///etc/passwd",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::ffff:169.254.169.254]/",
+        "http://example.com:badport/hook",
+    ):
+        bad_settings = settings.model_copy(
+            update={"alert_webhook_url": SecretStr(bad_url)}
+        )
+        app.state.settings = bad_settings
+        invalid_resp = client.post("/api/v1/admin/system/alerts/test-webhook")
+        assert invalid_resp.status_code == 422, f"expected 422 for {bad_url}, got {invalid_resp.status_code}"
+        assert invalid_resp.json()["code"] == "INVALID_WEBHOOK_URL"
 
     secret_webhook = "http://mock-webhook.local:9099/hook/CANARY_SECRET_XYZ"
     configured_settings = settings.model_copy(
@@ -869,3 +1587,38 @@ def test_admin_system_endpoints_auth_metrics_and_test_webhook_audit(
         assert len(rows) == 1
         assert rows[0].actor_user_id == admin_id
         assert secret_webhook not in json.dumps(rows[0].summary_json)
+
+    feishu_settings = settings.model_copy(
+        update={
+            "alert_webhook_url": SecretStr("http://127.0.0.1:9099/feishu-hook"),
+            "alert_webhook_format": "feishu",
+        }
+    )
+    app.state.settings = feishu_settings
+    app.state.redactor = Redactor(feishu_settings.secret_values())
+    monkeypatch.setattr(
+        "app.modules.ops.router.send_webhook_notification",
+        lambda **kwargs: send_webhook_notification(
+            **kwargs,
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(200, json={"code": 9499, "msg": "bad request"})
+            ),
+        ),
+    )
+    feishu_resp = client.post("/api/v1/admin/system/alerts/test-webhook")
+    assert feishu_resp.status_code == 200
+    feishu_body = feishu_resp.json()
+    assert feishu_body["delivered"] is False
+    assert feishu_body["status_code"] == 200
+    assert feishu_body["error"] is not None and "9499" in feishu_body["error"]
+    assert fake_cache.hgetall(OPS_METRICS_ALERT_WEBHOOK_KEY).get("feishu:error") == "1"
+
+    with session_factory() as db:
+        rows = (
+            db.query(AuditLog)
+            .filter(AuditLog.action == "system.alert_test_webhook")
+            .order_by(AuditLog.id.asc())
+            .all()
+        )
+        assert len(rows) == 2
+        assert rows[-1].summary_json["delivered"] is False

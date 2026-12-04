@@ -27,7 +27,7 @@ from app.modules.health.router import router as health_router
 from app.modules.homepages.router import router as homepages_router
 from app.modules.import_tokens.router import router as import_tokens_router
 from app.modules.importer.router import router as importer_router
-from app.modules.ops.metrics import ApiMetricsCollector, MetricsMiddleware
+from app.modules.ops.metrics import HttpMetricsStore, MetricsMiddleware
 from app.modules.ops.router import router as ops_router
 from app.modules.org_exports.router import router as org_exports_router
 from app.modules.orgs.admin_router import router as admin_orgs_router
@@ -99,7 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = resolved_settings
     app.state.audit_recorder = StructuredLogAuditRecorder()
     app.state.asset_storage = AssetStorage(resolved_settings.assets_dir)
-    app.state.metrics_collector = ApiMetricsCollector()
+    app.state.metrics_collector = HttpMetricsStore(service_name=resolved_settings.service_name)
     register_api_error_handlers(app)
     app.add_middleware(SessionCookieRefreshMiddleware)
     app.add_middleware(MustChangePasswordMiddleware)

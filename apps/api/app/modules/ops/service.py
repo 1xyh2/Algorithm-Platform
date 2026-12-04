@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import atexit
 import datetime as dt
 import json
 import logging
 import os
 import shutil
+import threading
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -74,6 +77,114 @@ from app.modules.ops.webhook import (
 logger = logging.getLogger(__name__)
 
 _HTTP_PROBE_TIMEOUT_SECONDS = 2.0
+DEFAULT_WEBHOOK_EXECUTOR_WORKERS = 2
+DEFAULT_WEBHOOK_MAX_PENDING = 32
+
+
+class AlertWebhookDispatcher:
+    def __init__(
+        self,
+        *,
+        max_workers: int = DEFAULT_WEBHOOK_EXECUTOR_WORKERS,
+        max_pending: int = DEFAULT_WEBHOOK_MAX_PENDING,
+        stop_event: threading.Event | None = None,
+    ) -> None:
+        self._max_pending = max(1, max_pending)
+        self._stop_event = stop_event
+        self._lock = threading.Lock()
+        self._pending = 0
+        self._closed = False
+        self._executor = ThreadPoolExecutor(
+            max_workers=max(1, max_workers),
+            thread_name_prefix="alert-webhook",
+        )
+
+    def submit(
+        self,
+        *,
+        url: str,
+        webhook_format: Any,
+        notification: WebhookNotification,
+        settings: Settings,
+        redactor: Redactor,
+        redis_cache: Redis | None,
+        transport: httpx.BaseTransport | None,
+        backoff_seconds: float,
+    ) -> Future[WebhookDeliveryResult | None] | None:
+        with self._lock:
+            if self._closed:
+                return None
+            if self._pending >= self._max_pending:
+                logger.warning(
+                    "alert webhook queue full; dropping delivery",
+                    extra={
+                        "rule": notification.rule,
+                        "event_type": notification.event_type,
+                        "max_pending": self._max_pending,
+                    },
+                )
+                record_alert_webhook_metric(redis_cache, str(webhook_format), "dropped")
+                return None
+            self._pending += 1
+
+        def _run() -> WebhookDeliveryResult | None:
+            try:
+                return _dispatch_webhook_safely(
+                    url=url,
+                    webhook_format=webhook_format,
+                    notification=notification,
+                    settings=settings,
+                    redactor=redactor,
+                    redis_cache=redis_cache,
+                    transport=transport,
+                    backoff_seconds=backoff_seconds,
+                    stop_event=self._stop_event,
+                )
+            finally:
+                with self._lock:
+                    self._pending = max(0, self._pending - 1)
+
+        try:
+            return self._executor.submit(_run)
+        except RuntimeError:
+            with self._lock:
+                self._pending = max(0, self._pending - 1)
+            return None
+
+    def pending_count(self) -> int:
+        with self._lock:
+            return self._pending
+
+    def shutdown(self, *, wait: bool = True, cancel_futures: bool = True) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+
+
+_DEFAULT_WEBHOOK_DISPATCHER_LOCK = threading.Lock()
+_DEFAULT_WEBHOOK_DISPATCHER: AlertWebhookDispatcher | None = None
+
+
+def _shutdown_default_alert_webhook_dispatcher() -> None:
+    global _DEFAULT_WEBHOOK_DISPATCHER
+    with _DEFAULT_WEBHOOK_DISPATCHER_LOCK:
+        dispatcher = _DEFAULT_WEBHOOK_DISPATCHER
+        _DEFAULT_WEBHOOK_DISPATCHER = None
+    if dispatcher is not None:
+        dispatcher.shutdown(wait=False, cancel_futures=True)
+
+
+atexit.register(_shutdown_default_alert_webhook_dispatcher)
+
+
+def get_default_alert_webhook_dispatcher() -> AlertWebhookDispatcher:
+    global _DEFAULT_WEBHOOK_DISPATCHER
+    with _DEFAULT_WEBHOOK_DISPATCHER_LOCK:
+        if _DEFAULT_WEBHOOK_DISPATCHER is None:
+            _DEFAULT_WEBHOOK_DISPATCHER = AlertWebhookDispatcher()
+        return _DEFAULT_WEBHOOK_DISPATCHER
 
 
 def _utc_now() -> dt.datetime:
@@ -600,21 +711,108 @@ def _compute_counter_delta(
     redis_cache: Redis | None,
     key: str,
     current_value: int | None,
-    *,
-    zero_baseline_if_missing: bool,
 ) -> int:
-    if current_value is None:
+    if current_value is None or redis_cache is None:
         return 0
-    if redis_cache is None:
-        return current_value if zero_baseline_if_missing else 0
     try:
         raw_prev = redis_cache.get(key)
         redis_cache.set(key, str(current_value), ex=7 * 24 * 3600)
         if raw_prev is None:
-            return max(0, current_value) if zero_baseline_if_missing else 0
+            return 0
         prev_val = int(raw_prev)
         return max(0, current_value - prev_val)
     except (RedisError, ValueError):
+        return 0
+
+
+@dataclass(frozen=True)
+class _DlqStreamCursor:
+    exists: bool
+    entries_added: int | None
+    last_id: str
+
+
+def _read_dlq_cursor(redis_mq: Redis) -> _DlqStreamCursor:
+    xinfo_stream = getattr(redis_mq, "xinfo_stream", None)
+    if callable(xinfo_stream):
+        try:
+            info = xinfo_stream(STREAM_JOBS_DLQ)
+        except ResponseError as exc:
+            if "no such key" in str(exc).lower():
+                return _DlqStreamCursor(exists=False, entries_added=0, last_id="0-0")
+            info = None
+        if isinstance(info, Mapping):
+            raw_added = info.get("entries-added")
+            entries_added = (
+                raw_added
+                if isinstance(raw_added, int) and not isinstance(raw_added, bool)
+                else None
+            )
+            raw_last_id = info.get("last-generated-id")
+            if isinstance(raw_last_id, bytes):
+                last_id = raw_last_id.decode("utf-8", errors="ignore") or "0-0"
+            elif raw_last_id:
+                last_id = str(raw_last_id)
+            else:
+                last_entry = info.get("last-entry")
+                if isinstance(last_entry, (list, tuple)) and last_entry:
+                    last_id = str(last_entry[0])
+                else:
+                    last_id = "0-0"
+            return _DlqStreamCursor(exists=True, entries_added=entries_added, last_id=last_id)
+
+    length = int(redis_mq.xlen(STREAM_JOBS_DLQ))
+    if length <= 0:
+        return _DlqStreamCursor(exists=False, entries_added=None, last_id="0-0")
+
+    last_id = "0-0"
+    xrevrange = getattr(redis_mq, "xrevrange", None)
+    if callable(xrevrange):
+        tail = xrevrange(STREAM_JOBS_DLQ, max="+", min="-", count=1)
+        if tail:
+            last_id = str(tail[0][0])
+    else:
+        entries = redis_mq.xrange(STREAM_JOBS_DLQ, min="-", max="+")
+        if entries:
+            last_id = str(entries[-1][0])
+    return _DlqStreamCursor(exists=True, entries_added=None, last_id=last_id)
+
+
+def _compute_dlq_delta(
+    redis_cache: Redis | None,
+    redis_mq: Redis,
+    *,
+    mq_up: bool,
+) -> int:
+    if not mq_up or redis_cache is None:
+        return 0
+    try:
+        cursor = _read_dlq_cursor(redis_mq)
+        raw_prev = redis_cache.get(OPS_ALERT_PREV_DLQ_KEY)
+        serialized = json.dumps(
+            {"entries_added": cursor.entries_added, "last_id": cursor.last_id},
+            separators=(",", ":"),
+        )
+        redis_cache.set(OPS_ALERT_PREV_DLQ_KEY, serialized, ex=7 * 24 * 3600)
+        if raw_prev is None:
+            return 0
+        parsed = json.loads(raw_prev)
+        if not isinstance(parsed, Mapping):
+            return 0
+        prev_added = parsed.get("entries_added")
+        prev_last_id = str(parsed.get("last_id") or "0-0")
+        if (
+            cursor.entries_added is not None
+            and isinstance(prev_added, int)
+            and not isinstance(prev_added, bool)
+        ):
+            return max(0, cursor.entries_added - prev_added)
+        if not cursor.exists:
+            return 0
+        start_id = "-" if prev_last_id == "0-0" else f"({prev_last_id}"
+        new_entries = redis_mq.xrange(STREAM_JOBS_DLQ, min=start_id, max="+", count=1000)
+        return len(new_entries)
+    except (RedisError, ValueError, TypeError):
         return 0
 
 
@@ -656,11 +854,20 @@ def _read_ws_4408_count(redis_cache: Redis | None) -> int:
 class AlertEvaluationRunResult:
     evaluated_at: str
     alerts: tuple[AlertSnapshotItem, ...]
-    dispatched: tuple[tuple[str, str, WebhookDeliveryResult], ...]
+    dispatched: tuple[tuple[str, str, Future[WebhookDeliveryResult | None]], ...]
     suppressed_rules: tuple[str, ...]
     evicted_keys_delta: int
     dlq_delta: int
     normal_backlog_sustained_seconds: float
+
+    def wait_for_dispatches(
+        self,
+        timeout: float | None = None,
+    ) -> tuple[tuple[str, str, WebhookDeliveryResult | None], ...]:
+        results: list[tuple[str, str, WebhookDeliveryResult | None]] = []
+        for rule, event_type, future in self.dispatched:
+            results.append((rule, event_type, future.result(timeout=timeout)))
+        return tuple(results)
 
 
 def evaluate_and_dispatch_alerts(
@@ -674,6 +881,7 @@ def evaluate_and_dispatch_alerts(
     probe_transport: httpx.BaseTransport | None = None,
     webhook_transport: httpx.BaseTransport | None = None,
     webhook_backoff_seconds: float = 0.25,
+    webhook_dispatcher: AlertWebhookDispatcher | None = None,
 ) -> AlertEvaluationRunResult:
     now_utc = now or _utc_now()
     now_epoch = now_utc.timestamp()
@@ -697,13 +905,11 @@ def evaluate_and_dispatch_alerts(
         cache_for_state,
         OPS_ALERT_PREV_EVICTED_KEY,
         redis_cache_health.evicted_keys,
-        zero_baseline_if_missing=False,
     )
-    dlq_delta = _compute_counter_delta(
+    dlq_delta = _compute_dlq_delta(
         cache_for_state,
-        OPS_ALERT_PREV_DLQ_KEY,
-        redis_mq_health.dlq_length if redis_mq_health.up else None,
-        zero_baseline_if_missing=True,
+        redis_mq,
+        mq_up=redis_mq_health.up,
     )
 
     normal_stream = redis_mq_health.streams.get("normal")
@@ -734,9 +940,10 @@ def evaluate_and_dispatch_alerts(
     webhook_url = settings.effective_alert_webhook_url()
     webhook_format = settings.alert_webhook_format
     cooldown_seconds = settings.alert_cooldown_seconds
+    dispatcher = webhook_dispatcher or get_default_alert_webhook_dispatcher()
 
     snapshot_items: list[AlertSnapshotItem] = []
-    dispatched: list[tuple[str, str, WebhookDeliveryResult]] = []
+    dispatched: list[tuple[str, str, Future[WebhookDeliveryResult | None]]] = []
     suppressed: list[str] = []
 
     for outcome in outcomes:
@@ -744,12 +951,14 @@ def evaluate_and_dispatch_alerts(
         cooldown_key = f"{OPS_ALERT_COOLDOWN_PREFIX}{outcome.rule}"
         last_fired_key = f"{OPS_ALERT_LAST_FIRED_PREFIX}{outcome.rule}"
 
-        was_active = False
+        active_state: str | None = None
         cooldown_ttl = -2
         last_fired_at: str | None = None
         if cache_for_state is not None:
             try:
-                was_active = bool(cache_for_state.exists(active_key))
+                raw_active = cache_for_state.get(active_key)
+                if raw_active is not None:
+                    active_state = str(raw_active)
                 cooldown_ttl = int(cache_for_state.ttl(cooldown_key))
                 raw_last_fired = cache_for_state.get(last_fired_key)
                 if raw_last_fired:
@@ -757,19 +966,23 @@ def evaluate_and_dispatch_alerts(
             except RedisError:
                 pass
 
-        cooldown_active = False
-        cooldown_until: str | None = None
+        cooldown_active = cooldown_ttl > 0
+        cooldown_until: str | None = (
+            _iso_utc(now_utc + dt.timedelta(seconds=cooldown_ttl))
+            if cooldown_ttl > 0
+            else None
+        )
 
         if outcome.firing:
-            if cache_for_state is not None:
-                try:
-                    cache_for_state.set(active_key, "1", ex=86400)
-                except RedisError:
-                    pass
-
             if cooldown_ttl > 0:
-                cooldown_active = True
-                cooldown_until = _iso_utc(now_utc + dt.timedelta(seconds=cooldown_ttl))
+                next_active_state = (
+                    "notified" if active_state in ("notified", "1") else "suppressed"
+                )
+                if cache_for_state is not None:
+                    try:
+                        cache_for_state.set(active_key, next_active_state, ex=86400)
+                    except RedisError:
+                        pass
                 suppressed.append(outcome.rule)
             else:
                 last_fired_at = now_iso
@@ -777,6 +990,7 @@ def evaluate_and_dispatch_alerts(
                 cooldown_until = _iso_utc(now_utc + dt.timedelta(seconds=cooldown_seconds))
                 if cache_for_state is not None:
                     try:
+                        cache_for_state.set(active_key, "notified", ex=86400)
                         cache_for_state.set(cooldown_key, now_iso, ex=cooldown_seconds)
                         cache_for_state.set(last_fired_key, now_iso, ex=7 * 86400)
                     except RedisError:
@@ -792,7 +1006,7 @@ def evaluate_and_dispatch_alerts(
                     },
                 )
                 if webhook_url:
-                    delivery = _dispatch_webhook_safely(
+                    future = dispatcher.submit(
                         url=webhook_url,
                         webhook_format=webhook_format,
                         notification=WebhookNotification(
@@ -813,13 +1027,13 @@ def evaluate_and_dispatch_alerts(
                         transport=webhook_transport,
                         backoff_seconds=webhook_backoff_seconds,
                     )
-                    if delivery is not None:
-                        dispatched.append((outcome.rule, "firing", delivery))
+                    if future is not None:
+                        dispatched.append((outcome.rule, "firing", future))
         else:
-            if was_active:
+            if active_state is not None:
                 if cache_for_state is not None:
                     try:
-                        cache_for_state.delete(active_key, cooldown_key)
+                        cache_for_state.delete(active_key)
                     except RedisError:
                         pass
                 logger.info(
@@ -831,8 +1045,8 @@ def evaluate_and_dispatch_alerts(
                         "summary": outcome.summary,
                     },
                 )
-                if webhook_url:
-                    delivery = _dispatch_webhook_safely(
+                if webhook_url and active_state in ("notified", "1"):
+                    future = dispatcher.submit(
                         url=webhook_url,
                         webhook_format=webhook_format,
                         notification=WebhookNotification(
@@ -853,8 +1067,8 @@ def evaluate_and_dispatch_alerts(
                         transport=webhook_transport,
                         backoff_seconds=webhook_backoff_seconds,
                     )
-                    if delivery is not None:
-                        dispatched.append((outcome.rule, "resolved", delivery))
+                    if future is not None:
+                        dispatched.append((outcome.rule, "resolved", future))
 
         snapshot_items.append(
             AlertSnapshotItem(
@@ -920,6 +1134,7 @@ def _dispatch_webhook_safely(
     redis_cache: Redis | None,
     transport: httpx.BaseTransport | None,
     backoff_seconds: float,
+    stop_event: threading.Event | None = None,
 ) -> WebhookDeliveryResult | None:
     try:
         delivery = send_webhook_notification(
@@ -931,6 +1146,7 @@ def _dispatch_webhook_safely(
             backoff_seconds=backoff_seconds,
             redactor=redactor,
             transport=transport,
+            stop_event=stop_event,
         )
     except WebhookValidationError as exc:
         logger.warning(
@@ -951,7 +1167,11 @@ def _dispatch_webhook_safely(
     return delivery
 
 
-def run_system_alert_evaluation_once(ctx: Any) -> None:
+def run_system_alert_evaluation_once(
+    ctx: Any,
+    *,
+    webhook_dispatcher: AlertWebhookDispatcher | None = None,
+) -> None:
     try:
         evaluate_and_dispatch_alerts(
             settings=ctx.settings,
@@ -959,6 +1179,7 @@ def run_system_alert_evaluation_once(ctx: Any) -> None:
             redis_cache=ctx.redis_clients.cache,
             redis_mq=ctx.redis_clients.mq,
             redactor=ctx.redactor,
+            webhook_dispatcher=webhook_dispatcher,
         )
     except Exception:
         record_alert_eval_metric(ctx.redis_clients.cache, "error")

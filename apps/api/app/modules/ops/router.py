@@ -74,16 +74,16 @@ def trigger_admin_test_webhook(
             "ALERT_WEBHOOK_URL is not configured on the API server.",
         )
 
+    redactor: Redactor = getattr(request.app.state, "redactor", Redactor(settings.secret_values()))
     try:
         validated_url = validate_webhook_url(raw_url)
     except WebhookValidationError as exc:
         raise ApiError(
             422,
-            "INVALID_ALERT_WEBHOOK_URL",
-            str(exc),
+            "INVALID_WEBHOOK_URL",
+            redactor.redact_text(str(exc)),
         ) from exc
 
-    redactor: Redactor = getattr(request.app.state, "redactor", Redactor(settings.secret_values()))
     now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     notification = WebhookNotification(
         event_type="test",

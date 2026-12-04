@@ -77,11 +77,39 @@ def _wait_until(predicate: Any, *, timeout_seconds: float = 25.0, interval: floa
     raise AssertionError(f"condition not met within {timeout_seconds}s (last={last_val!r})")
 
 
+def _parse_metric_value(metrics_text: str, prefix: str) -> float | None:
+    for line in metrics_text.splitlines():
+        if line.startswith(prefix):
+            parts = line.rsplit(" ", 1)
+            if len(parts) == 2:
+                return float(parts[1])
+    return None
+
+
 def test_internal_metrics_exposed_while_nginx_blocks_public_metrics() -> None:
-    api_resp = httpx.get(f"{API_URL}/metrics", timeout=5.0)
-    assert api_resp.status_code == 200
-    assert api_resp.headers["content-type"].startswith("text/plain")
-    api_text = api_resp.text
+    for _ in range(16):
+        h_resp = httpx.get(f"{API_URL}/api/v1/healthz", timeout=5.0)
+        assert h_resp.status_code == 200
+
+    api_healthz_counts: list[float] = []
+    api_text = ""
+    for _ in range(8):
+        api_resp = httpx.get(f"{API_URL}/metrics", timeout=5.0)
+        assert api_resp.status_code == 200
+        assert api_resp.headers["content-type"].startswith("text/plain")
+        api_text = api_resp.text
+        val = _parse_metric_value(
+            api_text,
+            'platform_http_requests_total{service="api",method="GET",path="/api/v1/healthz",status="200"} ',
+        )
+        assert val is not None, "api /metrics missing aggregated /api/v1/healthz counter"
+        api_healthz_counts.append(val)
+
+    assert api_healthz_counts[0] >= 16.0, f"expected >= 16 aggregated requests, got {api_healthz_counts}"
+    assert api_healthz_counts == sorted(api_healthz_counts), (
+        f"multi-worker /metrics counts fluctuated instead of staying monotonic: {api_healthz_counts}"
+    )
+
     for expected in (
         "platform_service_up",
         "platform_http_requests_total",
@@ -100,18 +128,23 @@ def test_internal_metrics_exposed_while_nginx_blocks_public_metrics() -> None:
         assert expected in api_text, f"api /metrics missing {expected!r}"
     assert WEBHOOK_SECRET_CANARY not in api_text
 
+    assert httpx.get(f"{WORKER_URL}/healthz", timeout=5.0).status_code == 200
+    assert httpx.get(f"{WORKER_URL}/readyz", timeout=5.0).status_code == 200
     worker_resp = httpx.get(f"{WORKER_URL}/metrics", timeout=5.0)
     assert worker_resp.status_code == 200
     assert worker_resp.headers["content-type"].startswith("text/plain")
     worker_text = worker_resp.text
     for expected in (
         'platform_service_up{service="api-worker"} 1',
+        'platform_http_requests_total{service="api-worker",method="GET",path="/healthz",status="200"}',
+        'platform_http_request_duration_seconds_bucket{service="api-worker",method="GET",path="/healthz"',
         "platform_db_pool_size",
         "platform_worker_heartbeat_age_seconds",
         "platform_alert_active",
         "platform_ws_close_4408_total 0",
     ):
         assert expected in worker_text, f"api-worker /metrics missing {expected!r}"
+    assert 'path="/metrics"' not in worker_text
     assert WEBHOOK_SECRET_CANARY not in worker_text
 
     nginx_metrics = httpx.get(f"{NGINX_URL}/metrics", timeout=5.0)
@@ -219,6 +252,12 @@ def test_real_worker_alert_firing_cooldown_dedup_and_resolution() -> None:
     settings = Settings()
     engine = create_db_engine(settings)
     session_factory = create_session_factory(engine)
+    redis_cache = Redis(
+        host=settings.redis_cache_host,
+        port=settings.redis_cache_port,
+        password=settings.redis_cache_password.get_secret_value(),
+        decode_responses=True,
+    )
     redis_mq = Redis(
         host=settings.redis_mq_host,
         port=settings.redis_mq_port,
@@ -246,6 +285,8 @@ def test_real_worker_alert_firing_cooldown_dedup_and_resolution() -> None:
             )
 
         _wait_until(_baseline_ok, timeout_seconds=20.0)
+        target_rules = {"backup_stale", "judge_dlq_growth", "judge_sandbox_unreachable_or_se_rate"}
+        redis_cache.delete(*(f"ops:alerts:cooldown:{rule}" for rule in target_rules))
         _reset_webhook_events()
 
         _write_backup_status(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=30), "snap-stale-30h")
@@ -290,8 +331,6 @@ def test_real_worker_alert_firing_cooldown_dedup_and_resolution() -> None:
                 db.flush()
                 inserted_submission_ids.append(sub.id)
             db.commit()
-
-        target_rules = {"backup_stale", "judge_dlq_growth", "judge_sandbox_unreachable_or_se_rate"}
 
         def _all_three_fired() -> bool:
             events = _fetch_webhook_events()
@@ -345,5 +384,29 @@ def test_real_worker_alert_firing_cooldown_dedup_and_resolution() -> None:
             return {"backup_stale", "judge_sandbox_unreachable_or_se_rate"} <= resolved
 
         _wait_until(_recovered_webhooks, timeout_seconds=25.0)
+        assert redis_cache.ttl("ops:alerts:cooldown:backup_stale") > 0
+
+        _write_backup_status(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=30), "snap-flap")
+
+        def _backup_flapped_firing() -> bool:
+            d = admin_client.get(f"{NGINX_URL}/api/v1/admin/system/health").json()
+            by_rule_now = {i["rule"]: i for i in d["alerts"]["items"]}
+            return by_rule_now["backup_stale"]["status"] == "firing"
+
+        _wait_until(_backup_flapped_firing, timeout_seconds=20.0)
+        time.sleep(4.0)
+        flap_events = _fetch_webhook_events()
+        backup_firing_count = sum(
+            1
+            for e in flap_events
+            if e["body"].get("rule") == "backup_stale" and e["body"].get("event_type") == "firing"
+        )
+        assert backup_firing_count == 1, (
+            f"expected cooldown to survive recovery and suppress flapping backup_stale, got {backup_firing_count}"
+        )
+
+        _write_backup_status(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5), "snap-final-ok")
+        _wait_until(_baseline_ok, timeout_seconds=20.0)
+    redis_cache.close()
     redis_mq.close()
     engine.dispose()

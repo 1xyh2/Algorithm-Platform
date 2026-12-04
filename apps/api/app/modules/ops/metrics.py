@@ -22,6 +22,10 @@ from app.modules.ops.domain import (
     OPS_METRICS_AI_TRANSLATIONS_KEY,
     OPS_METRICS_ALERT_EVAL_KEY,
     OPS_METRICS_ALERT_WEBHOOK_KEY,
+    OPS_METRICS_HTTP_DURATION_BUCKETS_PREFIX,
+    OPS_METRICS_HTTP_DURATION_COUNT_PREFIX,
+    OPS_METRICS_HTTP_DURATION_SUM_PREFIX,
+    OPS_METRICS_HTTP_REQUESTS_PREFIX,
     OPS_METRICS_JUDGE_INFLIGHT_KEY,
     OPS_METRICS_JUDGE_VERDICTS_KEY,
     OPS_METRICS_WS_4408_KEY,
@@ -70,14 +74,138 @@ def _format_number(value: int | float) -> str:
     return f"{value:.6f}".rstrip("0").rstrip(".")
 
 
-class ApiMetricsCollector:
-    def __init__(self, buckets: tuple[float, ...] = HTTP_DURATION_BUCKETS) -> None:
+def _encode_metric_field(*parts: str) -> str:
+    return json.dumps(list(parts), separators=(",", ":"))
+
+
+def _decode_metric_field(raw: object, expected_len: int) -> tuple[str, ...] | None:
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(parsed, list) or len(parsed) != expected_len:
+        return None
+    return tuple(str(item) for item in parsed)
+
+
+class HttpMetricsStore:
+    def __init__(
+        self,
+        *,
+        service_name: str = "api",
+        redis_cache: Redis | None = None,
+        buckets: tuple[float, ...] = HTTP_DURATION_BUCKETS,
+    ) -> None:
+        self._service_name = service_name or "api"
+        self._redis_cache = redis_cache
         self._buckets = buckets
+        self._requests_key = f"{OPS_METRICS_HTTP_REQUESTS_PREFIX}{self._service_name}"
+        self._buckets_key = f"{OPS_METRICS_HTTP_DURATION_BUCKETS_PREFIX}{self._service_name}"
+        self._sum_key = f"{OPS_METRICS_HTTP_DURATION_SUM_PREFIX}{self._service_name}"
+        self._count_key = f"{OPS_METRICS_HTTP_DURATION_COUNT_PREFIX}{self._service_name}"
         self._lock = threading.Lock()
-        self._http_requests: dict[tuple[str, str, str], int] = {}
-        self._http_duration_buckets: dict[tuple[str, str], list[int]] = {}
-        self._http_duration_sum: dict[tuple[str, str], float] = {}
-        self._http_duration_count: dict[tuple[str, str], int] = {}
+        self._fallback_requests: dict[tuple[str, str, str], int] = {}
+        self._fallback_duration_buckets: dict[tuple[str, str, str], int] = {}
+        self._fallback_duration_sum: dict[tuple[str, str], float] = {}
+        self._fallback_duration_count: dict[tuple[str, str], int] = {}
+
+    def _record_local(
+        self,
+        method: str,
+        path: str,
+        status: str,
+        elapsed: float,
+    ) -> None:
+        with self._lock:
+            req_key = (method, path, status)
+            self._fallback_requests[req_key] = self._fallback_requests.get(req_key, 0) + 1
+            for bound in self._buckets:
+                if elapsed <= bound:
+                    b_key = (method, path, _format_number(bound))
+                    self._fallback_duration_buckets[b_key] = (
+                        self._fallback_duration_buckets.get(b_key, 0) + 1
+                    )
+            inf_key = (method, path, "+Inf")
+            self._fallback_duration_buckets[inf_key] = (
+                self._fallback_duration_buckets.get(inf_key, 0) + 1
+            )
+            dur_key = (method, path)
+            self._fallback_duration_sum[dur_key] = (
+                self._fallback_duration_sum.get(dur_key, 0.0) + elapsed
+            )
+            self._fallback_duration_count[dur_key] = (
+                self._fallback_duration_count.get(dur_key, 0) + 1
+            )
+
+    def _take_local_pending(
+        self,
+    ) -> tuple[
+        dict[tuple[str, str, str], int],
+        dict[tuple[str, str, str], int],
+        dict[tuple[str, str], float],
+        dict[tuple[str, str], int],
+    ] | None:
+        with self._lock:
+            if (
+                not self._fallback_requests
+                and not self._fallback_duration_buckets
+                and not self._fallback_duration_sum
+                and not self._fallback_duration_count
+            ):
+                return None
+            pending = (
+                dict(self._fallback_requests),
+                dict(self._fallback_duration_buckets),
+                dict(self._fallback_duration_sum),
+                dict(self._fallback_duration_count),
+            )
+            self._fallback_requests.clear()
+            self._fallback_duration_buckets.clear()
+            self._fallback_duration_sum.clear()
+            self._fallback_duration_count.clear()
+            return pending
+
+    def _restore_local_pending(
+        self,
+        pending: tuple[
+            dict[tuple[str, str, str], int],
+            dict[tuple[str, str, str], int],
+            dict[tuple[str, str], float],
+            dict[tuple[str, str], int],
+        ],
+    ) -> None:
+        req_map, bucket_map, sum_map, count_map = pending
+        with self._lock:
+            for k, v in req_map.items():
+                self._fallback_requests[k] = self._fallback_requests.get(k, 0) + v
+            for k, v in bucket_map.items():
+                self._fallback_duration_buckets[k] = self._fallback_duration_buckets.get(k, 0) + v
+            for k, v in sum_map.items():
+                self._fallback_duration_sum[k] = self._fallback_duration_sum.get(k, 0.0) + v
+            for k, v in count_map.items():
+                self._fallback_duration_count[k] = self._fallback_duration_count.get(k, 0) + v
+
+    def _flush_pending_to_redis(self, target_redis: Redis) -> bool:
+        pending = self._take_local_pending()
+        if pending is None:
+            return True
+        req_map, bucket_map, sum_map, count_map = pending
+        try:
+            pipe = target_redis.pipeline(transaction=True)
+            for (method, path, status), count in req_map.items():
+                pipe.hincrby(self._requests_key, _encode_metric_field(method, path, status), count)
+            for (method, path, le_str), count in bucket_map.items():
+                pipe.hincrby(self._buckets_key, _encode_metric_field(method, path, le_str), count)
+            for (method, path), total_dur in sum_map.items():
+                pipe.hincrbyfloat(self._sum_key, _encode_metric_field(method, path), total_dur)
+            for (method, path), count in count_map.items():
+                pipe.hincrby(self._count_key, _encode_metric_field(method, path), count)
+            pipe.execute()
+            return True
+        except Exception:
+            self._restore_local_pending(pending)
+            return False
 
     def observe_http_request(
         self,
@@ -86,42 +214,149 @@ class ApiMetricsCollector:
         path: str,
         status_code: int,
         duration_seconds: float,
+        redis_cache: Redis | None = None,
     ) -> None:
         norm_method = method.upper()
         norm_path = path or "/"
         norm_status = str(status_code)
-        elapsed = max(0.0, duration_seconds)
-        with self._lock:
-            req_key = (norm_method, norm_path, norm_status)
-            self._http_requests[req_key] = self._http_requests.get(req_key, 0) + 1
+        elapsed = max(0.0, float(duration_seconds))
+        target_redis = redis_cache if redis_cache is not None else self._redis_cache
+        if target_redis is None:
+            self._record_local(norm_method, norm_path, norm_status, elapsed)
+            return
 
-            dur_key = (norm_method, norm_path)
-            bucket_counts = self._http_duration_buckets.get(dur_key)
-            if bucket_counts is None:
-                bucket_counts = [0] * (len(self._buckets) + 1)
-                self._http_duration_buckets[dur_key] = bucket_counts
-            for idx, bound in enumerate(self._buckets):
+        if not self._flush_pending_to_redis(target_redis):
+            self._record_local(norm_method, norm_path, norm_status, elapsed)
+            return
+
+        try:
+            pipe = target_redis.pipeline(transaction=True)
+            pipe.hincrby(
+                self._requests_key,
+                _encode_metric_field(norm_method, norm_path, norm_status),
+                1,
+            )
+            for bound in self._buckets:
                 if elapsed <= bound:
-                    bucket_counts[idx] += 1
-            bucket_counts[-1] += 1
-            self._http_duration_sum[dur_key] = self._http_duration_sum.get(dur_key, 0.0) + elapsed
-            self._http_duration_count[dur_key] = self._http_duration_count.get(dur_key, 0) + 1
+                    pipe.hincrby(
+                        self._buckets_key,
+                        _encode_metric_field(norm_method, norm_path, _format_number(bound)),
+                        1,
+                    )
+            pipe.hincrby(
+                self._buckets_key,
+                _encode_metric_field(norm_method, norm_path, "+Inf"),
+                1,
+            )
+            pipe.hincrbyfloat(
+                self._sum_key,
+                _encode_metric_field(norm_method, norm_path),
+                elapsed,
+            )
+            pipe.hincrby(
+                self._count_key,
+                _encode_metric_field(norm_method, norm_path),
+                1,
+            )
+            pipe.execute()
+        except Exception:
+            self._record_local(norm_method, norm_path, norm_status, elapsed)
 
-    def render_lines(self) -> list[str]:
-        with self._lock:
-            requests_snap = sorted(self._http_requests.items())
-            duration_keys = sorted(self._http_duration_count.keys())
-            buckets_snap = {k: list(self._http_duration_buckets[k]) for k in duration_keys}
-            sums_snap = {k: self._http_duration_sum[k] for k in duration_keys}
-            counts_snap = {k: self._http_duration_count[k] for k in duration_keys}
+    def _read_from_redis(
+        self,
+        target_redis: Redis,
+    ) -> tuple[
+        dict[tuple[str, str, str], int],
+        dict[tuple[str, str, str], int],
+        dict[tuple[str, str], float],
+        dict[tuple[str, str], int],
+    ] | None:
+        self._flush_pending_to_redis(target_redis)
+        try:
+            pipe = target_redis.pipeline(transaction=True)
+            pipe.hgetall(self._requests_key)
+            pipe.hgetall(self._buckets_key)
+            pipe.hgetall(self._sum_key)
+            pipe.hgetall(self._count_key)
+            raw_requests, raw_buckets, raw_sums, raw_counts = pipe.execute()
+        except Exception:
+            return None
+
+        requests_map: dict[tuple[str, str, str], int] = {}
+        if isinstance(raw_requests, Mapping):
+            for k, v in raw_requests.items():
+                decoded = _decode_metric_field(k, 3)
+                if decoded is None:
+                    continue
+                try:
+                    requests_map[(decoded[0], decoded[1], decoded[2])] = int(v)
+                except (TypeError, ValueError):
+                    continue
+
+        buckets_map: dict[tuple[str, str, str], int] = {}
+        if isinstance(raw_buckets, Mapping):
+            for k, v in raw_buckets.items():
+                decoded = _decode_metric_field(k, 3)
+                if decoded is None:
+                    continue
+                try:
+                    buckets_map[(decoded[0], decoded[1], decoded[2])] = int(v)
+                except (TypeError, ValueError):
+                    continue
+
+        sums_map: dict[tuple[str, str], float] = {}
+        if isinstance(raw_sums, Mapping):
+            for k, v in raw_sums.items():
+                decoded = _decode_metric_field(k, 2)
+                if decoded is None:
+                    continue
+                try:
+                    sums_map[(decoded[0], decoded[1])] = float(v)
+                except (TypeError, ValueError):
+                    continue
+
+        counts_map: dict[tuple[str, str], int] = {}
+        if isinstance(raw_counts, Mapping):
+            for k, v in raw_counts.items():
+                decoded = _decode_metric_field(k, 2)
+                if decoded is None:
+                    continue
+                try:
+                    counts_map[(decoded[0], decoded[1])] = int(v)
+                except (TypeError, ValueError):
+                    continue
+
+        return requests_map, buckets_map, sums_map, counts_map
+
+    def render_lines(self, redis_cache: Redis | None = None) -> list[str]:
+        target_redis = redis_cache if redis_cache is not None else self._redis_cache
+        snapshot = self._read_from_redis(target_redis) if target_redis is not None else None
+        if snapshot is None:
+            with self._lock:
+                requests_map = dict(self._fallback_requests)
+                buckets_map = dict(self._fallback_duration_buckets)
+                sums_map = dict(self._fallback_duration_sum)
+                counts_map = dict(self._fallback_duration_count)
+        else:
+            requests_map, buckets_map, sums_map, counts_map = snapshot
+
+        requests_snap = sorted(requests_map.items())
+        duration_keys = sorted(counts_map.keys())
 
         lines: list[str] = [
             "# HELP platform_http_requests_total Total HTTP requests handled by the API.",
             "# TYPE platform_http_requests_total counter",
         ]
         for (method, path, status), count in requests_snap:
-            labels = _format_labels({"method": method, "path": path, "status": status})
-            lines.append(f"platform_http_requests_total{labels} {count}")
+            labels = _format_labels(
+                {
+                    "service": self._service_name,
+                    "method": method,
+                    "path": path,
+                    "status": status,
+                }
+            )
+            lines.append(f"platform_http_requests_total{labels} {max(0, count)}")
 
         lines.extend(
             [
@@ -129,20 +364,43 @@ class ApiMetricsCollector:
                 "# TYPE platform_http_request_duration_seconds histogram",
             ]
         )
-        for key in duration_keys:
-            method, path = key
-            counts = buckets_snap[key]
-            for idx, bound in enumerate(self._buckets):
-                labels = _format_labels({"method": method, "path": path, "le": _format_number(bound)})
-                lines.append(f"platform_http_request_duration_seconds_bucket{labels} {counts[idx]}")
-            inf_labels = _format_labels({"method": method, "path": path, "le": "+Inf"})
-            lines.append(f"platform_http_request_duration_seconds_bucket{inf_labels} {counts[-1]}")
-            base_labels = _format_labels({"method": method, "path": path})
+        for method, path in duration_keys:
+            count_val = max(0, counts_map[(method, path)])
+            for bound in self._buckets:
+                le_str = _format_number(bound)
+                bucket_val = max(0, buckets_map.get((method, path, le_str), 0))
+                labels = _format_labels(
+                    {
+                        "service": self._service_name,
+                        "method": method,
+                        "path": path,
+                        "le": le_str,
+                    }
+                )
+                lines.append(f"platform_http_request_duration_seconds_bucket{labels} {bucket_val}")
+            inf_val = max(count_val, buckets_map.get((method, path, "+Inf"), count_val))
+            inf_labels = _format_labels(
+                {
+                    "service": self._service_name,
+                    "method": method,
+                    "path": path,
+                    "le": "+Inf",
+                }
+            )
+            lines.append(f"platform_http_request_duration_seconds_bucket{inf_labels} {inf_val}")
+            base_labels = _format_labels(
+                {
+                    "service": self._service_name,
+                    "method": method,
+                    "path": path,
+                }
+            )
+            sum_val = max(0.0, sums_map.get((method, path), 0.0))
             lines.append(
-                f"platform_http_request_duration_seconds_sum{base_labels} {_format_number(sums_snap[key])}"
+                f"platform_http_request_duration_seconds_sum{base_labels} {_format_number(sum_val)}"
             )
             lines.append(
-                f"platform_http_request_duration_seconds_count{base_labels} {counts_snap[key]}"
+                f"platform_http_request_duration_seconds_count{base_labels} {count_val}"
             )
 
         return lines
@@ -150,7 +408,7 @@ class ApiMetricsCollector:
 
 class MetricsMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        collector: ApiMetricsCollector | None = getattr(
+        collector: HttpMetricsStore | None = getattr(
             request.app.state, "metrics_collector", None
         )
         if collector is None or request.url.path == "/metrics":
@@ -166,11 +424,14 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             route = request.scope.get("route")
             route_path = getattr(route, "path", None)
             label_path = str(route_path) if isinstance(route_path, str) else "/__unmatched__"
+            redis_clients = getattr(request.app.state, "redis_clients", None)
+            redis_cache = redis_clients.cache if redis_clients is not None else None
             collector.observe_http_request(
                 method=request.method,
                 path=label_path,
                 status_code=status_code,
                 duration_seconds=time.monotonic() - started,
+                redis_cache=redis_cache,
             )
 
 
@@ -312,7 +573,7 @@ def render_prometheus_metrics(
     service_name: str,
     db_engine: Engine | None = None,
     redis_cache: Redis | None = None,
-    http_collector: ApiMetricsCollector | None = None,
+    http_collector: HttpMetricsStore | None = None,
     worker_heartbeat_age_seconds: float | None = None,
 ) -> str:
     lines: list[str] = [
@@ -322,7 +583,7 @@ def render_prometheus_metrics(
     ]
 
     if http_collector is not None:
-        lines.extend(http_collector.render_lines())
+        lines.extend(http_collector.render_lines(redis_cache=redis_cache))
 
     pool_stats = _read_db_pool_metrics(db_engine)
     if pool_stats:
