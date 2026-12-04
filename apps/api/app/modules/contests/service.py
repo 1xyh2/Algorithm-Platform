@@ -1629,7 +1629,6 @@ def extend_contest(
             db.execute(
                 select(ContestParticipant.user_id).where(
                     ContestParticipant.contest_id == contest.id,
-                    ContestParticipant.submission_count > 0,
                 )
             )
             .scalars()
@@ -1890,19 +1889,34 @@ def _ensure_contest_problems_pinned(
     if now < contest.start_at:
         return
 
-    unpinned_exists = (
-        db.execute(
-            select(ContestProblem.id)
-            .where(
-                ContestProblem.contest_id == contest.id,
-                ContestProblem.pinned_at.is_(None),
+    unpinned_problem_ids = sorted(
+        {
+            int(pid)
+            for pid in db.execute(
+                select(ContestProblem.problem_id).where(
+                    ContestProblem.contest_id == contest.id,
+                    ContestProblem.pinned_at.is_(None),
+                )
             )
-            .limit(1)
-        ).scalar_one_or_none()
-        is not None
+            .scalars()
+            .all()
+        }
     )
-    if not unpinned_exists:
+    if not unpinned_problem_ids:
         return
+
+    locked_problems = (
+        db.execute(
+            select(Problem)
+            .where(Problem.id.in_(unpinned_problem_ids))
+            .order_by(Problem.id.asc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        .scalars()
+        .all()
+    )
+    problems_by_id = {p.id: p for p in locked_problems}
 
     locked_links = (
         db.execute(
@@ -1920,19 +1934,23 @@ def _ensure_contest_problems_pinned(
         db.rollback()
         return
 
-    problem_ids = sorted({int(link.problem_id) for link in to_pin})
-    locked_problems = (
-        db.execute(
-            select(Problem)
-            .where(Problem.id.in_(problem_ids))
-            .order_by(Problem.id.asc())
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        .scalars()
-        .all()
+    extra_problem_ids = sorted(
+        {int(link.problem_id) for link in to_pin if link.problem_id not in problems_by_id}
     )
-    problems_by_id = {p.id: p for p in locked_problems}
+    if extra_problem_ids:
+        extra_problems = (
+            db.execute(
+                select(Problem)
+                .where(Problem.id.in_(extra_problem_ids))
+                .order_by(Problem.id.asc())
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            .scalars()
+            .all()
+        )
+        for p in extra_problems:
+            problems_by_id[p.id] = p
 
     for link in to_pin:
         prob = problems_by_id.get(link.problem_id)
@@ -2179,6 +2197,22 @@ def list_student_contests(
         else set()
     )
 
+    teacher_cids = (
+        set(
+            int(cid)
+            for cid in db.execute(
+                select(ClassTeacher.class_id).where(
+                    ClassTeacher.org_id == org_id,
+                    ClassTeacher.teacher_id == ctx.actor_user.id,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if ctx.actor_user.role == Role.TEACHER
+        else set()
+    )
+
     items: list[StudentContestSummaryResponse] = []
     for contest in contests:
         part = participants_by_cid.get(contest.id)
@@ -2190,17 +2224,32 @@ def list_student_contests(
                 enrolled_via = EnrolledVia(part.enrolled_via)
             elif contest.enrollment_mode == EnrollmentMode.CLASSES.value:
                 target_cids = {int(tc.class_id) for tc in contest.target_classes}
-                if part is not None:
+                if target_cids & student_cids:
                     is_enrolled = True
-                    enrolled_via = EnrolledVia(part.enrolled_via)
-                elif target_cids & student_cids:
+                    enrolled_via = (
+                        EnrolledVia(part.enrolled_via)
+                        if part is not None
+                        else EnrolledVia.CLASS
+                    )
+                elif part is not None and part.enrolled_via == EnrolledVia.WHITELIST.value:
                     is_enrolled = True
-                    enrolled_via = EnrolledVia.CLASS
+                    enrolled_via = EnrolledVia.WHITELIST
                 else:
                     continue
             else:
                 is_enrolled = part is not None
                 enrolled_via = EnrolledVia(part.enrolled_via) if part is not None else None
+        elif ctx.actor_user.role == Role.TEACHER:
+            target_cids = {int(tc.class_id) for tc in contest.target_classes}
+            if target_cids:
+                if not (target_cids & teacher_cids):
+                    continue
+            elif contest.created_by != ctx.actor_user.id and (
+                contest.enrollment_mode != EnrollmentMode.ORG_OPEN.value
+            ):
+                continue
+            is_enrolled = True
+            enrolled_via = EnrolledVia(part.enrolled_via) if part is not None else EnrolledVia.SELF
         else:
             is_enrolled = True
             enrolled_via = EnrolledVia(part.enrolled_via) if part is not None else EnrolledVia.SELF

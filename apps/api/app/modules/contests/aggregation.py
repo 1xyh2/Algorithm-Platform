@@ -25,7 +25,14 @@ def refresh_contest_participant_score(
     user_id: int,
     now: dt.datetime,
 ) -> None:
-    contest = db.get(Contest, contest_id)
+    contest_stmt = (
+        select(Contest)
+        .where(Contest.id == contest_id)
+        .execution_options(populate_existing=True)
+    )
+    if is_mysql_session(db):
+        contest_stmt = contest_stmt.with_for_update(read=True)
+    contest = db.execute(contest_stmt).scalar_one_or_none()
     if contest is None:
         return
 

@@ -604,7 +604,6 @@ def get_visible_submission_or_404(
     if (
         submission.context_type == "contest"
         and ctx.actor_user.role == Role.TEACHER
-        and submission.user_id != ctx.actor_user.id
     ):
         if not _can_teacher_view_contest_submission(db, ctx, submission):
             raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission not found")

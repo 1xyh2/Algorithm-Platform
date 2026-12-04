@@ -9,7 +9,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 import datetime as dt
 
-from app.core.clock import get_now
+from app.core.clock import get_clock_now
 from app.core.config import Settings
 from app.core.db import get_db
 from app.modules.auth.audit import AuditEvent, AuditRecorder
@@ -529,7 +529,6 @@ async def upload_teach_problem_test_bundle(
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
-    now: dt.datetime = Depends(get_now),
 ) -> TestBundleDetailResponse:
     problem = get_editable_problem_or_404(
         db, scoped.auth, id_or_code, require_org_id=scoped.org_id
@@ -547,6 +546,13 @@ async def upload_teach_problem_test_bundle(
         spj_source=spj_source,
     )
     settings: Settings = request.app.state.settings
+    now = get_clock_now(
+        app_state=request.app.state,
+        redis_cache=getattr(request.app.state, "redis_clients", None).cache
+        if getattr(request.app.state, "redis_clients", None) is not None
+        else None,
+        settings=settings,
+    )
     try:
         bundle, materialized = create_test_bundle_for_problem(
             db,
@@ -665,7 +671,6 @@ async def upload_admin_problem_test_bundle(
     ctx: AuthContext = Depends(require_super_admin),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
-    now: dt.datetime = Depends(get_now),
 ) -> TestBundleDetailResponse:
     problem = get_editable_problem_or_404(db, ctx, id_or_code)
     spec = await _parse_bundle_upload(
@@ -681,6 +686,13 @@ async def upload_admin_problem_test_bundle(
         spj_source=spj_source,
     )
     settings: Settings = request.app.state.settings
+    now = get_clock_now(
+        app_state=request.app.state,
+        redis_cache=getattr(request.app.state, "redis_clients", None).cache
+        if getattr(request.app.state, "redis_clients", None) is not None
+        else None,
+        settings=settings,
+    )
     try:
         bundle, materialized = create_test_bundle_for_problem(
             db,
