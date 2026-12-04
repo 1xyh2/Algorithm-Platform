@@ -12,6 +12,7 @@ import { SubmissionStatusPanel, type SubmissionPhase } from "@/components/Submis
 import { ApiClientError, isAbortError } from "@/lib/api-client";
 import {
   createContestSubmission,
+  createContestUpsolveSubmission,
   fetchContestProblemDetail,
   fetchStudentContestSubmissions,
   type ContestProblemDetailResponse,
@@ -20,6 +21,7 @@ import {
   SCORING_MODE_META,
   formatContestCountdown,
   formatContestTimestamp,
+  isUpsolvingActive,
   parseUtcIsoMs,
   type ContestSubmissionItem,
 } from "@/lib/contest-domain";
@@ -327,12 +329,22 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
     setSubPhase({ kind: "submitting" });
 
     try {
-      const created = await createContestSubmission(
-        contestId,
-        normalizedLabel,
-        { language, source_code: sourceCode },
-        targetOrgId,
+      const submitInUpsolve = Boolean(
+        detail && isUpsolvingActive(detail.effective_status, detail.upsolving_enabled),
       );
+      const created = submitInUpsolve
+        ? await createContestUpsolveSubmission(
+            contestId,
+            normalizedLabel,
+            { language, source_code: sourceCode },
+            targetOrgId,
+          )
+        : await createContestSubmission(
+            contestId,
+            normalizedLabel,
+            { language, source_code: sourceCode },
+            targetOrgId,
+          );
       setSubPhase({
         kind: "waiting",
         submissionId: created.id,
@@ -464,7 +476,8 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
   }
 
   const modeMeta = SCORING_MODE_META[detail.scoring_mode];
-  const canSubmit = detail.effective_status === "running";
+  const isUpsolvingMode = isUpsolvingActive(detail.effective_status, detail.upsolving_enabled);
+  const canSubmit = detail.effective_status === "running" || isUpsolvingMode;
   const isSubmitting = subPhase.kind === "submitting" || subPhase.kind === "waiting";
   const isRunningCustom = customRunPhase.kind === "submitting" || customRunPhase.kind === "waiting";
 
@@ -476,13 +489,23 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
             <Link href={`/contests/${contestId}`} className="btn btn-sm">
               ← {detail.contest_title}
             </Link>
+            <Link href={`/contests/${contestId}/standings`} className="btn btn-sm">
+              Standings
+            </Link>
             <span className="contest-mode-pill">{modeMeta.shortLabel}</span>
             <span className="contest-mode-pill mono">Max {detail.max_score} pts</span>
+            {isUpsolvingMode ? (
+              <span className="contest-upsolving-pill" data-testid="contest-problem-upsolving-pill">
+                Upsolving
+              </span>
+            ) : null}
           </div>
           <span className="contest-countdown-chip" data-testid="contest-problem-countdown">
             {detail.effective_status === "running"
               ? `Ends in ${formatContestCountdown(detail.end_at, nowMs)}`
-              : "Ended"}
+              : isUpsolvingMode
+                ? "Upsolving Open"
+                : "Ended"}
           </span>
         </div>
 
@@ -529,6 +552,13 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
           </div>
         ) : null}
 
+        {isUpsolvingMode ? (
+          <div className="contest-upsolving-banner" data-testid="contest-upsolving-banner">
+            <strong>Upsolving Mode:</strong> Submissions update your personal practice progress
+            without modifying finalized contest standings.
+          </div>
+        ) : null}
+
         {leftTab === "statement" ? (
           <ProblemStatementPanel problem={detail.problem} />
         ) : (
@@ -555,7 +585,12 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
                         style={{ cursor: "pointer" }}
                         onClick={() => void handleInspectSubmission(sub.id)}
                       >
-                        <td className="mono">#{sub.id}</td>
+                        <td className="mono">
+                          #{sub.id}{" "}
+                          {sub.context_type === "upsolving" ? (
+                            <span className="contest-upsolving-pill">Upsolve</span>
+                          ) : null}
+                        </td>
                         <td>
                           {sub.blind_masked ? (
                             <span className="ws-verdict-pill pending">OI Blind</span>
@@ -630,8 +665,13 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
                 onClick={handleSubmitClick}
                 disabled={!canSubmit || isSubmitting}
                 data-testid="contest-submit-btn"
+                data-upsolving={isUpsolvingMode ? "true" : "false"}
               >
-                {isSubmitting ? "Judging..." : "Submit"}
+                {isSubmitting
+                  ? "Judging..."
+                  : isUpsolvingMode
+                    ? "Submit Upsolve"
+                    : "Submit"}
               </button>
             </div>
           </div>

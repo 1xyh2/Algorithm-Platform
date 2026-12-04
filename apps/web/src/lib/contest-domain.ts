@@ -57,6 +57,8 @@ export interface TeachContestProblem {
   pinned_time_limit_ms: number | null;
   pinned_memory_limit_kb: number | null;
   pinned_at: string | null;
+  latest_bundle_version: number | null;
+  update_available: boolean;
 }
 
 export interface TeachContestParticipant {
@@ -227,6 +229,103 @@ export interface ContestSubmissionListResponse {
   blind_masked: boolean;
 }
 
+export type ContestStandingsViewScope = "live" | "frozen" | "oi_blind";
+
+export interface ContestStandingsProblemColumn {
+  problem_id: number;
+  label: string;
+  max_score: number;
+  sort_order: number;
+}
+
+export interface ContestStandingsCell {
+  problem_id: number;
+  label: string;
+  attempts: number;
+  wrong_before_ac: number | null;
+  solved: boolean | null;
+  score: number | null;
+  max_score: number | null;
+  penalty: number | null;
+  first_ac_at: string | null;
+  effective_submission_id: number | null;
+  effective_at: string | null;
+  last_verdict: string | null;
+  pending_after_freeze: number;
+  blind_masked: boolean;
+}
+
+export interface ContestStandingsRow {
+  rank: number | null;
+  user_id: number;
+  username: string;
+  display_name: string;
+  participation_status: ContestParticipationStatus;
+  submission_count: number;
+  score: number | null;
+  solved_count: number | null;
+  penalty: number | null;
+  last_effective_at: string | null;
+  pending_after_freeze: number;
+  is_finalized: boolean;
+  blind_masked: boolean;
+  problems: Record<string, ContestStandingsCell>;
+}
+
+export interface ContestStandingsResponse {
+  contest_id: number;
+  contest_title: string;
+  scoring_mode: ContestScoringMode;
+  status: ContestStatus;
+  effective_status: ContestStatus;
+  standings_version: number;
+  view_scope: ContestStandingsViewScope;
+  is_frozen: boolean;
+  blind_masked: boolean;
+  start_at: string;
+  end_at: string;
+  freeze_minutes_before_end: number;
+  freeze_at: string | null;
+  unfrozen_at: string | null;
+  is_finalized: boolean;
+  finalized_at: string | null;
+  total_participants: number;
+  server_time_utc: string;
+  etag: string;
+  problems: ContestStandingsProblemColumn[];
+  rows: ContestStandingsRow[];
+}
+
+export interface ContestRejudgeRequestPayload {
+  submission_ids?: number[] | null;
+  problem_id?: number | null;
+  label?: string | null;
+  upgrade_pinned_bundle?: boolean;
+}
+
+export interface ContestRejudgeResponse {
+  contest_id: number;
+  upgraded_problem_ids: number[];
+  queued_count: number;
+  submission_ids: number[];
+  org_pending_queue_length: number;
+}
+
+export interface ContestRejudgeStatusResponse {
+  contest_id: number;
+  total_submissions: number;
+  pending_count: number;
+  queued_count: number;
+  running_count: number;
+  in_progress: boolean;
+}
+
+export interface StandingsCellDisplay {
+  primary: string;
+  secondary: string | null;
+  tone: "solved" | "pending" | "attempted" | "blind" | "empty";
+}
+
 export const SCORING_MODE_META: Readonly<
   Record<
     ContestScoringMode,
@@ -393,4 +492,117 @@ export function buildNonPrivateContestWarnings(
       (p) =>
         `${p.label} (${p.problem_code}) is ${p.visibility} and may already be visible outside this ${kind}.`,
     );
+}
+
+export function isUpsolvingActive(
+  effectiveStatus: ContestStatus,
+  upsolvingEnabled: boolean,
+): boolean {
+  return (effectiveStatus === "ended" || effectiveStatus === "finalized") && upsolvingEnabled;
+}
+
+export function formatStandingsCellDisplay(
+  cell: ContestStandingsCell | undefined,
+  scoringMode: ContestScoringMode,
+  startAtIso: string,
+): StandingsCellDisplay {
+  if (!cell) {
+    return { primary: "—", secondary: null, tone: "empty" };
+  }
+  if (cell.blind_masked) {
+    if (cell.attempts > 0) {
+      return {
+        primary: "?",
+        secondary: `${cell.attempts} sub`,
+        tone: "blind",
+      };
+    }
+    return { primary: "—", secondary: null, tone: "empty" };
+  }
+
+  const startMs = parseUtcIsoMs(startAtIso);
+  const effMs = parseUtcIsoMs(cell.effective_at);
+  const elapsedMin =
+    !Number.isNaN(startMs) && !Number.isNaN(effMs)
+      ? Math.max(0, Math.floor((effMs - startMs) / 60000))
+      : null;
+
+  if (cell.pending_after_freeze > 0) {
+    if (cell.solved) {
+      const base =
+        scoringMode === "icpc"
+          ? cell.wrong_before_ac && cell.wrong_before_ac > 0
+            ? `+${cell.wrong_before_ac}`
+            : "+"
+          : String(cell.score ?? 0);
+      return {
+        primary: `${base} ?`,
+        secondary: `+${cell.pending_after_freeze} pending`,
+        tone: "pending",
+      };
+    }
+    const prior =
+      cell.wrong_before_ac && cell.wrong_before_ac > 0
+        ? `-${cell.wrong_before_ac} · +${cell.pending_after_freeze}?`
+        : `+${cell.pending_after_freeze} pending`;
+    return {
+      primary: "?",
+      secondary: prior,
+      tone: "pending",
+    };
+  }
+
+  if (cell.solved) {
+    if (scoringMode === "icpc") {
+      const wrongs = cell.wrong_before_ac ?? 0;
+      return {
+        primary: wrongs > 0 ? `+${wrongs}` : "+",
+        secondary: elapsedMin !== null ? `${elapsedMin}m` : null,
+        tone: "solved",
+      };
+    }
+    return {
+      primary: String(cell.score ?? 0),
+      secondary: elapsedMin !== null ? `${elapsedMin}m` : null,
+      tone: "solved",
+    };
+  }
+
+  if (cell.attempts > 0) {
+    if (scoringMode === "icpc") {
+      const count = cell.wrong_before_ac && cell.wrong_before_ac > 0 ? cell.wrong_before_ac : cell.attempts;
+      return {
+        primary: `-${count}`,
+        secondary: cell.last_verdict,
+        tone: "attempted",
+      };
+    }
+    return {
+      primary: String(cell.score ?? 0),
+      secondary: cell.last_verdict ? `${cell.last_verdict} (${cell.attempts})` : `${cell.attempts} try`,
+      tone: "attempted",
+    };
+  }
+
+  return { primary: "—", secondary: null, tone: "empty" };
+}
+
+export function formatStandingsCountdown(
+  standings: Pick<
+    ContestStandingsResponse,
+    "effective_status" | "start_at" | "end_at" | "is_frozen" | "is_finalized"
+  >,
+  nowMs: number,
+): string {
+  if (standings.effective_status === "scheduled") {
+    return `Starts in ${formatContestCountdown(standings.start_at, nowMs)}`;
+  }
+  if (standings.effective_status === "running") {
+    const remaining = formatContestCountdown(standings.end_at, nowMs);
+    return standings.is_frozen ? `Frozen · Ends in ${remaining}` : `Ends in ${remaining}`;
+  }
+  if (standings.is_finalized || standings.effective_status === "finalized") {
+    return "Finalized";
+  }
+  return "Ended · Finalizing";
 }

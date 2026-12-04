@@ -1,8 +1,13 @@
-import { apiFetch } from "@/lib/api-client";
+import { readActingOrgId } from "@/lib/acting-org";
+import { AUTH_UNAUTHENTICATED_EVENT, ApiClientError, apiFetch } from "@/lib/api-client";
 import type {
   ContestEnrollmentMode,
   ContestProblemNavItem,
+  ContestRejudgeRequestPayload,
+  ContestRejudgeResponse,
+  ContestRejudgeStatusResponse,
   ContestScoringMode,
+  ContestStandingsResponse,
   ContestStatus,
   ContestSubmissionListResponse,
   StudentContestDetail,
@@ -69,6 +74,7 @@ export interface ContestProblemDetailResponse {
   server_time_utc: string;
   is_exam_mode: boolean;
   oi_blind_active: boolean;
+  upsolving_enabled: boolean;
   label: string;
   sort_order: number;
   max_score: number;
@@ -200,6 +206,39 @@ export function extendTeachContest(
   });
 }
 
+export function unfreezeTeachContest(
+  contestId: number,
+  actingOrgId?: number | null,
+): Promise<TeachContestDetail> {
+  return apiFetch<TeachContestDetail>(`/api/v1/teach/contests/${contestId}/unfreeze`, {
+    method: "POST",
+    actingOrgId,
+  });
+}
+
+export function triggerTeachContestRejudge(
+  contestId: number,
+  payload: ContestRejudgeRequestPayload = {},
+  actingOrgId?: number | null,
+): Promise<ContestRejudgeResponse> {
+  return apiFetch<ContestRejudgeResponse>(`/api/v1/teach/contests/${contestId}/rejudge`, {
+    method: "POST",
+    body: payload,
+    actingOrgId,
+  });
+}
+
+export function fetchTeachContestRejudgeStatus(
+  contestId: number,
+  actingOrgId?: number | null,
+  signal?: AbortSignal,
+): Promise<ContestRejudgeStatusResponse> {
+  return apiFetch<ContestRejudgeStatusResponse>(
+    `/api/v1/teach/contests/${contestId}/rejudge/status`,
+    { actingOrgId, signal },
+  );
+}
+
 export function postTeachContestAnnouncement(
   contestId: number,
   content: string,
@@ -214,13 +253,21 @@ export function postTeachContestAnnouncement(
 
 export function fetchTeachContestSubmissions(
   contestId: number,
-  params: { label?: string; page?: number; pageSize?: number } = {},
+  params: {
+    label?: string;
+    contextType?: "contest" | "upsolving" | "all";
+    page?: number;
+    pageSize?: number;
+  } = {},
   actingOrgId?: number | null,
   signal?: AbortSignal,
 ): Promise<ContestSubmissionListResponse> {
   const qs = new URLSearchParams();
   if (params.label) {
     qs.set("label", params.label);
+  }
+  if (params.contextType) {
+    qs.set("context_type", params.contextType);
   }
   if (params.page) {
     qs.set("page", String(params.page));
@@ -296,15 +343,117 @@ export function createContestSubmission(
   );
 }
 
+export function createContestUpsolveSubmission(
+  contestId: number,
+  label: string,
+  payload: { language: WorkspaceLanguage; source_code: string },
+  actingOrgId?: number | null,
+): Promise<SubmissionSummary> {
+  return apiFetch<SubmissionSummary>(
+    `/api/v1/contests/${contestId}/problems/${encodeURIComponent(label)}/upsolve-submissions`,
+    {
+      method: "POST",
+      body: payload,
+      actingOrgId,
+    },
+  );
+}
+
+export interface StandingsFetchResult {
+  notModified: boolean;
+  etag: string | null;
+  data: ContestStandingsResponse | null;
+}
+
+export async function fetchContestStandings(
+  contestId: number,
+  options: {
+    view?: "live" | "frozen" | null;
+    etag?: string | null;
+    actingOrgId?: number | null;
+    signal?: AbortSignal;
+  } = {},
+): Promise<StandingsFetchResult> {
+  const qs = new URLSearchParams();
+  if (options.view) {
+    qs.set("view", options.view);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const path = `/api/v1/contests/${contestId}/standings${suffix}`;
+
+  const headers = new Headers();
+  const resolvedActingOrgId =
+    options.actingOrgId !== undefined ? options.actingOrgId : readActingOrgId();
+  if (resolvedActingOrgId !== null) {
+    headers.set("X-Acting-Org-Id", String(resolvedActingOrgId));
+  }
+  if (options.etag) {
+    headers.set("If-None-Match", options.etag);
+  }
+
+  const response = await fetch(path, {
+    method: "GET",
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+    signal: options.signal,
+  });
+
+  if (response.status === 304) {
+    return {
+      notModified: true,
+      etag: response.headers.get("ETag") ?? options.etag ?? null,
+      data: null,
+    };
+  }
+
+  if (!response.ok) {
+    let code = `HTTP_${response.status}`;
+    let detail = `Request failed (${response.status})`;
+    let payload: Record<string, unknown> | undefined;
+    try {
+      const parsed = (await response.json()) as Record<string, unknown>;
+      payload = parsed;
+      if (typeof parsed.code === "string" && parsed.code) {
+        code = parsed.code;
+      }
+      if (typeof parsed.detail === "string" && parsed.detail) {
+        detail = parsed.detail;
+      }
+    } catch {
+      detail = `Request failed (${response.status})`;
+    }
+    if (response.status === 401 && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent(AUTH_UNAUTHENTICATED_EVENT));
+    }
+    throw new ApiClientError(response.status, code, detail, payload);
+  }
+
+  const data = (await response.json()) as ContestStandingsResponse;
+  return {
+    notModified: false,
+    etag: response.headers.get("ETag") ?? data.etag ?? null,
+    data,
+  };
+}
+
 export function fetchStudentContestSubmissions(
   contestId: number,
-  params: { label?: string; page?: number; pageSize?: number } = {},
+  params: {
+    label?: string;
+    contextType?: "all" | "contest" | "upsolving";
+    page?: number;
+    pageSize?: number;
+  } = {},
   actingOrgId?: number | null,
   signal?: AbortSignal,
 ): Promise<ContestSubmissionListResponse> {
   const qs = new URLSearchParams();
   if (params.label) {
     qs.set("label", params.label);
+  }
+  if (params.contextType) {
+    qs.set("context_type", params.contextType);
   }
   if (params.page) {
     qs.set("page", String(params.page));
