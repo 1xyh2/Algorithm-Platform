@@ -154,7 +154,7 @@ std_cfg = json.loads(sys.argv[3])
 obs_cfg = json.loads(sys.argv[4])
 repo_root = pathlib.Path(sys.argv[5])
 
-expected_default = {"api", "api-worker", "judge-engine", "judge-sandbox", "mysql", "redis-cache", "redis-mq", "web"}
+expected_default = {"api", "api-worker", "backup", "judge-engine", "judge-sandbox", "mysql", "redis-cache", "redis-mq", "web"}
 expected_obs = {"victoriametrics", "grafana", "mysqld-exporter", "redis-cache-exporter", "redis-mq-exporter"}
 
 assert default_svcs == expected_default, f"unexpected default services: {default_svcs}"

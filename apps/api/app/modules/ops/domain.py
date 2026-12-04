@@ -555,7 +555,15 @@ def parse_backup_status_payload(
         )
 
     parsed_ts: dt.datetime | None = None
-    for key in ("completed_at", "finished_at", "timestamp", "ts", "created_at", "backup_time"):
+    for key in (
+        "timestamp_utc",
+        "completed_at",
+        "finished_at",
+        "timestamp",
+        "ts",
+        "created_at",
+        "backup_time",
+    ):
         if key in raw_data:
             parsed_ts = parse_utc_timestamp(raw_data[key])
             if parsed_ts is not None:

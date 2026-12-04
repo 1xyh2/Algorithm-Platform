@@ -15,8 +15,10 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.logging import configure_logging
+from app.core.redis_clients import create_redis_clients
 from app.models.org_user import User
 from app.modules.auth.passwords import hash_password, validate_password_policy
+from app.modules.ops.dr import reconcile_after_restore
 from app.modules.problems.topic_tags_seed import seed_topic_tags
 
 logger = logging.getLogger(__name__)
@@ -167,10 +169,36 @@ def run_seed(
     return results
 
 
+def _non_negative_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected integer, got {raw!r}") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError("value must be >= 0")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("seed", help="Idempotently seed baseline platform data")
+    reconcile_parser = subparsers.add_parser(
+        "reconcile-after-restore",
+        help="Idempotently reconcile stale non-terminal submissions and in-progress jobs after DR restore",
+    )
+    reconcile_parser.add_argument(
+        "--stale-minutes",
+        type=_non_negative_int,
+        default=5,
+        help="Minimum age in minutes before a non-terminal submission or running job is reconciled (default: 5)",
+    )
+    reconcile_parser.add_argument(
+        "--mode",
+        choices=("mark_se", "requeue"),
+        default="mark_se",
+        help="Resolution mode for stale non-terminal submissions: mark_se (default) or requeue",
+    )
     return parser
 
 
@@ -198,6 +226,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
         finally:
+            engine.dispose()
+
+    if args.command == "reconcile-after-restore":
+        engine = create_db_engine(settings)
+        redis_clients = create_redis_clients(settings) if args.mode == "requeue" else None
+        try:
+            report = reconcile_after_restore(
+                engine,
+                settings,
+                stale_minutes=args.stale_minutes,
+                mode=args.mode,
+                redis_mq=redis_clients.mq if redis_clients is not None else None,
+                redis_cache=redis_clients.cache if redis_clients is not None else None,
+            )
+            logger.info(
+                "reconcile-after-restore completed",
+                extra=report.to_dict(),
+            )
+            return 0
+        finally:
+            if redis_clients is not None:
+                redis_clients.close()
             engine.dispose()
 
     parser.error(f"unsupported command: {args.command}")

@@ -92,3 +92,7 @@ services:
     mem_limit: 192m
     environment:
       JUDGE_SLOTS: 2
+
+  backup:
+    cpus: 0.25
+    mem_limit: 256m

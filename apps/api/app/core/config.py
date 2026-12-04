@@ -65,6 +65,8 @@ class Settings(BaseSettings):
 
     backup_alert_enabled: bool = False
     backup_max_age_hours: float = Field(default=26.0, gt=0.0, le=720.0)
+    restic_password: SecretStr | None = None
+    restic_remote_password: SecretStr | None = None
     alert_webhook_url: SecretStr | None = None
     alert_webhook_format: Literal["json", "slack", "feishu", "dingtalk", "wecom"] = "json"
     alert_webhook_timeout_seconds: float = Field(default=5.0, gt=0.5, le=30.0)
@@ -195,6 +197,14 @@ class Settings(BaseSettings):
             raw_webhook_url = self.alert_webhook_url.get_secret_value().strip()
             if raw_webhook_url:
                 values.append(raw_webhook_url)
+        if self.restic_password is not None:
+            raw_restic_pw = self.restic_password.get_secret_value()
+            if raw_restic_pw:
+                values.append(raw_restic_pw)
+        if self.restic_remote_password is not None:
+            raw_restic_remote_pw = self.restic_remote_password.get_secret_value()
+            if raw_restic_remote_pw:
+                values.append(raw_restic_remote_pw)
         if self.database_url is not None:
             raw_url = self.database_url.get_secret_value().strip()
             if raw_url:
