@@ -1721,3 +1721,135 @@ def test_original_language_statement_edit_proposal_marks_and_preserves_zh_stale(
         assert stmts_3["zh"].is_stale is False
         assert stmts_3["zh"].translation_source == "manual"
         assert stmts_3["zh"].translated_by == fx["super_admin"].id
+
+
+def test_submission_to_detail_hides_stale_results_while_pending_and_rejudge_clears_after_enqueue(
+    sqlite_sf: sessionmaker[Session],
+    sample_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    from typing import cast
+
+    from redis import Redis
+
+    from app.modules.submissions.service import submission_to_detail
+
+    with sqlite_sf() as db:
+        fx = _seed_two_orgs(db)
+        org_a = fx["org_a"]
+        prob, bundle_v1 = _create_problem_with_bundle(
+            db,
+            tmp_path,
+            code="P2506",
+            org=org_a,
+            creator=fx["teacher_a"],
+            visibility="org_only",
+            charge_org_storage=False,
+        )
+        spec_v2 = build_validated_bundle_from_files([("1.in", b"10 20\n"), ("1.out", b"30\n")])
+        bundle_v2, _ = create_test_bundle_for_problem(
+            db,
+            problem=prob,
+            uploaded_by=fx["teacher_a"].id,
+            provenance="imported",
+            spec=spec_v2,
+            testcases_dir=tmp_path,
+            charge_org_storage=False,
+        )
+        prob.active_test_bundle_id = bundle_v2.id
+        sub = Submission(
+            problem_id=prob.id,
+            user_id=fx["student_a1"].id,
+            org_id=org_a.id,
+            context_type="practice",
+            language="cpp20",
+            bundle_id=bundle_v1.bundle_id,
+            bundle_version=bundle_v1.version,
+            judge_job_id="sub_old_v1",
+            status="finished",
+            verdict="AC",
+            passed_cases=1,
+            total_cases=1,
+            is_terminal=True,
+        )
+        db.add(sub)
+        db.flush()
+        detail = SubmissionDetail(
+            submission_id=sub.id,
+            source_code="int main(){return 0;}",
+            compile_output="ok-v1",
+            case_results_json=[{"case_id": "1", "verdict": "AC", "time_ms": 5, "memory_kb": 1024}],
+            error_message=None,
+        )
+        db.add(detail)
+        db.commit()
+
+        fake_mq = cast(Redis, FakeRedis())
+        fake_cache = cast(Redis, FakeRedis())
+        resp = rejudge_practice_submissions(
+            db,
+            id_or_code=prob.problem_code,
+            payload=PracticeRejudgeRequest(only_outdated_bundle=True),
+            redis_mq=fake_mq,
+            redis_cache=fake_cache,
+            settings=sample_settings.model_copy(update={"testcases_dir": str(tmp_path)}),
+        )
+        assert resp.queued_count == 1
+
+        db.expire_all()
+        refreshed_sub = db.get(Submission, sub.id)
+        refreshed_detail = db.get(SubmissionDetail, sub.id)
+        assert refreshed_sub is not None and refreshed_detail is not None
+        assert refreshed_sub.status == "pending"
+        assert refreshed_sub.bundle_version == bundle_v2.version
+        assert refreshed_detail.case_results_json is None
+        assert refreshed_detail.compile_output is None
+
+        refreshed_detail.case_results_json = [{"case_id": "1", "verdict": "AC", "time_ms": 5, "memory_kb": 1024}]
+        rendered = submission_to_detail(refreshed_sub, refreshed_detail, problem_code=prob.problem_code)
+        assert rendered.status == "pending"
+        assert rendered.case_results == []
+        assert rendered.compile_output is None
+
+
+def test_publish_problem_locks_problem_before_bundle_verification(
+    sqlite_sf: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.problems import service as prob_service
+
+    events: list[str] = []
+    with sqlite_sf() as db:
+        fx = _seed_two_orgs(db)
+        org_a = fx["org_a"]
+        prob, _ = _create_problem_with_bundle(
+            db,
+            tmp_path,
+            code="P2507",
+            org=org_a,
+            creator=fx["teacher_a"],
+            visibility="org_only",
+            charge_org_storage=False,
+        )
+        prob.status = "draft"
+        db.commit()
+
+        orig_execute = db.execute
+
+        def _spy_execute(statement: Any, *args: Any, **kwargs: Any) -> Any:
+            if getattr(statement, "_for_update_arg", None) is not None and "problems" in str(statement):
+                events.append("lock_problem")
+            return orig_execute(statement, *args, **kwargs)
+
+        orig_verify = prob_service.verify_active_test_bundle_for_publish
+
+        def _spy_verify(session: Any, locked: Any, *, testcases_dir: Any) -> Any:
+            events.append("verify_bundle")
+            return orig_verify(session, locked, testcases_dir=testcases_dir)
+
+        monkeypatch.setattr(db, "execute", _spy_execute)
+        monkeypatch.setattr(prob_service, "verify_active_test_bundle_for_publish", _spy_verify)
+        published = prob_service.publish_problem(db, prob, testcases_dir=tmp_path)
+        assert published.status == "published"
+        assert events[:2] == ["lock_problem", "verify_bundle"]

@@ -25,7 +25,7 @@ from app.models.problem import (
     ProblemTopicTag,
     TestBundle,
 )
-from app.models.submission import Submission
+from app.models.submission import Submission, SubmissionDetail
 from app.modules.audit.recorder import emit_post_commit_audit, stage_audit_event
 from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
@@ -1538,7 +1538,6 @@ def rejudge_practice_submissions(
     for snapshot, envelope in jobs_to_enqueue:
         try:
             enqueue_judge_job(redis_mq, STREAM_JOBS_LOW, envelope)
-            queued_ids.append(snapshot.submission_id)
         except Exception:
             failed_count += 1
             logger.exception(
@@ -1549,6 +1548,34 @@ def rejudge_practice_submissions(
                 db,
                 problem_id=problem.id,
                 snapshot=snapshot,
+            )
+            continue
+
+        queued_ids.append(snapshot.submission_id)
+        try:
+            queued_sub = db.execute(
+                select(Submission)
+                .where(
+                    Submission.id == snapshot.submission_id,
+                    Submission.is_terminal.is_(False),
+                    Submission.status == "pending",
+                    Submission.judge_job_id == snapshot.new_job_id,
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            if queued_sub is not None:
+                queued_detail = db.get(SubmissionDetail, queued_sub.id)
+                if queued_detail is not None:
+                    queued_detail.compile_output = None
+                    queued_detail.case_results_json = None
+                    queued_detail.error_message = None
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.warning(
+                "failed to clear stale rejudge detail fields after enqueue",
+                extra={"submission_id": snapshot.submission_id, "problem_id": problem.id},
             )
 
     for uid in dict.fromkeys(affected_user_ids):

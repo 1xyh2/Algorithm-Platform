@@ -1405,10 +1405,16 @@ def publish_problem(
     testcases_dir: str | Path | None = None,
 ) -> Problem:
     resolved_tc_dir = testcases_dir if testcases_dir is not None else get_settings().testcases_dir
-    verify_active_test_bundle_for_publish(db, problem, testcases_dir=resolved_tc_dir)
-    problem.status = "published"
+    locked_problem = db.execute(
+        select(Problem)
+        .where(Problem.id == problem.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one()
+    verify_active_test_bundle_for_publish(db, locked_problem, testcases_dir=resolved_tc_dir)
+    locked_problem.status = "published"
     db.commit()
-    return _reload_problem_fresh(db, problem)
+    return _reload_problem_fresh(db, locked_problem)
 
 
 def _choose_primary_statement(statements: Sequence[ProblemStatement]) -> ProblemStatement | None:

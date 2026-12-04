@@ -139,12 +139,13 @@ def submission_to_detail(
         username=username,
         display_name=display_name,
     )
+    is_pending = (not submission.is_terminal) and submission.status == "pending"
     return SubmissionDetailResponse(
         **summary.model_dump(),
         source_code=detail.source_code,
-        compile_output=detail.compile_output,
-        case_results=_parse_case_results(detail.case_results_json),
-        error_message=detail.error_message,
+        compile_output=None if is_pending else detail.compile_output,
+        case_results=[] if is_pending else _parse_case_results(detail.case_results_json),
+        error_message=None if is_pending else detail.error_message,
     )
 
 
