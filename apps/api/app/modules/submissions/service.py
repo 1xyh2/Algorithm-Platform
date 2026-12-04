@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from typing import Any, Literal
 
@@ -7,6 +8,7 @@ from redis import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.clock import get_clock_now, normalize_utc_naive
 from app.core.config import Settings
 from app.models.org_user import utc_now
 from app.models.problem import Problem
@@ -275,6 +277,7 @@ def create_submission(
     redis_cache: Redis,
     redis_mq: Redis,
     settings: Settings,
+    now_utc: dt.datetime | None = None,
 ) -> SubmissionSummaryResponse:
     try:
         language = normalize_submission_language(payload.language)
@@ -356,7 +359,11 @@ def create_submission(
                 )
         raise _rate_limit_error(rate_result.reason, rate_result.retry_after_seconds)
 
-    now = utc_now()
+    now = (
+        normalize_utc_naive(now_utc)
+        if now_utc is not None
+        else get_clock_now(redis_cache=redis_cache, settings=settings)
+    )
     submission = Submission(
         org_id=ctx.actor_user.org_id,
         user_id=ctx.actor_user.id,

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from sqlalchemy import and_, or_, select
+import datetime as dt
+
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.orm import Session
 
+from app.models.assignment import Assignment, AssignmentProblem
 from app.models.org_user import User
 from app.models.submission import Submission
 
@@ -11,12 +14,27 @@ def is_problem_in_active_contest(db: Session, problem_id: int) -> bool:
     return False
 
 
+def get_hidden_active_contest_ids(
+    db: Session,
+    org_id: int,
+    now: dt.datetime | None = None,
+) -> set[int]:
+    return set()
+
+
 def has_cross_org_phase2_references(
     db: Session,
     problem_id: int,
     origin_org_id: int | None,
 ) -> bool:
-    return False
+    assignment_ref = (
+        select(AssignmentProblem.assignment_id)
+        .join(Assignment, Assignment.id == AssignmentProblem.assignment_id)
+        .where(AssignmentProblem.problem_id == problem_id)
+    )
+    if origin_org_id is not None:
+        assignment_ref = assignment_ref.where(Assignment.org_id != origin_org_id)
+    return bool(db.execute(select(exists(assignment_ref))).scalar())
 
 
 def has_cross_org_problem_references(

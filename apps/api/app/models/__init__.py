@@ -1,4 +1,5 @@
 from app.core.db import NAMING_CONVENTION, Base
+from app.models.assignment import Assignment, AssignmentProblem, AssignmentTarget
 from app.models.attendance import (
     AttendanceAuditLog,
     AttendanceRecord,
@@ -28,6 +29,9 @@ from app.models.testcase_gen import TestcaseGenJob
 from app.models.workspace import WorkspaceFileContent, WorkspaceNode
 
 __all__ = [
+    "Assignment",
+    "AssignmentProblem",
+    "AssignmentTarget",
     "AttendanceAuditLog",
     "AttendanceRecord",
     "AttendanceSession",

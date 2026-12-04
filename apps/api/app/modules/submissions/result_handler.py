@@ -10,6 +10,8 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
+from app.core.clock import ClockFn, get_clock_now
+from app.core.config import Settings
 from app.models.org_user import utc_now
 from app.models.problem import Problem
 from app.models.submission import Submission, SubmissionDetail, UserProblemStatus
@@ -257,12 +259,21 @@ def apply_submission_result(
     session_factory: sessionmaker[Session],
     redis_cache: Redis,
     event: JudgeResultEvent,
+    *,
+    settings: Settings | None = None,
+    clock: ClockFn | None = None,
 ) -> bool:
     is_terminal_event = event.is_final or event.event_type == "finished"
 
     if not is_terminal_event:
         return _apply_progress_event(session_factory, redis_cache, event)
-    return _apply_terminal_event(session_factory, redis_cache, event)
+    return _apply_terminal_event(
+        session_factory,
+        redis_cache,
+        event,
+        settings=settings,
+        clock=clock,
+    )
 
 
 def _apply_progress_event(
@@ -379,6 +390,9 @@ def _apply_terminal_event(
     session_factory: sessionmaker[Session],
     redis_cache: Redis,
     event: JudgeResultEvent,
+    *,
+    settings: Settings | None = None,
+    clock: ClockFn | None = None,
 ) -> bool:
     post_commit_user_id: int | None = None
     post_commit_org_id: int | None = None
@@ -455,7 +469,11 @@ def _apply_terminal_event(
             if event.compile is not None and event.compile.message
             else None
         )
-        finished_at = utc_now()
+        finished_at = get_clock_now(
+            clock=clock,
+            redis_cache=redis_cache,
+            settings=settings,
+        )
 
         submission.status = "finished"
         submission.verdict = verdict
@@ -564,8 +582,17 @@ def _apply_terminal_event(
 def make_submission_result_handler(
     session_factory: sessionmaker[Session],
     redis_cache: Redis,
+    *,
+    settings: Settings | None = None,
+    clock: ClockFn | None = None,
 ) -> ResultHandler:
     def _handle(event: JudgeResultEvent) -> None:
-        apply_submission_result(session_factory, redis_cache, event)
+        apply_submission_result(
+            session_factory,
+            redis_cache,
+            event,
+            settings=settings,
+            clock=clock,
+        )
 
     return _handle

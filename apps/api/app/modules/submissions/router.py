@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
 import time
@@ -13,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from redis.asyncio import Redis as AsyncRedis
 from sqlalchemy.orm import Session
 
+from app.core.clock import get_now
 from app.core.config import Settings
 from app.core.db import get_db
 from app.core.redis_clients import create_async_redis_cache
@@ -163,6 +165,7 @@ def submit_problem_solution(
     request: Request,
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> SubmissionSummaryResponse:
     settings: Settings = request.app.state.settings
     redis_clients = request.app.state.redis_clients
@@ -174,6 +177,7 @@ def submit_problem_solution(
         redis_cache=redis_clients.cache,
         redis_mq=redis_clients.mq,
         settings=settings,
+        now_utc=now_utc,
     )
 
 

@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.clock import ClockFn
 from app.core.config import Settings, get_settings
 from app.core.db import check_mysql, create_db_engine, create_session_factory
 from app.core.logging import Redactor, configure_logging
@@ -93,6 +94,7 @@ class WorkerContext:
     redis_clients: RedisClients
     redactor: Redactor
     audit_recorder: AuditRecorder | None = None
+    clock: ClockFn | None = None
 
 
 @dataclass(frozen=True)
@@ -195,6 +197,8 @@ def build_default_result_dispatcher(
     redis_clients: RedisClients,
     settings: Settings,
     session_factory: sessionmaker[Session] | None = None,
+    *,
+    clock: ClockFn | None = None,
 ) -> ResultDispatcher:
     dispatcher = ResultDispatcher()
     dispatcher.register(
@@ -214,7 +218,12 @@ def build_default_result_dispatcher(
     if session_factory is not None:
         dispatcher.register(
             "submission",
-            make_submission_result_handler(session_factory, redis_clients.cache),
+            make_submission_result_handler(
+                session_factory,
+                redis_clients.cache,
+                settings=settings,
+                clock=clock,
+            ),
         )
     return dispatcher
 
@@ -297,6 +306,7 @@ class WorkerRuntime:
                 self._redis_clients,
                 settings,
                 session_factory=self._session_factory,
+                clock=self._context.clock,
             )
         )
         self._consumer_mq_client = (
