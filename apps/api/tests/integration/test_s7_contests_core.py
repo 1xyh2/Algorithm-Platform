@@ -38,6 +38,7 @@ from app.models import (
 )
 from app.modules.auth.passwords import hash_password
 from app.modules.governance import is_test_bundle_gc_exempt
+from app.modules.submissions.domain import submission_rate_limit_key
 
 pytestmark = pytest.mark.integration
 
@@ -233,7 +234,7 @@ def redis_clients(settings: Settings) -> Iterator[RedisClients]:
 
 @pytest.fixture(scope="module")
 def fixtures(settings: Settings, db_engine: Engine) -> ContestFixtures:
-    run_seed(settings)
+    run_seed(db_engine, settings)
     suffix = secrets.token_hex(3)
     password = f"ContestPass#{suffix}"
     pw_hash = hash_password(password)
@@ -296,14 +297,21 @@ def fixtures(settings: Settings, db_engine: Engine) -> ContestFixtures:
         )
         db.commit()
 
+        admin_pass = (
+            settings.bootstrap_super_admin_password.get_secret_value()
+            if settings.bootstrap_super_admin_password is not None
+            else ""
+        )
+        assert admin_pass, "BOOTSTRAP_SUPER_ADMIN_PASSWORD must be configured"
+
         return ContestFixtures(
             org_a_id=org_a.id,
             org_b_id=org_b.id,
             class_a1_id=class_a1.id,
             class_a2_id=class_a2.id,
             class_b1_id=class_b1.id,
-            super_admin_user=settings.seed_super_admin_username,
-            super_admin_pass=settings.seed_super_admin_password,
+            super_admin_user=settings.bootstrap_super_admin_username,
+            super_admin_pass=admin_pass,
             org_admin_a_user=org_admin_a.username,
             teacher_a1_id=teacher_a1.id,
             teacher_a1_user=teacher_a1.username,
@@ -329,7 +337,7 @@ def _clear_clock(redis_clients: RedisClients) -> None:
 
 
 def _clear_rate_limit(redis_clients: RedisClients, user_id: int) -> None:
-    redis_clients.cache.delete(f"ratelimit:submission:{user_id}")
+    redis_clients.cache.delete(submission_rate_limit_key(user_id))
 
 
 def _create_problem_with_bundle(
@@ -867,7 +875,16 @@ def test_all_four_scoring_modes_real_judge_and_oi_blind_masking(
             teacher_live = _wait_submission_terminal(teacher_a1, oi_sub1_id)
             assert teacher_live["blind_masked"] is False
             assert teacher_live["verdict"] == "AC"
-            assert teacher_live["raw_score"] == 100
+            assert teacher_live["raw_score"] == 2
+            assert teacher_live["max_score"] == 2
+            with Session(db_engine) as db:
+                oi_part_mid = db.execute(
+                    select(ContestParticipant).where(
+                        ContestParticipant.contest_id == oi_cid,
+                        ContestParticipant.user_id == fixtures.student_a1_id,
+                    )
+                ).scalar_one()
+                assert oi_part_mid.score == 100
             teach_subs = teacher_a1.request("GET", f"/api/v1/teach/contests/{oi_cid}/submissions").json()
             assert teach_subs["blind_masked"] is False
             assert teach_subs["items"][0]["verdict"] == "AC"
@@ -1102,7 +1119,7 @@ def test_governance_seams_active_and_scheduled_contest_guards_and_cross_org_demo
                     f"/api/v1/problems/{gov_code}/data-issue-reports",
                     json={
                         "submission_id": sub_id,
-                        "reason_category": "wrong_expected_output",
+                        "reason_category": "wrong_output",
                         "description": "Suspected bad test data during active contest",
                     },
                 )

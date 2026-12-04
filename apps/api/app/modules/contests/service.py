@@ -2372,7 +2372,7 @@ def get_student_contest_problem(
     if problem is None:
         raise ApiError(404, "NOT_FOUND", "Contest problem not found")
 
-    detail = problem_to_detail(problem, user_status=None)
+    detail = problem_to_detail(problem, user_status="unattempted")
     effective_time_ms = (
         target_link.pinned_time_limit_ms
         if target_link.pinned_time_limit_ms is not None
@@ -2406,7 +2406,7 @@ def get_student_contest_problem(
         "time_limit_ms": effective_time_ms,
         "memory_limit_kb": effective_mem_kb,
         "effective_limits": eff_limits,
-        "user_status": None,
+        "user_status": "unattempted",
     }
     if phase == EffectiveContestPhase.RUNNING and ctx.actor_user.role == Role.STUDENT:
         detail_updates["submission_count"] = 0
