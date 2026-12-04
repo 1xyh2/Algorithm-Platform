@@ -8,6 +8,9 @@ from app.core.config import Settings
 from app.core.db import NAMING_CONVENTION, Base
 from app.main import create_app
 from app.models import (
+    Assignment,
+    AssignmentProblem,
+    AssignmentTarget,
     AttendanceAuditLog,
     AttendanceRecord,
     AttendanceSession,
@@ -327,8 +330,8 @@ def test_workspace_models_registered_with_expected_constraints() -> None:
     assert fk.ondelete == "CASCADE"
 
 
-def test_phase1_complete_27_table_schema() -> None:
-    expected_27_tables = {
+def test_s7_assignment_30_table_schema() -> None:
+    expected_30_tables = {
         "organizations",
         "users",
         "classes",
@@ -356,9 +359,71 @@ def test_phase1_complete_27_table_schema() -> None:
         "promotion_requests",
         "problem_edit_proposals",
         "data_issue_reports",
+        "assignments",
+        "assignment_problems",
+        "assignment_targets",
     }
-    assert set(Base.metadata.tables.keys()) == expected_27_tables
-    assert len(Base.metadata.tables) == 27
+    assert set(Base.metadata.tables.keys()) == expected_30_tables
+    assert len(Base.metadata.tables) == 30
+
+    asgn_tbl = Assignment.__table__
+    assert asgn_tbl.primary_key.name == "pk_assignments"
+    assert asgn_tbl.columns["org_id"].nullable is False
+    assert asgn_tbl.columns["published_at"].nullable is True
+    assert asgn_tbl.columns["due_at"].nullable is True
+    assert asgn_tbl.columns["hard_deadline"].nullable is False
+    assert {c.name for c in asgn_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_assignments_status_valid"
+    }
+    assert {fk.name for fk in asgn_tbl.foreign_key_constraints} == {
+        "fk_assignments_org_id_organizations",
+        "fk_assignments_created_by_users",
+    }
+    for fk in asgn_tbl.foreign_key_constraints:
+        assert fk.ondelete == "RESTRICT"
+    assert {ix.name for ix in asgn_tbl.indexes} == {
+        "ix_assignments_org_id_status_due_at",
+        "ix_assignments_org_id_created_at",
+    }
+
+    ap_tbl = AssignmentProblem.__table__
+    assert ap_tbl.primary_key.name == "pk_assignment_problems"
+    assert [col.name for col in ap_tbl.primary_key.columns] == ["assignment_id", "problem_id"]
+    ap_fks = {fk.name: fk.ondelete for fk in ap_tbl.foreign_key_constraints}
+    assert ap_fks == {
+        "fk_assignment_problems_assignment_id_assignments": "CASCADE",
+        "fk_assignment_problems_problem_id_problems": "RESTRICT",
+    }
+    assert {ix.name for ix in ap_tbl.indexes} == {
+        "ix_assignment_problems_assignment_id_sort_order",
+        "ix_assignment_problems_problem_id_assignment_id",
+    }
+
+    at_tbl = AssignmentTarget.__table__
+    assert at_tbl.primary_key.name == "pk_assignment_targets"
+    assert at_tbl.columns["org_id"].nullable is False
+    assert at_tbl.columns["class_id"].nullable is True
+    assert at_tbl.columns["student_id"].nullable is True
+    assert at_tbl.columns["target_ref_id"].computed is not None
+    assert at_tbl.columns["target_ref_id"].nullable is False
+    assert {c.name for c in at_tbl.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_assignment_targets_assignment_id_target_type_target_ref_id"
+    }
+    assert {c.name for c in at_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_assignment_targets_target_type_valid",
+        "ck_assignment_targets_target_exclusivity",
+    }
+    at_fks = {fk.name: fk.ondelete for fk in at_tbl.foreign_key_constraints}
+    assert at_fks == {
+        "fk_assignment_targets_assignment_id_assignments": "CASCADE",
+        "fk_assignment_targets_org_id_organizations": "RESTRICT",
+        "fk_assignment_targets_class_id_classes": "RESTRICT",
+        "fk_assignment_targets_student_id_users": "RESTRICT",
+    }
+    assert {ix.name for ix in at_tbl.indexes} == {
+        "ix_assignment_targets_class_id_assignment_id",
+        "ix_assignment_targets_student_id_assignment_id",
+    }
 
     promo_tbl = PromotionRequest.__table__
     assert promo_tbl.primary_key.name == "pk_promotion_requests"

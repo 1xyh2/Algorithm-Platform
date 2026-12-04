@@ -10,6 +10,8 @@ from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.logging import configure_logging
 from app.core.redis_clients import create_async_redis_cache, create_redis_clients
+from app.models.org_user import utc_now
+from app.modules.assignments.router import router as assignments_router
 from app.modules.attendance.router import router as attendance_router
 from app.modules.audit.context import AuditContextMiddleware
 from app.modules.audit.recorder import DatabaseAuditRecorder
@@ -98,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None if resolved_settings.app_env == "production" else "/redoc",
     )
     app.state.settings = resolved_settings
+    app.state.clock = utc_now
     app.state.audit_recorder = StructuredLogAuditRecorder()
     app.state.asset_storage = AssetStorage(resolved_settings.assets_dir)
     app.state.metrics_collector = HttpMetricsStore(service_name=resolved_settings.service_name)
@@ -121,6 +124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(import_tokens_router)
     app.include_router(problems_router)
     app.include_router(governance_router)
+    app.include_router(assignments_router)
     app.include_router(attendance_router)
     app.include_router(homepages_router)
     app.include_router(workspace_router)
