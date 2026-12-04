@@ -177,6 +177,7 @@ secret_keys = {
     "JUDGE_SANDBOX_AUTH_TOKEN",
     "SESSION_SECRET_SALT",
     "FORTUNE_SECRET_SALT",
+    "RESTIC_PASSWORD",
 }
 secrets = []
 if source_mode == "env":
@@ -267,6 +268,7 @@ secret_keys = {
     "JUDGE_SANDBOX_AUTH_TOKEN",
     "SESSION_SECRET_SALT",
     "FORTUNE_SECRET_SALT",
+    "RESTIC_PASSWORD",
 }
 for line in pathlib.Path(env_path).read_text(encoding="utf-8").splitlines():
     if "=" in line and not line.lstrip().startswith("#"):
@@ -314,7 +316,7 @@ TEST_ENV="$TMP_ROOT/init-test.env"
 ENV_FILE="$TEST_ENV" ENV_EXAMPLE_FILE="$REPO_ROOT/.env.example" \
   "$REPO_ROOT/deploy/scripts/init-env.sh" >/dev/null
 [[ "$(stat -c '%a' "$TEST_ENV")" == "600" ]] || fail "init-env.sh did not set mode 600"
-for secret_key in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD REDIS_CACHE_PASSWORD REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN SESSION_SECRET_SALT FORTUNE_SECRET_SALT; do
+for secret_key in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD REDIS_CACHE_PASSWORD REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN SESSION_SECRET_SALT FORTUNE_SECRET_SALT RESTIC_PASSWORD; do
   grep -qE "^${secret_key}=[0-9a-f]{64}$" "$TEST_ENV" || fail "weak or missing $secret_key in generated .env"
 done
 cp "$TEST_ENV" "$TMP_ROOT/init-test.env.snap"
@@ -375,7 +377,8 @@ unset REDIS_MQ_PASSWORD JUDGE_SANDBOX_AUTH_TOKEN JUDGE_TESTCASES_DIR PLATFORM_AS
   JUDGE_SLOTS JUDGE_SANDBOX_PARALLELISM \
   MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD MYSQL_ROOT_PASSWORD REDIS_CACHE_PASSWORD \
   SESSION_SECRET_SALT FORTUNE_SECRET_SALT API_HOST_PORT WEB_HOST_PORT NGINX_LISTEN_ADDR NGINX_HTTP_PORT \
-  UVICORN_WORKERS WEB_NODE_OPTIONS API_IMAGE WEB_IMAGE
+  UVICORN_WORKERS WEB_NODE_OPTIONS API_IMAGE WEB_IMAGE \
+  RESTIC_PASSWORD RESTIC_REPOSITORY RESTIC_REMOTE_REPOSITORY RESTIC_REMOTE_PASSWORD BACKUPS_VOLUME BACKUP_IMAGE
 
 std_cfg_json="$(docker compose --env-file "$STATIC_ENV" -f "$REPO_ROOT/docker-compose.yml" config --format json)"
 cmp_cfg_json="$(docker compose --env-file "$STATIC_ENV" -f "$REPO_ROOT/docker-compose.yml" -f "$REPO_ROOT/compose.compact.yml" config --format json)"
@@ -386,7 +389,7 @@ import json, sys
 
 std, cmp_cfg, proxy_cfg = (json.loads(arg) for arg in sys.argv[1:4])
 
-internal_services = {"mysql", "redis-cache", "redis-mq", "api-worker", "judge-engine", "judge-sandbox"}
+internal_services = {"mysql", "redis-cache", "redis-mq", "api-worker", "judge-engine", "judge-sandbox", "backup"}
 loopback_services = {"api": ("127.0.0.1", "8000", 8000), "web": ("127.0.0.1", "3000", 3000)}
 
 assert "nginx" not in std["services"]
@@ -424,8 +427,9 @@ for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
     assert set(services["judge-sandbox"]["networks"].keys()) == {"judge-internal"}
     assert set(services["redis-mq"]["networks"].keys()) == {"judge-mq"}
     assert set(services["judge-engine"]["networks"].keys()) == {"judge-mq", "judge-internal"}
+    assert set(services["backup"]["networks"].keys()) == {"app"}
 
-    assert {"mysql_data", "redis_mq_data", "judge_testcases_data", "platform_assets_data", "judge_staging_data", "platform_exports_data"} <= set(cfg.get("volumes", {}).keys())
+    assert {"mysql_data", "redis_mq_data", "judge_testcases_data", "platform_assets_data", "judge_staging_data", "platform_exports_data", "backups_data"} <= set(cfg.get("volumes", {}).keys())
     api_vols = {v["target"]: v for v in services["api"]["volumes"]}
     for target, want_src in (
         ("/data/testcases", "judge_testcases_data"),
@@ -442,6 +446,12 @@ for name, cfg in [("standard", std), ("compact", cmp_cfg)]:
     assert not worker_vols["/data/exports"].get("read_only"), worker_vols["/data/exports"]
     judge_vols = {v["target"]: v for v in services["judge-engine"]["volumes"]}
     assert judge_vols["/data/testcases"].get("read_only") is True, judge_vols["/data/testcases"]
+    backup_vols = {v["target"]: v for v in services["backup"]["volumes"]}
+    assert set(backup_vols.keys()) == {"/data/testcases", "/data/assets", "/backups"}, backup_vols
+    assert backup_vols["/data/testcases"].get("read_only") is True, backup_vols["/data/testcases"]
+    assert backup_vols["/data/assets"].get("read_only") is True, backup_vols["/data/assets"]
+    assert not backup_vols["/backups"].get("read_only"), backup_vols["/backups"]
+    assert backup_vols["/backups"]["source"] == "backups_data", backup_vols["/backups"]
 
 assert "--innodb-buffer-pool-size=2G" in std["services"]["mysql"]["command"]
 assert "--max-connections=150" in std["services"]["mysql"]["command"]
