@@ -7,6 +7,9 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
+import datetime as dt
+
+from app.core.clock import get_clock_now
 from app.core.config import Settings
 from app.core.db import get_db
 from app.modules.auth.audit import AuditEvent, AuditRecorder
@@ -543,6 +546,13 @@ async def upload_teach_problem_test_bundle(
         spj_source=spj_source,
     )
     settings: Settings = request.app.state.settings
+    now = get_clock_now(
+        app_state=request.app.state,
+        redis_cache=getattr(request.app.state, "redis_clients", None).cache
+        if getattr(request.app.state, "redis_clients", None) is not None
+        else None,
+        settings=settings,
+    )
     try:
         bundle, materialized = create_test_bundle_for_problem(
             db,
@@ -554,6 +564,7 @@ async def upload_teach_problem_test_bundle(
             commit=True,
             auth_ctx=scoped.auth,
             require_org_id=scoped.org_id,
+            now_utc=now,
         )
     except (ZipSafetyError, BundleValidationError) as exc:
         raise raise_api_error_from_bundle_exc(exc) from exc
@@ -675,6 +686,13 @@ async def upload_admin_problem_test_bundle(
         spj_source=spj_source,
     )
     settings: Settings = request.app.state.settings
+    now = get_clock_now(
+        app_state=request.app.state,
+        redis_cache=getattr(request.app.state, "redis_clients", None).cache
+        if getattr(request.app.state, "redis_clients", None) is not None
+        else None,
+        settings=settings,
+    )
     try:
         bundle, materialized = create_test_bundle_for_problem(
             db,
@@ -686,6 +704,7 @@ async def upload_admin_problem_test_bundle(
             commit=True,
             auth_ctx=ctx,
             require_org_id=None,
+            now_utc=now,
         )
     except (ZipSafetyError, BundleValidationError) as exc:
         raise raise_api_error_from_bundle_exc(exc) from exc

@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+
 import { AppShell } from "@/components/AppShell";
 import { TeachAssignmentsView } from "@/components/TeachAssignmentsView";
 import { requirePageAuth } from "@/lib/server-auth";
@@ -11,7 +13,9 @@ export default async function TeachAssignmentsPage() {
   });
   return (
     <AppShell user={session.user}>
-      <TeachAssignmentsView />
+      <Suspense fallback={<div className="card">Loading...</div>}>
+        <TeachAssignmentsView />
+      </Suspense>
     </AppShell>
   );
 }

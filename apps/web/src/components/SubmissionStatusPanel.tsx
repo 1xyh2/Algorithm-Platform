@@ -55,9 +55,10 @@ export function SubmissionStatusPanel({
   }
 
   const finished = phase.kind === "finished" ? phase.result : null;
+  const isBlindMasked = Boolean(finished?.blind_masked);
   const casesToShow: SubmissionCaseResult[] =
     finished !== null
-      ? finished.case_results
+      ? (finished.case_results ?? [])
       : phase.kind === "waiting"
         ? phase.liveCases
         : [];
@@ -117,18 +118,30 @@ export function SubmissionStatusPanel({
               <span className="mono ws-console-chip" data-testid="submission-active-id">
                 #{phase.result.id}
               </span>
-              <span
-                className={`ws-verdict-pill ${verdictToneClass(phase.result.verdict)}`}
-                data-testid="submission-verdict-badge"
-                data-verdict={phase.result.verdict ?? ""}
-              >
-                {phase.result.verdict ?? "SE"}
-              </span>
-              {phase.result.raw_score !== null && phase.result.max_score !== null ? (
-                <span className="ws-console-chip mono" data-testid="submission-score">
-                  {phase.result.raw_score} / {phase.result.max_score}
+              {isBlindMasked ? (
+                <span
+                  className="ws-verdict-pill pending"
+                  data-testid="submission-blind-badge"
+                  data-blind-masked="true"
+                >
+                  Recorded (OI Blind)
                 </span>
-              ) : null}
+              ) : (
+                <>
+                  <span
+                    className={`ws-verdict-pill ${verdictToneClass(phase.result.verdict)}`}
+                    data-testid="submission-verdict-badge"
+                    data-verdict={phase.result.verdict ?? ""}
+                  >
+                    {phase.result.verdict ?? "SE"}
+                  </span>
+                  {phase.result.raw_score !== null && phase.result.max_score !== null ? (
+                    <span className="ws-console-chip mono" data-testid="submission-score">
+                      {phase.result.raw_score} / {phase.result.max_score}
+                    </span>
+                  ) : null}
+                </>
+              )}
               <span
                 className="ws-console-chip mono"
                 data-testid="submission-transport"
@@ -136,17 +149,19 @@ export function SubmissionStatusPanel({
               >
                 {phase.transport === "sse" ? "SSE" : "Polling"}
               </span>
-              <div className="ws-console-metrics mono">
-                <span data-testid="submission-time-ms">
-                  {phase.result.time_ms !== null ? `${phase.result.time_ms} ms` : "-"}
-                </span>
-                <span data-testid="submission-memory-kb">
-                  {formatSubmissionMemoryKb(phase.result.memory_kb)}
-                </span>
-                <span data-testid="submission-cases-ratio">
-                  {phase.result.passed_cases}/{phase.result.total_cases} cases
-                </span>
-              </div>
+              {!isBlindMasked ? (
+                <div className="ws-console-metrics mono">
+                  <span data-testid="submission-time-ms">
+                    {phase.result.time_ms !== null ? `${phase.result.time_ms} ms` : "-"}
+                  </span>
+                  <span data-testid="submission-memory-kb">
+                    {formatSubmissionMemoryKb(phase.result.memory_kb)}
+                  </span>
+                  <span data-testid="submission-cases-ratio">
+                    {phase.result.passed_cases ?? 0}/{phase.result.total_cases} cases
+                  </span>
+                </div>
+              ) : null}
             </>
           ) : (
             <span
@@ -214,6 +229,13 @@ export function SubmissionStatusPanel({
                 phase.totalCases,
               ).toLowerCase()}{" "}
               via {phase.transport.toUpperCase()}...
+            </div>
+          ) : null}
+
+          {finished && isBlindMasked ? (
+            <div className="ws-console-placeholder" data-testid="submission-blind-notice">
+              OI blind mode active. Your submission has been recorded and judged in the background;
+              verdict and score remain hidden until the contest ends. Only your last submission counts.
             </div>
           ) : null}
 

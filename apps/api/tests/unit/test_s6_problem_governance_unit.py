@@ -485,7 +485,7 @@ def test_promotion_workflow_pending_uniqueness_storage_and_duplicate_guard(
         scoped_oa_b = _make_scoped(fx["org_admin_b"], org_b)
         sa_ctx = _make_auth_ctx(fx["super_admin"])
 
-        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: True)
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: True)
         with pytest.raises(ApiError) as contest_exc:
             create_promotion_request(
                 db,
@@ -496,7 +496,7 @@ def test_promotion_workflow_pending_uniqueness_storage_and_duplicate_guard(
             )
         assert contest_exc.value.status_code == 409
         assert contest_exc.value.code == "PROBLEM_IN_ACTIVE_CONTEST"
-        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: False)
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: False)
 
         req1 = create_promotion_request(
             db,
@@ -769,7 +769,7 @@ def test_demotion_and_archive_guards_with_storage_and_seams(
         )
         _create_submission(db, user=fx["student_a1"], problem=prob_clean, bundle=bundle_clean)
 
-        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: True)
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: True)
         with pytest.raises(ApiError) as arch_exc:
             archive_problem(db, prob_clean)
         assert arch_exc.value.status_code == 409
@@ -790,7 +790,7 @@ def test_demotion_and_archive_guards_with_storage_and_seams(
             demote_problem(db, id_or_code=prob_clean.problem_code, payload=ProblemDemoteRequest())
         assert demote_contest_exc.value.status_code == 409
         assert demote_contest_exc.value.code == "PROBLEM_IN_ACTIVE_CONTEST"
-        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: False)
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: False)
 
         demoted, restored_bytes = demote_problem(
             db,
@@ -1070,7 +1070,7 @@ def test_data_issue_report_anti_griefing_guards_and_maintainer_queues(
         db.refresh(prob_unverified_ai)
         assert prob_unverified_ai.status == "published"
 
-        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: True)
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: True)
         _, auto_dg_contest, distinct_contest = create_data_issue_report(
             db,
             ctx=s3_ctx,
@@ -1085,7 +1085,7 @@ def test_data_issue_report_anti_griefing_guards_and_maintainer_queues(
         assert distinct_contest == 3
         db.refresh(prob_unverified_ai)
         assert prob_unverified_ai.status == "published"
-        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: False)
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: False)
 
         rep_trigger, auto_dg_real, distinct_real = create_data_issue_report(
             db,
@@ -1190,7 +1190,7 @@ def test_data_issue_report_anti_griefing_guards_and_maintainer_queues(
             )
         assert cross_triage.value.status_code == 404
 
-        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: True)
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: True)
         with pytest.raises(ApiError) as manual_dg_contest:
             triage_data_issue_report(
                 db,
@@ -1202,7 +1202,7 @@ def test_data_issue_report_anti_griefing_guards_and_maintainer_queues(
                 payload=DataIssueResolutionRequest(),
             )
         assert manual_dg_contest.value.code == "PROBLEM_IN_ACTIVE_CONTEST"
-        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: False)
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: False)
 
         downgraded_rep, prev_st = triage_data_issue_report(
             db,
@@ -1581,7 +1581,7 @@ def test_active_contest_blocks_patch_visibility_and_restore(
             status="published",
         )
 
-        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: True)
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: True)
         for target_visibility in ("platform_public", "private"):
             with pytest.raises(ApiError) as vis_exc:
                 create_or_update_problem(

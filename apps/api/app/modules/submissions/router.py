@@ -14,12 +14,18 @@ from fastapi.responses import StreamingResponse
 from redis.asyncio import Redis as AsyncRedis
 from sqlalchemy.orm import Session
 
-from app.core.clock import get_now
+from app.core.clock import get_clock_now, get_now
 from app.core.config import Settings
 from app.core.db import get_db
 from app.core.redis_clients import create_async_redis_cache
+from app.models.contest import Contest
 from app.modules.auth.rbac import get_auth_context, resolve_auth_context
-from app.modules.auth.types import AuthContext
+from app.modules.auth.types import AuthContext, Role
+from app.modules.contests.scoring import (
+    mask_progress_dict_for_oi_blind,
+    mask_submission_dict_for_oi_blind,
+    should_mask_oi_submission,
+)
 from app.modules.submissions.domain import (
     format_sse_event,
     submission_events_channel,
@@ -34,6 +40,7 @@ from app.modules.submissions.service import (
     create_submission,
     get_submission_detail,
     get_visible_submission_or_404,
+    is_submission_oi_blind_masked,
     list_problem_submissions,
     submission_to_detail,
 )
@@ -114,6 +121,7 @@ def _resolve_sse_auth_and_snapshot(
     submission_id: int,
 ) -> tuple[AuthContext, SubmissionDetailResponse]:
     session_factory = request.app.state.session_factory
+    now_utc = get_clock_now(app_state=request.app.state)
     with session_factory() as db:
         ctx = resolve_auth_context(
             request,
@@ -123,7 +131,8 @@ def _resolve_sse_auth_and_snapshot(
         )
         submission = get_visible_submission_or_404(db, ctx, submission_id, include_detail=True)
         assert submission.detail is not None
-        snapshot = submission_to_detail(submission, submission.detail)
+        blind_masked = is_submission_oi_blind_masked(db, ctx, submission, now_utc=now_utc)
+        snapshot = submission_to_detail(submission, submission.detail, blind_masked=blind_masked)
     return ctx, snapshot
 
 
@@ -131,7 +140,10 @@ def _read_submission_snapshot(
     session_factory: Any,
     ctx: AuthContext,
     submission_id: int,
+    *,
+    app_state: Any | None = None,
 ) -> SubmissionDetailResponse | None:
+    now_utc = get_clock_now(app_state=app_state)
     with session_factory() as db:
         try:
             submission = get_visible_submission_or_404(db, ctx, submission_id, include_detail=True)
@@ -139,19 +151,45 @@ def _read_submission_snapshot(
             return None
         if submission.detail is None:
             return None
-        return submission_to_detail(submission, submission.detail)
+        blind_masked = is_submission_oi_blind_masked(db, ctx, submission, now_utc=now_utc)
+        return submission_to_detail(submission, submission.detail, blind_masked=blind_masked)
+
+
+def _is_contest_submission_blind_masked(
+    session_factory: Any,
+    ctx: AuthContext,
+    context_type: str,
+    context_id: int | None,
+    *,
+    app_state: Any | None = None,
+) -> bool:
+    if context_type != "contest" or context_id is None or ctx.actor_user.role != Role.STUDENT:
+        return False
+    now_utc = get_clock_now(app_state=app_state)
+    with session_factory() as db:
+        contest = db.get(Contest, int(context_id))
+        if contest is None:
+            return False
+        return should_mask_oi_submission(
+            contest,
+            actor_role=ctx.actor_user.role,
+            now_utc=now_utc,
+        )
 
 
 def _snapshot_to_progress_payload(snapshot: SubmissionDetailResponse) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "event_type": snapshot.status,
         "submission_id": snapshot.id,
         "judge_job_id": snapshot.judge_job_id,
         "status": snapshot.status,
         "passed_cases": snapshot.passed_cases,
-        "judged_cases": len(snapshot.case_results),
+        "judged_cases": None if snapshot.blind_masked else len(snapshot.case_results or []),
         "total_cases": snapshot.total_cases,
     }
+    if snapshot.blind_masked:
+        payload["blind_masked"] = True
+    return payload
 
 
 @router.post(
@@ -192,6 +230,7 @@ def get_problem_submissions(
     page_size: int = Query(default=20, ge=1, le=100),
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> SubmissionListResponse:
     return list_problem_submissions(
         db,
@@ -200,6 +239,7 @@ def get_problem_submissions(
         scope=scope,
         page=page,
         page_size=page_size,
+        now_utc=now_utc,
     )
 
 
@@ -211,8 +251,9 @@ def read_submission(
     submission_id: int,
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> SubmissionDetailResponse:
-    return get_submission_detail(db, ctx, submission_id)
+    return get_submission_detail(db, ctx, submission_id, now_utc=now_utc)
 
 
 @router.get("/api/v1/submissions/{submission_id}/events")
@@ -252,10 +293,12 @@ async def stream_submission_events(
             await _await_subscribe_confirmation(pubsub, channel, timeout=subscribe_timeout)
 
             current = await anyio.to_thread.run_sync(
-                _read_submission_snapshot,
-                session_factory,
-                ctx,
-                initial_snapshot.id,
+                lambda: _read_submission_snapshot(
+                    session_factory,
+                    ctx,
+                    initial_snapshot.id,
+                    app_state=request.app.state,
+                )
             )
             if current is None:
                 return
@@ -277,10 +320,12 @@ async def stream_submission_events(
                 remaining = stream_timeout - elapsed
                 if remaining <= 0:
                     final_snapshot = await anyio.to_thread.run_sync(
-                        _read_submission_snapshot,
-                        session_factory,
-                        ctx,
-                        initial_snapshot.id,
+                        lambda: _read_submission_snapshot(
+                            session_factory,
+                            ctx,
+                            initial_snapshot.id,
+                            app_state=request.app.state,
+                        )
                     )
                     if final_snapshot is not None and final_snapshot.is_terminal:
                         yield format_sse_event("result", final_snapshot.model_dump(mode="json"))
@@ -309,22 +354,43 @@ async def stream_submission_events(
                             ev_name = parsed.get("event")
                             ev_data = parsed.get("data")
                             if isinstance(ev_data, dict):
+                                blind_masked = await anyio.to_thread.run_sync(
+                                    lambda: _is_contest_submission_blind_masked(
+                                        session_factory,
+                                        ctx,
+                                        initial_snapshot.context_type,
+                                        initial_snapshot.context_id,
+                                        app_state=request.app.state,
+                                    )
+                                )
                                 if ev_name == "result" or ev_data.get("is_terminal") is True:
-                                    yield format_sse_event("result", ev_data)
+                                    out_data = (
+                                        mask_submission_dict_for_oi_blind(ev_data)
+                                        if blind_masked
+                                        else ev_data
+                                    )
+                                    yield format_sse_event("result", out_data)
                                     return
                                 if isinstance(ev_data.get("status"), str):
                                     last_status = ev_data["status"]
-                                yield format_sse_event("progress", ev_data)
+                                out_progress = (
+                                    mask_progress_dict_for_oi_blind(ev_data)
+                                    if blind_masked
+                                    else ev_data
+                                )
+                                yield format_sse_event("progress", out_progress)
                                 last_keepalive = time.monotonic()
                                 continue
 
                 now = time.monotonic()
                 if now - last_keepalive >= keepalive_interval:
                     recheck = await anyio.to_thread.run_sync(
-                        _read_submission_snapshot,
-                        session_factory,
-                        ctx,
-                        initial_snapshot.id,
+                        lambda: _read_submission_snapshot(
+                            session_factory,
+                            ctx,
+                            initial_snapshot.id,
+                            app_state=request.app.state,
+                        )
                     )
                     if recheck is not None and recheck.is_terminal:
                         yield format_sse_event("result", recheck.model_dump(mode="json"))

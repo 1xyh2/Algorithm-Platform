@@ -625,9 +625,11 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
                           </span>
                         </td>
                         <td className="mono">
-                          {item.raw_score !== null && item.max_score !== null
-                            ? `${item.raw_score} / ${item.max_score}`
-                            : `${item.passed_cases}/${item.total_cases}`}
+                          {item.blind_masked
+                            ? "Hidden"
+                            : item.raw_score !== null && item.max_score !== null
+                              ? `${item.raw_score} / ${item.max_score}`
+                              : `${item.passed_cases ?? 0}/${item.total_cases}`}
                         </td>
                         <td className="mono">{item.language}</td>
                         <td className="mono">

@@ -1,0 +1,396 @@
+export type ContestScoringMode = "cf" | "icpc" | "oi" | "ioi";
+export type ContestEnrollmentMode = "classes" | "org_open" | "whitelist";
+export type ContestStatus = "draft" | "scheduled" | "running" | "ended" | "finalized";
+export type ContestEnrolledVia = "class" | "self" | "whitelist";
+export type ContestParticipationStatus = "enrolled" | "active" | "absent";
+
+export interface ContestConfigWarning {
+  code: string;
+  severity: "warning";
+  problem_id: number;
+  problem_code: string;
+  label: string;
+  visibility: "private" | "org_only" | "platform_public";
+  message: string;
+}
+
+export interface ContestAnnouncement {
+  id: string;
+  author_user_id: number;
+  author_name: string;
+  content: string;
+  created_at: string;
+}
+
+export interface ContestTargetClass {
+  class_id: number;
+  class_name: string;
+  status: string;
+}
+
+export interface ContestWhitelistUser {
+  user_id: number;
+  username: string;
+  display_name: string;
+  status: string;
+  participation_status: ContestParticipationStatus;
+  submission_count: number;
+}
+
+export interface TeachContestProblem {
+  id: number;
+  problem_id: number;
+  problem_code: string;
+  title: string;
+  difficulty: "easy" | "medium" | "hard";
+  status: "draft" | "published" | "archived";
+  visibility: "private" | "org_only" | "platform_public";
+  has_test_bundle: boolean;
+  active_bundle_id: string | null;
+  active_bundle_version: number | null;
+  label: string;
+  sort_order: number;
+  max_score: number;
+  wrong_penalty: number;
+  pinned_bundle_id: string | null;
+  pinned_bundle_version: number | null;
+  pinned_time_limit_ms: number | null;
+  pinned_memory_limit_kb: number | null;
+  pinned_at: string | null;
+}
+
+export interface TeachContestParticipant {
+  user_id: number;
+  username: string;
+  display_name: string;
+  enrolled_via: ContestEnrolledVia;
+  participation_status: ContestParticipationStatus;
+  submission_count: number;
+  score: number;
+  solved_count: number;
+  penalty: number;
+  last_effective_at: string | null;
+  problem_states: Record<string, Record<string, unknown>>;
+  joined_at: string;
+}
+
+export interface TeachContestSummary {
+  id: number;
+  org_id: number;
+  title: string;
+  description: string | null;
+  created_by: number;
+  created_by_username: string;
+  created_by_display_name: string;
+  scoring_mode: ContestScoringMode;
+  enrollment_mode: ContestEnrollmentMode;
+  has_access_code: boolean;
+  status: ContestStatus;
+  effective_status: ContestStatus;
+  start_at: string;
+  end_at: string;
+  freeze_minutes_before_end: number;
+  unfrozen_at: string | null;
+  upsolving_enabled: boolean;
+  is_exam_mode: boolean;
+  hide_standings_from_students: boolean;
+  disclose_exam_rank_to_students: boolean;
+  lock_workspace_tree: boolean;
+  single_device_lock: boolean;
+  problem_count: number;
+  target_class_count: number;
+  participant_count: number;
+  active_participant_count: number;
+  announcement_count: number;
+  warning_count: number;
+  server_time_utc: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TeachContestDetail extends TeachContestSummary {
+  access_code: string | null;
+  problems: TeachContestProblem[];
+  target_classes: ContestTargetClass[];
+  whitelist_users: ContestWhitelistUser[];
+  participants: TeachContestParticipant[];
+  announcements: ContestAnnouncement[];
+  warnings: ContestConfigWarning[];
+}
+
+export interface TeachContestListResponse {
+  items: TeachContestSummary[];
+  total: number;
+}
+
+export interface StudentContestSummary {
+  id: number;
+  org_id: number;
+  title: string;
+  description: string | null;
+  scoring_mode: ContestScoringMode;
+  enrollment_mode: ContestEnrollmentMode;
+  requires_access_code: boolean;
+  status: ContestStatus;
+  effective_status: ContestStatus;
+  start_at: string;
+  end_at: string;
+  freeze_minutes_before_end: number;
+  upsolving_enabled: boolean;
+  is_exam_mode: boolean;
+  hide_standings_from_students: boolean;
+  problem_count: number;
+  is_enrolled: boolean;
+  enrolled_via: ContestEnrolledVia | null;
+  participation_status: ContestParticipationStatus | null;
+  server_time_utc: string;
+}
+
+export interface StudentContestListResponse {
+  items: StudentContestSummary[];
+  total: number;
+}
+
+export interface StudentContestProblemSummary {
+  label: string;
+  sort_order: number;
+  title: string;
+  difficulty: "easy" | "medium" | "hard";
+  max_score: number;
+  wrong_penalty: number;
+  my_score: number | null;
+  my_solved: boolean | null;
+  my_attempts: number;
+  my_wrong_attempts: number | null;
+  my_last_verdict: string | null;
+  blind_masked: boolean;
+}
+
+export interface StudentContestParticipantSummary {
+  enrolled_via: ContestEnrolledVia;
+  participation_status: ContestParticipationStatus;
+  submission_count: number;
+  score: number | null;
+  solved_count: number | null;
+  penalty: number | null;
+  last_effective_at: string | null;
+  blind_masked: boolean;
+  problem_states: Record<string, Record<string, unknown>>;
+}
+
+export interface StudentContestDetail extends StudentContestSummary {
+  announcements: ContestAnnouncement[];
+  problems: StudentContestProblemSummary[];
+  my_participant: StudentContestParticipantSummary | null;
+}
+
+export interface ContestProblemNavItem {
+  label: string;
+  title: string;
+  max_score: number;
+}
+
+export interface ContestSubmissionItem {
+  id: number;
+  org_id: number | null;
+  user_id: number;
+  username: string | null;
+  display_name: string | null;
+  problem_id: number;
+  problem_code: string | null;
+  judge_job_id: string;
+  context_type: "practice" | "contest" | "upsolving";
+  context_id: number | null;
+  language: string;
+  bundle_id: string;
+  bundle_version: number;
+  status: "pending" | "compiling" | "judging" | "finished";
+  verdict: string | null;
+  time_ms: number | null;
+  memory_kb: number | null;
+  raw_score: number | null;
+  max_score: number | null;
+  passed_cases: number | null;
+  total_cases: number;
+  is_terminal: boolean;
+  blind_masked?: boolean;
+  label: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface ContestSubmissionListResponse {
+  items: ContestSubmissionItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  blind_masked: boolean;
+}
+
+export const SCORING_MODE_META: Readonly<
+  Record<
+    ContestScoringMode,
+    { label: string; shortLabel: string; defaultPenalty: number; summary: string }
+  >
+> = Object.freeze({
+  cf: {
+    label: "CF (Time Decay)",
+    shortLabel: "CF",
+    defaultPenalty: 50,
+    summary: "50% duration-normalized linear decay, -50 wrong penalty (CE/SE excluded), 30% floor, first-AC lock.",
+  },
+  icpc: {
+    label: "ICPC (Solved + Penalty)",
+    shortLabel: "ICPC",
+    defaultPenalty: 20,
+    summary: "Ranked by solved count then minutes + 20m per wrong attempt on solved problems (CE/SE excluded).",
+  },
+  oi: {
+    label: "OI (Blind, Last Counts)",
+    shortLabel: "OI",
+    defaultPenalty: 0,
+    summary: "Blind results until contest end; judged immediately in background; only the last submission counts.",
+  },
+  ioi: {
+    label: "IOI (Real-Time Best)",
+    shortLabel: "IOI",
+    defaultPenalty: 0,
+    summary: "Real-time subtask partial scoring; highest score per problem counts (earliest timestamp breaks ties).",
+  },
+});
+
+export const ENROLLMENT_MODE_META: Readonly<
+  Record<ContestEnrollmentMode, { label: string; description: string }>
+> = Object.freeze({
+  classes: {
+    label: "Classes",
+    description: "Students currently enrolled in targeted classes automatically participate.",
+  },
+  org_open: {
+    label: "Org Open",
+    description: "Any student in this organization can self-register (optionally with an access code).",
+  },
+  whitelist: {
+    label: "Whitelist",
+    description: "Only explicitly whitelisted students in this organization can enter.",
+  },
+});
+
+export const CONTEST_STATUS_META: Readonly<
+  Record<ContestStatus, { label: string; badgeClass: string }>
+> = Object.freeze({
+  draft: { label: "Draft", badgeClass: "badge-draft" },
+  scheduled: { label: "Upcoming", badgeClass: "badge-scheduled" },
+  running: { label: "Running", badgeClass: "badge-running" },
+  ended: { label: "Ended", badgeClass: "badge-ended" },
+  finalized: { label: "Finalized", badgeClass: "badge-finalized" },
+});
+
+export function defaultContestLabel(index: number): string {
+  if (index < 0) {
+    return "A";
+  }
+  const chars: string[] = [];
+  let n = index;
+  while (true) {
+    chars.push(String.fromCharCode(65 + (n % 26)));
+    n = Math.floor(n / 26) - 1;
+    if (n < 0) {
+      break;
+    }
+  }
+  return chars.reverse().join("");
+}
+
+export function defaultWrongPenaltyForMode(mode: ContestScoringMode): number {
+  return SCORING_MODE_META[mode].defaultPenalty;
+}
+
+export function parseUtcIsoMs(iso: string | null | undefined): number {
+  if (!iso) {
+    return Number.NaN;
+  }
+  const trimmed = iso.trim();
+  const normalized =
+    trimmed.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(trimmed)
+      ? trimmed
+      : `${trimmed}Z`;
+  return Date.parse(normalized);
+}
+
+export function formatContestCountdown(targetIso: string, nowMs: number): string {
+  const targetMs = parseUtcIsoMs(targetIso);
+  if (Number.isNaN(targetMs)) {
+    return "-";
+  }
+  const diffSec = Math.max(0, Math.floor((targetMs - nowMs) / 1000));
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const minutes = Math.floor((diffSec % 3600) / 60);
+  const seconds = diffSec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (days > 0) {
+    return `${days}d ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  }
+  return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
+
+export function formatContestTimestamp(iso: string | null | undefined, timeZone: string): string {
+  const ms = parseUtcIsoMs(iso);
+  if (Number.isNaN(ms)) {
+    return "-";
+  }
+  try {
+    return new Intl.DateTimeFormat("zh-CN", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+  }
+}
+
+export function validateContestWindowClient(
+  startIso: string | null,
+  endIso: string | null,
+  freezeMinutes: number,
+): string | null {
+  if (!startIso || !endIso) {
+    return "Start time and end time are required.";
+  }
+  const startMs = parseUtcIsoMs(startIso);
+  const endMs = parseUtcIsoMs(endIso);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+    return "Invalid start or end timestamp.";
+  }
+  if (endMs <= startMs) {
+    return "End time must be after start time.";
+  }
+  const durationMinutes = (endMs - startMs) / 60000;
+  if (freezeMinutes < 0 || freezeMinutes >= durationMinutes) {
+    return "Scoreboard freeze minutes must be less than contest duration.";
+  }
+  return null;
+}
+
+export function buildNonPrivateContestWarnings(
+  problems: ReadonlyArray<{
+    problem_code: string;
+    label: string;
+    visibility: "private" | "org_only" | "platform_public";
+  }>,
+  isExamMode: boolean,
+): string[] {
+  const kind = isExamMode ? "exam" : "contest";
+  return problems
+    .filter((p) => p.visibility === "platform_public" || p.visibility === "org_only")
+    .map(
+      (p) =>
+        `${p.label} (${p.problem_code}) is ${p.visibility} and may already be visible outside this ${kind}.`,
+    );
+}

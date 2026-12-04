@@ -1,0 +1,750 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+
+import { useActingOrg } from "@/components/AppShell";
+import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
+import {
+  ApiClientError,
+  fetchProblems,
+  fetchTeachClasses,
+  fetchTeachOrgStudents,
+  fetchTeachProblems,
+  isAbortError,
+} from "@/lib/api-client";
+import {
+  extendTeachContest,
+  fetchTeachContestDetail,
+  fetchTeachContestSubmissions,
+  postTeachContestAnnouncement,
+  publishTeachContest,
+  replaceTeachContestProblems,
+  replaceTeachContestTargetClasses,
+  replaceTeachContestWhitelist,
+} from "@/lib/contest-api";
+import {
+  CONTEST_STATUS_META,
+  ENROLLMENT_MODE_META,
+  SCORING_MODE_META,
+  defaultContestLabel,
+  defaultWrongPenaltyForMode,
+  formatContestTimestamp,
+  type ContestSubmissionItem,
+  type TeachContestDetail,
+} from "@/lib/contest-domain";
+import {
+  fetchSubmissionDetail,
+  formatSubmissionMemoryKb,
+  verdictToneClass,
+  type SubmissionDetail,
+} from "@/lib/submission-api";
+import type { ClassDetail, OrgUserDetail, ProblemListItem } from "@/lib/types";
+import "./assignments.css";
+import "./contests.css";
+import "./workspace.css";
+
+interface TeachContestDetailViewProps {
+  contestId: number;
+}
+
+interface EditableContestProblem {
+  problem_id: number;
+  problem_code: string;
+  title: string;
+  visibility: "private" | "org_only" | "platform_public";
+  label: string;
+  max_score: number;
+  wrong_penalty: number;
+}
+
+export function TeachContestDetailView({ contestId }: TeachContestDetailViewProps) {
+  const { user, actingOrg, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
+  const isSuperAdmin = user.role === "super_admin";
+  const targetOrgId = isSuperAdmin ? actingOrgId : undefined;
+  const tz = actingOrg?.timezone ?? "Asia/Shanghai";
+
+  const [contest, setContest] = useState<TeachContestDetail | null>(null);
+  const [submissions, setSubmissions] = useState<ContestSubmissionItem[]>([]);
+  const [classes, setClasses] = useState<ClassDetail[]>([]);
+  const [students, setStudents] = useState<OrgUserDetail[]>([]);
+  const [availableProblems, setAvailableProblems] = useState<ProblemListItem[]>([]);
+
+  const [editableProblems, setEditableProblems] = useState<EditableContestProblem[]>([]);
+  const [selectedClassIds, setSelectedClassIds] = useState<number[]>([]);
+  const [selectedWhitelistIds, setSelectedWhitelistIds] = useState<number[]>([]);
+  const [problemSearch, setProblemSearch] = useState("");
+
+  const [extendMinutes, setExtendMinutes] = useState("15");
+  const [extendReason, setExtendReason] = useState("");
+  const [announcementText, setAnnouncementText] = useState("");
+
+  const [selectedSub, setSelectedSub] = useState<SubmissionDetail | null>(null);
+  const [loadingSub, setLoadingSub] = useState(false);
+  const [subError, setSubError] = useState<string | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const reqRef = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
+
+  const syncFromDetail = useCallback((detail: TeachContestDetail) => {
+    setContest(detail);
+    setEditableProblems(
+      detail.problems.map((p) => ({
+        problem_id: p.problem_id,
+        problem_code: p.problem_code,
+        title: p.title,
+        visibility: p.visibility,
+        label: p.label,
+        max_score: p.max_score,
+        wrong_penalty: p.wrong_penalty,
+      })),
+    );
+    setSelectedClassIds(detail.target_classes.map((tc) => tc.class_id));
+    setSelectedWhitelistIds(detail.whitelist_users.map((u) => u.user_id));
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    const reqId = ++reqRef.current;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const [detail, subResp, classList, studentList, teachProbResp, browseProbResp] =
+        await Promise.all([
+          fetchTeachContestDetail(contestId, targetOrgId, controller.signal),
+          fetchTeachContestSubmissions(
+            contestId,
+            { page: 1, pageSize: 100 },
+            targetOrgId,
+            controller.signal,
+          ),
+          fetchTeachClasses(targetOrgId, controller.signal),
+          fetchTeachOrgStudents(targetOrgId, controller.signal),
+          fetchTeachProblems({ page: 1, page_size: 100 }, targetOrgId, controller.signal),
+          fetchProblems({ page: 1, page_size: 100 }, targetOrgId, controller.signal),
+        ]);
+      if (controller.signal.aborted || reqId !== reqRef.current) {
+        return;
+      }
+      const merged = new Map<number, ProblemListItem>();
+      for (const item of teachProbResp.items) {
+        if (item.status !== "archived") {
+          merged.set(item.id, item);
+        }
+      }
+      for (const item of browseProbResp.items) {
+        if (item.status !== "archived" && !merged.has(item.id)) {
+          merged.set(item.id, item);
+        }
+      }
+      syncFromDetail(detail);
+      setSubmissions(subResp.items);
+      setClasses(classList);
+      setStudents(studentList);
+      setAvailableProblems(Array.from(merged.values()));
+      setLoading(false);
+    } catch (err: unknown) {
+      if (controller.signal.aborted || reqId !== reqRef.current || isAbortError(err)) {
+        return;
+      }
+      setError(err instanceof ApiClientError ? err.message : "Failed to load contest");
+      setLoading(false);
+    }
+  }, [contestId, syncFromDetail, targetOrgId]);
+
+  useEffect(() => {
+    if ((isSuperAdmin && loadingOrgs) || switchingOrg) {
+      return;
+    }
+    void loadAll();
+    return () => controllerRef.current?.abort();
+  }, [isSuperAdmin, loadingOrgs, switchingOrg, loadAll]);
+
+  const handlePublish = async () => {
+    setBusyAction("publish");
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated = await publishTeachContest(contestId, targetOrgId);
+      syncFromDetail(updated);
+      setFeedback("Contest published and scheduled.");
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to publish contest");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveProblems = async () => {
+    setBusyAction("problems");
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated = await replaceTeachContestProblems(
+        contestId,
+        editableProblems.map((p, idx) => ({
+          problem_id: p.problem_id,
+          label: p.label,
+          sort_order: idx,
+          max_score: p.max_score,
+          wrong_penalty: p.wrong_penalty,
+        })),
+        targetOrgId,
+      );
+      syncFromDetail(updated);
+      setFeedback("Contest problem set saved.");
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to save contest problems");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveTargets = async () => {
+    if (!contest) {
+      return;
+    }
+    setBusyAction("targets");
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated =
+        contest.enrollment_mode === "classes"
+          ? await replaceTeachContestTargetClasses(contestId, selectedClassIds, targetOrgId)
+          : await replaceTeachContestWhitelist(contestId, selectedWhitelistIds, targetOrgId);
+      syncFromDetail(updated);
+      setFeedback("Contest enrollment saved.");
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to save enrollment");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleExtend = async (event: FormEvent) => {
+    event.preventDefault();
+    const mins = Number.parseInt(extendMinutes, 10);
+    if (!Number.isInteger(mins) || mins <= 0) {
+      setError("Extension minutes must be a positive integer.");
+      return;
+    }
+    setBusyAction("extend");
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated = await extendTeachContest(
+        contestId,
+        { add_minutes: mins, reason: extendReason.trim() || null },
+        targetOrgId,
+      );
+      syncFromDetail(updated);
+      setExtendReason("");
+      setFeedback(`Contest extended by ${mins} minutes and logged to audit_logs.`);
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to extend contest");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePostAnnouncement = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!announcementText.trim()) {
+      return;
+    }
+    setBusyAction("announce");
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated = await postTeachContestAnnouncement(
+        contestId,
+        announcementText.trim(),
+        targetOrgId,
+      );
+      syncFromDetail(updated);
+      setAnnouncementText("");
+      setFeedback("Announcement posted to contest participants.");
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to post announcement");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenSub = async (submissionId: number) => {
+    setLoadingSub(true);
+    setSubError(null);
+    setSelectedSub(null);
+    try {
+      const snap = await fetchSubmissionDetail(submissionId, targetOrgId);
+      setSelectedSub(snap);
+    } catch (err: unknown) {
+      setSubError(err instanceof ApiClientError ? err.message : "Failed to load submission");
+    } finally {
+      setLoadingSub(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="app-main" data-testid="teach-contest-detail-view">
+        <div className="card">
+          <p className="muted-note">Loading contest console...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!contest) {
+    return (
+      <div className="app-main" data-testid="teach-contest-detail-view">
+        <div className="card error-card">
+          <h1 className="page-title">Contest Not Found</h1>
+          <p className="muted-note">{error ?? "Unable to load contest."}</p>
+          <Link href="/teach/assignments?tab=contests" className="btn btn-primary btn-sm">
+            Back to Contests
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const statusMeta = CONTEST_STATUS_META[contest.effective_status];
+  const modeMeta = SCORING_MODE_META[contest.scoring_mode];
+  const enrollMeta = ENROLLMENT_MODE_META[contest.enrollment_mode];
+  const problemsEditable =
+    contest.effective_status === "draft" || contest.effective_status === "scheduled";
+
+  const filteredAddProblems = availableProblems.filter((p) => {
+    const q = problemSearch.trim().toLowerCase();
+    if (!q) {
+      return true;
+    }
+    return (
+      p.problem_code.toLowerCase().includes(q) ||
+      p.title.toLowerCase().includes(q) ||
+      p.visibility.toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <div className="app-main section-stack" data-testid="teach-contest-detail-view">
+      <div className="page-header">
+        <div>
+          <Link href="/teach/assignments?tab=contests" className="text-link">
+            ← Back to Contests
+          </Link>
+          <h1 className="page-title" style={{ marginTop: 6 }}>
+            {contest.title}
+          </h1>
+          <div className="contest-badge-row" style={{ marginTop: 6 }}>
+            <span
+              className={`contest-status-badge ${statusMeta.badgeClass}`}
+              data-testid="contest-status-badge"
+            >
+              {statusMeta.label}
+            </span>
+            <span className="contest-mode-pill">{modeMeta.label}</span>
+            <span className="contest-mode-pill">{enrollMeta.label}</span>
+            {contest.is_exam_mode ? <span className="contest-exam-pill">Exam Mode</span> : null}
+            {contest.access_code ? (
+              <span className="contest-mode-pill mono">Code: {contest.access_code}</span>
+            ) : null}
+          </div>
+          <p className="muted-note mono" style={{ marginTop: 8 }}>
+            {formatContestTimestamp(contest.start_at, tz)} →{" "}
+            {formatContestTimestamp(contest.end_at, tz)} · Freeze{" "}
+            {contest.freeze_minutes_before_end}m
+          </p>
+        </div>
+
+        <div className="row-actions">
+          <button type="button" className="btn btn-sm" onClick={() => void loadAll()}>
+            Refresh
+          </button>
+          {contest.status === "draft" ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busyAction === "publish"}
+              onClick={() => void handlePublish()}
+              data-testid="contest-publish-btn"
+            >
+              {busyAction === "publish" ? "Publishing..." : "Publish Contest"}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {error ? (
+        <div className="alert alert-danger" role="alert" data-testid="contest-detail-error">
+          {error}
+        </div>
+      ) : null}
+      {feedback ? (
+        <div className="alert alert-success" role="status" data-testid="contest-detail-feedback">
+          {feedback}
+        </div>
+      ) : null}
+
+      {contest.warnings.length > 0 ? (
+        <div className="contest-warning-box" data-testid="contest-detail-warnings">
+          <strong>Configuration Warnings (non-blocking):</strong>
+          <ul>
+            {contest.warnings.map((w) => (
+              <li key={`${w.problem_id}-${w.label}`}>{w.message}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <section className="card section-stack">
+        <div className="asgn-header-row">
+          <h2 className="section-heading" style={{ margin: 0 }}>
+            Contest Problems &amp; Test Bundle Pinning
+          </h2>
+          {problemsEditable ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busyAction === "problems"}
+              onClick={() => void handleSaveProblems()}
+              data-testid="save-contest-problems-btn"
+            >
+              {busyAction === "problems" ? "Saving..." : "Save Problems"}
+            </button>
+          ) : null}
+        </div>
+
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Label</th>
+                <th>Problem</th>
+                <th>Visibility</th>
+                <th>Max Score</th>
+                <th>Penalty</th>
+                <th>Pinned Bundle</th>
+                {problemsEditable ? <th></th> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {contest.problems.map((p) => (
+                <tr key={p.problem_id} data-testid={`teach-contest-problem-${p.label}`}>
+                  <td className="mono" style={{ fontWeight: 700 }}>
+                    {p.label}
+                  </td>
+                  <td>
+                    <strong className="mono">{p.problem_code}</strong> · {p.title}
+                  </td>
+                  <td className="mono">{p.visibility}</td>
+                  <td className="mono">{p.max_score}</td>
+                  <td className="mono">{p.wrong_penalty}</td>
+                  <td className="mono">
+                    {p.pinned_bundle_id ? (
+                      <span className="contest-pin-chip" data-testid={`pinned-bundle-${p.label}`}>
+                        {p.pinned_bundle_id} v{p.pinned_bundle_version} ({p.pinned_time_limit_ms}ms)
+                      </span>
+                    ) : (
+                      <span className="muted-note">
+                        Unpinned (active: {p.active_bundle_id ?? "none"}
+                        {p.active_bundle_version ? ` v${p.active_bundle_version}` : ""})
+                      </span>
+                    )}
+                  </td>
+                  {problemsEditable ? (
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          setEditableProblems((prev) =>
+                            prev
+                              .filter((item) => item.problem_id !== p.problem_id)
+                              .map((item, idx) => ({
+                                ...item,
+                                label: defaultContestLabel(idx),
+                              })),
+                          )
+                        }
+                      >
+                        Remove
+                      </button>
+                    </td>
+                  ) : null}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {problemsEditable ? (
+          <div>
+            <input
+              type="search"
+              className="input"
+              placeholder="Add problem by code or title..."
+              value={problemSearch}
+              onChange={(event) => setProblemSearch(event.target.value)}
+              style={{ marginBottom: 8 }}
+            />
+            <div className="asgn-problem-picker">
+              {filteredAddProblems.slice(0, 20).map((prob) => {
+                const exists = editableProblems.some((p) => p.problem_id === prob.id);
+                return (
+                  <div key={prob.id} className="asgn-picker-row">
+                    <span>
+                      <strong className="mono">{prob.problem_code}</strong> · {prob.title}{" "}
+                      <span className="contest-mode-pill">{prob.visibility}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={exists}
+                      onClick={() =>
+                        setEditableProblems((prev) => [
+                          ...prev,
+                          {
+                            problem_id: prob.id,
+                            problem_code: prob.problem_code,
+                            title: prob.title,
+                            visibility: prob.visibility,
+                            label: defaultContestLabel(prev.length),
+                            max_score: contest.scoring_mode === "cf" ? 500 : 100,
+                            wrong_penalty: defaultWrongPenaltyForMode(contest.scoring_mode),
+                          },
+                        ])
+                      }
+                    >
+                      {exists ? "Added" : "+ Add"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      {contest.enrollment_mode !== "org_open" ? (
+        <section className="card section-stack">
+          <div className="asgn-header-row">
+            <h2 className="section-heading" style={{ margin: 0 }}>
+              {contest.enrollment_mode === "classes" ? "Target Classes" : "Student Whitelist"}
+            </h2>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busyAction === "targets"}
+              onClick={() => void handleSaveTargets()}
+              data-testid="save-contest-targets-btn"
+            >
+              {busyAction === "targets" ? "Saving..." : "Save Enrollment"}
+            </button>
+          </div>
+          {contest.enrollment_mode === "classes" ? (
+            <div className="asgn-checkbox-list">
+              {classes.map((cls) => (
+                <label key={cls.id} className="asgn-checkbox-item">
+                  <input
+                    type="checkbox"
+                    checked={selectedClassIds.includes(cls.id)}
+                    onChange={() =>
+                      setSelectedClassIds((prev) =>
+                        prev.includes(cls.id)
+                          ? prev.filter((id) => id !== cls.id)
+                          : [...prev, cls.id],
+                      )
+                    }
+                  />
+                  <span>{cls.name}</span>
+                </label>
+              ))}
+            </div>
+          ) : (
+            <div className="asgn-checkbox-list">
+              {students.map((stu) => (
+                <label key={stu.id} className="asgn-checkbox-item">
+                  <input
+                    type="checkbox"
+                    checked={selectedWhitelistIds.includes(stu.id)}
+                    onChange={() =>
+                      setSelectedWhitelistIds((prev) =>
+                        prev.includes(stu.id)
+                          ? prev.filter((id) => id !== stu.id)
+                          : [...prev, stu.id],
+                      )
+                    }
+                  />
+                  <span>
+                    {stu.display_name} ({stu.username})
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      <div className="contest-grid-2">
+        <section className="card section-stack" data-testid="contest-extend-panel">
+          <h2 className="section-heading" style={{ margin: 0 }}>
+            Live Control: Extend Time
+          </h2>
+          <form onSubmit={(event) => void handleExtend(event)} className="section-stack">
+            <div className="field">
+              <label htmlFor="extend-minutes">Add Minutes</label>
+              <input
+                id="extend-minutes"
+                type="number"
+                className="input"
+                min={1}
+                max={1440}
+                value={extendMinutes}
+                onChange={(event) => setExtendMinutes(event.target.value)}
+                data-testid="contest-extend-minutes-input"
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="extend-reason">Reason (recorded in audit_logs)</label>
+              <input
+                id="extend-reason"
+                type="text"
+                className="input"
+                placeholder="e.g. Judge queue delay"
+                value={extendReason}
+                onChange={(event) => setExtendReason(event.target.value)}
+                data-testid="contest-extend-reason-input"
+              />
+            </div>
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={contest.status === "draft" || busyAction === "extend"}
+              data-testid="contest-extend-submit-btn"
+            >
+              {busyAction === "extend" ? "Extending..." : "Extend End Time"}
+            </button>
+          </form>
+        </section>
+
+        <section className="card section-stack" data-testid="contest-announcement-panel">
+          <h2 className="section-heading" style={{ margin: 0 }}>
+            Live Control: Announcements ({contest.announcements.length})
+          </h2>
+          <form onSubmit={(event) => void handlePostAnnouncement(event)} className="section-stack">
+            <textarea
+              className="input"
+              rows={3}
+              placeholder="Clarification or broadcast message for all participants..."
+              value={announcementText}
+              onChange={(event) => setAnnouncementText(event.target.value)}
+              data-testid="contest-announcement-input"
+            />
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={!announcementText.trim() || busyAction === "announce"}
+              data-testid="contest-announcement-submit-btn"
+            >
+              {busyAction === "announce" ? "Posting..." : "Post Announcement"}
+            </button>
+          </form>
+          {contest.announcements.map((ann) => (
+            <div key={ann.id} className="contest-announcement-card">
+              <div style={{ fontSize: 12, fontWeight: 600 }}>
+                {ann.author_name} · {formatContestTimestamp(ann.created_at, tz)}
+              </div>
+              <div style={{ marginTop: 4 }}>{ann.content}</div>
+            </div>
+          ))}
+        </section>
+      </div>
+
+      <section className="card section-stack" data-testid="teach-contest-submissions-panel">
+        <div className="asgn-header-row">
+          <h2 className="section-heading" style={{ margin: 0 }}>
+            Live Proctoring Submissions ({submissions.length})
+          </h2>
+          <span className="muted-note">
+            Proctors see live verdicts and scores even during OI blind contests.
+          </span>
+        </div>
+        {submissions.length === 0 ? (
+          <p className="muted-note">No contest submissions yet.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Student</th>
+                  <th>Problem</th>
+                  <th>Verdict</th>
+                  <th>Score</th>
+                  <th>Language</th>
+                  <th>Time / Memory</th>
+                  <th>Submitted</th>
+                </tr>
+              </thead>
+              <tbody>
+                {submissions.map((sub) => (
+                  <tr
+                    key={sub.id}
+                    style={{ cursor: "pointer" }}
+                    onClick={() => void handleOpenSub(sub.id)}
+                    data-testid={`teach-contest-sub-row-${sub.id}`}
+                  >
+                    <td className="mono">#{sub.id}</td>
+                    <td>{sub.display_name || sub.username || `#${sub.user_id}`}</td>
+                    <td className="mono">{sub.label ?? sub.problem_code ?? "-"}</td>
+                    <td>
+                      <span
+                        className={`ws-verdict-pill ${verdictToneClass(sub.verdict ?? sub.status)}`}
+                      >
+                        {sub.verdict ?? sub.status}
+                      </span>
+                    </td>
+                    <td className="mono">
+                      {sub.raw_score !== null && sub.max_score !== null
+                        ? `${sub.raw_score}/${sub.max_score}`
+                        : `${sub.passed_cases ?? 0}/${sub.total_cases}`}
+                    </td>
+                    <td className="mono">{sub.language}</td>
+                    <td className="mono">
+                      {sub.time_ms !== null ? `${sub.time_ms} ms` : "-"} /{" "}
+                      {formatSubmissionMemoryKb(sub.memory_kb)}
+                    </td>
+                    <td className="muted-note mono">
+                      {formatContestTimestamp(sub.created_at, tz)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <SubmissionDetailDrawer
+        submission={selectedSub}
+        loading={loadingSub}
+        error={subError}
+        onClose={() => {
+          setSelectedSub(null);
+          setLoadingSub(false);
+          setSubError(null);
+        }}
+      />
+    </div>
+  );
+}

@@ -10,11 +10,15 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.clock import get_clock_now, normalize_utc_naive
 from app.core.config import Settings
+from app.models.classroom import ClassTeacher
+from app.models.contest import Contest, ContestTargetClass
 from app.models.org_user import utc_now
 from app.models.problem import Problem
 from app.models.submission import Submission, SubmissionDetail
 from app.modules.auth.errors import ApiError
 from app.modules.auth.types import AuthContext, Role
+from app.modules.contests.scoring import should_mask_oi_submission
+from app.modules.governance import seams as governance_seams
 from app.modules.judge_transport import (
     STREAM_JOBS_NORMAL,
     build_submission_job_envelope,
@@ -86,6 +90,7 @@ def submission_to_summary(
     problem_code: str | None = None,
     username: str | None = None,
     display_name: str | None = None,
+    blind_masked: bool = False,
 ) -> SubmissionSummaryResponse:
     resolved_problem_code = problem_code
     if resolved_problem_code is None and "problem" in submission.__dict__ and submission.problem is not None:
@@ -114,14 +119,15 @@ def submission_to_summary(
         bundle_id=submission.bundle_id,
         bundle_version=submission.bundle_version,
         status=submission.status,  # type: ignore[arg-type]
-        verdict=submission.verdict,  # type: ignore[arg-type]
-        time_ms=submission.time_ms,
-        memory_kb=submission.memory_kb,
-        raw_score=submission.raw_score,
-        max_score=submission.max_score,
-        passed_cases=submission.passed_cases,
+        verdict=None if blind_masked else submission.verdict,  # type: ignore[arg-type]
+        time_ms=None if blind_masked else submission.time_ms,
+        memory_kb=None if blind_masked else submission.memory_kb,
+        raw_score=None if blind_masked else submission.raw_score,
+        max_score=None if blind_masked else submission.max_score,
+        passed_cases=None if blind_masked else submission.passed_cases,
         total_cases=submission.total_cases,
         is_terminal=bool(submission.is_terminal),
+        blind_masked=blind_masked,
         created_at=submission.created_at,
         finished_at=submission.finished_at,
     )
@@ -134,13 +140,23 @@ def submission_to_detail(
     problem_code: str | None = None,
     username: str | None = None,
     display_name: str | None = None,
+    blind_masked: bool = False,
 ) -> SubmissionDetailResponse:
     summary = submission_to_summary(
         submission,
         problem_code=problem_code,
         username=username,
         display_name=display_name,
+        blind_masked=blind_masked,
     )
+    if blind_masked:
+        return SubmissionDetailResponse(
+            **summary.model_dump(),
+            source_code=detail.source_code,
+            compile_output=None,
+            case_results=None,
+            error_message=None,
+        )
     is_pending = (not submission.is_terminal) and submission.status == "pending"
     return SubmissionDetailResponse(
         **summary.model_dump(),
@@ -148,6 +164,30 @@ def submission_to_detail(
         compile_output=None if is_pending else detail.compile_output,
         case_results=[] if is_pending else _parse_case_results(detail.case_results_json),
         error_message=None if is_pending else detail.error_message,
+    )
+
+
+def is_submission_oi_blind_masked(
+    db: Session,
+    ctx: AuthContext,
+    submission: Submission,
+    *,
+    now_utc: dt.datetime | None = None,
+) -> bool:
+    if (
+        submission.context_type != "contest"
+        or submission.context_id is None
+        or ctx.actor_user.role != Role.STUDENT
+    ):
+        return False
+    contest = db.get(Contest, int(submission.context_id))
+    if contest is None:
+        return False
+    resolved_now = normalize_utc_naive(now_utc) if now_utc is not None else normalize_utc_naive(utc_now())
+    return should_mask_oi_submission(
+        contest,
+        actor_role=ctx.actor_user.role,
+        now_utc=resolved_now,
     )
 
 
@@ -254,11 +294,12 @@ def _mark_enqueue_failure_terminal(
         detail = db.get(SubmissionDetail, submission_id)
         if detail is not None:
             detail.error_message = "Failed to enqueue submission job to judge queue"
-        db.execute(
-            update(Problem)
-            .where(Problem.id == problem_id)
-            .values(submission_count=Problem.submission_count + 1)
-        )
+        if sub.context_type != "contest":
+            db.execute(
+                update(Problem)
+                .where(Problem.id == problem_id)
+                .values(submission_count=Problem.submission_count + 1)
+            )
         db.commit()
     except Exception:
         db.rollback()
@@ -501,6 +542,47 @@ def create_submission(
     )
 
 
+def _can_teacher_view_contest_submission(
+    db: Session,
+    ctx: AuthContext,
+    submission: Submission,
+) -> bool:
+    if (
+        ctx.actor_user.role != Role.TEACHER
+        or submission.context_type != "contest"
+        or submission.context_id is None
+        or submission.org_id != ctx.effective_org_id
+    ):
+        return False
+    contest = db.get(Contest, int(submission.context_id))
+    if contest is None or contest.org_id != ctx.effective_org_id:
+        return False
+    target_cids = set(
+        int(cid)
+        for cid in db.execute(
+            select(ContestTargetClass.class_id).where(ContestTargetClass.contest_id == contest.id)
+        )
+        .scalars()
+        .all()
+    )
+    if target_cids:
+        teacher_cids = set(
+            int(cid)
+            for cid in db.execute(
+                select(ClassTeacher.class_id).where(
+                    ClassTeacher.org_id == contest.org_id,
+                    ClassTeacher.teacher_id == ctx.actor_user.id,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return bool(target_cids & teacher_cids)
+    return contest.created_by == ctx.actor_user.id or (
+        contest.enrollment_mode == "org_open" and contest.status != "draft"
+    )
+
+
 def get_visible_submission_or_404(
     db: Session,
     ctx: AuthContext,
@@ -517,8 +599,19 @@ def get_visible_submission_or_404(
     submission = db.execute(
         select(Submission).options(*options).where(Submission.id == submission_id)
     ).scalar_one_or_none()
-    if submission is None or not can_view_submission(ctx, submission, submission.problem):
+    if submission is None:
         raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission not found")
+    if (
+        submission.context_type == "contest"
+        and ctx.actor_user.role == Role.TEACHER
+    ):
+        if not _can_teacher_view_contest_submission(db, ctx, submission):
+            raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission not found")
+        return submission
+
+    if not can_view_submission(ctx, submission, submission.problem):
+        if not _can_teacher_view_contest_submission(db, ctx, submission):
+            raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission not found")
     return submission
 
 
@@ -526,12 +619,15 @@ def get_submission_detail(
     db: Session,
     ctx: AuthContext,
     submission_id: int,
+    *,
+    now_utc: dt.datetime | None = None,
 ) -> SubmissionDetailResponse:
     submission = get_visible_submission_or_404(db, ctx, submission_id, include_detail=True)
     detail = submission.detail
     if detail is None:
         raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission detail not found")
-    return submission_to_detail(submission, detail)
+    blind_masked = is_submission_oi_blind_masked(db, ctx, submission, now_utc=now_utc)
+    return submission_to_detail(submission, detail, blind_masked=blind_masked)
 
 
 def list_problem_submissions(
@@ -542,8 +638,10 @@ def list_problem_submissions(
     scope: Literal["mine", "org"] = "mine",
     page: int = 1,
     page_size: int = 20,
+    now_utc: dt.datetime | None = None,
 ) -> SubmissionListResponse:
     problem = _resolve_problem_in_scope_or_404(db, ctx, problem_id_or_code)
+    resolved_now = normalize_utc_naive(now_utc) if now_utc is not None else normalize_utc_naive(utc_now())
 
     filters: list[Any] = [Submission.problem_id == problem.id]
     if ctx.actor_user.role == Role.STUDENT or scope == "mine":
@@ -559,6 +657,20 @@ def list_problem_submissions(
             and problem.created_by != ctx.actor_user.id
         ):
             filters.append(Submission.user_id == ctx.actor_user.id)
+
+    if ctx.actor_user.role == Role.STUDENT and ctx.actor_user.org_id is not None:
+        hidden_contest_ids = governance_seams.get_hidden_active_contest_ids(
+            db,
+            ctx.actor_user.org_id,
+            now=resolved_now,
+        )
+        if hidden_contest_ids:
+            filters.append(
+                ~(
+                    (Submission.context_type == "contest")
+                    & (Submission.context_id.in_(hidden_contest_ids))
+                )
+            )
 
     total = int(
         db.execute(select(func.count(Submission.id)).where(*filters)).scalar_one()
@@ -577,8 +689,38 @@ def list_problem_submissions(
         .all()
     )
 
+    masked_contest_ids: set[int] = set()
+    if ctx.actor_user.role == Role.STUDENT:
+        contest_ids = {
+            int(row.context_id)
+            for row in rows
+            if row.context_type == "contest" and row.context_id is not None
+        }
+        if contest_ids:
+            contests = (
+                db.execute(select(Contest).where(Contest.id.in_(contest_ids)))
+                .scalars()
+                .all()
+            )
+            masked_contest_ids = {
+                c.id
+                for c in contests
+                if should_mask_oi_submission(c, actor_role=ctx.actor_user.role, now_utc=resolved_now)
+            }
+
     return SubmissionListResponse(
-        items=[submission_to_summary(row, problem_code=problem.problem_code) for row in rows],
+        items=[
+            submission_to_summary(
+                row,
+                problem_code=problem.problem_code,
+                blind_masked=(
+                    row.context_type == "contest"
+                    and row.context_id is not None
+                    and int(row.context_id) in masked_contest_ids
+                ),
+            )
+            for row in rows
+        ],
         total=total,
         page=page,
         page_size=page_size,

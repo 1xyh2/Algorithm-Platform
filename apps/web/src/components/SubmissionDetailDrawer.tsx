@@ -63,10 +63,16 @@ export function SubmissionDetailDrawer({
             </h2>
             {submission ? (
               <span
-                className={`ws-verdict-pill ${verdictToneClass(submission.verdict ?? submission.status)}`}
+                className={`ws-verdict-pill ${
+                  submission.blind_masked
+                    ? "pending"
+                    : verdictToneClass(submission.verdict ?? submission.status)
+                }`}
                 data-testid="submission-detail-verdict"
               >
-                {submission.verdict ?? submission.status}
+                {submission.blind_masked
+                  ? "OI Blind (Hidden)"
+                  : (submission.verdict ?? submission.status)}
               </span>
             ) : null}
             {submission?.raw_score !== null &&
@@ -128,7 +134,9 @@ export function SubmissionDetailDrawer({
                 <div>
                   <span className="ws-console-label">Passed Cases</span>
                   <div>
-                    {submission.passed_cases} / {submission.total_cases}
+                    {submission.blind_masked
+                      ? "Hidden"
+                      : `${submission.passed_cases ?? 0} / ${submission.total_cases}`}
                   </div>
                 </div>
                 <div>
@@ -149,6 +157,12 @@ export function SubmissionDetailDrawer({
                 ) : null}
               </div>
 
+              {submission.blind_masked ? (
+                <div className="ws-console-placeholder" data-testid="submission-detail-blind-notice">
+                  Verdict, score, time, memory, and per-case results are hidden until this OI contest ends.
+                </div>
+              ) : null}
+
               {submission.error_message ? (
                 <div className="ws-console-alert" role="alert">
                   {submission.error_message}
@@ -166,13 +180,13 @@ export function SubmissionDetailDrawer({
                 </div>
               ) : null}
 
-              {submission.case_results.length > 0 ? (
+              {(submission.case_results ?? []).length > 0 ? (
                 <div className="ws-console-block">
                   <div className="ws-console-block-head">
                     <span className="ws-console-label">Per-Case Breakdown</span>
                   </div>
                   <div className="ws-case-grid" data-testid="submission-detail-case-grid">
-                    {submission.case_results.map((tc) => (
+                    {(submission.case_results ?? []).map((tc) => (
                       <div
                         key={tc.case_id}
                         className={`ws-case-tile ${verdictToneClass(tc.verdict)}`}

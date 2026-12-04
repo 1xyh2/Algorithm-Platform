@@ -24,6 +24,7 @@ from app.modules.auth.rbac import (
     SessionCookieRefreshMiddleware,
 )
 from app.modules.auth.router import router as auth_router
+from app.modules.contests.router import router as contests_router
 from app.modules.custom_runs.router import router as custom_runs_router
 from app.modules.governance.router import router as governance_router
 from app.modules.health.router import router as health_router
@@ -125,6 +126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(problems_router)
     app.include_router(governance_router)
     app.include_router(assignments_router)
+    app.include_router(contests_router)
     app.include_router(attendance_router)
     app.include_router(homepages_router)
     app.include_router(workspace_router)

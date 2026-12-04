@@ -1,0 +1,389 @@
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.modules.auth.types import UserStatus
+from app.modules.contests.scoring import (
+    ContestStatus,
+    EffectiveContestPhase,
+    EnrolledVia,
+    EnrollmentMode,
+    ParticipationStatus,
+    ScoringMode,
+)
+from app.modules.orgs.schemas import ClassStatus
+from app.modules.problems.schemas import (
+    ProblemDetailResponse,
+    ProblemDifficulty,
+    ProblemStatus,
+    ProblemVisibility,
+)
+from app.modules.submissions.schemas import SubmissionSummaryResponse
+
+
+def _strip_required(value: str, field_name: str, max_len: int) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} must not be empty")
+    if len(cleaned) > max_len:
+        raise ValueError(f"{field_name} must be at most {max_len} characters")
+    return cleaned
+
+
+def _strip_optional(value: str | None, max_len: int | None = None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if max_len is not None and len(cleaned) > max_len:
+        raise ValueError(f"Value must be at most {max_len} characters")
+    return cleaned
+
+
+class ContestConfigWarning(BaseModel):
+    code: str
+    severity: Literal["warning"] = "warning"
+    problem_id: int
+    problem_code: str
+    label: str
+    visibility: ProblemVisibility
+    message: str
+
+
+class ContestAnnouncementResponse(BaseModel):
+    id: str
+    author_user_id: int
+    author_name: str
+    content: str
+    created_at: str
+
+
+class ContestProblemInput(BaseModel):
+    problem_id: int = Field(ge=1)
+    label: str | None = Field(default=None, max_length=8)
+    sort_order: int | None = Field(default=None, ge=0, le=1000)
+    max_score: int = Field(default=100, ge=1, le=10000)
+    wrong_penalty: int | None = Field(default=None, ge=0, le=10000)
+
+
+class ContestCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=10000)
+    scoring_mode: ScoringMode
+    enrollment_mode: EnrollmentMode
+    access_code: str | None = Field(default=None, max_length=64)
+    start_at: dt.datetime
+    end_at: dt.datetime
+    freeze_minutes_before_end: int = Field(default=0, ge=0, le=10080)
+    upsolving_enabled: bool = False
+    is_exam_mode: bool = False
+    hide_standings_from_students: bool = False
+    disclose_exam_rank_to_students: bool = False
+    lock_workspace_tree: bool = False
+    single_device_lock: bool = False
+    problems: list[ContestProblemInput] | None = None
+    class_ids: list[int] | None = None
+    whitelist_user_ids: list[int] | None = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        return _strip_required(value, "title", 200)
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: str | None) -> str | None:
+        return _strip_optional(value, 10000)
+
+    @field_validator("access_code")
+    @classmethod
+    def validate_access_code(cls, value: str | None) -> str | None:
+        return _strip_optional(value, 64)
+
+
+class ContestUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=10000)
+    scoring_mode: ScoringMode | None = None
+    enrollment_mode: EnrollmentMode | None = None
+    access_code: str | None = Field(default=None, max_length=64)
+    start_at: dt.datetime | None = None
+    end_at: dt.datetime | None = None
+    freeze_minutes_before_end: int | None = Field(default=None, ge=0, le=10080)
+    upsolving_enabled: bool | None = None
+    is_exam_mode: bool | None = None
+    hide_standings_from_students: bool | None = None
+    disclose_exam_rank_to_students: bool | None = None
+    lock_workspace_tree: bool | None = None
+    single_device_lock: bool | None = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _strip_required(value, "title", 200)
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: str | None) -> str | None:
+        return _strip_optional(value, 10000)
+
+    @field_validator("access_code")
+    @classmethod
+    def validate_access_code(cls, value: str | None) -> str | None:
+        return _strip_optional(value, 64)
+
+
+class ContestProblemsPutRequest(BaseModel):
+    problems: list[ContestProblemInput] = Field(max_length=100)
+
+
+class ContestTargetClassesPutRequest(BaseModel):
+    class_ids: list[int] = Field(default_factory=list, max_length=100)
+
+
+class ContestWhitelistPutRequest(BaseModel):
+    user_ids: list[int] = Field(default_factory=list, max_length=2000)
+
+
+class ContestExtendRequest(BaseModel):
+    add_minutes: int | None = Field(default=None, ge=1, le=1440)
+    new_end_at: dt.datetime | None = None
+    reason: str | None = Field(default=None, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str | None) -> str | None:
+        return _strip_optional(value, 500)
+
+    @model_validator(mode="after")
+    def validate_target(self) -> ContestExtendRequest:
+        if (self.add_minutes is None) == (self.new_end_at is None):
+            raise ValueError("Provide exactly one of add_minutes or new_end_at")
+        return self
+
+
+class ContestAnnouncementCreateRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, value: str) -> str:
+        return _strip_required(value, "content", 4000)
+
+
+class ContestRegisterRequest(BaseModel):
+    access_code: str | None = Field(default=None, max_length=64)
+
+    @field_validator("access_code")
+    @classmethod
+    def validate_access_code(cls, value: str | None) -> str | None:
+        return _strip_optional(value, 64)
+
+
+class ContestTargetClassResponse(BaseModel):
+    class_id: int
+    class_name: str
+    status: ClassStatus
+
+
+class ContestWhitelistUserResponse(BaseModel):
+    user_id: int
+    username: str
+    display_name: str
+    status: UserStatus
+    participation_status: ParticipationStatus
+    submission_count: int
+
+
+class TeachContestProblemResponse(BaseModel):
+    id: int
+    problem_id: int
+    problem_code: str
+    title: str
+    difficulty: ProblemDifficulty
+    status: ProblemStatus
+    visibility: ProblemVisibility
+    has_test_bundle: bool
+    active_bundle_id: str | None = None
+    active_bundle_version: int | None = None
+    label: str
+    sort_order: int
+    max_score: int
+    wrong_penalty: int
+    pinned_bundle_id: str | None = None
+    pinned_bundle_version: int | None = None
+    pinned_time_limit_ms: int | None = None
+    pinned_memory_limit_kb: int | None = None
+    pinned_at: dt.datetime | None = None
+
+
+class TeachContestParticipantResponse(BaseModel):
+    user_id: int
+    username: str
+    display_name: str
+    enrolled_via: EnrolledVia
+    participation_status: ParticipationStatus
+    submission_count: int
+    score: int
+    solved_count: int
+    penalty: int
+    last_effective_at: dt.datetime | None = None
+    problem_states: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    joined_at: dt.datetime
+
+
+class TeachContestSummaryResponse(BaseModel):
+    id: int
+    org_id: int
+    title: str
+    description: str | None
+    created_by: int
+    created_by_username: str
+    created_by_display_name: str
+    scoring_mode: ScoringMode
+    enrollment_mode: EnrollmentMode
+    has_access_code: bool
+    status: ContestStatus
+    effective_status: EffectiveContestPhase
+    start_at: dt.datetime
+    end_at: dt.datetime
+    freeze_minutes_before_end: int
+    unfrozen_at: dt.datetime | None
+    upsolving_enabled: bool
+    is_exam_mode: bool
+    hide_standings_from_students: bool
+    disclose_exam_rank_to_students: bool
+    lock_workspace_tree: bool
+    single_device_lock: bool
+    problem_count: int
+    target_class_count: int
+    participant_count: int
+    active_participant_count: int
+    announcement_count: int
+    warning_count: int
+    server_time_utc: dt.datetime
+    created_at: dt.datetime
+    updated_at: dt.datetime
+
+
+class TeachContestDetailResponse(TeachContestSummaryResponse):
+    access_code: str | None = None
+    problems: list[TeachContestProblemResponse] = Field(default_factory=list)
+    target_classes: list[ContestTargetClassResponse] = Field(default_factory=list)
+    whitelist_users: list[ContestWhitelistUserResponse] = Field(default_factory=list)
+    participants: list[TeachContestParticipantResponse] = Field(default_factory=list)
+    announcements: list[ContestAnnouncementResponse] = Field(default_factory=list)
+    warnings: list[ContestConfigWarning] = Field(default_factory=list)
+
+
+class TeachContestListResponse(BaseModel):
+    items: list[TeachContestSummaryResponse]
+    total: int
+
+
+class ContestSubmissionItemResponse(SubmissionSummaryResponse):
+    label: str | None = None
+
+
+class ContestSubmissionListResponse(BaseModel):
+    items: list[ContestSubmissionItemResponse]
+    total: int
+    page: int
+    page_size: int
+    blind_masked: bool = False
+
+
+class StudentContestSummaryResponse(BaseModel):
+    id: int
+    org_id: int
+    title: str
+    description: str | None
+    scoring_mode: ScoringMode
+    enrollment_mode: EnrollmentMode
+    requires_access_code: bool
+    status: ContestStatus
+    effective_status: EffectiveContestPhase
+    start_at: dt.datetime
+    end_at: dt.datetime
+    freeze_minutes_before_end: int
+    upsolving_enabled: bool
+    is_exam_mode: bool
+    hide_standings_from_students: bool
+    problem_count: int
+    is_enrolled: bool
+    enrolled_via: EnrolledVia | None = None
+    participation_status: ParticipationStatus | None = None
+    server_time_utc: dt.datetime
+
+
+class StudentContestListResponse(BaseModel):
+    items: list[StudentContestSummaryResponse]
+    total: int
+
+
+class StudentContestProblemSummary(BaseModel):
+    label: str
+    sort_order: int
+    title: str
+    difficulty: ProblemDifficulty
+    max_score: int
+    wrong_penalty: int
+    my_score: int | None = None
+    my_solved: bool | None = None
+    my_attempts: int = 0
+    my_wrong_attempts: int | None = None
+    my_last_verdict: str | None = None
+    blind_masked: bool = False
+
+
+class StudentContestParticipantSummary(BaseModel):
+    enrolled_via: EnrolledVia
+    participation_status: ParticipationStatus
+    submission_count: int
+    score: int | None = None
+    solved_count: int | None = None
+    penalty: int | None = None
+    last_effective_at: dt.datetime | None = None
+    blind_masked: bool = False
+    problem_states: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+class StudentContestDetailResponse(StudentContestSummaryResponse):
+    announcements: list[ContestAnnouncementResponse] = Field(default_factory=list)
+    problems: list[StudentContestProblemSummary] = Field(default_factory=list)
+    my_participant: StudentContestParticipantSummary | None = None
+
+
+class ContestProblemNavItem(BaseModel):
+    label: str
+    title: str
+    max_score: int
+
+
+class ContestProblemDetailResponse(BaseModel):
+    contest_id: int
+    contest_title: str
+    scoring_mode: ScoringMode
+    effective_status: EffectiveContestPhase
+    start_at: dt.datetime
+    end_at: dt.datetime
+    server_time_utc: dt.datetime
+    is_exam_mode: bool
+    oi_blind_active: bool
+    label: str
+    sort_order: int
+    max_score: int
+    wrong_penalty: int
+    pinned_bundle_id: str | None = None
+    pinned_bundle_version: int | None = None
+    pinned_time_limit_ms: int | None = None
+    pinned_memory_limit_kb: int | None = None
+    pinned_at: dt.datetime | None = None
+    problem: ProblemDetailResponse
+    problem_nav: list[ContestProblemNavItem] = Field(default_factory=list)

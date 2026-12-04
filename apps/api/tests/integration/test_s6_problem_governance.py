@@ -740,7 +740,7 @@ def test_demotion_guard_soft_archive_and_active_contest_seam(
             acting_org=None,
         )
 
-        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: True)
+        monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: True)
         with pytest.raises(ApiError) as exc_promo:
             create_promotion_request(
                 db,
@@ -1002,7 +1002,7 @@ def test_data_issue_reports_anti_griefing_guards_and_maintainer_rbac(
                 session_id="seam-s3",
                 acting_org=None,
             )
-            monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: True)
+            monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: True)
             _, dg_in_contest, distinct_in_contest = create_data_issue_report(
                 db,
                 ctx=s3_ctx,
@@ -1018,7 +1018,7 @@ def test_data_issue_reports_anti_griefing_guards_and_maintainer_rbac(
             prob_ai_row = db.get(Problem, pid_ai)
             assert prob_ai_row is not None
             assert prob_ai_row.status == "published"
-            monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid: False)
+            monkeypatch.setattr(seams, "is_problem_in_active_contest", lambda _db, _pid, **_kw: False)
 
         r3 = s_a3.request(
             "POST",

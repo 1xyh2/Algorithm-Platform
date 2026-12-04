@@ -6,15 +6,17 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from redis import Redis
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from app.core.clock import ClockFn, get_clock_now
 from app.core.config import Settings
+from app.models.contest import Contest
 from app.models.org_user import utc_now
 from app.models.problem import Problem
 from app.models.submission import Submission, SubmissionDetail, UserProblemStatus
+from app.modules.contests.aggregation import refresh_contest_participant_score
 from app.modules.judge_transport.consumer import ResultHandler
 from app.modules.judge_transport.contract import JudgeResultEvent, is_rejudge_job_id
 from app.modules.ops.metrics import record_judge_verdict_metric
@@ -138,6 +140,7 @@ def recompute_problem_and_user_status(
             .with_for_update()
         ).scalar_one_or_none()
 
+    unfinalized_contest_ids = select(Contest.id).where(Contest.status != "finalized")
     sub_rows_stmt = select(
         Submission.user_id,
         Submission.verdict,
@@ -146,6 +149,11 @@ def recompute_problem_and_user_status(
     ).where(
         Submission.problem_id == problem_id,
         Submission.is_terminal.is_(True),
+        or_(
+            Submission.context_type != "contest",
+            Submission.context_id.is_(None),
+            Submission.context_id.not_in(unfinalized_contest_ids),
+        ),
     )
     if is_mysql:
         sub_rows_stmt = sub_rows_stmt.with_for_update(read=True)
@@ -402,10 +410,12 @@ def _apply_terminal_event(
     rejudge = is_rejudge_job_id(event.job_id)
 
     with session_factory() as db:
-        pid = db.execute(
-            select(Submission.problem_id).where(Submission.judge_job_id == event.job_id)
-        ).scalar_one_or_none()
-        if pid is None:
+        pre_row = db.execute(
+            select(Submission.problem_id, Submission.context_type).where(
+                Submission.judge_job_id == event.job_id
+            )
+        ).one_or_none()
+        if pre_row is None:
             logger.warning(
                 "submission record missing for terminal judge event",
                 extra={"job_id": event.job_id, "verdict": verdict},
@@ -413,9 +423,10 @@ def _apply_terminal_event(
             _release_org_slot_safely(redis_cache, job_id=event.job_id, org_id=None)
             return True
 
+        pid, pre_context_type = int(pre_row[0]), str(pre_row[1])
         db.rollback()
         bind = db.get_bind()
-        if bind is not None and bind.dialect.name == "mysql":
+        if pre_context_type != "contest" and bind is not None and bind.dialect.name == "mysql":
             db.execute(
                 select(Problem.id)
                 .where(Problem.id == pid)
@@ -492,7 +503,16 @@ def _apply_terminal_event(
             detail.case_results_json = cases_dicts
             detail.error_message = event.error
 
-        if rejudge:
+        if submission.context_type == "contest":
+            db.flush()
+            if submission.context_id is not None:
+                refresh_contest_participant_score(
+                    db,
+                    contest_id=int(submission.context_id),
+                    user_id=submission.user_id,
+                    now=finished_at,
+                )
+        elif rejudge:
             db.flush()
             recompute_problem_and_user_status(
                 db,

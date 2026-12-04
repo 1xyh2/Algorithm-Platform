@@ -18,6 +18,10 @@ from app.models import (
     Classroom,
     ClassStudent,
     ClassTeacher,
+    Contest,
+    ContestParticipant,
+    ContestProblem,
+    ContestTargetClass,
     DataIssueReport,
     ImportApiToken,
     MediaAsset,
@@ -330,8 +334,8 @@ def test_workspace_models_registered_with_expected_constraints() -> None:
     assert fk.ondelete == "CASCADE"
 
 
-def test_s7_assignment_30_table_schema() -> None:
-    expected_30_tables = {
+def test_s7_phase2_34_table_schema() -> None:
+    expected_34_tables = {
         "organizations",
         "users",
         "classes",
@@ -362,9 +366,93 @@ def test_s7_assignment_30_table_schema() -> None:
         "assignments",
         "assignment_problems",
         "assignment_targets",
+        "contests",
+        "contest_target_classes",
+        "contest_problems",
+        "contest_participants",
     }
-    assert set(Base.metadata.tables.keys()) == expected_30_tables
-    assert len(Base.metadata.tables) == 30
+    assert set(Base.metadata.tables.keys()) == expected_34_tables
+    assert len(Base.metadata.tables) == 34
+
+    contest_tbl = Contest.__table__
+    assert contest_tbl.primary_key.name == "pk_contests"
+    assert contest_tbl.columns["org_id"].nullable is False
+    assert contest_tbl.columns["start_at"].nullable is False
+    assert contest_tbl.columns["end_at"].nullable is False
+    assert contest_tbl.columns["announcements_json"].nullable is False
+    assert {c.name for c in contest_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_contests_scoring_mode_valid",
+        "ck_contests_enrollment_mode_valid",
+        "ck_contests_status_valid",
+        "ck_contests_time_window_valid",
+        "ck_contests_exam_mode_enrollment_valid",
+    }
+    assert {fk.name: fk.ondelete for fk in contest_tbl.foreign_key_constraints} == {
+        "fk_contests_org_id_organizations": "RESTRICT",
+        "fk_contests_created_by_users": "RESTRICT",
+    }
+    assert {ix.name for ix in contest_tbl.indexes} == {
+        "ix_contests_org_id_start_at",
+        "ix_contests_org_id_status_end_at",
+        "ix_contests_status_start_at_end_at",
+    }
+
+    ctc_tbl = ContestTargetClass.__table__
+    assert ctc_tbl.primary_key.name == "pk_contest_target_classes"
+    assert [col.name for col in ctc_tbl.primary_key.columns] == ["contest_id", "class_id"]
+    assert {fk.name: fk.ondelete for fk in ctc_tbl.foreign_key_constraints} == {
+        "fk_contest_target_classes_contest_id_contests": "CASCADE",
+        "fk_contest_target_classes_class_id_classes": "RESTRICT",
+        "fk_contest_target_classes_org_id_organizations": "RESTRICT",
+    }
+    assert {ix.name for ix in ctc_tbl.indexes} == {
+        "ix_contest_target_classes_class_id_contest_id",
+    }
+
+    cp_tbl = ContestProblem.__table__
+    assert cp_tbl.primary_key.name == "pk_contest_problems"
+    assert cp_tbl.columns["pinned_bundle_id"].nullable is True
+    assert cp_tbl.columns["pinned_bundle_version"].nullable is True
+    assert cp_tbl.columns["pinned_time_limit_ms"].nullable is True
+    assert cp_tbl.columns["pinned_memory_limit_kb"].nullable is True
+    assert cp_tbl.columns["pinned_at"].nullable is True
+    assert {c.name for c in cp_tbl.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_contest_problems_contest_id_problem_id",
+        "uq_contest_problems_contest_id_label",
+    }
+    assert {fk.name: fk.ondelete for fk in cp_tbl.foreign_key_constraints} == {
+        "fk_contest_problems_contest_id_contests": "CASCADE",
+        "fk_contest_problems_problem_id_problems": "RESTRICT",
+        "fk_contest_problems_org_id_organizations": "RESTRICT",
+    }
+    assert {ix.name for ix in cp_tbl.indexes} == {
+        "ix_contest_problems_contest_id_sort_order",
+        "ix_contest_problems_problem_id_contest_id",
+        "ix_contest_problems_pinned_bundle_id_pinned_bundle_version",
+    }
+
+    part_tbl = ContestParticipant.__table__
+    assert part_tbl.primary_key.name == "pk_contest_participants"
+    assert part_tbl.columns["org_id"].nullable is False
+    assert part_tbl.columns["problem_states_json"].nullable is False
+    assert part_tbl.columns["proctor_alerts_json"].nullable is False
+    assert {c.name for c in part_tbl.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_contest_participants_contest_id_user_id",
+    }
+    assert {c.name for c in part_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_contest_participants_enrolled_via_valid",
+        "ck_contest_participants_participation_status_valid",
+    }
+    assert {fk.name: fk.ondelete for fk in part_tbl.foreign_key_constraints} == {
+        "fk_contest_participants_contest_id_contests": "CASCADE",
+        "fk_contest_participants_org_id_organizations": "RESTRICT",
+        "fk_contest_participants_user_id_users": "RESTRICT",
+    }
+    assert {ix.name for ix in part_tbl.indexes} == {
+        "ix_contest_participants_contest_id_score_penalty",
+        "ix_contest_participants_user_id_finalized_at",
+        "ix_contest_participants_org_id_user_id",
+    }
 
     asgn_tbl = Assignment.__table__
     assert asgn_tbl.primary_key.name == "pk_assignments"

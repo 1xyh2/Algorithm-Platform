@@ -1422,10 +1422,10 @@ export function WorkspaceEditorPane({
             kind: "waiting",
             submissionId,
             status: snapshot.status,
-            passedCases: snapshot.passed_cases,
-            judgedCases: snapshot.case_results.length,
+            passedCases: snapshot.passed_cases ?? 0,
+            judgedCases: (snapshot.case_results ?? []).length,
             totalCases: snapshot.total_cases,
-            liveCases: snapshot.case_results,
+            liveCases: snapshot.case_results ?? [],
             transport: "polling",
           });
         } catch (err: unknown) {
@@ -1551,7 +1551,7 @@ export function WorkspaceEditorPane({
         kind: "waiting",
         submissionId: created.id,
         status: created.status,
-        passedCases: created.passed_cases,
+        passedCases: created.passed_cases ?? 0,
         judgedCases: 0,
         totalCases: created.total_cases,
         liveCases: [],

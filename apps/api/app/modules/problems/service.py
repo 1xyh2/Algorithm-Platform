@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import os
@@ -777,6 +778,7 @@ def create_or_update_problem(
     origin_org_id: int | None = None,
     commit: bool = True,
     testcases_dir: str | Path | None = None,
+    now_utc: dt.datetime | None = None,
 ) -> Problem:
     if problem is None:
         if not isinstance(payload, ProblemCreateRequest):
@@ -885,7 +887,7 @@ def create_or_update_problem(
             )
         if (
             payload.visibility != previous_visibility
-            and governance_seams.is_problem_in_active_contest(db, problem.id)
+            and governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc)
         ):
             raise ApiError(
                 409,
@@ -928,7 +930,7 @@ def create_or_update_problem(
         if (
             payload.status != problem.status
             and payload.status in ("archived", "draft")
-            and governance_seams.is_problem_in_active_contest(db, problem.id)
+            and governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc)
         ):
             raise ApiError(
                 409,
@@ -964,12 +966,26 @@ def create_or_update_problem(
         problem.time_limit_ms = payload.time_limit_ms
     if payload.memory_limit_kb is not None:
         problem.memory_limit_kb = payload.memory_limit_kb
-    if payload.strict_limits is not None:
+    if payload.strict_limits is not None and payload.strict_limits != problem.strict_limits:
+        if governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc):
+            raise ApiError(
+                409,
+                "PROBLEM_IN_ACTIVE_CONTEST",
+                "Cannot change strict_limits while referenced by an active contest",
+            )
         problem.strict_limits = payload.strict_limits
     if "language_limit_overrides" in payload.model_fields_set:
-        problem.language_limit_overrides_json = _serialize_overrides(
-            payload.language_limit_overrides
-        )
+        serialized_overrides = _serialize_overrides(payload.language_limit_overrides)
+        if (
+            serialized_overrides != problem.language_limit_overrides_json
+            and governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc)
+        ):
+            raise ApiError(
+                409,
+                "PROBLEM_IN_ACTIVE_CONTEST",
+                "Cannot change language_limit_overrides while referenced by an active contest",
+            )
+        problem.language_limit_overrides_json = serialized_overrides
 
     resolved_tags: list[int] | None = None
     if payload.tag_ids is not None:
@@ -1048,8 +1064,13 @@ def create_or_update_problem(
     return _reload_problem_fresh(db, problem)
 
 
-def archive_problem(db: Session, problem: Problem) -> Problem:
-    if governance_seams.is_problem_in_active_contest(db, problem.id):
+def archive_problem(
+    db: Session,
+    problem: Problem,
+    *,
+    now_utc: dt.datetime | None = None,
+) -> Problem:
+    if governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc):
         raise ApiError(
             409,
             "PROBLEM_IN_ACTIVE_CONTEST",
@@ -1060,8 +1081,13 @@ def archive_problem(db: Session, problem: Problem) -> Problem:
     return _reload_problem_fresh(db, problem)
 
 
-def restore_problem(db: Session, problem: Problem) -> Problem:
-    if governance_seams.is_problem_in_active_contest(db, problem.id):
+def restore_problem(
+    db: Session,
+    problem: Problem,
+    *,
+    now_utc: dt.datetime | None = None,
+) -> Problem:
+    if governance_seams.is_problem_in_active_contest(db, problem.id, now_utc=now_utc):
         raise ApiError(
             409,
             "PROBLEM_IN_ACTIVE_CONTEST",
