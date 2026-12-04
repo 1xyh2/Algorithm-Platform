@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import threading
 import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -13,6 +15,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models.org_export import OrgExport
 from app.models.org_user import Organization, utc_now
+from app.modules.audit.recorder import emit_post_commit_audit, stage_audit_event
+from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.rbac import assert_same_org_or_404
 from app.modules.auth.types import OrgStatus
@@ -30,8 +34,6 @@ if TYPE_CHECKING:
     from app.worker import WorkerContext
 
 logger = logging.getLogger(__name__)
-
-_STARTUP_RECOVERED = False
 
 
 def export_to_response(export: OrgExport) -> OrgExportResponse:
@@ -61,6 +63,8 @@ def create_org_export(
     org_id: int,
     requested_by: int,
     require_active_org: bool,
+    audit_event_builder: tuple[str, str, str, bool] | None = None,
+    audit_recorder: AuditRecorder | None = None,
 ) -> tuple[OrgExportResponse, Organization]:
     org = db.get(Organization, org_id)
     if org is None:
@@ -68,15 +72,41 @@ def create_org_export(
     if require_active_org and org.status != OrgStatus.ACTIVE.value:
         raise ApiError(403, "ORG_INACTIVE", "Organization must be active to request an org export")
 
+    public_id = str(uuid.uuid4())
     export = OrgExport(
-        public_id=str(uuid.uuid4()),
+        public_id=public_id,
         org_id=org.id,
         requested_by=requested_by,
         status="queued",
         created_at=utc_now(),
     )
     db.add(export)
+
+    staged_event: AuditEvent | None = None
+    if audit_event_builder is not None:
+        actor_username, actor_role, event_type, is_acting = audit_event_builder
+        meta: dict[str, object] = {
+            "org_slug": org.slug,
+            "org_status": org.status,
+            "public_id": public_id,
+        }
+        if is_acting:
+            meta["action"] = "create_org_export"
+        staged_event = AuditEvent(
+            event_type="super_admin.org_write" if is_acting else event_type,
+            actor_user_id=requested_by,
+            actor_username=actor_username,
+            actor_role=actor_role,
+            target_org_id=org.id,
+            resource_type="org_export",
+            resource_id=public_id,
+            metadata=meta,
+        )
+        stage_audit_event(db, staged_event, audit_recorder=audit_recorder)
+
     db.commit()
+    if staged_event is not None and audit_recorder is not None:
+        emit_post_commit_audit(audit_recorder, staged_event)
 
     loaded = db.execute(
         select(OrgExport)
@@ -181,14 +211,22 @@ def _expire_export_row(
     *,
     exports_dir: str | Path,
 ) -> None:
+    clear_path = True
     if export.file_rel_path:
         try:
             target = resolve_export_zip_path(exports_dir, export.file_rel_path)
             target.unlink(missing_ok=True)
-        except (ValueError, OSError):
+        except OSError:
+            clear_path = False
+            logger.warning(
+                "failed to unlink expired org export zip on download; retaining path for GC retry",
+                extra={"export_id": export.id},
+            )
+        except ValueError:
             pass
     export.status = "expired"
-    export.file_rel_path = None
+    if clear_path:
+        export.file_rel_path = None
     db.commit()
 
 
@@ -197,9 +235,12 @@ def recover_stale_running_org_exports(
     *,
     startup: bool = False,
     stale_seconds: int = 900,
+    local_inflight: set[int] | None = None,
 ) -> int:
     now = utc_now()
     stmt = update(OrgExport).where(OrgExport.status == "running")
+    if local_inflight:
+        stmt = stmt.where(OrgExport.id.not_in(tuple(local_inflight)))
     if not startup:
         cutoff = now - dt.timedelta(seconds=stale_seconds)
         stmt = stmt.where(OrgExport.started_at < cutoff)
@@ -220,34 +261,17 @@ def recover_stale_running_org_exports(
     return recovered
 
 
-def process_next_queued_org_export(
+def _execute_claimed_org_export(
     db: Session,
     *,
+    export_id: int,
+    public_id: str,
+    org_id: int,
     exports_dir: str | Path,
     assets_dir: str | Path,
     testcases_dir: str | Path,
     ttl_hours: int = 24,
-) -> bool:
-    candidate = db.execute(
-        select(OrgExport.id, OrgExport.public_id, OrgExport.org_id)
-        .where(OrgExport.status == "queued")
-        .order_by(OrgExport.created_at.asc(), OrgExport.id.asc())
-        .limit(1)
-    ).one_or_none()
-    if candidate is None:
-        return False
-
-    export_id, public_id, org_id = int(candidate[0]), str(candidate[1]), int(candidate[2])
-    started_at = utc_now()
-    claim = db.execute(
-        update(OrgExport)
-        .where(OrgExport.id == export_id, OrgExport.status == "queued")
-        .values(status="running", started_at=started_at, error_message=None)
-    )
-    db.commit()
-    if claim.rowcount != 1:
-        return False
-
+) -> None:
     try:
         org = db.get(Organization, org_id)
         if org is None:
@@ -303,7 +327,159 @@ def process_next_queued_org_export(
             "org export archive build failed",
             extra={"export_id": export_id, "public_id": public_id, "org_id": org_id},
         )
+
+
+def process_next_queued_org_export(
+    db: Session,
+    *,
+    exports_dir: str | Path,
+    assets_dir: str | Path,
+    testcases_dir: str | Path,
+    ttl_hours: int = 24,
+) -> bool:
+    candidate = db.execute(
+        select(OrgExport.id, OrgExport.public_id, OrgExport.org_id)
+        .where(OrgExport.status == "queued")
+        .order_by(OrgExport.created_at.asc(), OrgExport.id.asc())
+        .limit(1)
+    ).one_or_none()
+    if candidate is None:
+        return False
+
+    export_id, public_id, org_id = int(candidate[0]), str(candidate[1]), int(candidate[2])
+    started_at = utc_now()
+    claim = db.execute(
+        update(OrgExport)
+        .where(OrgExport.id == export_id, OrgExport.status == "queued")
+        .values(status="running", started_at=started_at, error_message=None)
+    )
+    db.commit()
+    if claim.rowcount != 1:
+        return False
+
+    _execute_claimed_org_export(
+        db,
+        export_id=export_id,
+        public_id=public_id,
+        org_id=org_id,
+        exports_dir=exports_dir,
+        assets_dir=assets_dir,
+        testcases_dir=testcases_dir,
+        ttl_hours=ttl_hours,
+    )
     return True
+
+
+class OrgExportWorkerPool:
+    def __init__(
+        self,
+        *,
+        max_workers: int = 1,
+        stop_event: threading.Event | None = None,
+    ) -> None:
+        self._max_workers = max(1, int(max_workers))
+        self._stop_event = stop_event or threading.Event()
+        self._startup_recovered = False
+        self._lock = threading.Lock()
+        self._inflight_ids: set[int] = set()
+        self._futures: set[Future[None]] = set()
+        self._pool = ThreadPoolExecutor(
+            max_workers=self._max_workers,
+            thread_name_prefix="org-export",
+        )
+
+    def _on_done(self, export_id: int, future: Future[None]) -> None:
+        with self._lock:
+            self._inflight_ids.discard(export_id)
+            self._futures.discard(future)
+        exc = future.exception()
+        if exc is not None:
+            logger.error(
+                "unhandled exception in org_export worker thread",
+                extra={"export_id": export_id, "error": str(exc)},
+            )
+
+    def poll_and_dispatch_once(self, ctx: WorkerContext) -> int:
+        if self._stop_event.is_set():
+            return 0
+
+        with self._lock:
+            local_inflight = set(self._inflight_ids)
+            is_startup = not self._startup_recovered
+
+        if len(local_inflight) >= self._max_workers and not is_startup:
+            return 0
+
+        claimed: list[tuple[int, str, int]] = []
+        try:
+            with ctx.session_factory() as db:
+                recover_stale_running_org_exports(
+                    db,
+                    startup=is_startup,
+                    local_inflight=local_inflight,
+                )
+                if is_startup:
+                    with self._lock:
+                        self._startup_recovered = True
+
+                available = self._max_workers - len(local_inflight)
+                if available <= 0:
+                    return 0
+
+                rows = db.execute(
+                    select(OrgExport.id, OrgExport.public_id, OrgExport.org_id)
+                    .where(OrgExport.status == "queued")
+                    .order_by(OrgExport.created_at.asc(), OrgExport.id.asc())
+                    .limit(available * 2)
+                ).all()
+                for row_id, row_pub, row_org in rows:
+                    if len(claimed) >= available:
+                        break
+                    eid = int(row_id)
+                    started_at = utc_now()
+                    claim = db.execute(
+                        update(OrgExport)
+                        .where(OrgExport.id == eid, OrgExport.status == "queued")
+                        .values(status="running", started_at=started_at, error_message=None)
+                    )
+                    db.commit()
+                    if claim.rowcount == 1:
+                        claimed.append((eid, str(row_pub), int(row_org)))
+        except (ProgrammingError, OperationalError) as exc:
+            if "1146" in str(exc) or "no such table" in str(exc).lower():
+                logger.debug("org_exports table not yet migrated; skipping poll")
+                return 0
+            raise
+
+        def _run_job(export_id: int, public_id: str, org_id: int) -> None:
+            with ctx.session_factory() as job_db:
+                _execute_claimed_org_export(
+                    job_db,
+                    export_id=export_id,
+                    public_id=public_id,
+                    org_id=org_id,
+                    exports_dir=ctx.settings.exports_dir,
+                    assets_dir=ctx.settings.assets_dir,
+                    testcases_dir=ctx.settings.testcases_dir,
+                    ttl_hours=ctx.settings.org_export_ttl_hours,
+                )
+
+        dispatched = 0
+        for export_id, public_id, org_id in claimed:
+            with self._lock:
+                if self._stop_event.is_set():
+                    break
+                future = self._pool.submit(_run_job, export_id, public_id, org_id)
+                self._inflight_ids.add(export_id)
+                self._futures.add(future)
+                dispatched += 1
+            future.add_done_callback(lambda fut, eid=export_id: self._on_done(eid, fut))
+
+        return dispatched
+
+    def shutdown(self, *, wait: bool = True) -> None:
+        self._stop_event.set()
+        self._pool.shutdown(wait=wait, cancel_futures=False)
 
 
 def purge_expired_org_exports(
@@ -395,31 +571,6 @@ def purge_expired_org_exports(
                 continue
 
     return purged
-
-
-def run_org_exports_builder_once(ctx: WorkerContext) -> None:
-    global _STARTUP_RECOVERED
-    try:
-        with ctx.session_factory() as db:
-            if not _STARTUP_RECOVERED:
-                recover_stale_running_org_exports(db, startup=True)
-                _STARTUP_RECOVERED = True
-            else:
-                recover_stale_running_org_exports(db, startup=False)
-
-            while process_next_queued_org_export(
-                db,
-                exports_dir=ctx.settings.exports_dir,
-                assets_dir=ctx.settings.assets_dir,
-                testcases_dir=ctx.settings.testcases_dir,
-                ttl_hours=ctx.settings.org_export_ttl_hours,
-            ):
-                pass
-    except (ProgrammingError, OperationalError) as exc:
-        if "1146" in str(exc) or "no such table" in str(exc).lower():
-            logger.debug("org_exports table not yet migrated; skipping poll")
-            return
-        raise
 
 
 def run_org_exports_gc_once(ctx: WorkerContext) -> None:

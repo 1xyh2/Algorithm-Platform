@@ -367,6 +367,8 @@ def create_submission(
         created_at=now,
     )
     try:
+        if fairness_org_id is not None:
+            assert_org_active_for_execution(db, fairness_org_id, lock_share=True)
         db.add(submission)
         db.flush()
         db.add(

@@ -174,6 +174,7 @@ class _FakeOrgDb:
 class _InMemoryCacheRedis:
     def __init__(self) -> None:
         self.kv: dict[str, tuple[str, int | None]] = {}
+        self.zsets: dict[str, dict[str, float]] = {}
         self.published: list[tuple[str, str]] = []
         self.rollback_calls: int = 0
 
@@ -186,35 +187,56 @@ class _InMemoryCacheRedis:
         return item[0] if item is not None else None
 
     def delete(self, key: str) -> int:
-        return 1 if self.kv.pop(key, None) is not None else 0
+        removed = 1 if self.kv.pop(key, None) is not None else 0
+        if self.zsets.pop(key, None) is not None:
+            removed = 1
+        return removed
+
+    def zcount(self, key: str, min_score: str | float, _max_score: str | float) -> int:
+        members = self.zsets.get(key, {})
+        exclusive = isinstance(min_score, str) and min_score.startswith("(")
+        threshold = float(min_score[1:] if exclusive else min_score)
+        if exclusive:
+            return sum(1 for score in members.values() if score > threshold)
+        return sum(1 for score in members.values() if score >= threshold)
 
     def publish(self, channel: str, payload: str) -> int:
         self.published.append((channel, payload))
         return 1
 
     def eval(self, script: str, numkeys: int, *args: Any) -> Any:
-        if "counter_key" in script and "INCR" in script:
-            counter_key, job_key = str(args[0]), str(args[1])
-            limit, org_id, ttl = int(args[2]), str(args[3]), int(args[4])
-            if job_key in self.kv:
-                return [1, max(0, int(self.get(counter_key) or "0"))]
-            cur = max(0, int(self.get(counter_key) or "0"))
+        if "zset_key" in script and "ZADD" in script:
+            zset_key, job_key = str(args[0]), str(args[1])
+            limit, org_id = int(args[2]), str(args[3])
+            now_ms, expire_at_ms = float(args[4]), float(args[5])
+            key_ttl, job_id = int(args[6]), str(args[7])
+            bucket = self.zsets.setdefault(zset_key, {})
+            for mid in [k for k, score in bucket.items() if score <= now_ms]:
+                del bucket[mid]
+            if job_id in bucket:
+                bucket[job_id] = expire_at_ms
+                self.kv[job_key] = (org_id, key_ttl)
+                return [1, len(bucket)]
+            cur = len(bucket)
             if limit >= 0 and cur >= limit:
+                if cur == 0:
+                    self.zsets.pop(zset_key, None)
                 return [0, cur]
-            nxt = cur + 1
-            self.kv[counter_key] = (str(nxt), ttl)
-            self.kv[job_key] = (org_id, ttl)
-            return [1, nxt]
-        if "counter_key" in script and "DECR" in script:
-            counter_key, job_key = str(args[0]), str(args[1])
-            if self.kv.pop(job_key, None) is None:
-                return [0, max(0, int(self.get(counter_key) or "0"))]
-            nxt = int(self.get(counter_key) or "0") - 1
-            if nxt <= 0:
-                self.kv.pop(counter_key, None)
-                return [1, 0]
-            self.kv[counter_key] = (str(nxt), None)
-            return [1, nxt]
+            bucket[job_id] = expire_at_ms
+            self.kv[job_key] = (org_id, key_ttl)
+            return [1, cur + 1]
+        if "zset_key" in script and "ZREM" in script:
+            zset_key, job_key = str(args[0]), str(args[1])
+            now_ms, job_id = float(args[2]), str(args[3])
+            bucket = self.zsets.setdefault(zset_key, {})
+            for mid in [k for k, score in bucket.items() if score <= now_ms]:
+                del bucket[mid]
+            removed = 1 if bucket.pop(job_id, None) is not None else 0
+            self.kv.pop(job_key, None)
+            if not bucket:
+                self.zsets.pop(zset_key, None)
+                return [removed, 0]
+            return [removed, len(bucket)]
         if "ZREMRANGEBYSCORE" in script:
             inflight_key = str(args[0])
             job_id = str(args[2])

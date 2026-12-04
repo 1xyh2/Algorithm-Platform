@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.db import get_db
 from app.models.problem import MediaAsset, Problem
+from app.modules.audit.recorder import emit_post_commit_audit, stage_audit_event
 from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.rbac import (
@@ -189,27 +190,30 @@ async def upload_media_asset(
         storage_rel_path=rel_path,
         status="pending",
     )
+    staged_event: AuditEvent | None = None
+    if ctx.is_acting_org and ctx.effective_org_id is not None:
+        staged_event = AuditEvent(
+            event_type="super_admin.org_write",
+            actor_user_id=ctx.actor_user.id,
+            actor_username=ctx.actor_user.username,
+            actor_role=ctx.actor_user.role.value,
+            target_org_id=ctx.effective_org_id,
+            resource_type="media_asset",
+            resource_id=public_id,
+            metadata={"action": "upload_media_asset", "size_bytes": detected.size_bytes},
+        )
     try:
         db.add(asset)
+        if staged_event is not None:
+            stage_audit_event(db, staged_event, audit_recorder=audit_recorder)
         db.commit()
     except Exception:
         db.rollback()
         storage.delete(rel_path)
         raise
 
-    if ctx.is_acting_org and ctx.effective_org_id is not None:
-        audit_recorder.record(
-            AuditEvent(
-                event_type="super_admin.org_write",
-                actor_user_id=ctx.actor_user.id,
-                actor_username=ctx.actor_user.username,
-                actor_role=ctx.actor_user.role.value,
-                target_org_id=ctx.effective_org_id,
-                resource_type="media_asset",
-                resource_id=public_id,
-                metadata={"action": "upload_media_asset", "size_bytes": detected.size_bytes},
-            )
-        )
+    if staged_event is not None:
+        emit_post_commit_audit(audit_recorder, staged_event)
 
     return MediaAssetUploadResponse(
         public_id=public_id,

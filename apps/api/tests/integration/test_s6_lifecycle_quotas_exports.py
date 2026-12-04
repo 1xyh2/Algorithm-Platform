@@ -358,6 +358,37 @@ def test_s6_audit_logs_bidirectional_visibility_append_only_and_csv_export(s6_en
             headers=req_headers,
         )
         assert cls_resp.status_code == 201, cls_resp.text
+        prob_create = oa_a.request(
+            "POST",
+            "/api/v1/teach/problems",
+            json={
+                "visibility": "org_only",
+                "difficulty": "easy",
+                "time_limit_ms": 1000,
+                "memory_limit_kb": 262144,
+                "statements": [
+                    {
+                        "lang": "en",
+                        "title": f"Audit Direct Patch {s6_env.suffix}",
+                        "description_md": "Sum two integers.",
+                        "input_format_md": "a b",
+                        "output_format_md": "a+b",
+                        "constraints_and_hints_md": "1<=a,b<=10",
+                        "samples": [{"input": "1 2\n", "output": "3\n"}],
+                        "is_original": True,
+                    }
+                ],
+            },
+        )
+        assert prob_create.status_code == 201, prob_create.text
+        prob_code = prob_create.json()["problem_code"]
+        direct_patch = sa.request(
+            "PATCH",
+            f"/api/v1/problems/{prob_code}",
+            json={"difficulty": "medium"},
+            headers={"X-Forwarded-For": "203.0.113.88", "User-Agent": probe_ua},
+        )
+        assert direct_patch.status_code == 200, direct_patch.text
         assert sa.request("POST", "/api/v1/admin/acting-org/exit", json={"org_id": s6_env.org_a_id}, headers=req_headers).status_code == 200
 
         oa_cls = oa_a.request("POST", "/api/v1/org/classes", json={"name": f"Native OrgA Class {s6_env.suffix}"})
@@ -385,6 +416,10 @@ def test_s6_audit_logs_bidirectional_visibility_append_only_and_csv_export(s6_en
             item for item in org_a_items if item["action"] == "super_admin.org_write" and item["actor_role"] == "super_admin"
         ]
         assert sa_write_rows
+        assert any(
+            row["target_type"] == "problem" and row["target_id"] == prob_code
+            for row in sa_write_rows
+        )
         assert sa_write_rows[0]["user_agent"] == probe_ua
         assert sa_write_rows[0]["ip_address"] is not None
 

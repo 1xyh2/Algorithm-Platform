@@ -44,6 +44,7 @@ from app.modules.auth.types import (
     UserStatus,
     role_home_path,
 )
+from app.modules.orgs.quotas import is_org_active_current_read
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -94,6 +95,13 @@ def login(
         org_name = org.name
 
     session_rec = create_session(redis_cache, user.id, settings.session_ttl_seconds)
+    if user.org_id is not None:
+        org_active = is_org_active_current_read(db, user.org_id)
+        if hasattr(db, "rollback"):
+            db.rollback()
+        if not org_active:
+            delete_session(redis_cache, session_rec.session_id, user_id=user.id)
+            raise ApiError(401, "ORG_INACTIVE", "Organization is not active")
     set_session_cookie(response, request, settings, session_rec.session_id)
 
     actor = _user_to_actor(user, org_name)

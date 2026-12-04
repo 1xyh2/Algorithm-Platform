@@ -137,12 +137,18 @@ export function OrgSettingsView() {
   const auditReqRef = useRef(0);
   const settingsCtrlRef = useRef<AbortController | null>(null);
   const auditCtrlRef = useRef<AbortController | null>(null);
+  const exportCreateCtrlRef = useRef<AbortController | null>(null);
+  const exportDownloadCtrlRef = useRef<AbortController | null>(null);
 
   const abortAll = useCallback(() => {
     settingsCtrlRef.current?.abort();
     settingsCtrlRef.current = null;
     auditCtrlRef.current?.abort();
     auditCtrlRef.current = null;
+    exportCreateCtrlRef.current?.abort();
+    exportCreateCtrlRef.current = null;
+    exportDownloadCtrlRef.current?.abort();
+    exportDownloadCtrlRef.current = null;
   }, []);
 
   const loadSettings = useCallback(
@@ -269,6 +275,8 @@ export function OrgSettingsView() {
     abortAll();
     setLoaded(null);
     setAuditState(null);
+    setCreatingExport(false);
+    setDownloadingExportId(null);
     setActionError(null);
     setStatusMessage(null);
     setAuditActionInput("");
@@ -307,42 +315,79 @@ export function OrgSettingsView() {
   }, [hasPendingExport, loadSettings]);
 
   const handleCreateExport = async () => {
+    exportCreateCtrlRef.current?.abort();
+    const controller = new AbortController();
+    exportCreateCtrlRef.current = controller;
     setCreatingExport(true);
     setActionError(null);
     setStatusMessage(null);
     const epoch = scopeEpochRef.current;
     try {
-      const created = await createOrgExport(targetOrgId);
-      if (epoch !== scopeEpochRef.current) {
+      const created = await createOrgExport(targetOrgId, controller.signal);
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
       setStatusMessage(
         `Queued organization export ${created.public_id.slice(0, 8)}. It will remain downloadable for 24 hours once ready.`,
       );
       await loadSettings({ preserveVisible: true });
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
       await loadAuditLogs(auditPage, appliedAction, appliedTargetType);
     } catch (err: unknown) {
-      if (epoch === scopeEpochRef.current) {
-        setActionError(err instanceof ApiClientError ? err.message : "Failed to start export");
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        isAbortError(err)
+      ) {
+        return;
       }
+      setActionError(err instanceof ApiClientError ? err.message : "Failed to start export");
     } finally {
-      if (epoch === scopeEpochRef.current) {
-        setCreatingExport(false);
+      if (exportCreateCtrlRef.current === controller) {
+        exportCreateCtrlRef.current = null;
+        if (epoch === scopeEpochRef.current) {
+          setCreatingExport(false);
+        }
       }
     }
   };
 
   const handleDownloadExport = async (exp: OrgExportSummary) => {
+    exportDownloadCtrlRef.current?.abort();
+    const controller = new AbortController();
+    exportDownloadCtrlRef.current = controller;
     setDownloadingExportId(exp.public_id);
     setActionError(null);
+    const epoch = scopeEpochRef.current;
     try {
-      const { blob, filename } = await downloadOrgExportZip(exp.public_id, targetOrgId);
+      const { blob, filename } = await downloadOrgExportZip(
+        exp.public_id,
+        targetOrgId,
+        controller.signal,
+      );
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+        return;
+      }
       triggerBlobDownload(blob, filename);
       await loadAuditLogs(auditPage, appliedAction, appliedTargetType);
     } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        epoch !== scopeEpochRef.current ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       setActionError(err instanceof ApiClientError ? err.message : "Failed to download export ZIP");
     } finally {
-      setDownloadingExportId(null);
+      if (exportDownloadCtrlRef.current === controller) {
+        exportDownloadCtrlRef.current = null;
+        if (epoch === scopeEpochRef.current) {
+          setDownloadingExportId(null);
+        }
+      }
     }
   };
 

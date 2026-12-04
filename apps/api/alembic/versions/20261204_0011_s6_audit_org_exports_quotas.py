@@ -27,6 +27,13 @@ def upgrade() -> None:
         "organizations",
         sa.Column("max_low_inflight", mysql.INTEGER(unsigned=True), nullable=True),
     )
+    op.execute(
+        "UPDATE organizations SET max_concurrent_submissions = 30 "
+        "WHERE max_concurrent_submissions IS NULL"
+    )
+    op.execute(
+        "UPDATE organizations SET max_low_inflight = 2 WHERE max_low_inflight IS NULL"
+    )
 
     op.create_table(
         "audit_logs",

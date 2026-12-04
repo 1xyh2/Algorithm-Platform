@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
 from app.models.org_user import Organization, User, utc_now
 from app.models.testcase_gen import TestcaseGenJob
+from app.modules.audit.recorder import emit_post_commit_audit, stage_audit_event
+from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.passwords import hash_password, validate_password_policy
 from app.modules.auth.rbac import assert_same_org_or_404
@@ -137,6 +139,10 @@ def transition_organization_status(
     org_id: int,
     new_status: OrgStatus,
     reason: str | None = None,
+    actor_user_id: int | None = None,
+    actor_username: str | None = None,
+    actor_role: str | None = None,
+    audit_recorder: AuditRecorder | None = None,
 ) -> OrganizationStatusTransitionResponse:
     org = lock_organization(db, org_id)
     if org is None:
@@ -177,6 +183,26 @@ def transition_organization_status(
             .all()
         ]
 
+    audit_event: AuditEvent | None = None
+    if actor_user_id is not None and actor_username is not None and actor_role is not None:
+        audit_event = AuditEvent(
+            event_type="org.status_changed",
+            actor_user_id=actor_user_id,
+            actor_username=actor_username,
+            actor_role=actor_role,
+            target_org_id=org.id,
+            resource_type="organization",
+            resource_id=org.id,
+            metadata={
+                "org_slug": org.slug,
+                "previous_status": previous_status.value,
+                "status": new_status.value,
+                "reason": cleaned_reason,
+                "cancelled_testcase_gen_jobs": cancelled_jobs,
+            },
+        )
+        stage_audit_event(db, audit_event, audit_recorder=audit_recorder)
+
     db.commit()
     db.refresh(org)
 
@@ -215,6 +241,26 @@ def transition_organization_status(
             extra={"org_id": org.id, "status": new_status.value},
         )
 
+    if audit_event is not None and audit_recorder is not None:
+        emit_post_commit_audit(
+            audit_recorder,
+            AuditEvent(
+                event_type=audit_event.event_type,
+                actor_user_id=audit_event.actor_user_id,
+                actor_username=audit_event.actor_username,
+                actor_role=audit_event.actor_role,
+                target_org_id=audit_event.target_org_id,
+                resource_type=audit_event.resource_type,
+                resource_id=audit_event.resource_id,
+                metadata={
+                    **audit_event.metadata,
+                    "revoked_sessions": revoked_sessions,
+                    "revoked_users": revoked_users,
+                    "published_lifecycle_event": published,
+                },
+            ),
+        )
+
     return OrganizationStatusTransitionResponse(
         organization=org_to_summary(org),
         previous_status=previous_status,
@@ -232,6 +278,10 @@ def update_organization_quotas(
     *,
     org_id: int,
     payload: UpdateOrganizationQuotasRequest,
+    actor_user_id: int | None = None,
+    actor_username: str | None = None,
+    actor_role: str | None = None,
+    audit_recorder: AuditRecorder | None = None,
 ) -> tuple[OrganizationQuotasResponse, dict[str, int | None], dict[str, int | None]]:
     quota_fields = (
         "max_students",
@@ -256,8 +306,28 @@ def update_organization_quotas(
         setattr(org, field, val)
         updated[field] = val
 
+    audit_event: AuditEvent | None = None
+    if actor_user_id is not None and actor_username is not None and actor_role is not None:
+        audit_event = AuditEvent(
+            event_type="org.quotas_updated",
+            actor_user_id=actor_user_id,
+            actor_username=actor_username,
+            actor_role=actor_role,
+            target_org_id=org.id,
+            resource_type="organization",
+            resource_id=org.id,
+            metadata={
+                "org_slug": org.slug,
+                "previous": previous,
+                "updated": updated,
+            },
+        )
+        stage_audit_event(db, audit_event, audit_recorder=audit_recorder)
+
     db.commit()
     db.refresh(org)
+    if audit_event is not None and audit_recorder is not None:
+        emit_post_commit_audit(audit_recorder, audit_event)
     return org_to_quotas_response(db, redis_cache, org), previous, updated
 
 

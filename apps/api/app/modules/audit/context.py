@@ -64,19 +64,7 @@ def _parse_trusted_networks(raw_allow: str) -> tuple[bool, tuple[IpNetwork, ...]
     return False, tuple(networks)
 
 
-def _is_trusted_peer(peer_host: str | None, allow_all: bool, networks: tuple[IpNetwork, ...]) -> bool:
-    if allow_all:
-        return True
-    if not peer_host:
-        return False
-    try:
-        addr = ipaddress.ip_address(peer_host.strip())
-    except ValueError:
-        return False
-    return any(addr in net for net in networks)
-
-
-def _normalize_ip_candidate(raw: str | None) -> str | None:
+def _parse_valid_ip(raw: str | None) -> str | None:
     cleaned = _sanitize_header_text(raw, max_len=_MAX_IP_LEN)
     if not cleaned:
         return None
@@ -88,7 +76,19 @@ def _normalize_ip_candidate(raw: str | None) -> str | None:
     try:
         return str(ipaddress.ip_address(candidate))[:_MAX_IP_LEN]
     except ValueError:
-        return cleaned
+        return None
+
+
+def _is_trusted_peer(peer_ip: str | None, allow_all: bool, networks: tuple[IpNetwork, ...]) -> bool:
+    if allow_all:
+        return True
+    if not peer_ip:
+        return False
+    try:
+        addr = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return False
+    return any(addr in net for net in networks)
 
 
 def extract_client_ip(
@@ -98,19 +98,27 @@ def extract_client_ip(
     forwarded_allow_ips: str = "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
 ) -> str | None:
     allow_all, networks = _parse_trusted_networks(forwarded_allow_ips)
-    if _is_trusted_peer(peer_host, allow_all, networks):
+    peer_ip = _parse_valid_ip(peer_host)
+    if _is_trusted_peer(peer_ip, allow_all, networks):
         xff = headers.get("x-forwarded-for")
         if xff:
-            for item in xff.split(","):
-                parsed = _normalize_ip_candidate(item)
-                if parsed:
-                    return parsed
-        x_real_ip = headers.get("x-real-ip")
-        if x_real_ip:
-            parsed = _normalize_ip_candidate(x_real_ip)
-            if parsed:
-                return parsed
-    return _normalize_ip_candidate(peer_host)
+            parts = [part.strip() for part in xff.split(",") if part.strip()]
+            fallback_trusted: str | None = None
+            for raw_hop in reversed(parts):
+                hop_ip = _parse_valid_ip(raw_hop)
+                if hop_ip is None:
+                    break
+                if allow_all:
+                    return hop_ip
+                if not _is_trusted_peer(hop_ip, False, networks):
+                    return hop_ip
+                fallback_trusted = hop_ip
+            if fallback_trusted is not None:
+                return fallback_trusted
+        x_real_ip = _parse_valid_ip(headers.get("x-real-ip"))
+        if x_real_ip is not None:
+            return x_real_ip
+    return peer_ip
 
 
 def extract_user_agent(headers: Mapping[str, str]) -> str | None:

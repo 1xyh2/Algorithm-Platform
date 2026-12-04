@@ -188,13 +188,19 @@ def create_custom_run(
     )
 
     try:
+        if fairness_org_id is not None:
+            assert_org_active_for_execution(db, fairness_org_id, lock_share=True)
         save_custom_run_record(
             redis_cache,
             record,
             ttl_seconds=settings.custom_run_result_ttl_seconds,
         )
         enqueue_judge_job(redis_mq, STREAM_JOBS_HIGH, envelope)
+        if hasattr(db, "rollback"):
+            db.rollback()
     except Exception:
+        if hasattr(db, "rollback"):
+            db.rollback()
         if org_slot_acquired and fairness_org_id is not None:
             try:
                 release_org_judge_slot(

@@ -88,7 +88,55 @@ def validate_zip_member_path(raw_name: str, *, is_dir: bool) -> str | None:
     return "/".join(parts)
 
 
-def extract_zip_entries_safely(raw_bytes: bytes, *, limits: ZipLimits) -> list[ZipEntry]:
+def detect_org_export_problems_prefix(
+    raw_bytes: bytes,
+    *,
+    max_archive_bytes: int,
+) -> str | None:
+    if not raw_bytes:
+        raise ZipSafetyError("EMPTY_ARCHIVE", "Uploaded ZIP archive is empty", status_code=400)
+    if len(raw_bytes) > max_archive_bytes:
+        raise ZipSafetyError(
+            "ZIP_TOO_LARGE",
+            f"ZIP archive exceeds maximum allowed size of {max_archive_bytes} bytes",
+            status_code=413,
+        )
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
+    except zipfile.BadZipFile as exc:
+        raise ZipSafetyError("INVALID_ZIP", "Uploaded file is not a valid ZIP archive", status_code=400) from exc
+
+    rel_paths: set[str] = set()
+    with zf:
+        for info in zf.infolist():
+            rel_path = validate_zip_member_path(info.filename, is_dir=info.is_dir())
+            if rel_path is not None:
+                rel_paths.add(rel_path)
+
+    if not rel_paths:
+        return None
+    if "problems.json" in rel_paths:
+        return None
+    if "problems/problems.json" in rel_paths:
+        return "problems/"
+
+    has_root_file = any("/" not in path for path in rel_paths)
+    first_segments = {path.split("/", 1)[0] for path in rel_paths if "/" in path}
+    if not has_root_file and len(first_segments) == 1:
+        wrapper = next(iter(first_segments))
+        if f"{wrapper}/problems.json" in rel_paths:
+            return None
+        if f"{wrapper}/problems/problems.json" in rel_paths:
+            return f"{wrapper}/problems/"
+    return None
+
+
+def extract_zip_entries_safely(
+    raw_bytes: bytes,
+    *,
+    limits: ZipLimits,
+    prefix_filter: str | None = None,
+) -> list[ZipEntry]:
     if not raw_bytes:
         raise ZipSafetyError("EMPTY_ARCHIVE", "Uploaded ZIP archive is empty", status_code=400)
     if len(raw_bytes) > limits.max_archive_bytes:
@@ -125,6 +173,8 @@ def extract_zip_entries_safely(raw_bytes: bytes, *, limits: ZipLimits) -> list[Z
 
             rel_path = validate_zip_member_path(info.filename, is_dir=info.is_dir())
             if rel_path is None:
+                continue
+            if prefix_filter is not None and not rel_path.startswith(prefix_filter):
                 continue
 
             if len(entries) >= limits.max_files:

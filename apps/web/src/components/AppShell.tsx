@@ -19,6 +19,7 @@ import {
   writeActingOrgId,
 } from "@/lib/acting-org";
 import {
+  AUTH_UNAUTHENTICATED_EVENT,
   ApiClientError,
   enterActingOrgRequest,
   exitActingOrgRequest,
@@ -84,6 +85,7 @@ export function AppShell({ user, children, fullBleed = false }: AppShellProps) {
   const orgListRequestIdRef = useRef(0);
   const switchControllerRef = useRef<AbortController | null>(null);
   const switchRequestIdRef = useRef(0);
+  const redirectingToLoginRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -92,20 +94,73 @@ export function AppShell({ user, children, fullBleed = false }: AppShellProps) {
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/v1/auth/me", {
-      credentials: "include",
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then((res) => {
-        if (!controller.signal.aborted && res.status === 401) {
-          clearActingOrgId();
-          window.location.assign("/login");
-        }
+    let activeController: AbortController | null = null;
+    let disposed = false;
+
+    const redirectToLogin = () => {
+      if (disposed || redirectingToLoginRef.current) {
+        return;
+      }
+      redirectingToLoginRef.current = true;
+      clearActingOrgId();
+      window.location.assign("/login");
+    };
+
+    const probeSession = () => {
+      if (disposed || redirectingToLoginRef.current || activeController !== null) {
+        return;
+      }
+      const controller = new AbortController();
+      activeController = controller;
+      fetch("/api/v1/auth/me", {
+        credentials: "include",
+        cache: "no-store",
+        signal: controller.signal,
       })
-      .catch(() => {});
-    return () => controller.abort();
+        .then((res) => {
+          if (!disposed && !controller.signal.aborted && res.status === 401) {
+            redirectToLogin();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (activeController === controller) {
+            activeController = null;
+          }
+        });
+    };
+
+    const handleUnauthenticated = () => {
+      redirectToLogin();
+    };
+    const handleFocus = () => {
+      probeSession();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        probeSession();
+      }
+    };
+
+    window.addEventListener(AUTH_UNAUTHENTICATED_EVENT, handleUnauthenticated);
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    probeSession();
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        probeSession();
+      }
+    }, 3000);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener(AUTH_UNAUTHENTICATED_EVENT, handleUnauthenticated);
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      activeController?.abort();
+      activeController = null;
+    };
   }, [user.id, pathname]);
 
   useEffect(() => {

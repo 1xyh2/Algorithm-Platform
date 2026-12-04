@@ -49,6 +49,18 @@ import type {
   UserSummary,
 } from "@/lib/types";
 
+export const AUTH_UNAUTHENTICATED_EVENT = "alg-auth-unauthenticated";
+
+function notifyUnauthenticatedIfSessionExpired(path: string, status: number): void {
+  if (status !== 401 || typeof window === "undefined") {
+    return;
+  }
+  if (path.startsWith("/api/v1/auth/login") || path.startsWith("/api/v1/auth/logout")) {
+    return;
+  }
+  window.dispatchEvent(new CustomEvent(AUTH_UNAUTHENTICATED_EVENT));
+}
+
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
@@ -142,6 +154,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
       rawRetryAfter && /^\d+$/.test(rawRetryAfter.trim())
         ? Number.parseInt(rawRetryAfter.trim(), 10)
         : null;
+    notifyUnauthenticatedIfSessionExpired(path, response.status);
     throw new ApiClientError(response.status, code, detail, payload, parsedRetryAfter);
   }
 
@@ -1460,6 +1473,7 @@ async function downloadAuthenticatedZip(
   path: string,
   fallbackFilename: string,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<{ blob: Blob; filename: string }> {
   const headers = new Headers();
   const resolvedActingOrgId = actingOrgId !== undefined ? actingOrgId : readActingOrgId();
@@ -1471,6 +1485,7 @@ async function downloadAuthenticatedZip(
     headers,
     credentials: "same-origin",
     cache: "no-store",
+    signal,
   });
   if (!response.ok) {
     let code = `HTTP_${response.status}`;
@@ -1486,6 +1501,7 @@ async function downloadAuthenticatedZip(
     } catch {
       detail = `Download failed (${response.status})`;
     }
+    notifyUnauthenticatedIfSessionExpired(path, response.status);
     throw new ApiClientError(response.status, code, detail);
   }
   const cd = response.headers.get("content-disposition") || "";
@@ -1498,21 +1514,25 @@ async function downloadAuthenticatedZip(
 export function downloadOrgExportZip(
   publicId: string,
   actingOrgId?: number | null,
+  signal?: AbortSignal,
 ): Promise<{ blob: Blob; filename: string }> {
   return downloadAuthenticatedZip(
     `/api/v1/org/exports/${encodeURIComponent(publicId)}/download`,
     `org-export-${publicId.slice(0, 8)}.zip`,
     actingOrgId,
+    signal,
   );
 }
 
 export function downloadAdminOrgExportZip(
   orgId: number,
   publicId: string,
+  signal?: AbortSignal,
 ): Promise<{ blob: Blob; filename: string }> {
   return downloadAuthenticatedZip(
     `/api/v1/admin/organizations/${orgId}/exports/${encodeURIComponent(publicId)}/download`,
     `org-export-${orgId}-${publicId.slice(0, 8)}.zip`,
     null,
+    signal,
   );
 }

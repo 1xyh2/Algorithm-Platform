@@ -32,20 +32,18 @@ def create_scoped_org_export(
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> OrgExportResponse:
-    created, org = create_org_export(
+    created, _org = create_org_export(
         db,
         org_id=scoped.org_id,
         requested_by=scoped.actor_user.id,
         require_active_org=True,
-    )
-    record_org_audit(
-        audit_recorder,
-        scoped,
-        native_event_type="org_export.created",
-        resource_type="org_export",
-        resource_id=created.public_id,
-        action="create_org_export",
-        metadata={"org_slug": org.slug, "public_id": created.public_id},
+        audit_event_builder=(
+            scoped.actor_user.username,
+            scoped.actor_user.role.value,
+            "org_export.created",
+            scoped.is_acting_org,
+        ),
+        audit_recorder=audit_recorder,
     )
     return created
 
@@ -119,27 +117,18 @@ def create_admin_org_export(
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> OrgExportResponse:
-    created, org = create_org_export(
+    created, _org = create_org_export(
         db,
         org_id=org_id,
         requested_by=ctx.actor_user.id,
         require_active_org=False,
-    )
-    audit_recorder.record(
-        AuditEvent(
-            event_type="org_export.created",
-            actor_user_id=ctx.actor_user.id,
-            actor_username=ctx.actor_user.username,
-            actor_role=ctx.actor_user.role.value,
-            target_org_id=org.id,
-            resource_type="org_export",
-            resource_id=created.public_id,
-            metadata={
-                "org_slug": org.slug,
-                "org_status": org.status,
-                "public_id": created.public_id,
-            },
-        )
+        audit_event_builder=(
+            ctx.actor_user.username,
+            ctx.actor_user.role.value,
+            "org_export.created",
+            False,
+        ),
+        audit_recorder=audit_recorder,
     )
     return created
 

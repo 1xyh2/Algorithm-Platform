@@ -148,7 +148,6 @@ test("Super Admin edits quotas, suspends org kicking live student to /login, arc
       timeout: 15000,
     });
 
-    await studentPage.reload();
     await expect(studentPage).toHaveURL(/\/login/, { timeout: 15000 });
 
     await studentPage.getByLabel("Username").fill(STUDENT_B_USERNAME);

@@ -167,32 +167,17 @@ def update_admin_organization_status(
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> OrganizationStatusTransitionResponse:
-    result = transition_organization_status(
+    return transition_organization_status(
         db,
         request.app.state.redis_clients.cache,
         org_id=org_id,
         new_status=payload.status,
         reason=payload.reason,
+        actor_user_id=ctx.actor_user.id,
+        actor_username=ctx.actor_user.username,
+        actor_role=ctx.actor_user.role.value,
+        audit_recorder=audit_recorder,
     )
-    _record_admin_audit(
-        audit_recorder,
-        ctx,
-        event_type="org.status_changed",
-        target_org_id=org_id,
-        resource_type="organization",
-        resource_id=org_id,
-        metadata={
-            "org_slug": result.organization.slug,
-            "previous_status": result.previous_status.value,
-            "status": result.status.value,
-            "reason": payload.reason,
-            "revoked_sessions": result.revoked_sessions,
-            "revoked_users": result.revoked_users,
-            "cancelled_testcase_gen_jobs": result.cancelled_testcase_gen_jobs,
-            "published_lifecycle_event": result.published_lifecycle_event,
-        },
-    )
-    return result
 
 
 @router.get(
@@ -223,24 +208,15 @@ def patch_admin_organization_quotas(
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> OrganizationQuotasResponse:
-    quotas, previous, updated = update_organization_quotas(
+    quotas, _previous, _updated = update_organization_quotas(
         db,
         request.app.state.redis_clients.cache,
         org_id=org_id,
         payload=payload,
-    )
-    _record_admin_audit(
-        audit_recorder,
-        ctx,
-        event_type="org.quotas_updated",
-        target_org_id=org_id,
-        resource_type="organization",
-        resource_id=org_id,
-        metadata={
-            "org_slug": quotas.org_slug,
-            "previous": previous,
-            "updated": updated,
-        },
+        actor_user_id=ctx.actor_user.id,
+        actor_username=ctx.actor_user.username,
+        actor_role=ctx.actor_user.role.value,
+        audit_recorder=audit_recorder,
     )
     return quotas
 

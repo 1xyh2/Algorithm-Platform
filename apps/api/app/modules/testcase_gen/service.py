@@ -32,7 +32,11 @@ from app.modules.testcase_gen.schemas import (
     TestcaseGenJobListResponse,
     TestcaseGenTriggerRequest,
 )
-from app.modules.testcase_gen.staging_store import StagingPathError, write_staged_input
+from app.modules.testcase_gen.staging_store import (
+    StagingPathError,
+    cleanup_job_staging_dir,
+    write_staged_input,
+)
 
 ProblemStatusLiteral = Literal["draft", "published", "archived"]
 
@@ -212,24 +216,28 @@ def trigger_testcase_gen_job(
             validated_pairs.append((cid, encoded))
 
         staging_root = settings.effective_testgen_staging_dir()
-        for cid, data in validated_pairs:
-            try:
-                write_staged_input(
-                    staging_root,
-                    job_uuid,
-                    cid,
-                    data,
-                    max_bytes=MAX_CASE_FILE_BYTES,
-                )
-            except StagingPathError as exc:
-                raise ApiError(422, "STAGING_WRITE_FAILED", str(exc)) from exc
+        try:
+            for cid, data in validated_pairs:
+                try:
+                    write_staged_input(
+                        staging_root,
+                        job_uuid,
+                        cid,
+                        data,
+                        max_bytes=MAX_CASE_FILE_BYTES,
+                    )
+                except StagingPathError as exc:
+                    raise ApiError(422, "STAGING_WRITE_FAILED", str(exc)) from exc
+        except Exception:
+            cleanup_job_staging_dir(staging_root, job_uuid)
+            raise
         staging_rel_path = job_uuid
         target_case_count = len(validated_pairs)
 
     job = TestcaseGenJob(
         job_uuid=job_uuid,
         problem_id=problem.id,
-        org_id=problem.origin_org_id if problem.visibility != "platform_public" else None,
+        org_id=job_org_id,
         triggered_by=triggered_by,
         mode=payload.mode,
         status="queued",
@@ -241,8 +249,16 @@ def trigger_testcase_gen_job(
         solution_lang=solution_lang,
         staging_rel_path=staging_rel_path,
     )
-    db.add(job)
-    db.commit()
+    try:
+        if job_org_id is not None:
+            assert_org_active_for_execution(db, job_org_id, lock_share=True)
+        db.add(job)
+        db.commit()
+    except Exception:
+        db.rollback()
+        if staging_rel_path is not None:
+            cleanup_job_staging_dir(settings.effective_testgen_staging_dir(), staging_rel_path)
+        raise
     return get_testcase_gen_job_or_404(db, problem=problem, job_uuid=job.job_uuid)
 
 
@@ -344,7 +360,7 @@ def make_auto_generate_tests_hook(
             return
         job_org_id = problem.origin_org_id if problem.visibility != "platform_public" else None
         if job_org_id is not None:
-            assert_org_active_for_execution(db, job_org_id)
+            assert_org_active_for_execution(db, job_org_id, lock_share=True)
 
         active = db.execute(
             select(TestcaseGenJob.id)

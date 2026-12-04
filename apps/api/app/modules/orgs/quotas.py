@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Literal
 
@@ -27,51 +28,53 @@ ORG_LIFECYCLE_EVENTS_CHANNEL = "org:lifecycle:events"
 EntityQuotaKind = Literal["students", "teachers", "classes"]
 
 _ACQUIRE_ORG_JUDGE_SLOT_LUA = """
-local counter_key = KEYS[1]
+local zset_key = KEYS[1]
 local job_key = KEYS[2]
 local limit = tonumber(ARGV[1])
 local org_id = ARGV[2]
-local ttl = tonumber(ARGV[3])
+local now_ms = tonumber(ARGV[3])
+local expire_at_ms = tonumber(ARGV[4])
+local key_ttl = tonumber(ARGV[5])
+local job_id = ARGV[6]
 
-if redis.call('EXISTS', job_key) == 1 then
-    local cur = tonumber(redis.call('GET', counter_key) or '0')
-    if cur < 0 then cur = 0 end
-    return {1, cur}
+redis.call('ZREMRANGEBYSCORE', zset_key, '-inf', now_ms)
+
+if redis.call('ZSCORE', zset_key, job_id) then
+    redis.call('ZADD', zset_key, expire_at_ms, job_id)
+    redis.call('EXPIRE', zset_key, key_ttl)
+    redis.call('SET', job_key, org_id, 'EX', key_ttl)
+    return {1, redis.call('ZCARD', zset_key)}
 end
 
-local current = tonumber(redis.call('GET', counter_key) or '0')
-if current < 0 then
-    current = 0
-    redis.call('SET', counter_key, '0', 'EX', ttl)
-end
-
+local current = redis.call('ZCARD', zset_key)
 if limit >= 0 and current >= limit then
+    if current == 0 then
+        redis.call('DEL', zset_key)
+    end
     return {0, current}
 end
 
-local next_val = redis.call('INCR', counter_key)
-redis.call('EXPIRE', counter_key, ttl)
-redis.call('SET', job_key, org_id, 'EX', ttl)
-return {1, next_val}
+redis.call('ZADD', zset_key, expire_at_ms, job_id)
+redis.call('EXPIRE', zset_key, key_ttl)
+redis.call('SET', job_key, org_id, 'EX', key_ttl)
+return {1, current + 1}
 """
 
 _RELEASE_ORG_JUDGE_SLOT_LUA = """
-local counter_key = KEYS[1]
+local zset_key = KEYS[1]
 local job_key = KEYS[2]
+local now_ms = tonumber(ARGV[1])
+local job_id = ARGV[2]
 
-local deleted = redis.call('DEL', job_key)
-if deleted == 0 then
-    local cur = tonumber(redis.call('GET', counter_key) or '0')
-    if cur < 0 then cur = 0 end
-    return {0, cur}
+redis.call('ZREMRANGEBYSCORE', zset_key, '-inf', now_ms)
+local removed = redis.call('ZREM', zset_key, job_id)
+redis.call('DEL', job_key)
+local remaining = redis.call('ZCARD', zset_key)
+if remaining <= 0 then
+    redis.call('DEL', zset_key)
+    return {removed, 0}
 end
-
-local next_val = redis.call('DECR', counter_key)
-if next_val <= 0 then
-    redis.call('DEL', counter_key)
-    return {1, 0}
-end
-return {1, next_val}
+return {removed, remaining}
 """
 
 
@@ -100,50 +103,76 @@ def org_judge_inflight_job_key(job_id: str) -> str:
 
 
 def is_mysql_session(db: Session) -> bool:
-    bind = db.get_bind()
+    get_bind = getattr(db, "get_bind", None)
+    if get_bind is None:
+        return False
+    bind = get_bind()
     return bind is not None and bind.dialect.name == "mysql"
 
 
-def lock_organization(db: Session, org_id: int) -> Organization | None:
-    stmt = select(Organization).where(Organization.id == org_id)
+def lock_organization(
+    db: Session,
+    org_id: int,
+    *,
+    read_only: bool = False,
+) -> Organization | None:
+    if not hasattr(db, "execute"):
+        return db.get(Organization, org_id)
+    stmt = (
+        select(Organization)
+        .where(Organization.id == org_id)
+        .execution_options(populate_existing=True)
+    )
     if is_mysql_session(db):
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update(read=read_only)
     return db.execute(stmt).scalar_one_or_none()
 
 
-def assert_org_active_for_execution(db: Session, org_id: int | None) -> Organization | None:
+def assert_org_active_for_execution(
+    db: Session,
+    org_id: int | None,
+    *,
+    lock_share: bool = False,
+) -> Organization | None:
     if org_id is None:
         return None
-    org = db.get(Organization, org_id)
+    org = (
+        lock_organization(db, org_id, read_only=True)
+        if lock_share
+        else db.get(Organization, org_id)
+    )
     if org is None or org.status != OrgStatus.ACTIVE.value:
         raise ApiError(403, "ORG_INACTIVE", "Organization is not active")
     return org
 
 
-def count_org_entity(db: Session, org_id: int, kind: EntityQuotaKind) -> int:
+def is_org_active_current_read(db: Session, org_id: int) -> bool:
+    org = lock_organization(db, org_id, read_only=True)
+    return org is not None and org.status == OrgStatus.ACTIVE.value
+
+
+def count_org_entity(
+    db: Session,
+    org_id: int,
+    kind: EntityQuotaKind,
+    *,
+    current_read: bool = False,
+) -> int:
     if kind == "students":
-        return int(
-            db.execute(
-                select(func.count(User.id)).where(
-                    User.org_id == org_id,
-                    User.role == Role.STUDENT.value,
-                )
-            ).scalar_one()
+        stmt = select(func.count(User.id)).where(
+            User.org_id == org_id,
+            User.role == Role.STUDENT.value,
         )
-    if kind == "teachers":
-        return int(
-            db.execute(
-                select(func.count(User.id)).where(
-                    User.org_id == org_id,
-                    User.role == Role.TEACHER.value,
-                )
-            ).scalar_one()
+    elif kind == "teachers":
+        stmt = select(func.count(User.id)).where(
+            User.org_id == org_id,
+            User.role == Role.TEACHER.value,
         )
-    return int(
-        db.execute(
-            select(func.count(Classroom.id)).where(Classroom.org_id == org_id)
-        ).scalar_one()
-    )
+    else:
+        stmt = select(func.count(Classroom.id)).where(Classroom.org_id == org_id)
+    if current_read and is_mysql_session(db):
+        stmt = stmt.with_for_update(read=True)
+    return int(db.execute(stmt).scalar_one())
 
 
 def enforce_entity_quota(
@@ -165,7 +194,7 @@ def enforce_entity_quota(
     if limit is None:
         return org
 
-    current = count_org_entity(db, org_id, kind)
+    current = count_org_entity(db, org_id, kind, current_read=lock_org)
     if current + incoming_count > limit:
         raise ApiError(
             422,
@@ -223,8 +252,12 @@ def acquire_org_judge_slot(
     job_id: str,
     max_concurrent: int | None,
     ttl_seconds: int = DEFAULT_ORG_JUDGE_INFLIGHT_TTL_SECONDS,
+    now_ms: int | None = None,
 ) -> OrgJudgeSlotResult:
     limit = -1 if max_concurrent is None else max(0, int(max_concurrent))
+    effective_ttl = max(1, int(ttl_seconds))
+    current_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    expire_at_ms = current_ms + effective_ttl * 1000
     raw = redis_cache.eval(
         _ACQUIRE_ORG_JUDGE_SLOT_LUA,
         2,
@@ -232,7 +265,10 @@ def acquire_org_judge_slot(
         org_judge_inflight_job_key(job_id),
         str(limit),
         str(org_id),
-        str(max(1, int(ttl_seconds))),
+        str(current_ms),
+        str(expire_at_ms),
+        str(effective_ttl + 60),
+        job_id,
     )
     allowed = int(raw[0]) == 1
     inflight = max(0, int(raw[1]))
@@ -244,6 +280,7 @@ def release_org_judge_slot(
     *,
     job_id: str,
     org_id: int | None = None,
+    now_ms: int | None = None,
 ) -> bool:
     job_key = org_judge_inflight_job_key(job_id)
     resolved_org_id = org_id
@@ -259,27 +296,32 @@ def release_org_judge_slot(
             redis_cache.delete(job_key)
             return False
 
+    current_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     raw = redis_cache.eval(
         _RELEASE_ORG_JUDGE_SLOT_LUA,
         2,
         org_judge_inflight_key(resolved_org_id),
         job_key,
+        str(current_ms),
+        job_id,
     )
     return int(raw[0]) == 1
 
 
-def get_org_judge_inflight(redis_cache: Redis | None, org_id: int) -> int:
+def get_org_judge_inflight(
+    redis_cache: Redis | None,
+    org_id: int,
+    *,
+    now_ms: int | None = None,
+) -> int:
     if redis_cache is None:
         return 0
-    raw = redis_cache.get(org_judge_inflight_key(org_id))
-    if not raw:
-        return 0
-    if isinstance(raw, bytes):
-        raw = raw.decode("utf-8", errors="ignore")
-    try:
-        return max(0, int(str(raw).strip()))
-    except ValueError:
-        return 0
+    current_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    key = org_judge_inflight_key(org_id)
+    zcount = getattr(redis_cache, "zcount", None)
+    if zcount is not None:
+        return max(0, int(zcount(key, f"({current_ms}", "+inf")))
+    return 0
 
 
 def read_org_live_usage(

@@ -33,8 +33,8 @@ from app.modules.judge_transport.consumer import (
     ResultHandler,
 )
 from app.modules.org_exports.service import (
+    OrgExportWorkerPool,
     purge_expired_org_exports,
-    run_org_exports_builder_once,
     run_org_exports_gc_once,
 )
 from app.modules.problems.asset_gc import (
@@ -97,12 +97,16 @@ def build_default_worker_tasks(
     *,
     testcase_gen_pool: TestcaseGenWorkerPool | None = None,
     translation_pool: TranslationWorkerPool | None = None,
+    org_export_pool: OrgExportWorkerPool | None = None,
 ) -> list[WorkerTask]:
     pool_holder: list[TestcaseGenWorkerPool] = (
         [testcase_gen_pool] if testcase_gen_pool is not None else []
     )
     translation_pool_holder: list[TranslationWorkerPool] = (
         [translation_pool] if translation_pool is not None else []
+    )
+    export_pool_holder: list[OrgExportWorkerPool] = (
+        [org_export_pool] if org_export_pool is not None else []
     )
 
     def _run_testcase_gen_dispatch(ctx: WorkerContext) -> None:
@@ -114,6 +118,11 @@ def build_default_worker_tasks(
         if not translation_pool_holder:
             translation_pool_holder.append(TranslationWorkerPool(settings=ctx.settings))
         translation_pool_holder[0].poll_and_dispatch_once(ctx)
+
+    def _run_org_exports_dispatch(ctx: WorkerContext) -> None:
+        if not export_pool_holder:
+            export_pool_holder.append(OrgExportWorkerPool())
+        export_pool_holder[0].poll_and_dispatch_once(ctx)
 
     return [
         WorkerTask(
@@ -149,7 +158,7 @@ def build_default_worker_tasks(
         WorkerTask(
             name="org_exports_builder",
             interval_seconds=settings.org_export_poll_interval_seconds,
-            run_once=run_org_exports_builder_once,
+            run_once=_run_org_exports_dispatch,
         ),
         WorkerTask(
             name="org_exports_gc",
@@ -228,6 +237,11 @@ class WorkerRuntime:
             if tasks is None
             else None
         )
+        self._org_export_pool = (
+            OrgExportWorkerPool(stop_event=self._stop_event)
+            if tasks is None
+            else None
+        )
         self._tasks: list[WorkerTask] = (
             list(tasks)
             if tasks is not None
@@ -235,6 +249,7 @@ class WorkerRuntime:
                 settings,
                 testcase_gen_pool=self._testcase_gen_pool,
                 translation_pool=self._translation_pool,
+                org_export_pool=self._org_export_pool,
             )
         )
         self._task_next_run: dict[str, float] = {}
@@ -457,6 +472,8 @@ class WorkerRuntime:
             self._testcase_gen_pool.shutdown(wait=True)
         if self._translation_pool is not None:
             self._translation_pool.shutdown(wait=True)
+        if self._org_export_pool is not None:
+            self._org_export_pool.shutdown(wait=True)
         if self._consumer_thread is not None:
             self._consumer_thread.join(timeout=5.0)
         if self._consumer_mq_client is not None:

@@ -57,6 +57,8 @@ from app.modules.org_exports.builder import (
     serialize_export_user,
 )
 from app.modules.org_exports.service import (
+    OrgExportWorkerPool,
+    _expire_export_row,
     prepare_org_export_download,
     purge_expired_org_exports,
 )
@@ -65,6 +67,7 @@ from app.modules.orgs.quotas import (
     assert_org_active_for_execution,
     enforce_and_charge_org_storage,
     enforce_entity_quota,
+    get_org_judge_inflight,
     release_org_judge_slot,
 )
 from app.modules.orgs.service import bulk_import_students_into_class
@@ -118,12 +121,15 @@ def _seed_org_and_users(db: Session) -> tuple[Organization, User, User]:
 
 
 def test_audit_context_extract_ip_and_user_agent_trust_boundaries() -> None:
-    headers_xff = {"x-forwarded-for": "203.0.113.55, 10.0.0.2", "user-agent": "TestAgent/1.0"}
+    headers_xff = {
+        "x-forwarded-for": "1.2.3.4, 203.0.113.55, 10.0.0.2",
+        "user-agent": "TestAgent/1.0",
+    }
     assert (
         extract_client_ip(
             "172.18.0.5",
             headers_xff,
-            forwarded_allow_ips="127.0.0.1,172.16.0.0/12",
+            forwarded_allow_ips="127.0.0.1,10.0.0.0/8,172.16.0.0/12",
         )
         == "203.0.113.55"
     )
@@ -131,12 +137,32 @@ def test_audit_context_extract_ip_and_user_agent_trust_boundaries() -> None:
         extract_client_ip(
             "198.51.100.9",
             headers_xff,
-            forwarded_allow_ips="127.0.0.1,172.16.0.0/12",
+            forwarded_allow_ips="127.0.0.1,10.0.0.0/8,172.16.0.0/12",
         )
         == "198.51.100.9"
     )
     assert (
-        extract_client_ip("198.51.100.9", headers_xff, forwarded_allow_ips="*")
+        extract_client_ip(
+            "127.0.0.1",
+            {"x-forwarded-for": "1.2.3.4, not-a-valid-ip"},
+            forwarded_allow_ips="127.0.0.1",
+        )
+        == "127.0.0.1"
+    )
+    assert (
+        extract_client_ip(
+            "not-an-ip",
+            {"x-forwarded-for": "203.0.113.55"},
+            forwarded_allow_ips="127.0.0.1",
+        )
+        is None
+    )
+    assert (
+        extract_client_ip(
+            "198.51.100.9",
+            {"x-forwarded-for": "1.2.3.4, 203.0.113.55"},
+            forwarded_allow_ips="*",
+        )
         == "203.0.113.55"
     )
 
@@ -352,51 +378,78 @@ def test_storage_quota_and_reconcile_includes_org_bundles_excludes_public_bundle
         assert org.storage_used_bytes == 600
 
 
-def test_org_judge_slot_acquire_limit_and_idempotent_release() -> None:
+def test_org_judge_slot_acquire_limit_idempotent_release_and_expiry_self_heal() -> None:
     class _MiniRedis:
         def __init__(self) -> None:
             self.kv: dict[str, str] = {}
+            self.zsets: dict[str, dict[str, float]] = {}
 
         def get(self, key: str) -> str | None:
             return self.kv.get(key)
 
         def delete(self, key: str) -> int:
-            return 1 if self.kv.pop(key, None) is not None else 0
+            removed = 1 if self.kv.pop(key, None) is not None else 0
+            if self.zsets.pop(key, None) is not None:
+                removed = 1
+            return removed
+
+        def zcount(self, key: str, min_score: str | float, _max_score: str | float) -> int:
+            bucket = self.zsets.get(key, {})
+            exclusive = isinstance(min_score, str) and min_score.startswith("(")
+            threshold = float(min_score[1:] if exclusive else min_score)
+            if exclusive:
+                return sum(1 for score in bucket.values() if score > threshold)
+            return sum(1 for score in bucket.values() if score >= threshold)
 
         def eval(self, script: str, _numkeys: int, *args: Any) -> list[int]:
-            counter_key, job_key = str(args[0]), str(args[1])
-            if "INCR" in script:
+            zset_key, job_key = str(args[0]), str(args[1])
+            bucket = self.zsets.setdefault(zset_key, {})
+            if "ZADD" in script:
                 limit, org_id = int(args[2]), str(args[3])
-                if job_key in self.kv:
-                    return [1, int(self.kv.get(counter_key, "0"))]
-                cur = int(self.kv.get(counter_key, "0"))
+                now_ms, expire_at_ms = float(args[4]), float(args[5])
+                job_id = str(args[7])
+                for mid in [k for k, score in bucket.items() if score <= now_ms]:
+                    del bucket[mid]
+                if job_id in bucket:
+                    bucket[job_id] = expire_at_ms
+                    self.kv[job_key] = org_id
+                    return [1, len(bucket)]
+                cur = len(bucket)
                 if limit >= 0 and cur >= limit:
+                    if cur == 0:
+                        self.zsets.pop(zset_key, None)
                     return [0, cur]
-                nxt = cur + 1
-                self.kv[counter_key] = str(nxt)
+                bucket[job_id] = expire_at_ms
                 self.kv[job_key] = org_id
-                return [1, nxt]
-            if self.kv.pop(job_key, None) is None:
-                return [0, int(self.kv.get(counter_key, "0"))]
-            nxt = int(self.kv.get(counter_key, "0")) - 1
-            if nxt <= 0:
-                self.kv.pop(counter_key, None)
-                return [1, 0]
-            self.kv[counter_key] = str(nxt)
-            return [1, nxt]
+                return [1, cur + 1]
+            now_ms, job_id = float(args[2]), str(args[3])
+            for mid in [k for k, score in bucket.items() if score <= now_ms]:
+                del bucket[mid]
+            removed = 1 if bucket.pop(job_id, None) is not None else 0
+            self.kv.pop(job_key, None)
+            if not bucket:
+                self.zsets.pop(zset_key, None)
+                return [removed, 0]
+            return [removed, len(bucket)]
 
     rc: Any = _MiniRedis()
-    r1 = acquire_org_judge_slot(rc, org_id=10, job_id="j1", max_concurrent=2)
-    r2 = acquire_org_judge_slot(rc, org_id=10, job_id="j2", max_concurrent=2)
-    r3 = acquire_org_judge_slot(rc, org_id=10, job_id="j3", max_concurrent=2)
+    t0 = 1_700_000_000_000
+    r1 = acquire_org_judge_slot(rc, org_id=10, job_id="j1", max_concurrent=2, ttl_seconds=60, now_ms=t0)
+    r2 = acquire_org_judge_slot(rc, org_id=10, job_id="j2", max_concurrent=2, ttl_seconds=60, now_ms=t0 + 10_000)
+    r3 = acquire_org_judge_slot(rc, org_id=10, job_id="j3", max_concurrent=2, ttl_seconds=60, now_ms=t0 + 20_000)
     assert (r1.allowed, r1.inflight) == (True, 1)
     assert (r2.allowed, r2.inflight) == (True, 2)
     assert (r3.allowed, r3.inflight) == (False, 2)
+    assert get_org_judge_inflight(rc, 10, now_ms=t0 + 20_000) == 2  # type: ignore[arg-type]
 
-    assert release_org_judge_slot(rc, job_id="j1", org_id=None) is True
-    assert release_org_judge_slot(rc, job_id="j1", org_id=None) is False
-    r3_retry = acquire_org_judge_slot(rc, org_id=10, job_id="j3", max_concurrent=2)
+    assert release_org_judge_slot(rc, job_id="j1", org_id=None, now_ms=t0 + 25_000) is True
+    assert release_org_judge_slot(rc, job_id="j1", org_id=None, now_ms=t0 + 25_000) is False
+    r3_retry = acquire_org_judge_slot(rc, org_id=10, job_id="j3", max_concurrent=2, ttl_seconds=60, now_ms=t0 + 30_000)
     assert (r3_retry.allowed, r3_retry.inflight) == (True, 2)
+
+    assert get_org_judge_inflight(rc, 10, now_ms=t0 + 75_000) == 1  # type: ignore[arg-type]
+    r4 = acquire_org_judge_slot(rc, org_id=10, job_id="j4", max_concurrent=2, ttl_seconds=60, now_ms=t0 + 75_000)  # type: ignore[arg-type]
+    assert (r4.allowed, r4.inflight) == (True, 2)
 
 
 def test_testcase_gen_pool_respects_per_org_low_inflight_and_cancels_inactive_org_jobs(
@@ -695,6 +748,10 @@ def test_org_export_zip_builder_safety_roundtrip_and_24h_gc(
             users_doc = json.loads(zf.read("users.json").decode("utf-8"))
             assert len(users_doc) == 2
             assert all("password_hash" not in u for u in users_doc)
+            classes_doc = json.loads(zf.read("classes.json").decode("utf-8"))
+            assert len(classes_doc) == 1
+            assert classes_doc[0]["name"] == "OI Class 1"
+            assert [s["username"] for s in classes_doc[0]["students"]] == ["stu_exp_1"]
 
         parsed = parse_import_zip_bytes(raw_zip)
         assert len(parsed.raw_items) == 1
@@ -749,3 +806,295 @@ def test_assert_org_active_for_execution_blocks_suspended_and_archived(
             assert_org_active_for_execution(db, org.id)
         assert exc_arch.value.status_code == 403
         assert exc_arch.value.code == "ORG_INACTIVE"
+
+
+def test_testcase_gen_pool_does_not_starve_other_orgs_when_capped_org_floods_queue(
+    sqlite_sf: sessionmaker[Session],
+    sample_settings: Any,
+) -> None:
+    from concurrent.futures import Future
+
+    with sqlite_sf() as db:
+        org_zero, _sa, oa = _seed_org_and_users(db)
+        org_zero.max_low_inflight = 0
+        org_ready = Organization(
+            name="Ready Org",
+            slug="ready-org",
+            timezone="UTC",
+            status="active",
+            max_low_inflight=2,
+        )
+        db.add(org_ready)
+        db.flush()
+        p_zero = Problem(
+            problem_code="TGZ1",
+            origin_org_id=org_zero.id,
+            visibility="org_only",
+            status="draft",
+            difficulty="easy",
+            created_by=oa.id,
+        )
+        p_ready = Problem(
+            problem_code="TGR1",
+            origin_org_id=org_ready.id,
+            visibility="org_only",
+            status="draft",
+            difficulty="easy",
+            created_by=oa.id,
+        )
+        db.add_all([p_zero, p_ready])
+        db.flush()
+
+        for idx in range(25):
+            db.add(
+                TestcaseGenJob(
+                    job_uuid=f"bbbbbbbb-bbbb-bbbb-bbbb-{idx:012d}",
+                    problem_id=p_zero.id,
+                    org_id=org_zero.id,
+                    triggered_by=oa.id,
+                    mode="ai_auto",
+                    status="queued",
+                )
+            )
+        ready_job = TestcaseGenJob(
+            job_uuid="cccccccc-cccc-cccc-cccc-000000000001",
+            problem_id=p_ready.id,
+            org_id=org_ready.id,
+            triggered_by=oa.id,
+            mode="ai_auto",
+            status="queued",
+        )
+        db.add(ready_job)
+        db.commit()
+
+        settings = sample_settings.model_copy(
+            update={
+                "testgen_max_concurrency": 2,
+                "testgen_batch_wait_timeout_seconds": 60,
+                "testgen_default_org_max_low_inflight": 2,
+            }
+        )
+        pool = TestcaseGenWorkerPool(settings=settings)
+        pool._startup_recovered = True
+        dispatched: list[int] = []
+
+        def _fake_submit(_fn: Any, job_id: int) -> Future[None]:
+            dispatched.append(job_id)
+            fut: Future[None] = Future()
+            fut.set_result(None)
+            return fut
+
+        pool._pool = SimpleNamespace(  # type: ignore[assignment]
+            submit=_fake_submit,
+            shutdown=lambda wait=True, cancel_futures=False: None,
+        )
+        fake_ctx = SimpleNamespace(
+            session_factory=sqlite_sf,
+            settings=settings,
+            redis_clients=SimpleNamespace(mq=object(), cache=object()),
+        )
+
+        claimed = pool.poll_and_dispatch_once(fake_ctx)  # type: ignore[arg-type]
+        pool.shutdown(wait=True)
+        assert claimed == 1
+        assert dispatched == [ready_job.id]
+
+
+def test_org_export_splits_problem_volumes_and_importer_ignores_submissions_quota(
+    sqlite_sf: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    exports_dir = tmp_path / "exports"
+    assets_dir = tmp_path / "assets"
+    testcases_dir = tmp_path / "testcases"
+
+    with sqlite_sf() as db:
+        org, _sa, oa = _seed_org_and_users(db)
+        for idx in range(1, 6):
+            p = Problem(
+                problem_code=f"VOL{idx:03d}",
+                origin_org_id=org.id,
+                visibility="org_only",
+                status="published",
+                difficulty="easy",
+                source_platform="local",
+                external_id=f"VOL_EXT_{idx}",
+                time_limit_ms=1000,
+                memory_limit_kb=262144,
+                created_by=oa.id,
+            )
+            db.add(p)
+            db.flush()
+            db.add(
+                ProblemStatement(
+                    problem_id=p.id,
+                    lang="en",
+                    title=f"Volume Problem {idx}",
+                    description_md=f"Solve volume problem {idx}.",
+                    input_format_md="One int.",
+                    output_format_md="One int.",
+                    constraints_and_hints_md="1 <= n <= 10",
+                    samples_json=[{"input": "1\n", "output": "1\n"}],
+                    is_original=True,
+                )
+            )
+        db.commit()
+
+        built = build_org_export_zip_atomic(
+            db,
+            org=org,
+            public_id="44444444-4444-4444-4444-444444444444",
+            exports_dir=exports_dir,
+            assets_dir=assets_dir,
+            testcases_dir=testcases_dir,
+            max_problems_per_volume=2,
+        )
+        assert built.counts["problems"] == 5
+        assert list(exports_dir.glob(".tmp-*")) == []
+
+        with zipfile.ZipFile(exports_dir / built.file_rel_path, "r") as zf:
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            vols = manifest["problem_import_volumes"]
+            assert vols == [
+                "problems/volumes/problems_part_001.zip",
+                "problems/volumes/problems_part_002.zip",
+                "problems/volumes/problems_part_003.zip",
+            ]
+            reimported_ids: list[str] = []
+            for vol_path in vols:
+                parsed = parse_import_zip_bytes(zf.read(vol_path))
+                assert len(parsed.raw_items) <= 2
+                reimported_ids.extend(item["external_id"] for item in parsed.raw_items)
+            assert reimported_ids == [f"VOL_EXT_{i}" for i in range(1, 6)]
+
+        with pytest.raises(ValueError, match="exceeds Importer v1 limit"):
+            build_org_export_zip_atomic(
+                db,
+                org=org,
+                public_id="44444444-4444-4444-4444-444444444445",
+                exports_dir=exports_dir,
+                assets_dir=assets_dir,
+                testcases_dir=testcases_dir,
+                max_volume_json_bytes=120,
+            )
+        assert list(exports_dir.glob(".tmp-*")) == []
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("submissions/submissions.json", b"[" + (b'"' + b"A" * 1024 + b'",') * 18000 + b'""]')
+        zf.writestr(
+            "problems/problems.json",
+            json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "problems": [
+                        {
+                            "source_platform": "local",
+                            "external_id": "PREFIX_FILTER_1",
+                            "title": "Prefix Filter Problem",
+                            "time_limit_ms": 1000,
+                            "memory_limit_kb": 262144,
+                            "statement": {
+                                "description": "Desc",
+                                "input_format": "In",
+                                "output_format": "Out",
+                                "constraints_and_hints": "None",
+                            },
+                            "samples": [{"input": "1\n", "output": "1\n"}],
+                        }
+                    ],
+                }
+            ),
+        )
+    parsed_scoped = parse_import_zip_bytes(buf.getvalue())
+    assert len(parsed_scoped.raw_items) == 1
+    assert parsed_scoped.raw_items[0]["external_id"] == "PREFIX_FILTER_1"
+
+
+def test_expire_export_row_retains_file_rel_path_on_unlink_error_and_pool_dispatches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_engine = create_engine(
+        f"sqlite:///{tmp_path / 'export_pool.db'}",
+        connect_args={"check_same_thread": False},
+        future=True,
+    )
+    Base.metadata.create_all(db_engine)
+    file_sf = sessionmaker(bind=db_engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+    exports_dir = tmp_path / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    pub_id = "55555555-5555-5555-5555-555555555555"
+    zip_file = exports_dir / f"{pub_id}.zip"
+    zip_file.write_bytes(b"PK\x03\x04dummy")
+
+    with file_sf() as db:
+        org, _sa, oa = _seed_org_and_users(db)
+        exp = OrgExport(
+            public_id=pub_id,
+            org_id=org.id,
+            requested_by=oa.id,
+            status="ready",
+            file_rel_path=f"{pub_id}.zip",
+            size_bytes=9,
+            sha256="e" * 64,
+            expires_at=utc_now() - dt.timedelta(minutes=5),
+            created_at=utc_now() - dt.timedelta(hours=25),
+        )
+        db.add(exp)
+        db.commit()
+
+        orig_unlink = Path.unlink
+
+        def _failing_unlink(self: Path, *args: Any, **kwargs: Any) -> None:
+            if self.name == f"{pub_id}.zip":
+                raise OSError("temporary busy file")
+            orig_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", _failing_unlink)
+        _expire_export_row(db, exp, exports_dir=exports_dir)
+        db.refresh(exp)
+        assert exp.status == "expired"
+        assert exp.file_rel_path == f"{pub_id}.zip"
+        assert zip_file.exists()
+
+        monkeypatch.setattr(Path, "unlink", orig_unlink)
+        purged = purge_expired_org_exports(db, exports_dir)
+        assert purged == 1
+        assert not zip_file.exists()
+        db.refresh(exp)
+        assert exp.file_rel_path is None
+
+        queued_exp = OrgExport(
+            public_id="66666666-6666-6666-6666-666666666666",
+            org_id=org.id,
+            requested_by=oa.id,
+            status="queued",
+            created_at=utc_now(),
+        )
+        db.add(queued_exp)
+        db.commit()
+
+    pool = OrgExportWorkerPool(max_workers=1)
+    fake_ctx = SimpleNamespace(
+        session_factory=file_sf,
+        settings=SimpleNamespace(
+            exports_dir=str(exports_dir),
+            assets_dir=str(tmp_path / "assets"),
+            testcases_dir=str(tmp_path / "testcases"),
+            org_export_ttl_hours=24,
+        ),
+    )
+    dispatched = pool.poll_and_dispatch_once(fake_ctx)  # type: ignore[arg-type]
+    pool.shutdown(wait=True)
+    assert dispatched == 1
+
+    with file_sf() as db:
+        row = db.execute(
+            select(OrgExport).where(OrgExport.public_id == "66666666-6666-6666-6666-666666666666")
+        ).scalar_one()
+        assert row.status == "ready"
+        assert row.file_rel_path == "66666666-6666-6666-6666-666666666666.zip"
+        assert (exports_dir / row.file_rel_path).is_file()
+    db_engine.dispose()
