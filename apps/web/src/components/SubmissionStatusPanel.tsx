@@ -39,6 +39,7 @@ export interface SubmissionStatusPanelProps {
   onToggleOpen: () => void;
   onDismiss: () => void;
   onInspectDetail?: (detail: SubmissionDetail) => void;
+  onReportDataIssue?: (detail: SubmissionDetail) => void;
 }
 
 export function SubmissionStatusPanel({
@@ -47,6 +48,7 @@ export function SubmissionStatusPanel({
   onToggleOpen,
   onDismiss,
   onInspectDetail,
+  onReportDataIssue,
 }: SubmissionStatusPanelProps) {
   if (phase.kind === "idle") {
     return null;
@@ -158,6 +160,16 @@ export function SubmissionStatusPanel({
         </div>
 
         <div className="ws-editor-toolbar-group">
+          {finished && onReportDataIssue ? (
+            <button
+              type="button"
+              className="ws-btn ws-btn-subtle"
+              data-testid="submission-panel-report-btn"
+              onClick={() => onReportDataIssue(finished)}
+            >
+              Report Data Issue
+            </button>
+          ) : null}
           {finished && onInspectDetail ? (
             <button
               type="button"

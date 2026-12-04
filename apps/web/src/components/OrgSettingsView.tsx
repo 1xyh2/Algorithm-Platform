@@ -11,17 +11,34 @@ import {
   downloadOrgExportZip,
   fetchOrgAuditLogs,
   fetchOrgContext,
+  fetchOrgDataIssueReports,
+  fetchOrgEditProposals,
   fetchOrgExports,
   fetchOrgImportTokens,
+  fetchOrgPromotionRequests,
   fetchOrgQuotas,
   isAbortError,
+  triageOrgDataIssueReport,
+  withdrawOrgEditProposal,
+  withdrawOrgPromotionRequest,
 } from "@/lib/api-client";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import {
+  DATA_ISSUE_REASON_LABELS,
+  dataIssueStatusBadgeClass,
+  EDIT_PROPOSAL_TYPE_LABELS,
+  editProposalStatusBadgeClass,
+  promotionStatusBadgeClass,
+} from "@/lib/governance-domain";
 import type {
   AuditLogItem,
+  DataIssueReportItem,
+  EditProposalItem,
   ImportApiTokenSummary,
   OrgContextResponse,
   OrgExportSummary,
   OrganizationQuotas,
+  PromotionRequestItem,
 } from "@/lib/types";
 
 interface LoadedSettingsState {
@@ -30,6 +47,9 @@ interface LoadedSettingsState {
   quotas: OrganizationQuotas;
   tokens: ImportApiTokenSummary[];
   exports: OrgExportSummary[];
+  promotions: PromotionRequestItem[];
+  proposals: EditProposalItem[];
+  reports: DataIssueReportItem[];
 }
 
 interface LoadedAuditState {
@@ -129,8 +149,10 @@ export function OrgSettingsView() {
 
   const [creatingExport, setCreatingExport] = useState(false);
   const [downloadingExportId, setDownloadingExportId] = useState<string | null>(null);
+  const [governanceBusyKey, setGovernanceBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const governanceEnabled = isFeatureEnabled("problemGovernance");
 
   const scopeEpochRef = useRef(0);
   const settingsReqRef = useRef(0);
@@ -139,6 +161,7 @@ export function OrgSettingsView() {
   const auditCtrlRef = useRef<AbortController | null>(null);
   const exportCreateCtrlRef = useRef<AbortController | null>(null);
   const exportDownloadCtrlRef = useRef<AbortController | null>(null);
+  const governanceCtrlRef = useRef<AbortController | null>(null);
 
   const abortAll = useCallback(() => {
     settingsCtrlRef.current?.abort();
@@ -149,6 +172,8 @@ export function OrgSettingsView() {
     exportCreateCtrlRef.current = null;
     exportDownloadCtrlRef.current?.abort();
     exportDownloadCtrlRef.current = null;
+    governanceCtrlRef.current?.abort();
+    governanceCtrlRef.current = null;
   }, []);
 
   const loadSettings = useCallback(
@@ -173,12 +198,22 @@ export function OrgSettingsView() {
       setError(null);
 
       try {
-        const [orgContext, quotas, tokensRes, exportsRes] = await Promise.all([
-          fetchOrgContext(targetOrgId, controller.signal),
-          fetchOrgQuotas(targetOrgId, controller.signal),
-          fetchOrgImportTokens(targetOrgId, controller.signal),
-          fetchOrgExports(targetOrgId, controller.signal),
-        ]);
+        const [orgContext, quotas, tokensRes, exportsRes, promotionsRes, proposalsRes, reportsRes] =
+          await Promise.all([
+            fetchOrgContext(targetOrgId, controller.signal),
+            fetchOrgQuotas(targetOrgId, controller.signal),
+            fetchOrgImportTokens(targetOrgId, controller.signal),
+            fetchOrgExports(targetOrgId, controller.signal),
+            governanceEnabled
+              ? fetchOrgPromotionRequests({ page_size: 20 }, targetOrgId, controller.signal)
+              : Promise.resolve({ items: [], total: 0, page: 1, page_size: 20 }),
+            governanceEnabled
+              ? fetchOrgEditProposals({ page_size: 20 }, targetOrgId, controller.signal)
+              : Promise.resolve({ items: [], total: 0, page: 1, page_size: 20 }),
+            governanceEnabled
+              ? fetchOrgDataIssueReports({ page_size: 20 }, targetOrgId, controller.signal)
+              : Promise.resolve({ items: [], total: 0, page: 1, page_size: 20 }),
+          ]);
         if (
           controller.signal.aborted ||
           requestId !== settingsReqRef.current ||
@@ -192,6 +227,9 @@ export function OrgSettingsView() {
           quotas,
           tokens: tokensRes.items,
           exports: exportsRes.items,
+          promotions: promotionsRes.items,
+          proposals: proposalsRes.items,
+          reports: reportsRes.items,
         });
         setLoading(false);
       } catch (err: unknown) {
@@ -207,7 +245,7 @@ export function OrgSettingsView() {
         setLoading(false);
       }
     },
-    [needsActingOrg, scopeKey, switchingOrg, targetOrgId, waitingForInitialOrg],
+    [governanceEnabled, needsActingOrg, scopeKey, switchingOrg, targetOrgId, waitingForInitialOrg],
   );
 
   const loadAuditLogs = useCallback(
@@ -267,7 +305,7 @@ export function OrgSettingsView() {
         setLoadingAudit(false);
       }
     },
-    [needsActingOrg, scopeKey, switchingOrg, targetOrgId, waitingForInitialOrg],
+    [governanceEnabled, needsActingOrg, scopeKey, switchingOrg, targetOrgId, waitingForInitialOrg],
   );
 
   useEffect(() => {
@@ -277,6 +315,7 @@ export function OrgSettingsView() {
     setAuditState(null);
     setCreatingExport(false);
     setDownloadingExportId(null);
+    setGovernanceBusyKey(null);
     setActionError(null);
     setStatusMessage(null);
     setAuditActionInput("");
@@ -404,6 +443,124 @@ export function OrgSettingsView() {
     setAppliedAction("");
     setAppliedTargetType("");
     setAuditPage(1);
+  };
+
+  const handleWithdrawPromotion = async (req: PromotionRequestItem) => {
+    governanceCtrlRef.current?.abort();
+    const controller = new AbortController();
+    governanceCtrlRef.current = controller;
+    const key = `promo:${req.id}`;
+    setGovernanceBusyKey(key);
+    setActionError(null);
+    setStatusMessage(null);
+    const epoch = scopeEpochRef.current;
+    try {
+      await withdrawOrgPromotionRequest(req.id, null, targetOrgId, controller.signal);
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+        return;
+      }
+      setStatusMessage(`Withdrew promotion request #${req.id} for ${req.problem_code}.`);
+      await loadSettings({ preserveVisible: true });
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      await loadAuditLogs(auditPage, appliedAction, appliedTargetType);
+    } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
+      setActionError(
+        err instanceof ApiClientError ? err.message : "Failed to withdraw promotion request",
+      );
+    } finally {
+      if (governanceCtrlRef.current === controller) {
+        governanceCtrlRef.current = null;
+        if (epoch === scopeEpochRef.current) {
+          setGovernanceBusyKey(null);
+        }
+      }
+    }
+  };
+
+  const handleWithdrawProposal = async (prop: EditProposalItem) => {
+    governanceCtrlRef.current?.abort();
+    const controller = new AbortController();
+    governanceCtrlRef.current = controller;
+    const key = `prop:${prop.id}`;
+    setGovernanceBusyKey(key);
+    setActionError(null);
+    setStatusMessage(null);
+    const epoch = scopeEpochRef.current;
+    try {
+      await withdrawOrgEditProposal(prop.id, null, targetOrgId, controller.signal);
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+        return;
+      }
+      setStatusMessage(`Withdrew edit proposal #${prop.id} for ${prop.problem_code}.`);
+      await loadSettings({ preserveVisible: true });
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      await loadAuditLogs(auditPage, appliedAction, appliedTargetType);
+    } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
+      setActionError(
+        err instanceof ApiClientError ? err.message : "Failed to withdraw edit proposal",
+      );
+    } finally {
+      if (governanceCtrlRef.current === controller) {
+        governanceCtrlRef.current = null;
+        if (epoch === scopeEpochRef.current) {
+          setGovernanceBusyKey(null);
+        }
+      }
+    }
+  };
+
+  const handleOrgReportTriage = async (
+    rep: DataIssueReportItem,
+    action: "downgrade" | "resolve" | "dismiss",
+  ) => {
+    governanceCtrlRef.current?.abort();
+    const controller = new AbortController();
+    governanceCtrlRef.current = controller;
+    const key = `rep:${rep.id}`;
+    setGovernanceBusyKey(key);
+    setActionError(null);
+    setStatusMessage(null);
+    const epoch = scopeEpochRef.current;
+    try {
+      await triageOrgDataIssueReport(rep.id, action, null, targetOrgId, controller.signal);
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
+        return;
+      }
+      setStatusMessage(
+        action === "downgrade"
+          ? `Downgraded ${rep.problem_code} to draft from report #${rep.id}.`
+          : `Marked report #${rep.id} as ${action === "resolve" ? "resolved" : "dismissed"}.`,
+      );
+      await loadSettings({ preserveVisible: true });
+      if (epoch !== scopeEpochRef.current) {
+        return;
+      }
+      await loadAuditLogs(auditPage, appliedAction, appliedTargetType);
+    } catch (err: unknown) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
+        return;
+      }
+      setActionError(
+        err instanceof ApiClientError ? err.message : "Failed to triage data issue report",
+      );
+    } finally {
+      if (governanceCtrlRef.current === controller) {
+        governanceCtrlRef.current = null;
+        if (epoch === scopeEpochRef.current) {
+          setGovernanceBusyKey(null);
+        }
+      }
+    }
   };
 
   if (needsActingOrg) {
@@ -667,6 +824,225 @@ export function OrgSettingsView() {
           </div>
         )}
       </section>
+
+      {governanceEnabled ? (
+        <>
+          <section className="card" data-testid="org-promotions-section">
+            <div className="card-header-row">
+              <h2 className="section-heading" style={{ marginBottom: 0 }}>
+                Promotion Requests ({visibleSettings?.promotions.length ?? 0})
+              </h2>
+              <Link href="/teach/problems" className="btn btn-sm">
+                Submit from Teaching Problems
+              </Link>
+            </div>
+            {loading || !visibleSettings ? (
+              <p className="muted-note">Loading promotion requests...</p>
+            ) : visibleSettings.promotions.length === 0 ? (
+              <p className="muted-note">No promotion requests submitted by this organization yet.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table" data-testid="org-promotions-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Problem</th>
+                      <th>Requester</th>
+                      <th>Status</th>
+                      <th>Note</th>
+                      <th>Created</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleSettings.promotions.map((req) => (
+                      <tr key={req.id} data-testid={`org-promotion-row-${req.id}`}>
+                        <td className="mono">#{req.id}</td>
+                        <td>
+                          <Link href={`/problems/${req.problem_code}`} className="text-link">
+                            <span className="mono">{req.problem_code}</span> · {req.problem_title}
+                          </Link>
+                        </td>
+                        <td className="mono">{req.requested_by_username ?? `#${req.requested_by}`}</td>
+                        <td>
+                          <span className={`badge ${promotionStatusBadgeClass(req.status)}`}>
+                            {req.status}
+                          </span>
+                        </td>
+                        <td>{req.review_note ?? req.request_note ?? "—"}</td>
+                        <td>{formatDateTime(req.created_at)}</td>
+                        <td>
+                          {req.status === "pending" ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              disabled={governanceBusyKey === `promo:${req.id}`}
+                              data-testid={`org-withdraw-promotion-${req.id}`}
+                              onClick={() => void handleWithdrawPromotion(req)}
+                            >
+                              Withdraw
+                            </button>
+                          ) : (
+                            <span className="muted-note">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="card" data-testid="org-proposals-section">
+            <div className="card-header-row">
+              <h2 className="section-heading" style={{ marginBottom: 0 }}>
+                Platform Public Edit Proposals ({visibleSettings?.proposals.length ?? 0})
+              </h2>
+            </div>
+            {loading || !visibleSettings ? (
+              <p className="muted-note">Loading edit proposals...</p>
+            ) : visibleSettings.proposals.length === 0 ? (
+              <p className="muted-note">No edit proposals submitted for promoted problems yet.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table" data-testid="org-proposals-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Problem</th>
+                      <th>Type</th>
+                      <th>Summary</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleSettings.proposals.map((prop) => (
+                      <tr key={prop.id} data-testid={`org-proposal-row-${prop.id}`}>
+                        <td className="mono">#{prop.id}</td>
+                        <td className="mono">{prop.problem_code}</td>
+                        <td>
+                          <span className="badge badge-accent">
+                            {EDIT_PROPOSAL_TYPE_LABELS[prop.proposal_type]}
+                          </span>
+                        </td>
+                        <td>{prop.summary}</td>
+                        <td>
+                          <span className={`badge ${editProposalStatusBadgeClass(prop.status)}`}>
+                            {prop.status}
+                          </span>
+                        </td>
+                        <td>
+                          {prop.status === "pending" ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              disabled={governanceBusyKey === `prop:${prop.id}`}
+                              data-testid={`org-withdraw-proposal-${prop.id}`}
+                              onClick={() => void handleWithdrawProposal(prop)}
+                            >
+                              Withdraw
+                            </button>
+                          ) : (
+                            <span className="muted-note">{prop.review_note ?? "—"}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="card" data-testid="org-data-reports-section">
+            <div className="card-header-row">
+              <h2 className="section-heading" style={{ marginBottom: 0 }}>
+                Organization Data Issue Reports ({visibleSettings?.reports.length ?? 0})
+              </h2>
+            </div>
+            {loading || !visibleSettings ? (
+              <p className="muted-note">Loading data issue reports...</p>
+            ) : visibleSettings.reports.length === 0 ? (
+              <p className="muted-note">No test data issue reports for organization problems.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table" data-testid="org-data-reports-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Problem</th>
+                      <th>Submission</th>
+                      <th>Reason</th>
+                      <th>Description</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleSettings.reports.map((rep) => (
+                      <tr key={rep.id} data-testid={`org-report-row-${rep.id}`}>
+                        <td className="mono">#{rep.id}</td>
+                        <td>
+                          <span className="mono">{rep.problem_code}</span> ({rep.problem_status})
+                        </td>
+                        <td className="mono">#{rep.submission_id}</td>
+                        <td>
+                          <span className="badge badge-warning">
+                            {DATA_ISSUE_REASON_LABELS[rep.reason_category]}
+                          </span>
+                        </td>
+                        <td>{rep.description}</td>
+                        <td>
+                          <span className={`badge ${dataIssueStatusBadgeClass(rep.status)}`}>
+                            {rep.status}
+                          </span>
+                        </td>
+                        <td>
+                          {rep.status === "open" ? (
+                            <div className="row-actions">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                disabled={governanceBusyKey === `rep:${rep.id}`}
+                                data-testid={`org-downgrade-report-${rep.id}`}
+                                onClick={() => void handleOrgReportTriage(rep, "downgrade")}
+                              >
+                                Downgrade
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                disabled={governanceBusyKey === `rep:${rep.id}`}
+                                data-testid={`org-resolve-report-${rep.id}`}
+                                onClick={() => void handleOrgReportTriage(rep, "resolve")}
+                              >
+                                Resolve
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={governanceBusyKey === `rep:${rep.id}`}
+                                data-testid={`org-dismiss-report-${rep.id}`}
+                                onClick={() => void handleOrgReportTriage(rep, "dismiss")}
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="muted-note">{rep.resolution_note ?? "—"}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      ) : null}
 
       <section className="card" data-testid="org-audit-logs-section">
         <div className="card-header-row">

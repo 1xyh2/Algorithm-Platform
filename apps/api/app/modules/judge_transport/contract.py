@@ -29,6 +29,8 @@ JOB_TYPE_PREFIXES: dict[str, JobType] = {
     "sub_": "submission",
     "br_": "batch_run",
 }
+REJUDGE_JOB_PREFIX = "sub_rj_"
+_VALID_PRIORITIES: frozenset[str] = frozenset({"high", "normal", "low"})
 
 _PREFIX_BY_JOB_TYPE: dict[JobType, str] = {v: k for k, v in JOB_TYPE_PREFIXES.items()}
 
@@ -130,6 +132,14 @@ def generate_job_id(job_type: JobType) -> str:
     return f"{_PREFIX_BY_JOB_TYPE[job_type]}{uuid.uuid4().hex}"
 
 
+def generate_rejudge_job_id() -> str:
+    return f"{REJUDGE_JOB_PREFIX}{uuid.uuid4().hex[:29]}"
+
+
+def is_rejudge_job_id(job_id: str) -> bool:
+    return job_id.startswith(REJUDGE_JOB_PREFIX)
+
+
 def infer_job_type(job_id: str) -> JobType | None:
     for prefix, job_type in JOB_TYPE_PREFIXES.items():
         if job_id.startswith(prefix):
@@ -196,6 +206,7 @@ def build_submission_job_envelope(
     bundle_version: int | str,
     checker: dict[str, Any] | None = None,
     stop_on_first_failure: bool = False,
+    priority: Priority = "normal",
     reply_to: str = STREAM_RESULTS_DEFAULT,
     caller_id: str = CALLER_ID_PLATFORM,
     created_at: dt.datetime | None = None,
@@ -214,6 +225,8 @@ def build_submission_job_envelope(
         raise ValueError("bundle_version is required")
     if time_limit_ms <= 0 or memory_limit_kb <= 0:
         raise ValueError("time_limit_ms and memory_limit_kb must be positive")
+    if priority not in _VALID_PRIORITIES:
+        raise ValueError(f"invalid priority {priority!r}")
 
     payload: dict[str, Any] = {
         "language": language,
@@ -236,7 +249,7 @@ def build_submission_job_envelope(
         "job_id": cleaned_job_id,
         "caller_id": caller_id,
         "job_type": "submission",
-        "priority": "normal",
+        "priority": priority,
         "reply_to": cleaned_reply_to,
         "created_at": _utc_rfc3339(created_at),
         "payload": payload,

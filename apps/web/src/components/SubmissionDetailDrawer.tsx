@@ -13,6 +13,7 @@ export interface SubmissionDetailDrawerProps {
   loading?: boolean;
   error?: string | null;
   onClose: () => void;
+  onReportDataIssue?: (submission: SubmissionDetail) => void;
 }
 
 export function SubmissionDetailDrawer({
@@ -20,6 +21,7 @@ export function SubmissionDetailDrawer({
   loading = false,
   error = null,
   onClose,
+  onReportDataIssue,
 }: SubmissionDetailDrawerProps) {
   const [copied, setCopied] = useState(false);
 
@@ -75,14 +77,26 @@ export function SubmissionDetailDrawer({
               </span>
             ) : null}
           </div>
-          <button
-            type="button"
-            className="ws-btn"
-            data-testid="submission-detail-close"
-            onClick={onClose}
-          >
-            Close
-          </button>
+          <div className="ws-editor-toolbar-group">
+            {submission && onReportDataIssue ? (
+              <button
+                type="button"
+                className="ws-btn"
+                data-testid="submission-report-data-issue-btn"
+                onClick={() => onReportDataIssue(submission)}
+              >
+                Report Data Issue
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="ws-btn"
+              data-testid="submission-detail-close"
+              onClick={onClose}
+            >
+              Close
+            </button>
+          </div>
         </div>
 
         <div className="ws-sub-detail-body">

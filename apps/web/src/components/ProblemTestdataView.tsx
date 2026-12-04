@@ -12,8 +12,10 @@ import {
 } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { PromotionRequestModal } from "@/components/PromotionRequestModal";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { TestBundlePanel } from "@/components/TestBundlePanel";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 import {
   ApiClientError,
   cancelAdminTestcaseGenJob,
@@ -121,6 +123,8 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
   const [submitting, setSubmitting] = useState(false);
   const [cancellingUuid, setCancellingUuid] = useState<string | null>(null);
   const [bundleRefreshTick, setBundleRefreshTick] = useState(0);
+  const [promotionModalOpen, setPromotionModalOpen] = useState(false);
+  const governanceEnabled = isFeatureEnabled("problemGovernance");
 
   const scopeEpochRef = useRef(0);
   const loadControllerRef = useRef<AbortController | null>(null);
@@ -216,6 +220,7 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
     setFeedback(null);
     setSubmitting(false);
     setCancellingUuid(null);
+    setPromotionModalOpen(false);
     if (!switchingOrg && !waitingForInitialOrg && !needsActingOrg) {
       void loadAll();
     }
@@ -464,6 +469,21 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
             <span className="badge" data-testid="testdata-problem-difficulty-badge">
               {problem.difficulty}
             </span>
+          ) : null}
+          {governanceEnabled &&
+          mode === "teach" &&
+          problem &&
+          problem.visibility === "org_only" &&
+          problem.status === "published" &&
+          problem.has_test_bundle ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              data-testid="testdata-request-promotion-btn"
+              onClick={() => setPromotionModalOpen(true)}
+            >
+              Request Promotion
+            </button>
           ) : null}
           <Link href={`/problems/${problem?.problem_code ?? problemIdOrCode}`} className="btn btn-sm">
             View Statement
@@ -1065,6 +1085,19 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
           }}
         />
       ) : null}
+
+      <PromotionRequestModal
+        open={promotionModalOpen && problem !== null}
+        problemCode={problem?.problem_code ?? ""}
+        problemTitle={problem?.title ?? ""}
+        actingOrgId={targetOrgId}
+        onClose={() => setPromotionModalOpen(false)}
+        onSubmitted={(req) => {
+          setFeedback(
+            `Submitted promotion request #${req.id} for ${req.problem_code} to Platform Admin.`,
+          );
+        }}
+      />
     </div>
   );
 }

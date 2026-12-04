@@ -15,13 +15,16 @@ from app.models import (
     Classroom,
     ClassStudent,
     ClassTeacher,
+    DataIssueReport,
     ImportApiToken,
     MediaAsset,
     Organization,
     OrgExport,
     Problem,
+    ProblemEditProposal,
     ProblemStatement,
     ProblemTopicTag,
+    PromotionRequest,
     Submission,
     SubmissionDetail,
     TestBundle,
@@ -324,8 +327,8 @@ def test_workspace_models_registered_with_expected_constraints() -> None:
     assert fk.ondelete == "CASCADE"
 
 
-def test_s6_governance_complete_24_table_schema() -> None:
-    expected_24_tables = {
+def test_phase1_complete_27_table_schema() -> None:
+    expected_27_tables = {
         "organizations",
         "users",
         "classes",
@@ -350,9 +353,78 @@ def test_s6_governance_complete_24_table_schema() -> None:
         "testcase_gen_jobs",
         "audit_logs",
         "org_exports",
+        "promotion_requests",
+        "problem_edit_proposals",
+        "data_issue_reports",
     }
-    assert set(Base.metadata.tables.keys()) == expected_24_tables
-    assert len(Base.metadata.tables) == 24
+    assert set(Base.metadata.tables.keys()) == expected_27_tables
+    assert len(Base.metadata.tables) == 27
+
+    promo_tbl = PromotionRequest.__table__
+    assert promo_tbl.primary_key.name == "pk_promotion_requests"
+    assert promo_tbl.columns["pending_flag"].computed is not None
+    assert promo_tbl.columns["pending_flag"].nullable is True
+    assert {c.name for c in promo_tbl.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_promotion_requests_problem_id_pending_flag"
+    }
+    assert {c.name for c in promo_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_promotion_requests_status_valid"
+    }
+    assert {fk.name for fk in promo_tbl.foreign_key_constraints} == {
+        "fk_promotion_requests_problem_id_problems",
+        "fk_promotion_requests_origin_org_id_organizations",
+        "fk_promotion_requests_requested_by_users",
+        "fk_promotion_requests_reviewed_by_users",
+    }
+    for fk in promo_tbl.foreign_key_constraints:
+        assert fk.ondelete == "RESTRICT"
+    assert {ix.name for ix in promo_tbl.indexes} == {
+        "ix_promotion_requests_status_created_at",
+        "ix_promotion_requests_origin_org_id_status_created_at",
+    }
+
+    prop_tbl = ProblemEditProposal.__table__
+    assert prop_tbl.primary_key.name == "pk_problem_edit_proposals"
+    assert {c.name for c in prop_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_problem_edit_proposals_status_valid",
+        "ck_problem_edit_proposals_proposal_type_valid",
+    }
+    assert {fk.name for fk in prop_tbl.foreign_key_constraints} == {
+        "fk_problem_edit_proposals_problem_id_problems",
+        "fk_problem_edit_proposals_origin_org_id_organizations",
+        "fk_problem_edit_proposals_proposed_by_users",
+        "fk_problem_edit_proposals_reviewed_by_users",
+    }
+    for fk in prop_tbl.foreign_key_constraints:
+        assert fk.ondelete == "RESTRICT"
+    assert {ix.name for ix in prop_tbl.indexes} == {
+        "ix_problem_edit_proposals_status_created_at",
+        "ix_problem_edit_proposals_problem_id_status",
+        "ix_problem_edit_proposals_origin_org_id_created_at",
+    }
+
+    rep_tbl = DataIssueReport.__table__
+    assert rep_tbl.primary_key.name == "pk_data_issue_reports"
+    assert rep_tbl.columns["reporter_org_id"].nullable is True
+    assert {c.name for c in rep_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_data_issue_reports_reason_category_valid",
+        "ck_data_issue_reports_status_valid",
+    }
+    assert {fk.name for fk in rep_tbl.foreign_key_constraints} == {
+        "fk_data_issue_reports_problem_id_problems",
+        "fk_data_issue_reports_test_bundle_id_test_bundles",
+        "fk_data_issue_reports_submission_id_submissions",
+        "fk_data_issue_reports_reporter_user_id_users",
+        "fk_data_issue_reports_reporter_org_id_organizations",
+        "fk_data_issue_reports_resolved_by_users",
+    }
+    for fk in rep_tbl.foreign_key_constraints:
+        assert fk.ondelete == "RESTRICT"
+    assert {ix.name for ix in rep_tbl.indexes} == {
+        "ix_data_issue_reports_problem_bundle_status_reporter",
+        "ix_data_issue_reports_status_created_at",
+        "ix_data_issue_reports_reporter_org_id_status",
+    }
 
     audit_tbl = AuditLog.__table__
     assert audit_tbl.primary_key.name == "pk_audit_logs"

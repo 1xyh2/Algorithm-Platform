@@ -105,6 +105,7 @@ export interface WorkspaceEditorPaneProps {
   onSubmissionCreated?: (summary: SubmissionSummary) => void;
   onSubmissionFinished?: (detail: SubmissionDetail) => void;
   onInspectSubmissionDetail?: (detail: SubmissionDetail) => void;
+  onReportDataIssue?: (detail: SubmissionDetail) => void;
   flushSaveRef?: MutableRefObject<(() => Promise<WorkspaceFileDetail | null>) | null>;
 }
 
@@ -145,6 +146,7 @@ export function WorkspaceEditorPane({
   onSubmissionCreated,
   onSubmissionFinished,
   onInspectSubmissionDetail,
+  onReportDataIssue,
   flushSaveRef,
 }: WorkspaceEditorPaneProps) {
   const initialLang = file?.node.language ?? preferredLanguage;
@@ -1908,6 +1910,7 @@ export function WorkspaceEditorPane({
             setInspectedSubmission(detail);
           }
         }}
+        onReportDataIssue={onReportDataIssue}
       />
 
       <CustomRunDrawer
@@ -1928,6 +1931,7 @@ export function WorkspaceEditorPane({
         <SubmissionDetailDrawer
           submission={inspectedSubmission}
           onClose={() => setInspectedSubmission(null)}
+          onReportDataIssue={onReportDataIssue}
         />
       ) : null}
 

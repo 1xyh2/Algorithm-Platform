@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 
 import { AdminAuditLogsView } from "@/components/AdminAuditLogsView";
+import { AdminGovernanceView } from "@/components/AdminGovernanceView";
 import { AdminOrgsView } from "@/components/AdminOrgsView";
 import { AdminSystemHealthView } from "@/components/AdminSystemHealthView";
 import { AppShell } from "@/components/AppShell";
@@ -16,6 +17,7 @@ const ALLOWED_ADMIN_SECTIONS: Record<string, string> = {
   orgs: "Organizations",
   problems: "Public Problems",
   "import-tokens": "Import API Tokens",
+  governance: "Promotion Governance",
   audit: "Audit Logs",
   system: "System Health",
 };
@@ -34,6 +36,7 @@ export default async function AdminSectionPage({ params }: AdminSectionPageProps
   if (
     !label ||
     (section === "import-tokens" && !isFeatureEnabled("importApiTokens")) ||
+    (section === "governance" && !isFeatureEnabled("problemGovernance")) ||
     (section === "audit" && !isFeatureEnabled("orgLifecycleExports")) ||
     (section === "system" && !isFeatureEnabled("systemAlertingOps"))
   ) {
@@ -47,6 +50,8 @@ export default async function AdminSectionPage({ params }: AdminSectionPageProps
         <ProblemManagerView mode="admin" />
       ) : section === "import-tokens" ? (
         <ImportTokensView mode="admin" />
+      ) : section === "governance" ? (
+        <AdminGovernanceView />
       ) : section === "audit" ? (
         <AdminAuditLogsView />
       ) : section === "system" ? (

@@ -29,7 +29,8 @@ from app.models.problem import (
 from app.models.submission import UserProblemStatus
 from app.modules.auth.errors import ApiError
 from app.modules.auth.types import AuthContext, Role
-from app.modules.orgs.quotas import enforce_and_charge_org_storage
+from app.modules.governance import seams as governance_seams
+from app.modules.orgs.quotas import enforce_and_charge_org_storage, lock_organization
 from app.modules.problems.limits import compute_all_effective_limits
 from app.modules.problems.markdown_validation import (
     build_ngram_boolean_query,
@@ -874,7 +875,34 @@ def create_or_update_problem(
                 "FORBIDDEN",
                 "Only Super Admin may set visibility to platform_public",
             )
-        if payload.visibility != "platform_public" and problem.origin_org_id is None:
+        if previous_visibility == "platform_public" and payload.visibility != "platform_public":
+            if governance_seams.is_problem_in_active_contest(db, problem.id):
+                raise ApiError(
+                    409,
+                    "PROBLEM_IN_ACTIVE_CONTEST",
+                    "Cannot demote problem while referenced by an active contest",
+                )
+            resolved_demote_org = (
+                problem.origin_org_id
+                if problem.origin_org_id is not None
+                else (origin_org_id if origin_org_id is not None else ctx.effective_org_id)
+            )
+            if resolved_demote_org is None:
+                raise ApiError(
+                    400,
+                    "ACTING_ORG_REQUIRED",
+                    "Organization scope is required for non-public problems",
+                )
+            if governance_seams.has_cross_org_problem_references(
+                db, problem.id, resolved_demote_org
+            ):
+                raise ApiError(
+                    409,
+                    "CROSS_ORG_REFERENCES_EXIST",
+                    "Cannot demote problem to org_only because other organizations hold historical references; archive it instead",
+                )
+            problem.origin_org_id = resolved_demote_org
+        elif payload.visibility != "platform_public" and problem.origin_org_id is None:
             target_org = origin_org_id if origin_org_id is not None else ctx.effective_org_id
             if target_org is None:
                 raise ApiError(
@@ -886,6 +914,16 @@ def create_or_update_problem(
         problem.visibility = payload.visibility
 
     if payload.status is not None:
+        if (
+            payload.status != problem.status
+            and payload.status in ("archived", "draft")
+            and governance_seams.is_problem_in_active_contest(db, problem.id)
+        ):
+            raise ApiError(
+                409,
+                "PROBLEM_IN_ACTIVE_CONTEST",
+                f"Cannot transition problem to '{payload.status}' while referenced by an active contest",
+            )
         if payload.status == "published":
             resolved_tc_dir = (
                 testcases_dir if testcases_dir is not None else get_settings().testcases_dir
@@ -955,11 +993,13 @@ def create_or_update_problem(
                         )
                     )
                 elif is_org_scoped and problem.origin_org_id is not None:
-                    enforce_and_charge_org_storage(
-                        db,
-                        org_id=problem.origin_org_id,
-                        delta_bytes=bundle_bytes,
-                        charge=True,
+                    lock_organization(db, problem.origin_org_id)
+                    db.execute(
+                        update(Organization)
+                        .where(Organization.id == problem.origin_org_id)
+                        .values(
+                            storage_used_bytes=Organization.storage_used_bytes + bundle_bytes
+                        )
                     )
         if resolved_tags is not None:
             _replace_problem_tags(db, problem.id, resolved_tags)
@@ -998,6 +1038,12 @@ def create_or_update_problem(
 
 
 def archive_problem(db: Session, problem: Problem) -> Problem:
+    if governance_seams.is_problem_in_active_contest(db, problem.id):
+        raise ApiError(
+            409,
+            "PROBLEM_IN_ACTIVE_CONTEST",
+            "Cannot archive problem while referenced by an active contest",
+        )
     problem.status = "archived"
     db.commit()
     return _reload_problem_fresh(db, problem)
