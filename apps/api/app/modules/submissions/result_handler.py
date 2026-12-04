@@ -6,21 +6,24 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from redis import Redis
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from app.core.clock import ClockFn, get_clock_now
 from app.core.config import Settings
-from app.models.contest import Contest
+from app.models.contest import Contest, ContestProblem
 from app.models.org_user import utc_now
 from app.models.problem import Problem
 from app.models.submission import Submission, SubmissionDetail, UserProblemStatus
 from app.modules.contests.aggregation import refresh_contest_participant_score
+from app.modules.contests.scoring import ContestStatus
+from app.modules.contests.standings import refresh_contest_standings_cache_from_factory
 from app.modules.judge_transport.consumer import ResultHandler
 from app.modules.judge_transport.contract import JudgeResultEvent, is_rejudge_job_id
 from app.modules.ops.metrics import record_judge_verdict_metric
-from app.modules.orgs.quotas import release_org_judge_slot
+from app.modules.orgs.quotas import release_org_judge_slot, release_org_low_slot
+from app.modules.profiles.cache import invalidate_profile_analytics_cache_many
 from app.modules.submissions.domain import (
     compute_next_user_problem_status,
     compute_score_pair,
@@ -140,23 +143,31 @@ def recompute_problem_and_user_status(
             .with_for_update()
         ).scalar_one_or_none()
 
-    unfinalized_contest_ids = select(Contest.id).where(Contest.status != "finalized")
+    unfinalized_contest_ids = [
+        int(cid)
+        for cid in db.execute(select(Contest.id).where(Contest.status != "finalized"))
+        .scalars()
+        .all()
+    ]
+
+    sub_filters: list[Any] = [
+        Submission.problem_id == problem_id,
+        Submission.is_terminal.is_(True),
+    ]
+    if unfinalized_contest_ids:
+        sub_filters.append(
+            or_(
+                Submission.context_type != "contest",
+                Submission.context_id.is_(None),
+                Submission.context_id.not_in(unfinalized_contest_ids),
+            )
+        )
     sub_rows_stmt = select(
         Submission.user_id,
         Submission.verdict,
         Submission.finished_at,
         Submission.created_at,
-    ).where(
-        Submission.problem_id == problem_id,
-        Submission.is_terminal.is_(True),
-        or_(
-            Submission.context_type != "contest",
-            Submission.context_id.is_(None),
-            Submission.context_id.not_in(unfinalized_contest_ids),
-        ),
-    )
-    if is_mysql:
-        sub_rows_stmt = sub_rows_stmt.with_for_update(read=True)
+    ).where(*sub_filters)
     terminal_rows = db.execute(sub_rows_stmt).all()
 
     total_cnt = len(terminal_rows)
@@ -384,6 +395,7 @@ def _release_org_slot_safely(
     *,
     job_id: str,
     org_id: int | None,
+    rejudge: bool = False,
 ) -> None:
     try:
         release_org_judge_slot(redis_cache, job_id=job_id, org_id=org_id)
@@ -392,6 +404,14 @@ def _release_org_slot_safely(
             "failed to release org judge inflight slot for submission",
             extra={"judge_job_id": job_id, "org_id": org_id},
         )
+    if rejudge:
+        try:
+            release_org_low_slot(redis_cache, job_id=job_id, org_id=org_id)
+        except Exception:
+            logger.warning(
+                "failed to release org low-lane inflight slot for rejudge submission",
+                extra={"judge_job_id": job_id, "org_id": org_id},
+            )
 
 
 def _apply_terminal_event(
@@ -403,7 +423,9 @@ def _apply_terminal_event(
     clock: ClockFn | None = None,
 ) -> bool:
     post_commit_user_id: int | None = None
+    post_commit_extra_user_ids: list[int] = []
     post_commit_org_id: int | None = None
+    post_commit_contest_id: int | None = None
     post_commit_submission_id: int | None = None
     post_commit_payload: dict[str, Any] | None = None
     verdict = normalize_submission_verdict(event.verdict)
@@ -411,27 +433,59 @@ def _apply_terminal_event(
 
     with session_factory() as db:
         pre_row = db.execute(
-            select(Submission.problem_id, Submission.context_type).where(
-                Submission.judge_job_id == event.job_id
-            )
+            select(
+                Submission.problem_id,
+                Submission.context_type,
+                Submission.context_id,
+            ).where(Submission.judge_job_id == event.job_id)
         ).one_or_none()
         if pre_row is None:
             logger.warning(
                 "submission record missing for terminal judge event",
                 extra={"job_id": event.job_id, "verdict": verdict},
             )
-            _release_org_slot_safely(redis_cache, job_id=event.job_id, org_id=None)
+            _release_org_slot_safely(
+                redis_cache, job_id=event.job_id, org_id=None, rejudge=rejudge
+            )
             return True
 
-        pid, pre_context_type = int(pre_row[0]), str(pre_row[1])
+        pid = int(pre_row[0])
+        pre_context_type = str(pre_row[1])
+        pre_context_id = int(pre_row[2]) if pre_row[2] is not None else None
         db.rollback()
         bind = db.get_bind()
-        if pre_context_type != "contest" and bind is not None and bind.dialect.name == "mysql":
-            db.execute(
-                select(Problem.id)
-                .where(Problem.id == pid)
-                .with_for_update()
-            ).scalar_one_or_none()
+        is_mysql = bind is not None and bind.dialect.name == "mysql"
+        if is_mysql:
+            if pre_context_type == "contest" and pre_context_id is not None:
+                db.execute(
+                    select(Contest.id)
+                    .where(Contest.id == pre_context_id)
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if rejudge:
+                    cp_pids = [
+                        int(row_pid)
+                        for row_pid in db.execute(
+                            select(ContestProblem.problem_id).where(
+                                ContestProblem.contest_id == pre_context_id
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    ]
+                    lock_pids = sorted(set(cp_pids) | {pid})
+                    db.execute(
+                        select(Problem.id)
+                        .where(Problem.id.in_(lock_pids))
+                        .order_by(Problem.id.asc())
+                        .with_for_update()
+                    ).all()
+            else:
+                db.execute(
+                    select(Problem.id)
+                    .where(Problem.id == pid)
+                    .with_for_update()
+                ).scalar_one_or_none()
 
         submission = _lock_submission_by_job_id(db, event.job_id, load_relations=True)
         if submission is None:
@@ -439,7 +493,9 @@ def _apply_terminal_event(
                 "submission record missing for terminal judge event",
                 extra={"job_id": event.job_id, "verdict": verdict},
             )
-            _release_org_slot_safely(redis_cache, job_id=event.job_id, org_id=None)
+            _release_org_slot_safely(
+                redis_cache, job_id=event.job_id, org_id=None, rejudge=rejudge
+            )
             return True
 
         post_commit_org_id = submission.org_id
@@ -454,7 +510,12 @@ def _apply_terminal_event(
                     "ignored_verdict": verdict,
                 },
             )
-            _release_org_slot_safely(redis_cache, job_id=event.job_id, org_id=post_commit_org_id)
+            _release_org_slot_safely(
+                redis_cache,
+                job_id=event.job_id,
+                org_id=post_commit_org_id,
+                rejudge=rejudge,
+            )
             return True
 
         cases_dicts = [c.to_dict() for c in event.cases]
@@ -503,15 +564,64 @@ def _apply_terminal_event(
             detail.case_results_json = cases_dicts
             detail.error_message = event.error
 
+        post_commit_backfill_contest_id: int | None = None
+        post_commit_backfill_force: bool = False
+        post_commit_recompute_single: tuple[int, int, int | None] | None = None
         if submission.context_type == "contest":
             db.flush()
             if submission.context_id is not None:
+                cid = int(submission.context_id)
+                post_commit_contest_id = cid
                 refresh_contest_participant_score(
                     db,
-                    contest_id=int(submission.context_id),
+                    contest_id=cid,
                     user_id=submission.user_id,
                     now=finished_at,
+                    bump_standings_version=True,
                 )
+                if rejudge:
+                    contest_row = db.execute(
+                        select(Contest)
+                        .where(Contest.id == cid)
+                        .execution_options(populate_existing=True)
+                    ).scalar_one_or_none()
+                    if contest_row is not None and contest_row.status in (
+                        ContestStatus.ENDED.value,
+                        ContestStatus.FINALIZED.value,
+                    ):
+                        if contest_row.status == ContestStatus.FINALIZED.value:
+                            post_commit_recompute_single = (
+                                int(submission.problem_id),
+                                int(submission.user_id),
+                                submission.org_id,
+                            )
+                        remaining_pending = int(
+                            db.execute(
+                                select(func.count(Submission.id)).where(
+                                    Submission.context_type == "contest",
+                                    Submission.context_id == cid,
+                                    Submission.is_terminal.is_(False),
+                                )
+                            ).scalar_one()
+                        )
+                        if remaining_pending == 0:
+                            from app.modules.contests.lifecycle import finalize_contest_in_db
+
+                            changed, part_uids = finalize_contest_in_db(
+                                db,
+                                contest_id=cid,
+                                now=finished_at,
+                                force_recompute=(
+                                    contest_row.status == ContestStatus.FINALIZED.value
+                                ),
+                                contest_already_locked=True,
+                                backfill_counters=False,
+                            )
+                            if changed:
+                                post_commit_extra_user_ids = part_uids
+                                post_commit_backfill_contest_id = cid
+                                post_commit_backfill_force = True
+                                post_commit_recompute_single = None
         elif rejudge:
             db.flush()
             recompute_problem_and_user_status(
@@ -554,6 +664,30 @@ def _apply_terminal_event(
 
         db.commit()
 
+        if submission.context_type == "contest" and submission.context_id is not None:
+            if post_commit_backfill_contest_id is not None:
+                from app.modules.contests.lifecycle import backfill_contest_problem_counters
+
+                backfill_contest_problem_counters(
+                    db,
+                    contest_id=post_commit_backfill_contest_id,
+                    now=finished_at,
+                    force_recompute=post_commit_backfill_force,
+                )
+            elif post_commit_recompute_single is not None:
+                b_pid, b_uid, b_org = post_commit_recompute_single
+                bind = db.get_bind()
+                if bind is not None and bind.dialect.name == "mysql":
+                    db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+                recompute_problem_and_user_status(
+                    db,
+                    problem_id=b_pid,
+                    user_ids=[b_uid],
+                    fallback_org_by_user={b_uid: b_org},
+                    now=finished_at,
+                )
+                db.commit()
+
         logger.info(
             "submission terminal result persisted",
             extra={
@@ -571,16 +705,42 @@ def _apply_terminal_event(
             },
         )
 
-    _release_org_slot_safely(redis_cache, job_id=event.job_id, org_id=post_commit_org_id)
+    _release_org_slot_safely(
+        redis_cache,
+        job_id=event.job_id,
+        org_id=post_commit_org_id,
+        rejudge=rejudge,
+    )
     record_judge_verdict_metric(redis_cache, verdict)
 
+    if post_commit_contest_id is not None:
+        refresh_contest_standings_cache_from_factory(
+            session_factory,
+            redis_cache,
+            post_commit_contest_id,
+        )
+
+    users_to_invalidate: list[int] = []
     if post_commit_user_id is not None:
+        users_to_invalidate.append(post_commit_user_id)
+    if post_commit_extra_user_ids:
+        users_to_invalidate.extend(post_commit_extra_user_ids)
+    unique_invalidate = list(dict.fromkeys(users_to_invalidate))
+    if len(unique_invalidate) > 1:
         try:
-            invalidate_profile_analytics_cache(redis_cache, post_commit_user_id)
+            invalidate_profile_analytics_cache_many(redis_cache, unique_invalidate)
+        except Exception:
+            logger.warning(
+                "failed to batch-invalidate profile analytics cache after contest rejudge",
+                extra={"contest_id": post_commit_contest_id},
+            )
+    elif len(unique_invalidate) == 1:
+        try:
+            invalidate_profile_analytics_cache(redis_cache, unique_invalidate[0])
         except Exception:
             logger.warning(
                 "failed to invalidate profile analytics cache after submission finish",
-                extra={"user_id": post_commit_user_id},
+                extra={"user_id": unique_invalidate[0]},
             )
 
     if post_commit_submission_id is not None and post_commit_payload is not None:

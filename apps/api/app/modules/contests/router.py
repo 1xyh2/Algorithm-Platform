@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import datetime as dt
+from typing import Literal
 
-from fastapi import APIRouter, Body, Depends, Query, Request, status
+from fastapi import APIRouter, Body, Depends, Header, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.core.clock import get_now
@@ -16,6 +18,10 @@ from app.modules.auth.rbac import (
     require_org_scope,
 )
 from app.modules.auth.types import AuthContext, OrgScopedAuthContext, Role
+from app.modules.contests.rejudge import (
+    get_contest_rejudge_status,
+    trigger_contest_rejudge,
+)
 from app.modules.contests.schemas import (
     ContestAnnouncementCreateRequest,
     ContestCreateRequest,
@@ -23,6 +29,10 @@ from app.modules.contests.schemas import (
     ContestProblemDetailResponse,
     ContestProblemsPutRequest,
     ContestRegisterRequest,
+    ContestRejudgeRequest,
+    ContestRejudgeResponse,
+    ContestRejudgeStatusResponse,
+    ContestStandingsResponse,
     ContestSubmissionListResponse,
     ContestTargetClassesPutRequest,
     ContestUpdateRequest,
@@ -36,7 +46,9 @@ from app.modules.contests.scoring import ContestStatus, ScoringMode
 from app.modules.contests.service import (
     create_contest,
     create_contest_submission,
+    create_upsolve_submission,
     extend_contest,
+    get_contest_standings,
     get_student_contest_detail,
     get_student_contest_problem,
     get_teach_contest_detail,
@@ -50,6 +62,7 @@ from app.modules.contests.service import (
     replace_contest_problems,
     replace_contest_target_classes,
     replace_contest_whitelist,
+    unfreeze_contest,
     update_contest,
 )
 from app.modules.submissions.schemas import SubmissionCreateRequest, SubmissionSummaryResponse
@@ -133,16 +146,19 @@ def get_teach_contest(
 def patch_teach_contest(
     contest_id: int,
     payload: ContestUpdateRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
     now_utc: dt.datetime = Depends(get_now),
 ) -> TeachContestDetailResponse:
+    redis_cache = request.app.state.redis_clients.cache
     detail = update_contest(
         db,
         scoped=scoped,
         contest_id=contest_id,
         payload=payload,
+        redis_cache=redis_cache,
         now_utc=now_utc,
     )
     record_org_audit(
@@ -280,18 +296,88 @@ def post_teach_contest_publish(
 def post_teach_contest_extend(
     contest_id: int,
     payload: ContestExtendRequest,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
     now_utc: dt.datetime = Depends(get_now),
 ) -> TeachContestDetailResponse:
+    redis_cache = request.app.state.redis_clients.cache
     return extend_contest(
         db,
         scoped=scoped,
         contest_id=contest_id,
         payload=payload,
+        redis_cache=redis_cache,
         audit_recorder=audit_recorder,
         now_utc=now_utc,
+    )
+
+
+@router.post("/teach/contests/{contest_id}/unfreeze", response_model=TeachContestDetailResponse)
+def post_teach_contest_unfreeze(
+    contest_id: int,
+    request: Request,
+    scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
+) -> TeachContestDetailResponse:
+    redis_cache = request.app.state.redis_clients.cache
+    return unfreeze_contest(
+        db,
+        scoped=scoped,
+        contest_id=contest_id,
+        redis_cache=redis_cache,
+        audit_recorder=audit_recorder,
+        now_utc=now_utc,
+    )
+
+
+@router.post(
+    "/teach/contests/{contest_id}/rejudge",
+    response_model=ContestRejudgeResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def post_teach_contest_rejudge(
+    contest_id: int,
+    request: Request,
+    payload: ContestRejudgeRequest | None = Body(default=None),
+    scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
+    audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
+) -> ContestRejudgeResponse:
+    settings: Settings = request.app.state.settings
+    redis_cache = request.app.state.redis_clients.cache
+    return trigger_contest_rejudge(
+        db,
+        scoped=scoped,
+        contest_id=contest_id,
+        payload=payload or ContestRejudgeRequest(),
+        redis_cache=redis_cache,
+        settings=settings,
+        audit_recorder=audit_recorder,
+        now_utc=now_utc,
+    )
+
+
+@router.get(
+    "/teach/contests/{contest_id}/rejudge/status",
+    response_model=ContestRejudgeStatusResponse,
+)
+def get_teach_contest_rejudge_status(
+    contest_id: int,
+    request: Request,
+    scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
+    db: Session = Depends(get_db),
+) -> ContestRejudgeStatusResponse:
+    redis_cache = request.app.state.redis_clients.cache
+    return get_contest_rejudge_status(
+        db,
+        scoped=scoped,
+        contest_id=contest_id,
+        redis_cache=redis_cache,
     )
 
 
@@ -335,6 +421,7 @@ def get_teach_contest_submissions(
     label: str | None = Query(default=None, max_length=8),
     user_id: int | None = Query(default=None, ge=1),
     verdict: str | None = Query(default=None, max_length=16),
+    context_type: Literal["contest", "upsolving", "all"] = Query(default="contest"),
     page: int = Query(default=1, ge=1, le=10000),
     page_size: int = Query(default=50, ge=1, le=200),
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
@@ -347,6 +434,7 @@ def get_teach_contest_submissions(
         label=label,
         user_id=user_id,
         verdict=verdict,
+        context_type=context_type,
         page=page,
         page_size=page_size,
     )
@@ -446,12 +534,76 @@ def post_contest_problem_submission(
 
 
 @router.get(
+    "/contests/{contest_id}/standings",
+    response_model=ContestStandingsResponse,
+    responses={304: {"description": "Not Modified"}},
+)
+def get_contest_standings_route(
+    contest_id: int,
+    request: Request,
+    view: Literal["live", "frozen"] | None = Query(default=None),
+    if_none_match: str | None = Header(default=None, alias="If-None-Match"),
+    ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
+) -> Response:
+    redis_cache = request.app.state.redis_clients.cache
+    not_modified, etag, payload = get_contest_standings(
+        db,
+        ctx=ctx,
+        contest_id=contest_id,
+        redis_cache=redis_cache,
+        requested_view=view,
+        if_none_match=if_none_match,
+        now_utc=now_utc,
+    )
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "private, no-cache",
+    }
+    if not_modified:
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    assert payload is not None
+    return JSONResponse(content=payload, headers=headers)
+
+
+@router.post(
+    "/contests/{contest_id}/problems/{label}/upsolve-submissions",
+    response_model=SubmissionSummaryResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def post_contest_problem_upsolve_submission(
+    contest_id: int,
+    label: str,
+    payload: SubmissionCreateRequest,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
+) -> SubmissionSummaryResponse:
+    settings: Settings = request.app.state.settings
+    redis_clients = request.app.state.redis_clients
+    return create_upsolve_submission(
+        db,
+        ctx=ctx,
+        contest_id=contest_id,
+        label=label,
+        payload=payload,
+        redis_cache=redis_clients.cache,
+        redis_mq=redis_clients.mq,
+        settings=settings,
+        now_utc=now_utc,
+    )
+
+
+@router.get(
     "/contests/{contest_id}/submissions",
     response_model=ContestSubmissionListResponse,
 )
 def get_student_contest_submissions(
     contest_id: int,
     label: str | None = Query(default=None, max_length=8),
+    context_type: Literal["all", "contest", "upsolving"] = Query(default="all"),
     page: int = Query(default=1, ge=1, le=10000),
     page_size: int = Query(default=50, ge=1, le=200),
     ctx: AuthContext = Depends(get_auth_context),
@@ -463,6 +615,7 @@ def get_student_contest_submissions(
         ctx=ctx,
         contest_id=contest_id,
         label=label,
+        context_type=context_type,
         page=page,
         page_size=page_size,
         now_utc=now_utc,

@@ -9,13 +9,39 @@ from app.models.contest import Contest, ContestParticipant, ContestProblem
 from app.models.submission import Submission
 from app.modules.contests.scoring import (
     ContestProblemSpec,
+    ContestStatus,
     ContestSubmissionRecord,
     EnrolledVia,
     EnrollmentMode,
     ParticipationStatus,
-    evaluate_participant_submissions,
+    compute_freeze_at,
+    evaluate_participant_dual_view,
 )
 from app.modules.orgs.quotas import is_mysql_session
+
+
+def _load_contest_problem_specs(
+    db: Session,
+    contest_id: int,
+) -> list[ContestProblemSpec]:
+    cp_rows = (
+        db.execute(
+            select(ContestProblem)
+            .where(ContestProblem.contest_id == contest_id)
+            .order_by(ContestProblem.sort_order.asc(), ContestProblem.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        ContestProblemSpec(
+            problem_id=cp.problem_id,
+            label=cp.label,
+            max_score=int(cp.max_score),
+            wrong_penalty=int(cp.wrong_penalty),
+        )
+        for cp in cp_rows
+    ]
 
 
 def refresh_contest_participant_score(
@@ -24,29 +50,22 @@ def refresh_contest_participant_score(
     contest_id: int,
     user_id: int,
     now: dt.datetime,
-) -> None:
+    bump_standings_version: bool = True,
+) -> int | None:
     contest_stmt = (
         select(Contest)
         .where(Contest.id == contest_id)
         .execution_options(populate_existing=True)
     )
     if is_mysql_session(db):
-        contest_stmt = contest_stmt.with_for_update(read=True)
+        contest_stmt = contest_stmt.with_for_update()
     contest = db.execute(contest_stmt).scalar_one_or_none()
     if contest is None:
-        return
+        return None
 
-    cp_rows = (
-        db.execute(
-            select(ContestProblem)
-            .where(ContestProblem.contest_id == contest.id)
-            .order_by(ContestProblem.sort_order.asc(), ContestProblem.id.asc())
-        )
-        .scalars()
-        .all()
-    )
-    if not cp_rows:
-        return
+    specs = _load_contest_problem_specs(db, contest.id)
+    if not specs:
+        return int(contest.standings_version)
 
     part_stmt = (
         select(ContestParticipant)
@@ -95,15 +114,6 @@ def refresh_contest_participant_score(
         subs_stmt = subs_stmt.with_for_update(read=True)
     terminal_subs = db.execute(subs_stmt).scalars().all()
 
-    specs = [
-        ContestProblemSpec(
-            problem_id=cp.problem_id,
-            label=cp.label,
-            max_score=int(cp.max_score),
-            wrong_penalty=int(cp.wrong_penalty),
-        )
-        for cp in cp_rows
-    ]
     records = [
         ContestSubmissionRecord(
             submission_id=sub.id,
@@ -116,19 +126,36 @@ def refresh_contest_participant_score(
         )
         for sub in terminal_subs
     ]
-    result = evaluate_participant_submissions(
+    freeze_at = compute_freeze_at(
+        end_at=contest.end_at,
+        freeze_minutes_before_end=int(contest.freeze_minutes_before_end),
+    )
+    dual = evaluate_participant_dual_view(
         contest.scoring_mode,
         specs,
         records,
         start_at=contest.start_at,
         end_at=contest.end_at,
+        freeze_at=freeze_at,
     )
 
-    participant.participation_status = ParticipationStatus.ACTIVE.value
-    participant.submission_count = result.submission_count
-    participant.score = result.score
-    participant.solved_count = result.solved_count
-    participant.penalty = result.penalty
-    participant.last_effective_at = result.last_effective_at
-    participant.problem_states_json = result.problem_states_to_json()
+    if dual.live.submission_count > 0:
+        participant.participation_status = ParticipationStatus.ACTIVE.value
+    elif contest.status == ContestStatus.FINALIZED.value:
+        participant.participation_status = ParticipationStatus.ABSENT.value
+    else:
+        participant.participation_status = ParticipationStatus.ENROLLED.value
+
+    participant.submission_count = dual.live.submission_count
+    participant.score = dual.live.score
+    participant.solved_count = dual.live.solved_count
+    participant.penalty = dual.live.penalty
+    participant.last_effective_at = dual.live.last_effective_at
+    participant.problem_states_json = dual.problem_states_to_json()
     participant.updated_at = now
+
+    if bump_standings_version:
+        contest.standings_version = int(contest.standings_version) + 1
+        contest.updated_at = now
+
+    return int(contest.standings_version)

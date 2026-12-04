@@ -17,6 +17,7 @@ import {
   SCORING_MODE_META,
   formatContestCountdown,
   formatContestTimestamp,
+  isUpsolvingActive,
   parseUtcIsoMs,
   type ContestSubmissionItem,
   type StudentContestDetail,
@@ -187,12 +188,17 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
   const statusMeta = CONTEST_STATUS_META[contest.effective_status];
   const modeMeta = SCORING_MODE_META[contest.scoring_mode];
   const enrollMeta = ENROLLMENT_MODE_META[contest.enrollment_mode];
+  const upsolvingOpen = isUpsolvingActive(contest.effective_status, contest.upsolving_enabled);
+  const canViewStandings =
+    user.role !== "student" || !contest.hide_standings_from_students;
   const countdownText =
     contest.effective_status === "scheduled"
       ? `Starts in ${formatContestCountdown(contest.start_at, nowMs)}`
       : contest.effective_status === "running"
         ? `Ends in ${formatContestCountdown(contest.end_at, nowMs)}`
-        : "Contest Ended";
+        : contest.effective_status === "finalized"
+          ? "Contest Finalized"
+          : "Contest Ended";
 
   return (
     <div className="app-main" data-testid="student-contest-detail-view">
@@ -216,12 +222,26 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
             </span>
             <span className="contest-mode-pill">{enrollMeta.label}</span>
             {contest.is_exam_mode ? <span className="contest-exam-pill">Exam Mode</span> : null}
+            {upsolvingOpen ? (
+              <span className="contest-upsolving-pill" data-testid="contest-upsolving-badge">
+                Upsolving Open
+              </span>
+            ) : null}
           </div>
         </div>
         <div className="row-actions">
           <span className="contest-countdown-chip" data-testid="student-contest-countdown">
             {countdownText}
           </span>
+          {canViewStandings ? (
+            <Link
+              href={`/contests/${contest.id}/standings`}
+              className="btn btn-primary btn-sm"
+              data-testid="student-open-standings-btn"
+            >
+              Standings
+            </Link>
+          ) : null}
           <button type="button" className="btn btn-sm" onClick={() => void loadContest()}>
             Refresh
           </button>
@@ -250,6 +270,14 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
             : ""}
         </p>
       </div>
+
+      {upsolvingOpen ? (
+        <div className="contest-upsolving-banner" data-testid="student-contest-upsolving-banner">
+          <strong>Upsolving Enabled:</strong> This contest has ended. Submissions now run in
+          Upsolving mode and update your personal practice progress without changing finalized
+          contest standings.
+        </div>
+      ) : null}
 
       {contest.announcements.length > 0 ? (
         <section className="card" style={{ marginBottom: 16 }} data-testid="contest-announcements">
@@ -376,7 +404,7 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
                               className="btn btn-primary btn-sm"
                               data-testid={`open-contest-problem-${prob.label}`}
                             >
-                              Solve
+                              {upsolvingOpen ? "Upsolve" : "Solve"}
                             </Link>
                           </td>
                         </tr>
@@ -412,7 +440,12 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
                           onClick={() => void handleOpenSubmission(sub.id)}
                           data-testid={`contest-submission-row-${sub.id}`}
                         >
-                          <td className="mono">#{sub.id}</td>
+                          <td className="mono">
+                            #{sub.id}{" "}
+                            {sub.context_type === "upsolving" ? (
+                              <span className="contest-upsolving-pill">Upsolve</span>
+                            ) : null}
+                          </td>
                           <td className="mono">{sub.label ?? sub.problem_code ?? "-"}</td>
                           <td>
                             {sub.blind_masked ? (

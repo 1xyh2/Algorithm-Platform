@@ -549,7 +549,7 @@ def _can_teacher_view_contest_submission(
 ) -> bool:
     if (
         ctx.actor_user.role != Role.TEACHER
-        or submission.context_type != "contest"
+        or submission.context_type not in ("contest", "upsolving")
         or submission.context_id is None
         or submission.org_id != ctx.effective_org_id
     ):
@@ -602,7 +602,7 @@ def get_visible_submission_or_404(
     if submission is None:
         raise ApiError(404, "SUBMISSION_NOT_FOUND", "Submission not found")
     if (
-        submission.context_type == "contest"
+        submission.context_type in ("contest", "upsolving")
         and ctx.actor_user.role == Role.TEACHER
     ):
         if not _can_teacher_view_contest_submission(db, ctx, submission):

@@ -16,12 +16,16 @@ import {
 import {
   extendTeachContest,
   fetchTeachContestDetail,
+  fetchTeachContestRejudgeStatus,
   fetchTeachContestSubmissions,
   postTeachContestAnnouncement,
   publishTeachContest,
   replaceTeachContestProblems,
   replaceTeachContestTargetClasses,
   replaceTeachContestWhitelist,
+  triggerTeachContestRejudge,
+  unfreezeTeachContest,
+  updateTeachContest,
 } from "@/lib/contest-api";
 import {
   CONTEST_STATUS_META,
@@ -30,6 +34,7 @@ import {
   defaultContestLabel,
   defaultWrongPenaltyForMode,
   formatContestTimestamp,
+  type ContestRejudgeStatusResponse,
   type ContestSubmissionItem,
   type TeachContestDetail,
 } from "@/lib/contest-domain";
@@ -79,6 +84,14 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
   const [extendReason, setExtendReason] = useState("");
   const [announcementText, setAnnouncementText] = useState("");
 
+  const [rejudgeScope, setRejudgeScope] = useState<"contest" | "problem" | "submissions">(
+    "contest",
+  );
+  const [rejudgeProblemId, setRejudgeProblemId] = useState<string>("");
+  const [selectedRejudgeSubIds, setSelectedRejudgeSubIds] = useState<number[]>([]);
+  const [upgradePinnedBundle, setUpgradePinnedBundle] = useState(false);
+  const [rejudgeStatus, setRejudgeStatus] = useState<ContestRejudgeStatusResponse | null>(null);
+
   const [selectedSub, setSelectedSub] = useState<SubmissionDetail | null>(null);
   const [loadingSub, setLoadingSub] = useState(false);
   const [subError, setSubError] = useState<string | null>(null);
@@ -117,7 +130,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
     setLoading(true);
     setError(null);
     try {
-      const [detail, subResp, classList, studentList, teachProbResp, browseProbResp] =
+      const [detail, subResp, classList, studentList, teachProbResp, browseProbResp, rjStatus] =
         await Promise.all([
           fetchTeachContestDetail(contestId, targetOrgId, controller.signal),
           fetchTeachContestSubmissions(
@@ -130,6 +143,9 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
           fetchTeachOrgStudents(targetOrgId, controller.signal),
           fetchTeachProblems({ page: 1, page_size: 100 }, targetOrgId, controller.signal),
           fetchProblems({ page: 1, page_size: 100 }, targetOrgId, controller.signal),
+          fetchTeachContestRejudgeStatus(contestId, targetOrgId, controller.signal).catch(
+            () => null,
+          ),
         ]);
       if (controller.signal.aborted || reqId !== reqRef.current) {
         return;
@@ -150,6 +166,10 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
       setClasses(classList);
       setStudents(studentList);
       setAvailableProblems(Array.from(merged.values()));
+      setRejudgeStatus(rjStatus);
+      if (!rejudgeProblemId && detail.problems.length > 0) {
+        setRejudgeProblemId(String(detail.problems[0].problem_id));
+      }
       setLoading(false);
     } catch (err: unknown) {
       if (controller.signal.aborted || reqId !== reqRef.current || isAbortError(err)) {
@@ -167,6 +187,23 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
     void loadAll();
     return () => controllerRef.current?.abort();
   }, [isSuperAdmin, loadingOrgs, switchingOrg, loadAll]);
+
+  useEffect(() => {
+    if (!rejudgeStatus?.in_progress) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void fetchTeachContestRejudgeStatus(contestId, targetOrgId)
+        .then((nextStatus) => {
+          setRejudgeStatus(nextStatus);
+          if (!nextStatus.in_progress) {
+            void loadAll();
+          }
+        })
+        .catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [contestId, loadAll, rejudgeStatus?.in_progress, targetOrgId]);
 
   const handlePublish = async () => {
     setBusyAction("publish");
@@ -279,6 +316,99 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
     }
   };
 
+  const handleUnfreeze = async () => {
+    setBusyAction("unfreeze");
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated = await unfreezeTeachContest(contestId, targetOrgId);
+      syncFromDetail(updated);
+      setFeedback("Standings unfrozen and cache refreshed.");
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to unfreeze standings");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleUpsolving = async () => {
+    if (!contest) {
+      return;
+    }
+    setBusyAction("upsolving");
+    setError(null);
+    setFeedback(null);
+    try {
+      const nextVal = !contest.upsolving_enabled;
+      const updated = await updateTeachContest(
+        contestId,
+        { upsolving_enabled: nextVal },
+        targetOrgId,
+      );
+      syncFromDetail(updated);
+      setFeedback(
+        nextVal
+          ? "Upsolving enabled. Participants can submit post-contest practice solutions without affecting finalized ranks."
+          : "Upsolving disabled.",
+      );
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to toggle upsolving");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTriggerRejudge = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!contest) {
+      return;
+    }
+    const payload: {
+      problem_id?: number;
+      submission_ids?: number[];
+      upgrade_pinned_bundle: boolean;
+    } = {
+      upgrade_pinned_bundle: upgradePinnedBundle,
+    };
+    if (rejudgeScope === "problem") {
+      const pid = Number.parseInt(rejudgeProblemId, 10);
+      if (!Number.isInteger(pid) || pid <= 0) {
+        setError("Select a contest problem to rejudge.");
+        return;
+      }
+      payload.problem_id = pid;
+    } else if (rejudgeScope === "submissions") {
+      if (selectedRejudgeSubIds.length === 0) {
+        setError("Select at least one submission from the table below to rejudge.");
+        return;
+      }
+      payload.submission_ids = selectedRejudgeSubIds;
+    }
+
+    setBusyAction("rejudge");
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await triggerTeachContestRejudge(contestId, payload, targetOrgId);
+      setFeedback(
+        `Queued ${res.queued_count} submission(s) for low-lane paced rejudge` +
+          (res.upgraded_problem_ids.length > 0
+            ? ` (upgraded pinned bundle for ${res.upgraded_problem_ids.length} problem(s)).`
+            : "."),
+      );
+      setSelectedRejudgeSubIds([]);
+      const nextStatus = await fetchTeachContestRejudgeStatus(contestId, targetOrgId).catch(
+        () => null,
+      );
+      setRejudgeStatus(nextStatus);
+      await loadAll();
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to trigger contest rejudge");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleOpenSub = async (submissionId: number) => {
     setLoadingSub(true);
     setSubError(null);
@@ -367,6 +497,43 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
         </div>
 
         <div className="row-actions">
+          {contest.status !== "draft" ? (
+            <Link
+              href={`/contests/${contest.id}/standings`}
+              className="btn btn-sm"
+              data-testid="teach-open-standings-btn"
+            >
+              Standings
+            </Link>
+          ) : null}
+          {contest.freeze_minutes_before_end > 0 &&
+          !contest.unfrozen_at &&
+          contest.status !== "draft" ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busyAction === "unfreeze"}
+              onClick={() => void handleUnfreeze()}
+              data-testid="teach-unfreeze-btn"
+            >
+              {busyAction === "unfreeze" ? "Unfreezing..." : "Unfreeze Standings"}
+            </button>
+          ) : null}
+          {contest.status !== "draft" ? (
+            <button
+              type="button"
+              className={`btn btn-sm ${contest.upsolving_enabled ? "btn-primary" : ""}`}
+              disabled={busyAction === "upsolving"}
+              onClick={() => void handleToggleUpsolving()}
+              data-testid="contest-upsolving-toggle-btn"
+            >
+              {busyAction === "upsolving"
+                ? "Updating..."
+                : contest.upsolving_enabled
+                  ? "Upsolving: ON"
+                  : "Upsolving: OFF"}
+            </button>
+          ) : null}
           <button type="button" className="btn btn-sm" onClick={() => void loadAll()}>
             Refresh
           </button>
@@ -451,9 +618,19 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
                   <td className="mono">{p.wrong_penalty}</td>
                   <td className="mono">
                     {p.pinned_bundle_id ? (
-                      <span className="contest-pin-chip" data-testid={`pinned-bundle-${p.label}`}>
-                        {p.pinned_bundle_id} v{p.pinned_bundle_version} ({p.pinned_time_limit_ms}ms)
-                      </span>
+                      <div className="row-actions" style={{ gap: 6 }}>
+                        <span className="contest-pin-chip" data-testid={`pinned-bundle-${p.label}`}>
+                          {p.pinned_bundle_id} v{p.pinned_bundle_version} ({p.pinned_time_limit_ms}ms)
+                        </span>
+                        {p.update_available ? (
+                          <span
+                            className="contest-update-badge"
+                            data-testid={`bundle-update-available-${p.label}`}
+                          >
+                            Update Available (v{p.latest_bundle_version})
+                          </span>
+                        ) : null}
+                      </div>
                     ) : (
                       <span className="muted-note">
                         Unpinned (active: {p.active_bundle_id ?? "none"}
@@ -670,6 +847,103 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
         </section>
       </div>
 
+      {contest.effective_status !== "draft" && contest.effective_status !== "scheduled" ? (
+        <section className="card section-stack" data-testid="contest-rejudge-panel">
+          <div className="asgn-header-row">
+            <h2 className="section-heading" style={{ margin: 0 }}>
+              Scoped Contest Rejudge (Low-Lane Paced)
+            </h2>
+            {rejudgeStatus ? (
+              <span
+                className={`contest-mode-pill mono ${rejudgeStatus.in_progress ? "contest-rejudge-active" : ""}`}
+                data-testid="contest-rejudge-status"
+              >
+                {rejudgeStatus.in_progress
+                  ? `Rejudging: ${rejudgeStatus.pending_count} pending (${rejudgeStatus.running_count} running, ${rejudgeStatus.queued_count} queued)`
+                  : `Idle · ${rejudgeStatus.total_submissions} contest submission(s)`}
+              </span>
+            ) : null}
+          </div>
+          <form onSubmit={(event) => void handleTriggerRejudge(event)} className="section-stack">
+            <div className="row-actions" style={{ flexWrap: "wrap", gap: 12 }}>
+              <label className="asgn-checkbox-item">
+                <input
+                  type="radio"
+                  name="rejudge-scope"
+                  checked={rejudgeScope === "contest"}
+                  onChange={() => setRejudgeScope("contest")}
+                  data-testid="rejudge-scope-contest"
+                />
+                <span>Full Contest</span>
+              </label>
+              <label className="asgn-checkbox-item">
+                <input
+                  type="radio"
+                  name="rejudge-scope"
+                  checked={rejudgeScope === "problem"}
+                  onChange={() => setRejudgeScope("problem")}
+                  data-testid="rejudge-scope-problem"
+                />
+                <span>Single Problem</span>
+              </label>
+              <label className="asgn-checkbox-item">
+                <input
+                  type="radio"
+                  name="rejudge-scope"
+                  checked={rejudgeScope === "submissions"}
+                  onChange={() => setRejudgeScope("submissions")}
+                  data-testid="rejudge-scope-submissions"
+                />
+                <span>Selected Submissions ({selectedRejudgeSubIds.length})</span>
+              </label>
+            </div>
+
+            {rejudgeScope === "problem" ? (
+              <div className="field" style={{ maxWidth: 360 }}>
+                <label htmlFor="rejudge-problem-select">Target Problem</label>
+                <select
+                  id="rejudge-problem-select"
+                  className="input"
+                  value={rejudgeProblemId}
+                  onChange={(event) => setRejudgeProblemId(event.target.value)}
+                  data-testid="rejudge-problem-select"
+                >
+                  {contest.problems.map((p) => (
+                    <option key={p.problem_id} value={String(p.problem_id)}>
+                      {p.label} — {p.problem_code} ({p.title})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
+
+            <label className="asgn-checkbox-item">
+              <input
+                type="checkbox"
+                checked={upgradePinnedBundle}
+                onChange={(event) => setUpgradePinnedBundle(event.target.checked)}
+                data-testid="rejudge-upgrade-bundle-checkbox"
+              />
+              <span>
+                Upgrade pinned Test Bundle &amp; limits to latest published version before rejudging
+                (audited to audit_logs)
+              </span>
+            </label>
+
+            <div className="row-actions">
+              <button
+                type="submit"
+                className="btn btn-primary btn-sm"
+                disabled={busyAction === "rejudge"}
+                data-testid="contest-rejudge-submit-btn"
+              >
+                {busyAction === "rejudge" ? "Queueing Rejudge..." : "Trigger Rejudge"}
+              </button>
+            </div>
+          </form>
+        </section>
+      ) : null}
+
       <section className="card section-stack" data-testid="teach-contest-submissions-panel">
         <div className="asgn-header-row">
           <h2 className="section-heading" style={{ margin: 0 }}>
@@ -686,6 +960,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
             <table className="data-table">
               <thead>
                 <tr>
+                  <th style={{ width: 32 }}>Sel</th>
                   <th>ID</th>
                   <th>Student</th>
                   <th>Problem</th>
@@ -704,6 +979,21 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
                     onClick={() => void handleOpenSub(sub.id)}
                     data-testid={`teach-contest-sub-row-${sub.id}`}
                   >
+                    <td onClick={(event) => event.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        aria-label={`Select submission ${sub.id}`}
+                        checked={selectedRejudgeSubIds.includes(sub.id)}
+                        onChange={() =>
+                          setSelectedRejudgeSubIds((prev) =>
+                            prev.includes(sub.id)
+                              ? prev.filter((id) => id !== sub.id)
+                              : [...prev, sub.id],
+                          )
+                        }
+                        data-testid={`rejudge-select-sub-${sub.id}`}
+                      />
+                    </td>
                     <td className="mono">#{sub.id}</td>
                     <td>{sub.display_name || sub.username || `#${sub.user_id}`}</td>
                     <td className="mono">{sub.label ?? sub.problem_code ?? "-"}</td>

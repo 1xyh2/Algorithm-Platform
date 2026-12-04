@@ -15,6 +15,12 @@ from app.models.org_user import Organization, utc_now
 from app.models.testcase_gen import TestcaseGenJob
 from app.modules.auth.types import OrgStatus
 from app.modules.ops.metrics import record_ai_testgen_metric
+from app.modules.orgs.quotas import (
+    acquire_org_low_slot,
+    get_org_low_inflight,
+    release_org_low_slot,
+    sync_org_low_slot_members,
+)
 from app.modules.testcase_gen.batch_runner import BatchRunClient
 from app.modules.testcase_gen.domain import RUNNING_JOB_STATUSES
 from app.modules.testcase_gen.executor import TestcaseGenExecutor
@@ -112,7 +118,7 @@ class TestcaseGenWorkerPool:
 
         max_global = self._settings.testgen_max_concurrency
 
-        claimed_ids: list[int] = []
+        claimed_items: list[tuple[int, int | None]] = []
         with self._lock:
             local_inflight = set(self._inflight_job_ids)
             is_startup = not self._startup_recovered
@@ -120,6 +126,7 @@ class TestcaseGenWorkerPool:
         if len(local_inflight) >= max_global and not is_startup:
             return 0
 
+        redis_cache = getattr(getattr(ctx, "redis_clients", None), "cache", None)
         with ctx.session_factory() as db:
             try:
                 self._recover_stale_running_jobs(
@@ -145,9 +152,26 @@ class TestcaseGenWorkerPool:
 
             active_ids = {int(row[0]) for row in active_rows} | local_inflight
             org_active_counts: dict[int, int] = defaultdict(int)
+            org_active_tgen_members: dict[int, list[str]] = defaultdict(list)
             for row_id, row_org_id in active_rows:
                 if row_org_id is not None:
-                    org_active_counts[int(row_org_id)] += 1
+                    oid_int = int(row_org_id)
+                    org_active_counts[oid_int] += 1
+                    org_active_tgen_members[oid_int].append(f"tgen:{int(row_id)}")
+
+            for oid_int, member_ids in org_active_tgen_members.items():
+                try:
+                    sync_org_low_slot_members(
+                        redis_cache,
+                        org_id=oid_int,
+                        active_job_ids=member_ids,
+                        ttl_seconds=self._stale_timeout_seconds,
+                    )
+                except Exception:
+                    logger.warning(
+                        "failed to sync active testcase_gen low-lane slots to redis",
+                        extra={"org_id": oid_int},
+                    )
 
             available_slots = max_global - len(active_ids)
             if available_slots <= 0:
@@ -204,14 +228,20 @@ class TestcaseGenWorkerPool:
 
             excluded_org_ids: set[int] = set(inactive_org_ids)
             for oid, (ostatus, ocap) in org_policies.items():
+                redis_low_count = 0
+                try:
+                    redis_low_count = get_org_low_inflight(redis_cache, oid)
+                except Exception:
+                    redis_low_count = 0
+                effective_low = max(org_active_counts[oid], redis_low_count)
                 if ostatus != OrgStatus.ACTIVE.value or (
-                    ocap is not None and org_active_counts[oid] >= ocap
+                    ocap is not None and effective_low >= ocap
                 ):
                     excluded_org_ids.add(oid)
 
             attempts = 0
             max_attempts = max(available_slots * 4, 8)
-            while len(claimed_ids) < available_slots and attempts < max_attempts:
+            while len(claimed_items) < available_slots and attempts < max_attempts:
                 attempts += 1
                 stmt = select(TestcaseGenJob).where(TestcaseGenJob.status == "queued")
                 if active_ids:
@@ -229,6 +259,28 @@ class TestcaseGenWorkerPool:
                 if job is None:
                     break
 
+                slot_acquired = False
+                if job.org_id is not None:
+                    policy = org_policies.get(job.org_id)
+                    cap = policy[1] if policy is not None else None
+                    try:
+                        slot_res = acquire_org_low_slot(
+                            redis_cache,
+                            org_id=job.org_id,
+                            job_id=f"tgen:{job.id}",
+                            max_low_inflight=cap,
+                            ttl_seconds=self._stale_timeout_seconds,
+                        )
+                        if not slot_res.allowed:
+                            excluded_org_ids.add(job.org_id)
+                            continue
+                        slot_acquired = True
+                    except Exception:
+                        logger.warning(
+                            "failed to acquire shared org low-lane slot for testcase_gen job",
+                            extra={"org_id": job.org_id, "job_id": job.id},
+                        )
+
                 now = utc_now()
                 initial_status = _initial_running_status(job.mode)
                 claim = db.execute(
@@ -242,10 +294,19 @@ class TestcaseGenWorkerPool:
                 )
                 db.commit()
                 if claim.rowcount != 1:
+                    if slot_acquired and job.org_id is not None:
+                        try:
+                            release_org_low_slot(
+                                redis_cache,
+                                job_id=f"tgen:{job.id}",
+                                org_id=job.org_id,
+                            )
+                        except Exception:
+                            pass
                     active_ids.add(job.id)
                     continue
 
-                claimed_ids.append(job.id)
+                claimed_items.append((job.id, job.org_id))
                 active_ids.add(job.id)
                 if job.org_id is not None:
                     org_active_counts[job.org_id] += 1
@@ -253,7 +314,7 @@ class TestcaseGenWorkerPool:
                     if policy is not None and policy[1] is not None and org_active_counts[job.org_id] >= policy[1]:
                         excluded_org_ids.add(job.org_id)
 
-        if not claimed_ids:
+        if not claimed_items:
             return 0
 
         batch_client = BatchRunClient(
@@ -270,22 +331,45 @@ class TestcaseGenWorkerPool:
             stop_event=self._stop_event,
         )
 
+        org_by_job_id = {jid: oid for jid, oid in claimed_items}
+
         def _run_job_and_record(target_job_id: int) -> None:
-            executor.execute_job(target_job_id)
+            target_org_id = org_by_job_id.get(target_job_id)
             try:
-                with ctx.session_factory() as db:
-                    final_status = db.execute(
-                        select(TestcaseGenJob.status).where(TestcaseGenJob.id == target_job_id)
-                    ).scalar_one_or_none()
-                if final_status:
-                    record_ai_testgen_metric(ctx.redis_clients.cache, str(final_status))
-            except Exception:
-                return
+                executor.execute_job(target_job_id)
+                try:
+                    with ctx.session_factory() as db:
+                        final_status = db.execute(
+                            select(TestcaseGenJob.status).where(TestcaseGenJob.id == target_job_id)
+                        ).scalar_one_or_none()
+                    if final_status:
+                        record_ai_testgen_metric(ctx.redis_clients.cache, str(final_status))
+                except Exception:
+                    return
+            finally:
+                if target_org_id is not None:
+                    try:
+                        release_org_low_slot(
+                            redis_cache,
+                            job_id=f"tgen:{target_job_id}",
+                            org_id=target_org_id,
+                        )
+                    except Exception:
+                        pass
 
         dispatched = 0
-        for job_id in claimed_ids:
+        for job_id, job_org_id in claimed_items:
             with self._lock:
                 if self._stop_event.is_set():
+                    if job_org_id is not None:
+                        try:
+                            release_org_low_slot(
+                                redis_cache,
+                                job_id=f"tgen:{job_id}",
+                                org_id=job_org_id,
+                            )
+                        except Exception:
+                            pass
                     break
                 self._inflight_job_ids.add(job_id)
                 future = self._pool.submit(_run_job_and_record, job_id)

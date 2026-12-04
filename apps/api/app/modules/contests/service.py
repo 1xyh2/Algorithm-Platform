@@ -6,7 +6,7 @@ import secrets
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from redis import Redis
 from sqlalchemy import and_, delete, exists, func, or_, select
@@ -67,8 +67,16 @@ from app.modules.contests.scoring import (
     default_problem_label,
     default_wrong_penalty,
     derive_effective_contest_phase,
+    is_scoreboard_frozen,
     normalize_problem_label,
     should_mask_oi_submission,
+)
+from app.modules.contests.standings import (
+    StandingsViewScope,
+    etag_matches_if_none_match,
+    format_standings_etag,
+    read_or_rebuild_standings_payload,
+    refresh_contest_standings_cache,
 )
 from app.modules.judge_transport import (
     STREAM_JOBS_NORMAL,
@@ -518,6 +526,16 @@ def _build_teach_contest_detail(
     for link in ordered_links:
         prob = link.problem
         bundle = prob.active_test_bundle
+        latest_version = int(bundle.version) if bundle is not None else None
+        update_available = bool(
+            bundle is not None
+            and link.pinned_bundle_id is not None
+            and link.pinned_bundle_version is not None
+            and (
+                bundle.bundle_id != link.pinned_bundle_id
+                or int(bundle.version) > int(link.pinned_bundle_version)
+            )
+        )
         problems_out.append(
             TeachContestProblemResponse(
                 id=link.id,
@@ -539,6 +557,8 @@ def _build_teach_contest_detail(
                 pinned_time_limit_ms=link.pinned_time_limit_ms,
                 pinned_memory_limit_kb=link.pinned_memory_limit_kb,
                 pinned_at=link.pinned_at,
+                latest_bundle_version=latest_version,
+                update_available=update_available,
             )
         )
 
@@ -1102,6 +1122,7 @@ def update_contest(
     scoped: OrgScopedAuthContext,
     contest_id: int,
     payload: ContestUpdateRequest,
+    redis_cache: Redis | None = None,
     now_utc: dt.datetime | None = None,
 ) -> TeachContestDetailResponse:
     now = _effective_now(now_utc)
@@ -1114,10 +1135,41 @@ def update_contest(
         end_at=contest.end_at,
         now_utc=now,
     )
-    if phase in (EffectiveContestPhase.ENDED, EffectiveContestPhase.FINALIZED):
-        raise ApiError(409, "CONTEST_ALREADY_ENDED", "Ended or finalized contests cannot be edited")
-
     fields = payload.model_fields_set
+    post_end_allowed_fields = {"upsolving_enabled", "disclose_exam_rank_to_students"}
+    if phase in (EffectiveContestPhase.ENDED, EffectiveContestPhase.FINALIZED):
+        if not fields or (fields - post_end_allowed_fields):
+            raise ApiError(
+                409,
+                "CONTEST_ALREADY_ENDED",
+                "Ended or finalized contests only allow toggling upsolving_enabled or disclose_exam_rank_to_students",
+            )
+        disclose_changed = False
+        if "upsolving_enabled" in fields and payload.upsolving_enabled is not None:
+            contest.upsolving_enabled = bool(payload.upsolving_enabled)
+        if (
+            "disclose_exam_rank_to_students" in fields
+            and payload.disclose_exam_rank_to_students is not None
+        ):
+            new_disclose = bool(payload.disclose_exam_rank_to_students)
+            if new_disclose != bool(contest.disclose_exam_rank_to_students):
+                contest.disclose_exam_rank_to_students = new_disclose
+                contest.standings_version = int(contest.standings_version) + 1
+                disclose_changed = True
+        contest.updated_at = now
+        db.commit()
+        if disclose_changed and redis_cache is not None:
+            refresh_contest_standings_cache(db, redis_cache, contest.id)
+        loaded = _load_contest_with_relations(db, contest.id)
+        assert loaded is not None
+        return _build_teach_contest_detail(
+            db,
+            scoped,
+            loaded,
+            teacher_class_ids=teacher_class_ids,
+            now=now,
+        )
+
     if phase == EffectiveContestPhase.RUNNING:
         locked_fields = {"scoring_mode", "start_at", "end_at", "enrollment_mode", "is_exam_mode"}
         if fields & locked_fields:
@@ -1587,6 +1639,7 @@ def extend_contest(
     scoped: OrgScopedAuthContext,
     contest_id: int,
     payload: ContestExtendRequest,
+    redis_cache: Redis | None = None,
     audit_recorder: AuditRecorder | None = None,
     now_utc: dt.datetime | None = None,
 ) -> TeachContestDetailResponse:
@@ -1618,18 +1671,19 @@ def extend_contest(
     delta_minutes = round((target_end_at - previous_end_at).total_seconds() / 60.0, 2)
     contest.end_at = target_end_at
     if contest.status == ContestStatus.ENDED.value and target_end_at > now:
-        contest.status = ContestStatus.SCHEDULED.value
+        contest.status = ContestStatus.RUNNING.value if now >= contest.start_at else ContestStatus.SCHEDULED.value
+    contest.standings_version = int(contest.standings_version) + 1
     contest.updated_at = now
     db.flush()
 
-    if contest.scoring_mode == ScoringMode.CF.value:
+    if contest.scoring_mode == ScoringMode.CF.value or int(contest.freeze_minutes_before_end) > 0:
         from app.modules.contests.aggregation import refresh_contest_participant_score
 
         participant_user_ids = (
             db.execute(
-                select(ContestParticipant.user_id).where(
-                    ContestParticipant.contest_id == contest.id,
-                )
+                select(ContestParticipant.user_id)
+                .where(ContestParticipant.contest_id == contest.id)
+                .order_by(ContestParticipant.id.asc())
             )
             .scalars()
             .all()
@@ -1640,6 +1694,7 @@ def extend_contest(
                 contest_id=contest.id,
                 user_id=int(p_uid),
                 now=now,
+                bump_standings_version=False,
             )
 
     audit_event = _build_org_audit_event(
@@ -1660,6 +1715,8 @@ def extend_contest(
     db.commit()
     if audit_recorder is not None:
         emit_post_commit_audit(audit_recorder, audit_event)
+    if redis_cache is not None:
+        refresh_contest_standings_cache(db, redis_cache, contest.id)
 
     loaded = _load_contest_with_relations(db, contest.id)
     assert loaded is not None
@@ -1670,6 +1727,146 @@ def extend_contest(
         teacher_class_ids=teacher_class_ids,
         now=now,
     )
+
+
+def unfreeze_contest(
+    db: Session,
+    *,
+    scoped: OrgScopedAuthContext,
+    contest_id: int,
+    redis_cache: Redis | None = None,
+    audit_recorder: AuditRecorder | None = None,
+    now_utc: dt.datetime | None = None,
+) -> TeachContestDetailResponse:
+    now = _effective_now(now_utc)
+    contest, teacher_class_ids = _get_authorized_teach_contest(
+        db, scoped, contest_id, require_write=True, for_update=True
+    )
+    if contest.status == ContestStatus.DRAFT.value:
+        raise ApiError(
+            409,
+            "CONTEST_NOT_STARTED",
+            "Draft contests cannot be unfrozen",
+        )
+
+    was_unfrozen = contest.unfrozen_at is not None
+    if not was_unfrozen:
+        contest.unfrozen_at = now
+        contest.standings_version = int(contest.standings_version) + 1
+        contest.updated_at = now
+
+    audit_event = _build_org_audit_event(
+        scoped,
+        native_event_type="contest.unfrozen",
+        resource_type="contest",
+        resource_id=contest.id,
+        action="unfreeze_contest",
+        metadata={
+            "contest_id": contest.id,
+            "already_unfrozen": was_unfrozen,
+            "unfrozen_at": f"{contest.unfrozen_at.isoformat()}Z" if contest.unfrozen_at else None,
+            "standings_version": int(contest.standings_version),
+        },
+    )
+    stage_audit_event(db, audit_event, audit_recorder=audit_recorder)
+    db.commit()
+    if audit_recorder is not None:
+        emit_post_commit_audit(audit_recorder, audit_event)
+    if redis_cache is not None:
+        refresh_contest_standings_cache(db, redis_cache, contest.id)
+
+    loaded = _load_contest_with_relations(db, contest.id)
+    assert loaded is not None
+    return _build_teach_contest_detail(
+        db,
+        scoped,
+        loaded,
+        teacher_class_ids=teacher_class_ids,
+        now=now,
+    )
+
+
+def get_contest_standings(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    contest_id: int,
+    redis_cache: Redis | None,
+    requested_view: Literal["live", "frozen"] | None = None,
+    if_none_match: str | None = None,
+    now_utc: dt.datetime | None = None,
+) -> tuple[bool, str, dict[str, Any] | None]:
+    now = _effective_now(now_utc)
+    org_id = ctx.effective_org_id
+    if org_id is None:
+        raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+    contest = db.execute(
+        select(Contest)
+        .options(selectinload(Contest.target_classes))
+        .where(Contest.id == contest_id)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if contest is None or contest.org_id != org_id:
+        raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+    if contest.status == ContestStatus.DRAFT.value:
+        if ctx.actor_user.role == Role.STUDENT:
+            raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+    is_enrolled, _enrolled_via, _participant = _resolve_student_enrollment(
+        db, ctx=ctx, contest=contest
+    )
+    if ctx.actor_user.role == Role.TEACHER and not is_enrolled:
+        raise ApiError(403, "FORBIDDEN", "You are not authorized to access this contest")
+    if ctx.actor_user.role == Role.STUDENT:
+        if not is_enrolled and contest.enrollment_mode != EnrollmentMode.ORG_OPEN.value:
+            raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+        phase = derive_effective_contest_phase(
+            status=contest.status,
+            start_at=contest.start_at,
+            end_at=contest.end_at,
+            now_utc=now,
+        )
+        disclosed_post_exam = (
+            bool(contest.disclose_exam_rank_to_students)
+            and phase in (EffectiveContestPhase.ENDED, EffectiveContestPhase.FINALIZED)
+        )
+        if bool(contest.hide_standings_from_students) and not disclosed_post_exam:
+            raise ApiError(
+                403,
+                "EXAM_STANDINGS_HIDDEN",
+                "Standings are hidden for students in this contest",
+            )
+
+    if ctx.actor_user.role != Role.STUDENT:
+        view_scope: StandingsViewScope = "frozen" if requested_view == "frozen" else "live"
+    elif should_mask_oi_submission(contest, actor_role=ctx.actor_user.role, now_utc=now):
+        view_scope = "oi_blind"
+    elif is_scoreboard_frozen(
+        status=contest.status,
+        end_at=contest.end_at,
+        freeze_minutes_before_end=int(contest.freeze_minutes_before_end),
+        unfrozen_at=contest.unfrozen_at,
+        now_utc=now,
+    ):
+        view_scope = "frozen"
+    else:
+        view_scope = "live"
+
+    etag = format_standings_etag(int(contest.standings_version), view_scope)
+    if etag_matches_if_none_match(etag, if_none_match):
+        return True, etag, None
+
+    payload = read_or_rebuild_standings_payload(
+        db,
+        redis_cache,
+        contest=contest,
+        view_scope=view_scope,
+        now=now,
+    )
+    return False, etag, payload
 
 
 def post_contest_announcement(
@@ -1724,6 +1921,7 @@ def list_teach_contest_submissions(
     label: str | None = None,
     user_id: int | None = None,
     verdict: str | None = None,
+    context_type: Literal["contest", "upsolving", "all"] = "contest",
     page: int = 1,
     page_size: int = 50,
 ) -> ContestSubmissionListResponse:
@@ -1737,8 +1935,13 @@ def list_teach_contest_submissions(
     label_by_problem_id = {link.problem_id: link.label for link in contest.problem_links}
     problem_id_by_label = {link.label.upper(): link.problem_id for link in contest.problem_links}
 
+    context_filter = (
+        Submission.context_type.in_(("contest", "upsolving"))
+        if context_type == "all"
+        else Submission.context_type == context_type
+    )
     filters: list[Any] = [
-        Submission.context_type == "contest",
+        context_filter,
         Submission.context_id == contest.id,
         Submission.org_id == contest.org_id,
     ]
@@ -2539,6 +2742,7 @@ def get_student_contest_problem(
         oi_blind_active=should_mask_oi_submission(
             contest, actor_role=ctx.actor_user.role, now_utc=now
         ),
+        upsolving_enabled=bool(contest.upsolving_enabled),
         label=target_link.label,
         sort_order=target_link.sort_order,
         max_score=target_link.max_score,
@@ -2752,6 +2956,22 @@ def create_contest_submission(
     try:
         if fairness_org_id is not None:
             assert_org_active_for_execution(db, fairness_org_id, lock_share=True)
+        contest_lock_stmt = (
+            select(Contest)
+            .where(Contest.id == contest.id)
+            .execution_options(populate_existing=True)
+        )
+        if is_mysql_session(db):
+            contest_lock_stmt = contest_lock_stmt.with_for_update(read=True)
+        locked_contest = db.execute(contest_lock_stmt).scalar_one_or_none()
+        if (
+            locked_contest is None
+            or locked_contest.status in (ContestStatus.ENDED.value, ContestStatus.FINALIZED.value)
+            or now >= locked_contest.end_at
+        ):
+            raise ApiError(409, "CONTEST_ENDED", "Contest has ended; submissions are closed")
+        if now < locked_contest.start_at:
+            raise ApiError(409, "CONTEST_NOT_STARTED", "Contest has not started yet")
         _upsert_active_participant(
             db,
             contest_id=contest.id,
@@ -2849,12 +3069,264 @@ def create_contest_submission(
     )
 
 
+def create_upsolve_submission(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    contest_id: int,
+    label: str,
+    payload: SubmissionCreateRequest,
+    redis_cache: Redis,
+    redis_mq: Redis,
+    settings: Settings,
+    now_utc: dt.datetime | None = None,
+) -> SubmissionSummaryResponse:
+    try:
+        language = normalize_submission_language(payload.language)
+        validate_submission_source_code(payload.source_code)
+    except SubmissionValidationError as exc:
+        raise ApiError(exc.status_code, exc.code, exc.detail) from exc
+
+    now = (
+        normalize_utc_naive(now_utc)
+        if now_utc is not None
+        else get_clock_now(redis_cache=redis_cache, settings=settings)
+    )
+    active_org = assert_org_active_for_execution(db, ctx.effective_org_id)
+    org_id = ctx.effective_org_id
+    if org_id is None:
+        raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+    contest = _load_contest_with_relations(db, contest_id)
+    if (
+        contest is None
+        or contest.org_id != org_id
+        or contest.status == ContestStatus.DRAFT.value
+    ):
+        raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+    is_enrolled, _enrolled_via, _participant = _resolve_student_enrollment(
+        db, ctx=ctx, contest=contest
+    )
+    if not is_enrolled:
+        if ctx.actor_user.role == Role.TEACHER:
+            raise ApiError(403, "FORBIDDEN", "You are not authorized to submit to this contest")
+        if contest.enrollment_mode == EnrollmentMode.ORG_OPEN.value:
+            raise ApiError(
+                403,
+                "CONTEST_REGISTRATION_REQUIRED",
+                "You must register for this contest before upsolving",
+            )
+        raise ApiError(404, "NOT_FOUND", "Contest not found")
+
+    phase = derive_effective_contest_phase(
+        status=contest.status,
+        start_at=contest.start_at,
+        end_at=contest.end_at,
+        now_utc=now,
+    )
+    if phase not in (EffectiveContestPhase.ENDED, EffectiveContestPhase.FINALIZED):
+        raise ApiError(
+            409,
+            "CONTEST_NOT_ENDED",
+            "Upsolving is only available after the contest has ended",
+        )
+    if not contest.upsolving_enabled:
+        raise ApiError(
+            403,
+            "UPSOLVING_DISABLED",
+            "Upsolving is not enabled for this contest",
+        )
+
+    normalized_label = label.strip().upper()
+    cp = db.execute(
+        select(ContestProblem)
+        .options(selectinload(ContestProblem.problem))
+        .where(
+            ContestProblem.contest_id == contest.id,
+            ContestProblem.label == normalized_label,
+        )
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if cp is None:
+        raise ApiError(404, "NOT_FOUND", "Contest problem not found")
+
+    problem = cp.problem
+    bundle: TestBundle | None = None
+    eff_time_ms = problem.time_limit_ms
+    eff_mem_kb = problem.memory_limit_kb
+    if problem.active_test_bundle_id is not None and problem.status != "archived":
+        try:
+            bundle = verify_active_test_bundle_for_publish(
+                db, problem, testcases_dir=settings.testcases_dir
+            )
+        except ApiError:
+            bundle = None
+    if bundle is None:
+        bundle = _resolve_pinned_bundle_for_submission(db, cp)
+        if cp.pinned_time_limit_ms is not None:
+            eff_time_ms = cp.pinned_time_limit_ms
+        if cp.pinned_memory_limit_kb is not None:
+            eff_mem_kb = cp.pinned_memory_limit_kb
+
+    limits = compute_effective_limits(
+        time_limit_ms=eff_time_ms,
+        memory_limit_kb=eff_mem_kb,
+        language=language,
+        strict_limits=bool(problem.strict_limits),
+        language_limit_overrides=problem.language_limit_overrides_json,
+    )
+
+    judge_job_id = generate_job_id("submission")
+    fairness_org_id = active_org.id if active_org is not None else None
+    org_slot_acquired = False
+    if active_org is not None:
+        slot = acquire_org_judge_slot(
+            redis_cache,
+            org_id=active_org.id,
+            job_id=judge_job_id,
+            max_concurrent=active_org.max_concurrent_submissions,
+            ttl_seconds=settings.org_judge_inflight_ttl_seconds,
+        )
+        if not slot.allowed:
+            raise judge_concurrency_exceeded_error()
+        org_slot_acquired = True
+
+    rate_result = acquire_submission_rate_limit(
+        redis_cache,
+        user_id=ctx.actor_user.id,
+        job_id=judge_job_id,
+        max_submissions=settings.submission_rate_limit_max_submissions,
+        window_seconds=settings.submission_rate_limit_window_seconds,
+        cooldown_seconds=settings.submission_cooldown_seconds,
+    )
+    if not rate_result.allowed:
+        if org_slot_acquired and fairness_org_id is not None:
+            try:
+                release_org_judge_slot(
+                    redis_cache,
+                    org_id=fairness_org_id,
+                    job_id=judge_job_id,
+                )
+            except Exception:
+                logger.warning(
+                    "failed to release org judge slot after upsolve rate-limit rejection",
+                    extra={"judge_job_id": judge_job_id, "org_id": fairness_org_id},
+                )
+        raise _rate_limit_error(rate_result.reason, rate_result.retry_after_seconds)
+
+    submission = Submission(
+        org_id=contest.org_id,
+        user_id=ctx.actor_user.id,
+        problem_id=problem.id,
+        judge_job_id=judge_job_id,
+        context_type="upsolving",
+        context_id=contest.id,
+        language=language,
+        bundle_id=bundle.bundle_id,
+        bundle_version=bundle.version,
+        status="pending",
+        verdict=None,
+        passed_cases=0,
+        total_cases=bundle.testcase_count,
+        is_terminal=False,
+        created_at=now,
+    )
+    try:
+        if fairness_org_id is not None:
+            assert_org_active_for_execution(db, fairness_org_id, lock_share=True)
+        db.add(submission)
+        db.flush()
+        db.add(
+            SubmissionDetail(
+                submission_id=submission.id,
+                source_code=payload.source_code,
+            )
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        if org_slot_acquired and fairness_org_id is not None:
+            try:
+                release_org_judge_slot(
+                    redis_cache,
+                    org_id=fairness_org_id,
+                    job_id=judge_job_id,
+                )
+            except Exception:
+                logger.exception(
+                    "failed to release org judge slot after upsolve submission DB error",
+                    extra={"judge_job_id": judge_job_id, "org_id": fairness_org_id},
+                )
+        try:
+            rollback_submission_rate_limit(
+                redis_cache,
+                user_id=ctx.actor_user.id,
+                member=rate_result.member,
+            )
+        except Exception:
+            logger.exception(
+                "failed to roll back submission rate limit after upsolve DB error",
+                extra={"judge_job_id": judge_job_id, "user_id": ctx.actor_user.id},
+            )
+        raise
+
+    envelope = build_submission_job_envelope(
+        job_id=judge_job_id,
+        language=language,
+        source_code=payload.source_code,
+        time_limit_ms=limits.time_limit_ms,
+        memory_limit_kb=limits.memory_limit_kb,
+        bundle_id=bundle.bundle_id,
+        bundle_version=bundle.version,
+        reply_to=settings.judge_result_stream,
+    )
+    try:
+        enqueue_judge_job(redis_mq, STREAM_JOBS_NORMAL, envelope)
+    except Exception as exc:
+        logger.exception(
+            "failed to enqueue upsolving submission job to redis-mq",
+            extra={
+                "submission_id": submission.id,
+                "contest_id": contest.id,
+                "judge_job_id": judge_job_id,
+            },
+        )
+        if org_slot_acquired and fairness_org_id is not None:
+            try:
+                release_org_judge_slot(
+                    redis_cache,
+                    org_id=fairness_org_id,
+                    job_id=judge_job_id,
+                )
+            except Exception:
+                logger.exception(
+                    "failed to release org judge slot after upsolve enqueue error",
+                    extra={"judge_job_id": judge_job_id, "org_id": fairness_org_id},
+                )
+        _mark_enqueue_failure_terminal(db, submission.id, problem.id)
+        raise ApiError(
+            503,
+            "JUDGE_QUEUE_UNAVAILABLE",
+            "Judge queue is temporarily unavailable",
+        ) from exc
+
+    return submission_to_summary(
+        submission,
+        problem_code=problem.problem_code,
+        username=ctx.actor_user.username,
+        display_name=ctx.actor_user.display_name,
+        blind_masked=False,
+    )
+
+
 def list_student_contest_submissions(
     db: Session,
     *,
     ctx: AuthContext,
     contest_id: int,
     label: str | None = None,
+    context_type: Literal["all", "contest", "upsolving"] = "all",
     page: int = 1,
     page_size: int = 50,
     now_utc: dt.datetime | None = None,
@@ -2890,8 +3362,13 @@ def list_student_contest_submissions(
     label_by_problem_id = {link.problem_id: link.label for link in contest.problem_links}
     problem_id_by_label = {link.label.upper(): link.problem_id for link in contest.problem_links}
 
+    context_filter = (
+        Submission.context_type.in_(("contest", "upsolving"))
+        if context_type == "all"
+        else Submission.context_type == context_type
+    )
     filters: list[Any] = [
-        Submission.context_type == "contest",
+        context_filter,
         Submission.context_id == contest.id,
         Submission.user_id == ctx.actor_user.id,
     ]
@@ -2924,7 +3401,10 @@ def list_student_contest_submissions(
 
     items = [
         ContestSubmissionItemResponse(
-            **submission_to_summary(row, blind_masked=blind_masked).model_dump(),
+            **submission_to_summary(
+                row,
+                blind_masked=(blind_masked and row.context_type == "contest"),
+            ).model_dump(),
             label=label_by_problem_id.get(row.problem_id),
         )
         for row in rows

@@ -22,6 +22,7 @@ DEFAULT_MAX_CONCURRENT_SUBMISSIONS = 30
 DEFAULT_MAX_LOW_INFLIGHT = 2
 
 DEFAULT_ORG_JUDGE_INFLIGHT_TTL_SECONDS = 180
+DEFAULT_ORG_LOW_INFLIGHT_TTL_SECONDS = 300
 ORG_JUDGE_RETRY_AFTER_SECONDS = 3
 ORG_LIFECYCLE_EVENTS_CHANNEL = "org:lifecycle:events"
 
@@ -100,6 +101,14 @@ def org_judge_inflight_key(org_id: int) -> str:
 
 def org_judge_inflight_job_key(job_id: str) -> str:
     return f"org:judge:inflight:job:{job_id}"
+
+
+def org_low_inflight_key(org_id: int) -> str:
+    return f"org:low:inflight:{org_id}"
+
+
+def org_low_inflight_job_key(job_id: str) -> str:
+    return f"org:low:inflight:job:{job_id}"
 
 
 def is_mysql_session(db: Session) -> bool:
@@ -324,6 +333,113 @@ def get_org_judge_inflight(
     return 0
 
 
+def acquire_org_low_slot(
+    redis_cache: Redis | None,
+    *,
+    org_id: int,
+    job_id: str,
+    max_low_inflight: int | None,
+    ttl_seconds: int = DEFAULT_ORG_LOW_INFLIGHT_TTL_SECONDS,
+    now_ms: int | None = None,
+) -> OrgJudgeSlotResult:
+    if redis_cache is None or getattr(redis_cache, "eval", None) is None:
+        return OrgJudgeSlotResult(allowed=True, inflight=0)
+    limit = -1 if max_low_inflight is None else max(0, int(max_low_inflight))
+    effective_ttl = max(1, int(ttl_seconds))
+    current_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    expire_at_ms = current_ms + effective_ttl * 1000
+    raw = redis_cache.eval(
+        _ACQUIRE_ORG_JUDGE_SLOT_LUA,
+        2,
+        org_low_inflight_key(org_id),
+        org_low_inflight_job_key(job_id),
+        str(limit),
+        str(org_id),
+        str(current_ms),
+        str(expire_at_ms),
+        str(effective_ttl + 60),
+        job_id,
+    )
+    allowed = int(raw[0]) == 1
+    inflight = max(0, int(raw[1]))
+    return OrgJudgeSlotResult(allowed=allowed, inflight=inflight)
+
+
+def release_org_low_slot(
+    redis_cache: Redis | None,
+    *,
+    job_id: str,
+    org_id: int | None = None,
+    now_ms: int | None = None,
+) -> bool:
+    if redis_cache is None or getattr(redis_cache, "eval", None) is None:
+        return False
+    job_key = org_low_inflight_job_key(job_id)
+    resolved_org_id = org_id
+    if resolved_org_id is None:
+        get_fn = getattr(redis_cache, "get", None)
+        if get_fn is None:
+            return False
+        raw_org = get_fn(job_key)
+        if not raw_org:
+            return False
+        if isinstance(raw_org, bytes):
+            raw_org = raw_org.decode("utf-8", errors="ignore")
+        try:
+            resolved_org_id = int(str(raw_org).strip())
+        except ValueError:
+            redis_cache.delete(job_key)
+            return False
+
+    current_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    raw = redis_cache.eval(
+        _RELEASE_ORG_JUDGE_SLOT_LUA,
+        2,
+        org_low_inflight_key(resolved_org_id),
+        job_key,
+        str(current_ms),
+        job_id,
+    )
+    return int(raw[0]) == 1
+
+
+def sync_org_low_slot_members(
+    redis_cache: Redis | None,
+    *,
+    org_id: int,
+    active_job_ids: list[str],
+    ttl_seconds: int = DEFAULT_ORG_LOW_INFLIGHT_TTL_SECONDS,
+    now_ms: int | None = None,
+) -> None:
+    if redis_cache is None or not active_job_ids or getattr(redis_cache, "eval", None) is None:
+        return
+    for job_id in active_job_ids:
+        acquire_org_low_slot(
+            redis_cache,
+            org_id=org_id,
+            job_id=job_id,
+            max_low_inflight=None,
+            ttl_seconds=ttl_seconds,
+            now_ms=now_ms,
+        )
+
+
+def get_org_low_inflight(
+    redis_cache: Redis | None,
+    org_id: int,
+    *,
+    now_ms: int | None = None,
+) -> int:
+    if redis_cache is None:
+        return 0
+    current_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    key = org_low_inflight_key(org_id)
+    zcount = getattr(redis_cache, "zcount", None)
+    if zcount is not None:
+        return max(0, int(zcount(key, f"({current_ms}", "+inf")))
+    return 0
+
+
 def read_org_live_usage(
     db: Session,
     redis_cache: Redis | None,
@@ -332,14 +448,33 @@ def read_org_live_usage(
     students_count = count_org_entity(db, org.id, "students")
     teachers_count = count_org_entity(db, org.id, "teachers")
     classes_count = count_org_entity(db, org.id, "classes")
-    active_low_inflight = int(
-        db.execute(
-            select(func.count(TestcaseGenJob.id)).where(
+    running_tgen_ids = [
+        int(jid)
+        for jid in db.execute(
+            select(TestcaseGenJob.id).where(
                 TestcaseGenJob.org_id == org.id,
                 TestcaseGenJob.status.in_(tuple(TESTCASE_GEN_RUNNING_STATUSES)),
             )
-        ).scalar_one()
-    )
+        )
+        .scalars()
+        .all()
+    ]
+    redis_low = 0
+    if redis_cache is not None and getattr(redis_cache, "zrangebyscore", None) is not None:
+        current_ms = int(time.time() * 1000)
+        raw_members = redis_cache.zrangebyscore(
+            org_low_inflight_key(org.id),
+            f"({current_ms}",
+            "+inf",
+        )
+        members = {
+            m.decode("utf-8", errors="ignore") if isinstance(m, bytes) else str(m)
+            for m in raw_members
+        }
+        members.update(f"tgen:{jid}" for jid in running_tgen_ids)
+        redis_low = len(members)
+    else:
+        redis_low = max(len(running_tgen_ids), get_org_low_inflight(redis_cache, org.id))
     active_judge_inflight = get_org_judge_inflight(redis_cache, org.id)
     return OrgLiveUsage(
         students_count=students_count,
@@ -347,7 +482,7 @@ def read_org_live_usage(
         classes_count=classes_count,
         storage_used_bytes=int(org.storage_used_bytes),
         active_judge_inflight=active_judge_inflight,
-        active_low_inflight=active_low_inflight,
+        active_low_inflight=redis_low,
     )
 
 

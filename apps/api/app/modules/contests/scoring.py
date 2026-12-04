@@ -101,6 +101,7 @@ class ProblemScoringState:
     effective_at: dt.datetime | None
     effective_submission_id: int | None
     last_verdict: str | None
+    first_ac_at: dt.datetime | None = None
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
@@ -117,9 +118,41 @@ class ProblemScoringState:
                 if self.effective_at is not None
                 else None
             ),
+            "first_ac_at": (
+                f"{_normalize_utc_naive(self.first_ac_at).isoformat()}Z"
+                if self.first_ac_at is not None
+                else None
+            ),
             "effective_submission_id": self.effective_submission_id,
             "last_verdict": self.last_verdict,
         }
+
+    def to_view_subdict(self, *, pending_after_freeze: int | None = None) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "problem_id": self.problem_id,
+            "label": self.label,
+            "attempts": self.total_attempts,
+            "wrong_before_ac": self.wrong_attempts,
+            "solved": self.solved,
+            "score": self.score,
+            "max_score": self.max_score,
+            "penalty": self.penalty,
+            "first_ac_at": (
+                f"{_normalize_utc_naive(self.first_ac_at).isoformat()}Z"
+                if self.first_ac_at is not None
+                else None
+            ),
+            "effective_submission_id": self.effective_submission_id,
+            "effective_at": (
+                f"{_normalize_utc_naive(self.effective_at).isoformat()}Z"
+                if self.effective_at is not None
+                else None
+            ),
+            "last_verdict": self.last_verdict,
+        }
+        if pending_after_freeze is not None:
+            data["pending_after_freeze"] = pending_after_freeze
+        return data
 
 
 @dataclass(frozen=True)
@@ -134,6 +167,26 @@ class ParticipantScoringResult:
 
     def problem_states_to_json(self) -> dict[str, dict[str, Any]]:
         return {label: state.to_json_dict() for label, state in self.problem_states.items()}
+
+
+@dataclass(frozen=True)
+class DualViewParticipantResult:
+    live: ParticipantScoringResult
+    frozen: ParticipantScoringResult
+    pending_after_freeze_by_label: dict[str, int]
+
+    def problem_states_to_json(self) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for label, live_state in self.live.problem_states.items():
+            frozen_state = self.frozen.problem_states.get(label, live_state)
+            pending_cnt = int(self.pending_after_freeze_by_label.get(label, 0))
+            entry = live_state.to_json_dict()
+            entry["live"] = live_state.to_view_subdict()
+            entry["frozen"] = frozen_state.to_view_subdict(
+                pending_after_freeze=pending_cnt
+            )
+            out[label] = entry
+        return out
 
 
 @dataclass(frozen=True)
@@ -217,6 +270,40 @@ def derive_effective_contest_phase(
     if resolved_status == ContestStatus.RUNNING or now >= start:
         return EffectiveContestPhase.RUNNING
     return EffectiveContestPhase.SCHEDULED
+
+
+def compute_freeze_at(
+    *,
+    end_at: dt.datetime,
+    freeze_minutes_before_end: int,
+) -> dt.datetime | None:
+    if freeze_minutes_before_end <= 0:
+        return None
+    return _normalize_utc_naive(end_at) - dt.timedelta(minutes=int(freeze_minutes_before_end))
+
+
+def is_scoreboard_frozen(
+    *,
+    status: ContestStatus | str,
+    end_at: dt.datetime,
+    freeze_minutes_before_end: int,
+    unfrozen_at: dt.datetime | None,
+    now_utc: dt.datetime,
+) -> bool:
+    resolved_status = _coerce_contest_status(status)
+    if resolved_status in (ContestStatus.DRAFT, ContestStatus.ENDED, ContestStatus.FINALIZED):
+        return False
+    if unfrozen_at is not None:
+        return False
+    freeze_at = compute_freeze_at(
+        end_at=end_at,
+        freeze_minutes_before_end=freeze_minutes_before_end,
+    )
+    if freeze_at is None:
+        return False
+    now = _normalize_utc_naive(now_utc)
+    end = _normalize_utc_naive(end_at)
+    return freeze_at <= now < end
 
 
 def should_mask_oi_submission(
@@ -346,6 +433,7 @@ def _score_cf_problem(
         effective_at=effective_at,
         effective_submission_id=effective_submission_id,
         last_verdict=last_verdict,
+        first_ac_at=effective_at if solved else None,
     )
 
 
@@ -395,6 +483,7 @@ def _score_icpc_problem(
         effective_at=effective_at,
         effective_submission_id=effective_submission_id,
         last_verdict=last_verdict,
+        first_ac_at=effective_at if solved else None,
     )
 
 
@@ -431,6 +520,10 @@ def _score_oi_problem(
     wrong_attempts = sum(
         1 for sub in ordered_submissions if (sub.verdict or "SE").upper() != "AC"
     )
+    first_ac_at = next(
+        (sub.created_at for sub in ordered_submissions if (sub.verdict or "SE").upper() == "AC"),
+        None,
+    )
     return ProblemScoringState(
         problem_id=spec.problem_id,
         label=spec.label,
@@ -443,6 +536,7 @@ def _score_oi_problem(
         effective_at=last_sub.created_at if score > 0 else None,
         effective_submission_id=last_sub.submission_id,
         last_verdict=verdict,
+        first_ac_at=first_ac_at,
     )
 
 
@@ -474,6 +568,7 @@ def _score_ioi_problem(
     solved = False
     wrong_attempts = 0
     last_verdict: str | None = None
+    first_ac_at: dt.datetime | None = None
 
     for sub in ordered_submissions:
         verdict = (sub.verdict or "SE").upper()
@@ -491,6 +586,8 @@ def _score_ioi_problem(
             best_verdict = verdict
         if verdict == "AC":
             solved = True
+            if first_ac_at is None:
+                first_ac_at = sub.created_at
         else:
             wrong_attempts += 1
 
@@ -506,6 +603,7 @@ def _score_ioi_problem(
         effective_at=best_effective_at if best_score > 0 else None,
         effective_submission_id=best_submission_id,
         last_verdict=best_verdict if best_verdict is not None else last_verdict,
+        first_ac_at=first_ac_at,
     )
 
 
@@ -590,6 +688,64 @@ def evaluate_participant_submissions(
         submission_count=total_counted,
         last_effective_at=last_effective_at,
         problem_states=problem_states,
+    )
+
+
+def evaluate_participant_dual_view(
+    scoring_mode: ScoringMode | str,
+    problems: Sequence[ContestProblemSpec],
+    submissions: Sequence[ContestSubmissionRecord],
+    *,
+    start_at: dt.datetime,
+    end_at: dt.datetime,
+    freeze_at: dt.datetime | None = None,
+) -> DualViewParticipantResult:
+    live_result = evaluate_participant_submissions(
+        scoring_mode,
+        problems,
+        submissions,
+        start_at=start_at,
+        end_at=end_at,
+    )
+    if freeze_at is None:
+        return DualViewParticipantResult(
+            live=live_result,
+            frozen=live_result,
+            pending_after_freeze_by_label={spec.label: 0 for spec in problems},
+        )
+
+    start = _normalize_utc_naive(start_at)
+    end = _normalize_utc_naive(end_at)
+    freeze_cut = _normalize_utc_naive(freeze_at)
+    label_by_problem_id = {spec.problem_id: spec.label for spec in problems}
+
+    pre_freeze_subs: list[ContestSubmissionRecord] = []
+    pending_after_freeze: dict[str, int] = {spec.label: 0 for spec in problems}
+    for sub in submissions:
+        if not sub.is_terminal:
+            continue
+        label = label_by_problem_id.get(sub.problem_id)
+        if label is None:
+            continue
+        sub_ts = _normalize_utc_naive(sub.created_at)
+        if sub_ts < start or sub_ts > end:
+            continue
+        if sub_ts < freeze_cut:
+            pre_freeze_subs.append(sub)
+        else:
+            pending_after_freeze[label] += 1
+
+    frozen_result = evaluate_participant_submissions(
+        scoring_mode,
+        problems,
+        pre_freeze_subs,
+        start_at=start,
+        end_at=end,
+    )
+    return DualViewParticipantResult(
+        live=live_result,
+        frozen=frozen_result,
+        pending_after_freeze_by_label=pending_after_freeze,
     )
 
 

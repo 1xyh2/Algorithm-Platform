@@ -70,6 +70,7 @@ class OrganizationStatusTransitionResponse(BaseModel):
     revoked_sessions: int
     revoked_users: int
     cancelled_testcase_gen_jobs: int
+    cancelled_rejudge_jobs: int = 0
     published_lifecycle_event: bool
 
 
