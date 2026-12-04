@@ -929,6 +929,7 @@ def publish_assignment(
             select(Problem)
             .where(Problem.id.in_(locked_problem_ids))
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         .scalars()
         .all()
