@@ -409,7 +409,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
       await createTemplateComment(
         template.id,
         {
-          content: commentText.trim(),
+          content: commentText.trimEnd(),
           parent_comment_id: replyTo?.commentId ?? null,
         },
         targetOrgId,

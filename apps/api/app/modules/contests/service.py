@@ -3570,6 +3570,61 @@ def list_student_contest_submissions(
     )
 
 
+PROBLEM_DISCUSSION_LOCKED_CODE = "PROBLEM_DISCUSSION_LOCKED_BY_CONTEST"
+PROBLEM_DISCUSSION_LOCKED_MESSAGE = "该题目正在本机构比赛中，讨论区暂已锁定"
+
+
+def is_problem_discussion_locked_for_org(
+    db: Session,
+    org_id: int,
+    problem_id: int,
+    now_utc: dt.datetime | None = None,
+) -> bool:
+    now = _effective_now(now_utc)
+    hit = db.execute(
+        select(ContestProblem.contest_id)
+        .join(Contest, Contest.id == ContestProblem.contest_id)
+        .where(
+            ContestProblem.problem_id == problem_id,
+            ContestProblem.org_id == org_id,
+            Contest.org_id == org_id,
+            Contest.status.in_((ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)),
+            Contest.start_at <= now,
+            Contest.end_at > now,
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    return hit is not None
+
+
+def get_locked_discussion_problem_ids_for_org(
+    db: Session,
+    org_id: int,
+    problem_ids: Sequence[int] | None = None,
+    now_utc: dt.datetime | None = None,
+) -> set[int]:
+    if problem_ids is not None and len(problem_ids) == 0:
+        return set()
+    now = _effective_now(now_utc)
+    filters: list[Any] = [
+        ContestProblem.org_id == org_id,
+        Contest.org_id == org_id,
+        Contest.status.in_((ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)),
+        Contest.start_at <= now,
+        Contest.end_at > now,
+    ]
+    if problem_ids is not None:
+        unique_ids = list(dict.fromkeys(int(pid) for pid in problem_ids))
+        filters.append(ContestProblem.problem_id.in_(unique_ids))
+    rows = db.execute(
+        select(ContestProblem.problem_id)
+        .join(Contest, Contest.id == ContestProblem.contest_id)
+        .where(*filters)
+        .distinct()
+    ).scalars().all()
+    return {int(pid) for pid in rows}
+
+
 def can_view_problem_via_started_contest(
     db: Session,
     ctx: AuthContext,
