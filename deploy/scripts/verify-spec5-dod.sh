@@ -15,7 +15,7 @@ case "$#:${1:-}" in
   *) fail "Usage: $0 [--infrastructure-only]" ;;
 esac
 
-suites=(s8-teaching-board s9-templates-discussions phase3-dod-regression)
+suites=(s8-teaching-board s8-whiteboard s9-templates-discussions phase3-dod-regression)
 if [[ $mode == full ]]; then
   node --experimental-strip-types --input-type=module <<'JS'
 import { PLATFORM_FEATURE_FLAGS } from "./apps/web/src/lib/feature-flags.ts";
