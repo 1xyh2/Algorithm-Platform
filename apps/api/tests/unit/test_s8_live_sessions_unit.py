@@ -1411,6 +1411,57 @@ def test_stage_sync_ordering_and_custom_run_does_not_suppress_stage_update(
     assert queued_types_2 == ["stage.custom_run", "stage.updated"]
     assert conn.last_stage_version == 3
 
+    # Subscribe-buffer-snapshot-flush: v2 broadcast arriving during hydration MUST
+    # be delivered right after session.state_sync(v1) without loss or inversion,
+    # while a duplicate/stale v1 buffered frame is skipped.
+    conn2 = WsConnection(
+        conn_id="conn-stu-2",
+        public_id="pub-order-2",
+        live_session_id=1,
+        org_id=1,
+        class_id=1,
+        user_id=43,
+        username="stu43",
+        display_name="Student 43",
+        actor_role=Role.STUDENT,
+        role_in_session=RoleInSession.STUDENT,
+        websocket=None,  # type: ignore[arg-type]
+    )
+    conn2.hydrating = True
+    hub._connections_by_id[conn2.conn_id] = conn2
+    hub._connections_by_session.setdefault("pub-order-2", set()).add(conn2.conn_id)
+
+    # Simulate v1 (already in state_sync) and v2 (published after state_sync read Redis)
+    # arriving while _build_state_sync_payload is awaiting Redis.
+    hub._fanout_broadcast(
+        "pub-order-2",
+        "stage.updated",
+        {"mode": "idle", "anonymous": False, "stage_version": 1},
+    )
+    hub._fanout_broadcast(
+        "pub-order-2",
+        "stage.updated",
+        {"mode": "whiteboard", "anonymous": False, "stage_version": 2},
+    )
+    assert len(conn2.queue) == 0
+    assert len(conn2.pending_hydration_frames) == 2
+
+    hub._finish_hydration(
+        conn2,
+        {"stage": {"mode": "idle", "anonymous": False, "stage_version": 1}},
+    )
+
+    flushed: list[tuple[str, int]] = []
+    while (item := conn2.queue.pop_left()) is not None:
+        ver = (
+            item.payload["stage"]["stage_version"]
+            if item.msg_type == "session.state_sync"
+            else item.payload["stage_version"]
+        )
+        flushed.append((item.msg_type, ver))
+    assert flushed == [("session.state_sync", 1), ("stage.updated", 2)]
+    assert conn2.last_stage_version == 2
+
 
 def test_redis_realtime_url_signed_positive_db_parity(
     base_env: dict[str, str],

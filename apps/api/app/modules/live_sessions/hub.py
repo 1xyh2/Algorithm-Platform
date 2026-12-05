@@ -131,6 +131,8 @@ class WsConnection:
     last_exam_check_at: float = 0.0
     exam_locked: bool = False
     last_stage_version: int = 0
+    hydrating: bool = False
+    pending_hydration_frames: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     pending_close: tuple[int, str] | None = None
     recorded_4408: bool = False
     reader_task: asyncio.Task[None] | None = None
@@ -559,6 +561,9 @@ class SessionHub:
         payload: Mapping[str, Any],
     ) -> EnqueueOutcome:
         if conn.closed_event.is_set() or conn.pending_close is not None:
+            return EnqueueOutcome.ENQUEUED
+        if conn.hydrating and msg_type not in ("session.state_sync", "session.ended"):
+            conn.pending_hydration_frames.append((msg_type, dict(payload)))
             return EnqueueOutcome.ENQUEUED
         if msg_type == "session.state_sync":
             stage_obj = payload.get("stage")
@@ -1061,6 +1066,26 @@ class SessionHub:
             "roster_shares": roster_shares,
         }
 
+    def _finish_hydration(
+        self,
+        conn: WsConnection,
+        state_sync: Mapping[str, Any],
+    ) -> None:
+        conn.hydrating = False
+        self._enqueue_on_conn(conn, "session.state_sync", state_sync)
+        buffered = conn.pending_hydration_frames
+        conn.pending_hydration_frames = []
+        for buffered_type, buffered_payload in buffered:
+            if buffered_type == "stage.updated":
+                raw_ver = buffered_payload.get("stage_version")
+                if (
+                    isinstance(raw_ver, int)
+                    and not isinstance(raw_ver, bool)
+                    and raw_ver <= conn.last_stage_version
+                ):
+                    continue
+            self._enqueue_on_conn(conn, buffered_type, buffered_payload)
+
     async def handle_connection(
         self,
         conn: WsConnection,
@@ -1092,9 +1117,10 @@ class SessionHub:
                     await self._store.set_share(pub, conn.user_id, existing_share)
                     await self._store.publish_teachers(pub, "share.roster_updated", existing_share)
 
-            state_sync = await self._build_state_sync_payload(conn, session_meta=session_meta)
-            self._enqueue_on_conn(conn, "session.state_sync", state_sync)
+            conn.hydrating = True
             self._connections_by_session.setdefault(pub, set()).add(conn.conn_id)
+            state_sync = await self._build_state_sync_payload(conn, session_meta=session_meta)
+            self._finish_hydration(conn, state_sync)
             await self._publish_worker_connection_gauge()
 
             conn.writer_task = asyncio.create_task(
