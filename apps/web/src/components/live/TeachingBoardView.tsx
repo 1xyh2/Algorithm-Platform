@@ -22,11 +22,15 @@ import {
   type WhiteboardSnapshotSummary,
 } from "@/lib/live-session-api";
 import {
+  computeEffectiveFocusedStudentId,
+  computeGridSubscribeStudentIds,
   createInitialLiveSessionState,
   filterAndPaginateRoster,
   formatStageDisplayLabel,
   reduceLiveSessionState,
+  shouldSendFocusSet,
   type BoardWorkspaceMode,
+  type FocusSyncKey,
   type GridFilterMode,
   type LiveSessionAction,
   type LiveSessionClientState,
@@ -77,10 +81,16 @@ export function TeachingBoardView() {
   const [gridFilter, setGridFilter] = useState<GridFilterMode>("all");
   const [gridPage, setGridPage] = useState(1);
   const [focusedStudentId, setFocusedStudentId] = useState<number | null>(null);
-  const [hydrationSeq, setHydrationSeq] = useState(0);
+  const [typingTickMs, setTypingTickMs] = useState(() => Date.now());
 
   const [liveState, dispatch] = useReducer(sessionReducer, undefined, createInitialLiveSessionState);
   const wsClientRef = useRef<LiveSessionWsClient | null>(null);
+  const lastSentFocusRef = useRef<FocusSyncKey | null>(null);
+  const lastSentGridSubRef = useRef<{
+    publicId: string;
+    stateSyncGeneration: number;
+    idsKey: string;
+  } | null>(null);
 
   const loadClassesAndSessions = useCallback(
     async (signal?: AbortSignal) => {
@@ -173,6 +183,8 @@ export function TeachingBoardView() {
   useEffect(() => {
     wsClientRef.current?.disconnect();
     wsClientRef.current = null;
+    lastSentFocusRef.current = null;
+    lastSentGridSubRef.current = null;
     dispatch({ kind: "local.reset" });
     setFocusedStudentId(null);
     setGridPage(1);
@@ -187,12 +199,7 @@ export function TeachingBoardView() {
 
     const client = new LiveSessionWsClient({
       url: buildLiveSessionWsUrl(activePublicId, targetOrgId),
-      onAction: (action) => {
-        dispatch(action);
-        if (action.kind === "server.frame" && action.frame.type === "session.state_sync") {
-          setHydrationSeq((n) => n + 1);
-        }
-      },
+      onAction: (action) => dispatch(action),
     });
     wsClientRef.current = client;
     client.connect();
@@ -217,15 +224,32 @@ export function TeachingBoardView() {
     [liveState.rosterByStudentId],
   );
 
+  const hasTypingSignals = useMemo(
+    () =>
+      Object.keys(liveState.lastTypingAtByStudentId).length > 0 ||
+      rosterList.some((item) => item.last_code_at !== null),
+    [liveState.lastTypingAtByStudentId, rosterList],
+  );
+
+  useEffect(() => {
+    if (!activePublicId || workspaceMode !== "grid" || !hasTypingSignals) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setTypingTickMs(Date.now());
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [activePublicId, hasTypingSignals, workspaceMode]);
+
   const gridView = useMemo(
     () =>
       filterAndPaginateRoster(rosterList, {
         filter: gridFilter,
         page: gridPage,
         lastTypingAtByStudentId: liveState.lastTypingAtByStudentId,
-        nowMs: Date.now(),
+        nowMs: Math.max(Date.now(), typingTickMs),
       }),
-    [gridFilter, gridPage, liveState.lastTypingAtByStudentId, rosterList],
+    [gridFilter, gridPage, liveState.lastTypingAtByStudentId, rosterList, typingTickMs],
   );
 
   useEffect(() => {
@@ -234,30 +258,81 @@ export function TeachingBoardView() {
     }
   }, [gridPage, gridView.page]);
 
-  const visibleIdsKey = gridView.visibleStudentIds.join(",");
+  const desiredGridSubscribeIds = useMemo(
+    () => computeGridSubscribeStudentIds(workspaceMode, gridView.visibleStudentIds),
+    [gridView.visibleStudentIds, workspaceMode],
+  );
+  const subscribedIdsKey = desiredGridSubscribeIds.join(",");
   useEffect(() => {
-    if (!activePublicId || liveState.connectionStatus !== "connected") {
+    if (
+      !activePublicId ||
+      liveState.connectionStatus !== "connected" ||
+      liveState.stateSyncGeneration <= 0
+    ) {
       return;
     }
-    wsClientRef.current?.sendGridSubscribe(gridView.visibleStudentIds);
-  }, [activePublicId, hydrationSeq, liveState.connectionStatus, visibleIdsKey]);
-
-  useEffect(() => {
-    if (!activePublicId || liveState.connectionStatus !== "connected") {
+    const prev = lastSentGridSubRef.current;
+    if (
+      prev &&
+      prev.publicId === activePublicId &&
+      prev.stateSyncGeneration === liveState.stateSyncGeneration &&
+      prev.idsKey === subscribedIdsKey
+    ) {
       return;
     }
-    if (focusedStudentId !== null && !liveState.rosterByStudentId[focusedStudentId]) {
-      setFocusedStudentId(null);
-      wsClientRef.current?.sendFocusSet(null);
-      return;
-    }
-    wsClientRef.current?.sendFocusSet(focusedStudentId);
+    lastSentGridSubRef.current = {
+      publicId: activePublicId,
+      stateSyncGeneration: liveState.stateSyncGeneration,
+      idsKey: subscribedIdsKey,
+    };
+    wsClientRef.current?.sendGridSubscribe(desiredGridSubscribeIds);
   }, [
     activePublicId,
-    focusedStudentId,
-    hydrationSeq,
+    desiredGridSubscribeIds,
     liveState.connectionStatus,
-    liveState.rosterByStudentId,
+    liveState.stateSyncGeneration,
+    subscribedIdsKey,
+  ]);
+
+  const focusedStudentInRoster =
+    focusedStudentId !== null && Boolean(liveState.rosterByStudentId[focusedStudentId]);
+
+  useEffect(() => {
+    if (focusedStudentId !== null && !focusedStudentInRoster) {
+      setFocusedStudentId(null);
+    }
+  }, [focusedStudentId, focusedStudentInRoster]);
+
+  const effectiveFocusedStudentId = computeEffectiveFocusedStudentId({
+    workspaceMode,
+    focusedStudentId,
+    stageStudentId: liveState.stage.student_id,
+    rosterByStudentId: liveState.rosterByStudentId,
+  });
+
+  useEffect(() => {
+    if (
+      !activePublicId ||
+      liveState.connectionStatus !== "connected" ||
+      liveState.stateSyncGeneration <= 0
+    ) {
+      return;
+    }
+    const nextKey: FocusSyncKey = {
+      publicId: activePublicId,
+      stateSyncGeneration: liveState.stateSyncGeneration,
+      studentId: effectiveFocusedStudentId,
+    };
+    const shouldSend = shouldSendFocusSet(lastSentFocusRef.current, nextKey);
+    lastSentFocusRef.current = nextKey;
+    if (shouldSend) {
+      wsClientRef.current?.sendFocusSet(effectiveFocusedStudentId);
+    }
+  }, [
+    activePublicId,
+    effectiveFocusedStudentId,
+    liveState.connectionStatus,
+    liveState.stateSyncGeneration,
   ]);
 
   const handleStartSession = async () => {

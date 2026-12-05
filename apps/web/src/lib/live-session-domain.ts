@@ -113,6 +113,7 @@ export interface LiveRosterShare {
   revision: number;
   started_at: string | null;
   updated_at: string | null;
+  last_code_at: string | null;
   disconnected_at: string | null;
   takeover: LiveTakeoverLease | null;
 }
@@ -171,6 +172,7 @@ export interface StudentForceStopNotice {
 export interface StudentSelfState {
   sharing: boolean;
   share_status: "active" | "reconnecting" | null;
+  shared_file_key: string | null;
   hand_raised: boolean;
   cadence_ms: number;
   under_takeover: boolean;
@@ -221,6 +223,9 @@ export interface LiveSessionClientState {
   lastTypingAtByStudentId: Record<number, number>;
   teacherSelf: TeacherSelfState;
   studentSelf: StudentSelfState;
+  stateSyncGeneration: number;
+  shareGeneration: number;
+  lastRemoteEditRevision: number;
   lastTakeoverEdit: LiveTakeoverEditEvent | null;
   lastError: LiveProtocolError | null;
 }
@@ -239,10 +244,24 @@ export type LiveSessionAction =
   | { kind: "ws.reconnecting"; closeCode?: number | null; closeReason?: string | null }
   | { kind: "ws.closed"; closeCode: number | null; closeReason: string | null }
   | { kind: "server.frame"; frame: LiveServerEnvelope }
+  | { kind: "local.share_start"; fileKey: string }
+  | { kind: "local.share_stopped" }
+  | { kind: "local.takeover_reclaimed"; stopSharing: boolean }
   | { kind: "local.dismiss_invite" }
   | { kind: "local.clear_error" }
   | { kind: "local.set_hand_raised"; raised: boolean }
   | { kind: "local.reset" };
+
+export interface FocusSyncKey {
+  publicId: string;
+  stateSyncGeneration: number;
+  studentId: number | null;
+}
+
+export interface ClampedLineAnnotationIndex {
+  annotationsByLine: Map<number, LiveAnnotation[]>;
+  annotationsEndingAt: Map<number, LiveAnnotation[]>;
+}
 
 export interface GridViewResult {
   scaleMode: GridScaleMode;
@@ -514,6 +533,10 @@ function parseRosterShare(
     revision: asNumber(rec.revision) ?? previous?.revision ?? 0,
     started_at: asString(rec.started_at) ?? previous?.started_at ?? null,
     updated_at: asString(rec.updated_at) ?? previous?.updated_at ?? null,
+    last_code_at:
+      rec.last_code_at !== undefined
+        ? asString(rec.last_code_at)
+        : (previous?.last_code_at ?? null),
     disconnected_at:
       rec.disconnected_at !== undefined
         ? asString(rec.disconnected_at)
@@ -582,6 +605,7 @@ export function createInitialLiveSessionState(): LiveSessionClientState {
     studentSelf: {
       sharing: false,
       share_status: null,
+      shared_file_key: null,
       hand_raised: false,
       cadence_ms: DEFAULT_SHARE_CADENCE_MS,
       under_takeover: false,
@@ -590,6 +614,9 @@ export function createInitialLiveSessionState(): LiveSessionClientState {
       pending_invite: null,
       last_force_stop: null,
     },
+    stateSyncGeneration: 0,
+    shareGeneration: 0,
+    lastRemoteEditRevision: 0,
     lastTakeoverEdit: null,
     lastError: null,
   };
@@ -691,6 +718,164 @@ export function formatStageDisplayLabel(stage: LiveBroadcastStage): string {
   );
 }
 
+export function getVisibleStageFileName(stage: LiveBroadcastStage): string | null {
+  if (stage.anonymous) {
+    return null;
+  }
+  const fileName = stage.code_snapshot?.file_name?.trim() ?? "";
+  return fileName ? fileName : null;
+}
+
+export function resolveShareFileKey(
+  activeFileKey: string | null,
+  activeFileName: string | null,
+): string | null {
+  return activeFileKey ?? activeFileName ?? null;
+}
+
+export function shouldStopSharingOnFileChange(
+  studentSelf: Pick<StudentSelfState, "sharing" | "under_takeover" | "shared_file_key">,
+  activeFileKey: string | null,
+  previousFileKey: string | null,
+): { stop: boolean; viaTakeoverReclaim: boolean } {
+  if (studentSelf.shared_file_key !== null) {
+    const changed = activeFileKey !== studentSelf.shared_file_key;
+    return {
+      stop: changed,
+      viaTakeoverReclaim: changed && studentSelf.under_takeover,
+    };
+  }
+  if (studentSelf.sharing || studentSelf.under_takeover) {
+    const changed = activeFileKey !== previousFileKey;
+    return {
+      stop: changed,
+      viaTakeoverReclaim: changed && studentSelf.under_takeover,
+    };
+  }
+  return { stop: false, viaTakeoverReclaim: false };
+}
+
+export function shouldApplyTakeoverEdit(params: {
+  sharing: boolean;
+  underTakeover: boolean;
+  sharedFileKey: string | null;
+  activeFileKey: string | null;
+  editRevision: number;
+  lastAppliedRevision: number;
+}): boolean {
+  if (
+    !params.sharing ||
+    !params.underTakeover ||
+    params.sharedFileKey === null ||
+    params.activeFileKey === null ||
+    params.sharedFileKey !== params.activeFileKey
+  ) {
+    return false;
+  }
+  return params.editRevision > params.lastAppliedRevision;
+}
+
+export function computeEffectiveFocusedStudentId(params: {
+  workspaceMode: BoardWorkspaceMode;
+  focusedStudentId: number | null;
+  stageStudentId: number | null;
+  rosterByStudentId: Readonly<Record<number, LiveRosterShare>>;
+}): number | null {
+  if (params.workspaceMode === "whiteboard") {
+    return null;
+  }
+  if (
+    params.focusedStudentId !== null &&
+    Boolean(params.rosterByStudentId[params.focusedStudentId])
+  ) {
+    return params.focusedStudentId;
+  }
+  if (params.workspaceMode === "split") {
+    if (
+      params.stageStudentId !== null &&
+      Boolean(params.rosterByStudentId[params.stageStudentId])
+    ) {
+      return params.stageStudentId;
+    }
+    const first = Object.values(params.rosterByStudentId)[0];
+    return first ? first.student_id : null;
+  }
+  return null;
+}
+
+export function shouldSendFocusSet(
+  previous: FocusSyncKey | null,
+  next: FocusSyncKey,
+): boolean {
+  if (next.stateSyncGeneration <= 0) {
+    return false;
+  }
+  if (
+    previous === null ||
+    previous.publicId !== next.publicId ||
+    previous.stateSyncGeneration !== next.stateSyncGeneration
+  ) {
+    return next.studentId !== null;
+  }
+  return previous.studentId !== next.studentId;
+}
+
+export function computeGridSubscribeStudentIds(
+  workspaceMode: BoardWorkspaceMode,
+  visibleStudentIds: readonly number[],
+): number[] {
+  if (workspaceMode !== "grid") {
+    return [];
+  }
+  return visibleStudentIds.slice(0, MAX_GRID_SUBSCRIBE_IDS);
+}
+
+export function indexClampedAnnotations(
+  annotations: readonly LiveAnnotation[],
+  lineCount: number,
+): ClampedLineAnnotationIndex {
+  const annotationsByLine = new Map<number, LiveAnnotation[]>();
+  const annotationsEndingAt = new Map<number, LiveAnnotation[]>();
+
+  if (!Number.isInteger(lineCount) || lineCount <= 0 || annotations.length === 0) {
+    return { annotationsByLine, annotationsEndingAt };
+  }
+
+  for (const ann of annotations) {
+    const rawStart = ann.line;
+    const rawEnd = ann.end_line;
+    if (
+      !Number.isFinite(rawStart) ||
+      !Number.isFinite(rawEnd) ||
+      rawStart > lineCount ||
+      rawEnd < 1 ||
+      rawEnd < rawStart
+    ) {
+      continue;
+    }
+    const clampedStart = Math.max(1, Math.min(lineCount, Math.floor(rawStart)));
+    const clampedEnd = Math.max(clampedStart, Math.min(lineCount, Math.floor(rawEnd)));
+
+    for (let lineNo = clampedStart; lineNo <= clampedEnd; lineNo += 1) {
+      const list = annotationsByLine.get(lineNo);
+      if (list) {
+        list.push(ann);
+      } else {
+        annotationsByLine.set(lineNo, [ann]);
+      }
+    }
+
+    const endList = annotationsEndingAt.get(clampedEnd);
+    if (endList) {
+      endList.push(ann);
+    } else {
+      annotationsEndingAt.set(clampedEnd, [ann]);
+    }
+  }
+
+  return { annotationsByLine, annotationsEndingAt };
+}
+
 export function mapLiveAnnotationsToRemote(annotations: LiveAnnotation[]): RemoteAnnotation[] {
   return annotations.map((ann) => ({
     id: ann.id,
@@ -715,17 +900,46 @@ export function computeGridScale(totalSharingCount: number): GridScaleMode {
   return "grid_4x3";
 }
 
+function isTimestampWithinWindow(
+  tsMs: number | undefined,
+  nowMs: number,
+  windowMs: number,
+): boolean {
+  if (typeof tsMs !== "number" || !Number.isFinite(tsMs)) {
+    return false;
+  }
+  const age = nowMs - tsMs;
+  return age >= 0 && age <= windowMs;
+}
+
 export function isStudentRecentlyTyping(
   studentId: number,
   lastTypingAtByStudentId: Readonly<Record<number, number>>,
   nowMs: number,
   windowMs: number = TYPING_ACTIVITY_WINDOW_MS,
 ): boolean {
-  const lastAt = lastTypingAtByStudentId[studentId];
-  if (typeof lastAt !== "number") {
+  return isTimestampWithinWindow(lastTypingAtByStudentId[studentId], nowMs, windowMs);
+}
+
+export function isRosterShareRecentlyTyping(
+  student: Pick<LiveRosterShare, "student_id" | "status" | "last_code_at">,
+  lastTypingAtByStudentId: Readonly<Record<number, number>>,
+  nowMs: number,
+  windowMs: number = TYPING_ACTIVITY_WINDOW_MS,
+): boolean {
+  if (student.status !== "active") {
     return false;
   }
-  return nowMs - lastAt >= 0 && nowMs - lastAt <= windowMs;
+  if (isTimestampWithinWindow(lastTypingAtByStudentId[student.student_id], nowMs, windowMs)) {
+    return true;
+  }
+  if (student.last_code_at) {
+    const parsed = Date.parse(student.last_code_at);
+    if (isTimestampWithinWindow(parsed, nowMs, windowMs)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function filterAndPaginateRoster(
@@ -758,8 +972,8 @@ export function filterAndPaginateRoster(
 
   const handRaisedCount = sorted.filter((s) => s.hand_raised).length;
   const notAcCount = sorted.filter((s) => s.latest_verdict !== "AC").length;
-  const typingCount = sorted.filter(
-    (s) => s.status === "active" && isStudentRecentlyTyping(s.student_id, typingMap, nowMs),
+  const typingCount = sorted.filter((s) =>
+    isRosterShareRecentlyTyping(s, typingMap, nowMs),
   ).length;
 
   const filtered = sorted.filter((student) => {
@@ -769,10 +983,7 @@ export function filterAndPaginateRoster(
       case "not_ac":
         return student.latest_verdict !== "AC";
       case "typing":
-        return (
-          student.status === "active" &&
-          isStudentRecentlyTyping(student.student_id, typingMap, nowMs)
-        );
+        return isRosterShareRecentlyTyping(student, typingMap, nowMs);
       case "all":
         return true;
     }
@@ -796,6 +1007,104 @@ export function filterAndPaginateRoster(
       hand_raised: handRaisedCount,
       not_ac: notAcCount,
       typing: typingCount,
+    },
+  };
+}
+
+function areTakeoverLeasesEqual(
+  a: LiveTakeoverLease | null,
+  b: LiveTakeoverLease | null,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return (
+    a.student_id === b.student_id &&
+    a.teacher_id === b.teacher_id &&
+    a.teacher_conn_id === b.teacher_conn_id &&
+    a.teacher_name === b.teacher_name &&
+    a.revision === b.revision &&
+    a.acquired_at === b.acquired_at &&
+    a.expires_at === b.expires_at
+  );
+}
+
+function areCodeSnapshotsEqual(
+  a: LiveCodeSnapshot | undefined,
+  b: LiveCodeSnapshot | null,
+): boolean {
+  if (!a && !b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return (
+    a.student_id === b.student_id &&
+    a.code === b.code &&
+    a.language === b.language &&
+    a.file_name === b.file_name &&
+    a.problem_code === b.problem_code &&
+    a.revision === b.revision &&
+    a.updated_at === b.updated_at &&
+    (a.cursor?.line ?? null) === (b.cursor?.line ?? null) &&
+    (a.cursor?.column ?? null) === (b.cursor?.column ?? null)
+  );
+}
+
+function areAnnotationListsEqual(
+  a: readonly LiveAnnotation[] | undefined,
+  b: readonly LiveAnnotation[],
+): boolean {
+  if (!a) {
+    return b.length === 0;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.id !== right.id ||
+      left.line !== right.line ||
+      left.end_line !== right.end_line ||
+      left.column !== right.column ||
+      left.end_column !== right.end_column ||
+      left.message !== right.message ||
+      left.color !== right.color ||
+      left.author_id !== right.author_id ||
+      left.author_name !== right.author_name ||
+      left.updated_at !== right.updated_at
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function clearStudentShareState(
+  state: LiveSessionClientState,
+  extraStudentSelf?: Partial<StudentSelfState>,
+): LiveSessionClientState {
+  return {
+    ...state,
+    shareGeneration: state.shareGeneration + 1,
+    lastRemoteEditRevision: 0,
+    lastTakeoverEdit: null,
+    studentSelf: {
+      ...state.studentSelf,
+      sharing: false,
+      share_status: null,
+      shared_file_key: null,
+      hand_raised: false,
+      under_takeover: false,
+      takeover: null,
+      annotations: [],
+      ...extraStudentSelf,
     },
   };
 }
@@ -836,6 +1145,7 @@ function reduceServerFrame(
 
     if (roleInSession === "student") {
       const myTakeover = parseTakeoverLease(selfRec?.takeover);
+      const isSharing = Boolean(selfRec?.sharing);
       return {
         ...state,
         connectionStatus: "connected",
@@ -844,20 +1154,25 @@ function reduceServerFrame(
         session: sessionMeta,
         stage,
         whiteboard,
+        stateSyncGeneration: state.stateSyncGeneration + 1,
+        shareGeneration: isSharing ? state.shareGeneration : state.shareGeneration + 1,
+        lastRemoteEditRevision: isSharing ? state.lastRemoteEditRevision : 0,
+        lastTakeoverEdit: isSharing ? state.lastTakeoverEdit : null,
         studentSelf: {
           ...state.studentSelf,
-          sharing: Boolean(selfRec?.sharing),
+          sharing: isSharing,
           share_status:
             selfRec?.share_status === "reconnecting"
               ? "reconnecting"
               : selfRec?.share_status === "active"
                 ? "active"
                 : null,
+          shared_file_key: isSharing ? state.studentSelf.shared_file_key : null,
           hand_raised: Boolean(selfRec?.hand_raised),
           cadence_ms: asPositiveInt(selfRec?.cadence_ms) ?? DEFAULT_SHARE_CADENCE_MS,
-          under_takeover: Boolean(selfRec?.under_takeover) && myTakeover !== null,
-          takeover: myTakeover,
-          annotations: parseAnnotationsList(selfRec?.annotations),
+          under_takeover: isSharing && Boolean(selfRec?.under_takeover) && myTakeover !== null,
+          takeover: isSharing ? myTakeover : null,
+          annotations: isSharing ? parseAnnotationsList(selfRec?.annotations) : [],
         },
         lastError: null,
       };
@@ -895,6 +1210,14 @@ function reduceServerFrame(
       nextAnnotationsByStudentId[stage.student_id] = stage.annotations;
     }
 
+    const nextTypingByStudentId: Record<number, number> = {};
+    for (const sidStr of Object.keys(state.lastTypingAtByStudentId)) {
+      const sid = Number(sidStr);
+      if (nextRoster[sid]) {
+        nextTypingByStudentId[sid] = state.lastTypingAtByStudentId[sid];
+      }
+    }
+
     const subscribedIds = Array.isArray(selfRec?.grid_subscribed_ids)
       ? selfRec.grid_subscribed_ids.filter((id): id is number => asPositiveInt(id) !== null)
       : [];
@@ -910,6 +1233,8 @@ function reduceServerFrame(
       rosterByStudentId: nextRoster,
       codeByStudentId: nextCodeByStudentId,
       annotationsByStudentId: nextAnnotationsByStudentId,
+      lastTypingAtByStudentId: nextTypingByStudentId,
+      stateSyncGeneration: state.stateSyncGeneration + 1,
       teacherSelf: {
         conn_id: asString(selfRec?.conn_id),
         focused_student_id: asPositiveInt(selfRec?.focused_student_id),
@@ -921,24 +1246,20 @@ function reduceServerFrame(
 
   if (type === "session.ended") {
     const endReason = asString(payload.end_reason) ?? "manual";
-    return {
+    return clearStudentShareState({
       ...state,
       ended: true,
       endReason,
       session: state.session ? { ...state.session, status: "ended" } : null,
-      studentSelf: {
-        ...state.studentSelf,
-        sharing: false,
-        share_status: null,
-        under_takeover: false,
-        takeover: null,
-      },
-    };
+    });
   }
 
   if (type === "share.started") {
     return {
       ...state,
+      shareGeneration: state.shareGeneration + 1,
+      lastRemoteEditRevision: 0,
+      lastTakeoverEdit: null,
       studentSelf: {
         ...state.studentSelf,
         sharing: true,
@@ -950,18 +1271,7 @@ function reduceServerFrame(
   }
 
   if (type === "share.stopped") {
-    return {
-      ...state,
-      studentSelf: {
-        ...state.studentSelf,
-        sharing: false,
-        share_status: null,
-        hand_raised: false,
-        under_takeover: false,
-        takeover: null,
-        annotations: [],
-      },
-    };
+    return clearStudentShareState(state);
   }
 
   if (type === "share.set_cadence") {
@@ -996,23 +1306,13 @@ function reduceServerFrame(
   }
 
   if (type === "share.force_stopped") {
-    return {
-      ...state,
-      studentSelf: {
-        ...state.studentSelf,
-        sharing: false,
-        share_status: null,
-        hand_raised: false,
-        under_takeover: false,
-        takeover: null,
-        annotations: [],
-        last_force_stop: {
-          teacher_name: asString(payload.teacher_name) || "Teacher",
-          reason: asString(payload.reason) || "teacher_force_stopped",
-          received_at: nowIso,
-        },
+    return clearStudentShareState(state, {
+      last_force_stop: {
+        teacher_name: asString(payload.teacher_name) || "Teacher",
+        reason: asString(payload.reason) || "teacher_force_stopped",
+        received_at: nowIso,
       },
-    };
+    });
   }
 
   if (type === "share.roster_updated") {
@@ -1020,16 +1320,22 @@ function reduceServerFrame(
     if (sid === null) {
       return state;
     }
-    const parsed = parseRosterShare(payload, state.rosterByStudentId[sid]);
+    const previous = state.rosterByStudentId[sid];
+    const parsed = parseRosterShare(payload, previous);
     if (!parsed) {
       return state;
     }
+    const typingAdvanced =
+      parsed.last_code_at !== null && parsed.last_code_at !== (previous?.last_code_at ?? null);
     return {
       ...state,
       rosterByStudentId: {
         ...state.rosterByStudentId,
         [sid]: parsed,
       },
+      lastTypingAtByStudentId: typingAdvanced
+        ? { ...state.lastTypingAtByStudentId, [sid]: nowMs }
+        : state.lastTypingAtByStudentId,
     };
   }
 
@@ -1133,6 +1439,9 @@ function reduceServerFrame(
               problem_code: snap.problem_code,
               revision: snap.revision,
               updated_at: snap.updated_at ?? existingRoster.updated_at,
+              last_code_at: codeChanged
+                ? (snap.updated_at ?? nowIso)
+                : existingRoster.last_code_at,
             },
           }
         : state.rosterByStudentId,
@@ -1142,6 +1451,9 @@ function reduceServerFrame(
   if (type === "focus.state") {
     const sid = asPositiveInt(payload.student_id);
     if (sid === null) {
+      if (state.teacherSelf.focused_student_id === null) {
+        return state;
+      }
       return {
         ...state,
         teacherSelf: {
@@ -1150,29 +1462,49 @@ function reduceServerFrame(
         },
       };
     }
-    const snap = parseCodeSnapshot(payload.code_snapshot);
+    const rawSnap = parseCodeSnapshot(payload.code_snapshot);
+    const snap = rawSnap ? { ...rawSnap, student_id: sid } : null;
     const anns = parseAnnotationsList(payload.annotations);
     const takeover = parseTakeoverLease(payload.takeover, sid);
     const existingRoster = state.rosterByStudentId[sid];
-    return {
-      ...state,
-      codeByStudentId: snap
-        ? { ...state.codeByStudentId, [sid]: { ...snap, student_id: sid } }
-        : state.codeByStudentId,
-      annotationsByStudentId: {
-        ...state.annotationsByStudentId,
-        [sid]: anns,
-      },
-      rosterByStudentId: existingRoster
+
+    const nextCodeByStudentId =
+      snap && !areCodeSnapshotsEqual(state.codeByStudentId[sid], snap)
+        ? { ...state.codeByStudentId, [sid]: snap }
+        : state.codeByStudentId;
+    const nextAnnotationsByStudentId = !areAnnotationListsEqual(
+      state.annotationsByStudentId[sid],
+      anns,
+    )
+      ? { ...state.annotationsByStudentId, [sid]: anns }
+      : state.annotationsByStudentId;
+    const nextRosterByStudentId =
+      existingRoster && !areTakeoverLeasesEqual(existingRoster.takeover, takeover)
         ? {
             ...state.rosterByStudentId,
             [sid]: { ...existingRoster, takeover },
           }
-        : state.rosterByStudentId,
-      teacherSelf: {
-        ...state.teacherSelf,
-        focused_student_id: sid,
-      },
+        : state.rosterByStudentId;
+    const nextTeacherSelf =
+      state.teacherSelf.focused_student_id !== sid
+        ? { ...state.teacherSelf, focused_student_id: sid }
+        : state.teacherSelf;
+
+    if (
+      nextCodeByStudentId === state.codeByStudentId &&
+      nextAnnotationsByStudentId === state.annotationsByStudentId &&
+      nextRosterByStudentId === state.rosterByStudentId &&
+      nextTeacherSelf === state.teacherSelf
+    ) {
+      return state;
+    }
+
+    return {
+      ...state,
+      codeByStudentId: nextCodeByStudentId,
+      annotationsByStudentId: nextAnnotationsByStudentId,
+      rosterByStudentId: nextRosterByStudentId,
+      teacherSelf: nextTeacherSelf,
     };
   }
 
@@ -1262,7 +1594,7 @@ function reduceServerFrame(
 
   if (type === "takeover.edit") {
     const revision = asNumber(payload.revision) ?? 0;
-    if (state.lastTakeoverEdit && revision < state.lastTakeoverEdit.revision) {
+    if (revision <= state.lastRemoteEditRevision) {
       return state;
     }
     const editEvent: LiveTakeoverEditEvent = {
@@ -1277,6 +1609,7 @@ function reduceServerFrame(
     };
     return {
       ...state,
+      lastRemoteEditRevision: revision,
       lastTakeoverEdit: editEvent,
       studentSelf: state.studentSelf.takeover
         ? {
@@ -1292,6 +1625,9 @@ function reduceServerFrame(
 
   if (type === "takeover.released" || type === "takeover.reclaimed") {
     if (state.roleInSession === "student") {
+      if (type === "takeover.reclaimed" && Boolean(payload.stop_sharing)) {
+        return clearStudentShareState(state);
+      }
       return {
         ...state,
         studentSelf: {
@@ -1515,6 +1851,33 @@ export function reduceLiveSessionState(
     }
     case "server.frame":
       return reduceServerFrame(state, action.frame, nowMs);
+    case "local.share_start":
+      return {
+        ...state,
+        shareGeneration: state.shareGeneration + 1,
+        lastRemoteEditRevision: 0,
+        lastTakeoverEdit: null,
+        studentSelf: {
+          ...state.studentSelf,
+          shared_file_key: action.fileKey,
+          pending_invite: null,
+          last_force_stop: null,
+        },
+      };
+    case "local.share_stopped":
+      return clearStudentShareState(state);
+    case "local.takeover_reclaimed":
+      if (action.stopSharing) {
+        return clearStudentShareState(state);
+      }
+      return {
+        ...state,
+        studentSelf: {
+          ...state.studentSelf,
+          under_takeover: false,
+          takeover: null,
+        },
+      };
     case "local.dismiss_invite":
       return {
         ...state,

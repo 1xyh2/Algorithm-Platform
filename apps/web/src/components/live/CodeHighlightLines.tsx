@@ -4,6 +4,7 @@ import { useMemo } from "react";
 
 import {
   buildPreviewLines,
+  indexClampedAnnotations,
   tokenizeCodePreviewLine,
   type LiveAnnotation,
 } from "@/lib/live-session-domain";
@@ -28,27 +29,10 @@ export function CodeHighlightLines({
     [code, maxLines],
   );
 
-  const annotationsByLine = useMemo(() => {
-    const map = new Map<number, LiveAnnotation[]>();
-    for (const ann of annotations) {
-      for (let lineNo = ann.line; lineNo <= ann.end_line; lineNo += 1) {
-        const list = map.get(lineNo) ?? [];
-        list.push(ann);
-        map.set(lineNo, list);
-      }
-    }
-    return map;
-  }, [annotations]);
-
-  const annotationsEndingAt = useMemo(() => {
-    const map = new Map<number, LiveAnnotation[]>();
-    for (const ann of annotations) {
-      const list = map.get(ann.end_line) ?? [];
-      list.push(ann);
-      map.set(ann.end_line, list);
-    }
-    return map;
-  }, [annotations]);
+  const { annotationsByLine, annotationsEndingAt } = useMemo(
+    () => indexClampedAnnotations(annotations, lines.length),
+    [annotations, lines.length],
+  );
 
   return (
     <>

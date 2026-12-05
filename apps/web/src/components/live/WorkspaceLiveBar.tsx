@@ -15,6 +15,9 @@ import {
   isExamModeApiError,
   mapLiveAnnotationsToRemote,
   reduceLiveSessionState,
+  resolveShareFileKey,
+  shouldApplyTakeoverEdit,
+  shouldStopSharingOnFileChange,
   type LiveCursorPosition,
   type LiveSessionAction,
   type LiveSessionClientState,
@@ -61,26 +64,43 @@ export function WorkspaceLiveBar({
   const [liveState, dispatch] = useReducer(reducer, undefined, createInitialLiveSessionState);
   const wsClientRef = useRef<LiveSessionWsClient | null>(null);
 
+  const currentFileKey = resolveShareFileKey(activeFileKey, activeFileName);
+
   const cursorRef = useRef<LiveCursorPosition | null>({ line: 1, column: 1 });
   const latestCodeRef = useRef<string>(fallbackCode);
+  const activeFileKeyRef = useRef<string | null>(currentFileKey);
   const activeFileNameRef = useRef<string | null>(activeFileName);
   const activeLanguageRef = useRef<string>(activeLanguage);
   const activeProblemCodeRef = useRef<string | null>(activeProblemCode);
+  const liveShareBridgeRef = useRef<LiveShareAdapter | null>(liveShareBridge);
   const sharingRef = useRef<boolean>(false);
+  const sharedFileKeyRef = useRef<string | null>(null);
   const underTakeoverRef = useRef<boolean>(false);
   const cadenceMsRef = useRef<number>(DEFAULT_SHARE_CADENCE_MS);
   const applyingRemoteEditRef = useRef<boolean>(false);
-  const lastAppliedTakeoverRevRef = useRef<number>(-1);
+  const lastAppliedTakeoverRevRef = useRef<number>(0);
+  const lastAppliedShareGenRef = useRef<number>(0);
   const lastCodeSentAtRef = useRef<number>(0);
   const codeThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingCodeRef = useRef<string | null>(null);
 
+  activeFileKeyRef.current = currentFileKey;
   activeFileNameRef.current = activeFileName;
   activeLanguageRef.current = activeLanguage;
   activeProblemCodeRef.current = activeProblemCode;
+  liveShareBridgeRef.current = liveShareBridge;
   sharingRef.current = liveState.studentSelf.sharing;
+  sharedFileKeyRef.current = liveState.studentSelf.shared_file_key;
   underTakeoverRef.current = liveState.studentSelf.under_takeover;
   cadenceMsRef.current = liveState.studentSelf.cadence_ms;
+
+  const clearPendingCodeUpdate = useCallback(() => {
+    if (codeThrottleTimerRef.current !== null) {
+      clearTimeout(codeThrottleTimerRef.current);
+      codeThrottleTimerRef.current = null;
+    }
+    pendingCodeRef.current = null;
+  }, []);
 
   const suppressed = !isStudent || examLocked || examSuppressed || liveState.examModeBlocked;
 
@@ -150,12 +170,12 @@ export function WorkspaceLiveBar({
     wsClientRef.current?.disconnect();
     wsClientRef.current = null;
     dispatch({ kind: "local.reset" });
-    lastAppliedTakeoverRevRef.current = -1;
-    if (codeThrottleTimerRef.current !== null) {
-      clearTimeout(codeThrottleTimerRef.current);
-      codeThrottleTimerRef.current = null;
-    }
-    pendingCodeRef.current = null;
+    lastAppliedTakeoverRevRef.current = 0;
+    lastAppliedShareGenRef.current = 0;
+    sharingRef.current = false;
+    sharedFileKeyRef.current = null;
+    underTakeoverRef.current = false;
+    clearPendingCodeUpdate();
 
     if (suppressed || !selectedPublicId) {
       return;
@@ -163,7 +183,36 @@ export function WorkspaceLiveBar({
 
     const client = new LiveSessionWsClient({
       url: buildLiveSessionWsUrl(selectedPublicId, null),
-      onAction: (action) => dispatch(action),
+      onAction: (action) => {
+        if (action.kind === "server.frame") {
+          const { type, payload } = action.frame;
+          const stopShareFrame =
+            type === "share.stopped" ||
+            type === "share.force_stopped" ||
+            type === "session.ended" ||
+            (type === "takeover.reclaimed" && Boolean(payload.stop_sharing));
+          const stateSyncNotSharing =
+            type === "session.state_sync" &&
+            payload.role_in_session === "student" &&
+            !(
+              typeof payload.self_state === "object" &&
+              payload.self_state !== null &&
+              Boolean((payload.self_state as Record<string, unknown>).sharing)
+            );
+          if (stopShareFrame || stateSyncNotSharing) {
+            clearPendingCodeUpdate();
+            sharingRef.current = false;
+            underTakeoverRef.current = false;
+            sharedFileKeyRef.current = null;
+            lastAppliedTakeoverRevRef.current = 0;
+            liveShareBridgeRef.current?.setRemoteEditLock(false);
+            liveShareBridgeRef.current?.applyRemoteAnnotations([]);
+          } else if (type === "share.started") {
+            lastAppliedTakeoverRevRef.current = 0;
+          }
+        }
+        dispatch(action);
+      },
     });
     wsClientRef.current = client;
     client.connect();
@@ -173,12 +222,9 @@ export function WorkspaceLiveBar({
       if (wsClientRef.current === client) {
         wsClientRef.current = null;
       }
-      if (codeThrottleTimerRef.current !== null) {
-        clearTimeout(codeThrottleTimerRef.current);
-        codeThrottleTimerRef.current = null;
-      }
+      clearPendingCodeUpdate();
     };
-  }, [selectedPublicId, suppressed]);
+  }, [clearPendingCodeUpdate, selectedPublicId, suppressed]);
 
   useEffect(() => {
     if (liveState.ended && selectedPublicId) {
@@ -188,7 +234,12 @@ export function WorkspaceLiveBar({
   }, [liveState.ended, selectedPublicId]);
 
   const flushCodeUpdate = useCallback((codeToSend: string) => {
-    if (!sharingRef.current || underTakeoverRef.current) {
+    if (
+      !sharingRef.current ||
+      underTakeoverRef.current ||
+      sharedFileKeyRef.current === null ||
+      activeFileKeyRef.current !== sharedFileKeyRef.current
+    ) {
       return;
     }
     lastCodeSentAtRef.current = Date.now();
@@ -205,7 +256,13 @@ export function WorkspaceLiveBar({
   const scheduleCodeUpdate = useCallback(
     (nextCode: string) => {
       latestCodeRef.current = nextCode;
-      if (!sharingRef.current || underTakeoverRef.current || applyingRemoteEditRef.current) {
+      if (
+        !sharingRef.current ||
+        underTakeoverRef.current ||
+        applyingRemoteEditRef.current ||
+        sharedFileKeyRef.current === null ||
+        activeFileKeyRef.current !== sharedFileKeyRef.current
+      ) {
         return;
       }
       const cadence = cadenceMsRef.current;
@@ -248,24 +305,46 @@ export function WorkspaceLiveBar({
     };
   }, [fallbackCode, liveShareBridge, scheduleCodeUpdate]);
 
+  const sharingMatchesActiveFile =
+    liveState.studentSelf.sharing &&
+    liveState.studentSelf.shared_file_key !== null &&
+    currentFileKey !== null &&
+    liveState.studentSelf.shared_file_key === currentFileKey;
+
+  useEffect(() => {
+    if (!liveState.studentSelf.sharing) {
+      clearPendingCodeUpdate();
+    }
+  }, [clearPendingCodeUpdate, liveState.studentSelf.sharing]);
+
   useEffect(() => {
     if (!liveShareBridge) {
       return;
     }
-    if (suppressed || !liveState.studentSelf.sharing) {
+    if (suppressed || !sharingMatchesActiveFile) {
       liveShareBridge.applyRemoteAnnotations([]);
       return;
     }
     liveShareBridge.applyRemoteAnnotations(
       mapLiveAnnotationsToRemote(liveState.studentSelf.annotations),
     );
-  }, [liveShareBridge, liveState.studentSelf.annotations, liveState.studentSelf.sharing, suppressed]);
+  }, [
+    liveShareBridge,
+    liveState.studentSelf.annotations,
+    sharingMatchesActiveFile,
+    suppressed,
+  ]);
 
   useEffect(() => {
     if (!liveShareBridge) {
       return;
     }
-    if (!suppressed && liveState.studentSelf.under_takeover && liveState.studentSelf.takeover) {
+    if (
+      !suppressed &&
+      sharingMatchesActiveFile &&
+      liveState.studentSelf.under_takeover &&
+      liveState.studentSelf.takeover
+    ) {
       liveShareBridge.setRemoteEditLock(
         true,
         `${liveState.studentSelf.takeover.teacher_name} has Floor Control (read-only · click Reclaim Control anytime)`,
@@ -277,6 +356,7 @@ export function WorkspaceLiveBar({
     liveShareBridge,
     liveState.studentSelf.takeover,
     liveState.studentSelf.under_takeover,
+    sharingMatchesActiveFile,
     suppressed,
   ]);
 
@@ -288,11 +368,24 @@ export function WorkspaceLiveBar({
   }, [liveShareBridge]);
 
   useEffect(() => {
+    if (lastAppliedShareGenRef.current !== liveState.shareGeneration) {
+      lastAppliedShareGenRef.current = liveState.shareGeneration;
+      lastAppliedTakeoverRevRef.current = 0;
+    }
     const edit = liveState.lastTakeoverEdit;
     if (!edit || !liveShareBridge || suppressed) {
       return;
     }
-    if (edit.revision <= lastAppliedTakeoverRevRef.current) {
+    if (
+      !shouldApplyTakeoverEdit({
+        sharing: liveState.studentSelf.sharing,
+        underTakeover: liveState.studentSelf.under_takeover,
+        sharedFileKey: liveState.studentSelf.shared_file_key,
+        activeFileKey: currentFileKey,
+        editRevision: edit.revision,
+        lastAppliedRevision: lastAppliedTakeoverRevRef.current,
+      })
+    ) {
       return;
     }
     lastAppliedTakeoverRevRef.current = edit.revision;
@@ -303,24 +396,53 @@ export function WorkspaceLiveBar({
     } finally {
       applyingRemoteEditRef.current = false;
     }
-  }, [liveShareBridge, liveState.lastTakeoverEdit, suppressed]);
+  }, [
+    currentFileKey,
+    liveShareBridge,
+    liveState.lastTakeoverEdit,
+    liveState.shareGeneration,
+    liveState.studentSelf.shared_file_key,
+    liveState.studentSelf.sharing,
+    liveState.studentSelf.under_takeover,
+    suppressed,
+  ]);
 
-  const prevFileKeyRef = useRef<string | null>(activeFileKey);
+  const prevFileKeyRef = useRef<string | null>(currentFileKey);
   useEffect(() => {
-    if (prevFileKeyRef.current === activeFileKey) {
+    const decision = shouldStopSharingOnFileChange(
+      {
+        sharing: liveState.studentSelf.sharing,
+        under_takeover: liveState.studentSelf.under_takeover,
+        shared_file_key: liveState.studentSelf.shared_file_key,
+      },
+      currentFileKey,
+      prevFileKeyRef.current,
+    );
+    prevFileKeyRef.current = currentFileKey;
+    if (!decision.stop) {
       return;
     }
-    prevFileKeyRef.current = activeFileKey;
-    if (!sharingRef.current || underTakeoverRef.current) {
-      return;
-    }
-    if (activeFileKey === null) {
+    clearPendingCodeUpdate();
+    if (decision.viaTakeoverReclaim || underTakeoverRef.current) {
+      wsClientRef.current?.sendTakeoverReclaim(true);
+    } else {
       wsClientRef.current?.sendShareStop();
-      return;
     }
-    const nextCode = liveShareBridge?.getValue?.() ?? fallbackCode;
-    flushCodeUpdate(nextCode);
-  }, [activeFileKey, fallbackCode, flushCodeUpdate, liveShareBridge]);
+    liveShareBridge?.setRemoteEditLock(false);
+    liveShareBridge?.applyRemoteAnnotations([]);
+    sharingRef.current = false;
+    underTakeoverRef.current = false;
+    sharedFileKeyRef.current = null;
+    lastAppliedTakeoverRevRef.current = 0;
+    dispatch({ kind: "local.share_stopped" });
+  }, [
+    clearPendingCodeUpdate,
+    currentFileKey,
+    liveShareBridge,
+    liveState.studentSelf.shared_file_key,
+    liveState.studentSelf.sharing,
+    liveState.studentSelf.under_takeover,
+  ]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.public_id === selectedPublicId) ?? null,
@@ -332,15 +454,19 @@ export function WorkspaceLiveBar({
   }
 
   const { studentSelf } = liveState;
-  const canShare = liveState.connectionStatus === "connected" && activeFileKey !== null;
+  const canShare = liveState.connectionStatus === "connected" && activeFileKey !== null && currentFileKey !== null;
 
   const handleStartSharing = () => {
-    if (!canShare) {
+    if (!canShare || currentFileKey === null) {
       return;
     }
+    clearPendingCodeUpdate();
     const currentCode = liveShareBridge?.getValue?.() ?? latestCodeRef.current ?? fallbackCode;
     latestCodeRef.current = currentCode;
     lastCodeSentAtRef.current = Date.now();
+    sharedFileKeyRef.current = currentFileKey;
+    lastAppliedTakeoverRevRef.current = 0;
+    dispatch({ kind: "local.share_start", fileKey: currentFileKey });
     wsClientRef.current?.sendShareStart({
       code: currentCode,
       language: activeLanguage,
@@ -351,11 +477,14 @@ export function WorkspaceLiveBar({
   };
 
   const handleStopSharing = () => {
-    if (codeThrottleTimerRef.current !== null) {
-      clearTimeout(codeThrottleTimerRef.current);
-      codeThrottleTimerRef.current = null;
-    }
-    pendingCodeRef.current = null;
+    clearPendingCodeUpdate();
+    sharingRef.current = false;
+    underTakeoverRef.current = false;
+    sharedFileKeyRef.current = null;
+    lastAppliedTakeoverRevRef.current = 0;
+    liveShareBridge?.setRemoteEditLock(false);
+    liveShareBridge?.applyRemoteAnnotations([]);
+    dispatch({ kind: "local.share_stopped" });
     wsClientRef.current?.sendShareStop();
   };
 
@@ -368,6 +497,17 @@ export function WorkspaceLiveBar({
   const handleReclaim = (stopSharing: boolean) => {
     wsClientRef.current?.sendTakeoverReclaim(stopSharing);
     liveShareBridge?.setRemoteEditLock(false);
+    underTakeoverRef.current = false;
+    if (stopSharing) {
+      clearPendingCodeUpdate();
+      sharingRef.current = false;
+      sharedFileKeyRef.current = null;
+      lastAppliedTakeoverRevRef.current = 0;
+      liveShareBridge?.applyRemoteAnnotations([]);
+      dispatch({ kind: "local.share_stopped" });
+    } else {
+      dispatch({ kind: "local.takeover_reclaimed", stopSharing: false });
+    }
     liveShareBridge?.focus?.();
   };
 
@@ -411,7 +551,9 @@ export function WorkspaceLiveBar({
             {studentSelf.under_takeover
               ? "Teacher Editing"
               : studentSelf.sharing
-                ? `Sharing ${activeFileName ?? "active file"} (${studentSelf.cadence_ms}ms)`
+                ? sharingMatchesActiveFile
+                  ? `Sharing ${activeFileName ?? "active file"} (${studentSelf.cadence_ms}ms)`
+                  : `Sharing another file (${studentSelf.cadence_ms}ms)`
                 : liveState.connectionStatus === "connected"
                   ? "Connected · Private (not sharing)"
                   : liveState.connectionStatus}

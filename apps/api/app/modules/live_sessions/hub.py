@@ -93,6 +93,7 @@ _TEACHER_DB_TOUCH_INTERVAL_SECONDS = 60.0
 _WORKER_GAUGE_HEARTBEAT_SECONDS = 20.0
 _WORKER_GAUGE_TTL_SECONDS = 60
 _EXAM_MODE_ACTION_CHECK_INTERVAL_SECONDS = 1.0
+_ROSTER_TYPING_BROADCAST_INTERVAL_SECONDS = 2.0
 _STAGE_VERSIONED_TYPES: frozenset[str] = frozenset(
     {
         "stage.updated",
@@ -319,6 +320,7 @@ class SessionHub:
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._last_stage_version_by_session: dict[str, int] = {}
         self._last_stage_meta_by_session: dict[str, dict[str, Any]] = {}
+        self._last_typing_roster_broadcast: dict[tuple[str, int], float] = {}
 
         self._org_lifecycle_pubsub: Any | None = None
         self._org_lifecycle_task: asyncio.Task[None] | None = None
@@ -374,6 +376,7 @@ class SessionHub:
         for timer in list(self._grace_timers.values()):
             timer.cancel()
         self._grace_timers.clear()
+        self._last_typing_roster_broadcast.clear()
 
         if self._background_tasks:
             pending = list(self._background_tasks)
@@ -671,6 +674,8 @@ class SessionHub:
             self._subscription_locks.pop(public_id, None)
             self._last_stage_version_by_session.pop(public_id, None)
             self._last_stage_meta_by_session.pop(public_id, None)
+            for key in [k for k in self._last_typing_roster_broadcast if k[0] == public_id]:
+                self._last_typing_roster_broadcast.pop(key, None)
         if sub is None:
             return
         sub.task.cancel()
@@ -1304,6 +1309,7 @@ class SessionHub:
         reason: str,
     ) -> None:
         existing_takeover = await self._store.get_takeover(public_id, student_id)
+        self._last_typing_roster_broadcast.pop((public_id, student_id), None)
         await self._store.delete_share_bundle(public_id, student_id)
         await self._store.publish_teachers(
             public_id,
@@ -1516,6 +1522,7 @@ class SessionHub:
             "revision": revision,
             "started_at": existing_share.get("started_at", now_iso) if existing_share else now_iso,
             "updated_at": now_iso,
+            "last_code_at": existing_share.get("last_code_at") if existing_share else None,
             "disconnected_at": None,
         }
         snapshot = {
@@ -1612,7 +1619,10 @@ class SessionHub:
             return
 
         revision = int((prev_snapshot or {}).get("revision") or 0) + 1
-        now_iso = self._now_iso()
+        now_dt = self._now_utc()
+        now_iso = utc_iso_ms(now_dt)
+        now_ts = now_dt.replace(tzinfo=dt.timezone.utc).timestamp()
+        code_changed = prev_snapshot is None or prev_snapshot.get("code") != code
         snapshot = {
             "student_id": sid,
             "code": code,
@@ -1630,10 +1640,22 @@ class SessionHub:
         share["revision"] = revision
         share["status"] = "active"
         share["updated_at"] = now_iso
+        if code_changed:
+            share["last_code_at"] = now_iso
 
         await self._store.set_code_snapshot(pub, sid, snapshot)
         await self._store.set_share(pub, sid, share)
         await self._store.publish_teachers(pub, "code.grid_patch", snapshot)
+        if code_changed:
+            roster_key = (pub, sid)
+            last_broadcast = self._last_typing_roster_broadcast.get(roster_key)
+            if (
+                last_broadcast is None
+                or now_ts < last_broadcast
+                or (now_ts - last_broadcast) >= _ROSTER_TYPING_BROADCAST_INTERVAL_SECONDS
+            ):
+                self._last_typing_roster_broadcast[roster_key] = now_ts
+                await self._store.publish_teachers(pub, "share.roster_updated", share)
 
         stage = await self._store.get_stage(pub)
         if (
@@ -1653,7 +1675,7 @@ class SessionHub:
                     ),
                     "code": code,
                     "language": language,
-                    "file_name": file_name,
+                    "file_name": None if is_anon else file_name,
                     "problem_code": problem_code,
                     "cursor": cursor,
                     "revision": revision,
@@ -2097,7 +2119,7 @@ class SessionHub:
                     ),
                     "code": code,
                     "language": language,
-                    "file_name": file_name,
+                    "file_name": None if is_anon else file_name,
                     "problem_code": problem_code,
                     "cursor": cursor,
                     "revision": next_rev,
@@ -2162,11 +2184,13 @@ class SessionHub:
             if local_conn.public_id == pub and sid in local_conn.held_takeovers:
                 local_conn.held_takeovers.discard(sid)
 
+        stop_sharing = bool(env.payload.get("stop_sharing", False))
         reclaim_payload = {
             "student_id": sid,
             "previous_teacher_id": (prev_lease or {}).get("teacher_id"),
             "previous_teacher_name": (prev_lease or {}).get("teacher_name"),
             "read_only": False,
+            "stop_sharing": stop_sharing,
             "reclaimed_at": self._now_iso(),
         }
         await self._store.publish_direct(
@@ -2177,12 +2201,21 @@ class SessionHub:
         )
         await self._store.publish_teachers(pub, "takeover.reclaimed", reclaim_payload)
 
-        if bool(env.payload.get("stop_sharing", False)):
+        if stop_sharing:
             self._cancel_student_grace_timer(pub, sid)
             await self._remove_student_share_and_fallback(
                 pub,
                 sid,
                 reason="student_reclaimed_and_stopped",
+            )
+            await self._store.publish_direct(
+                pub,
+                target_user_id=sid,
+                msg_type="share.stopped",
+                payload={
+                    "student_id": sid,
+                    "reason": "student_reclaimed_and_stopped",
+                },
             )
 
     async def _handle_stage_set(self, conn: WsConnection, env: ParsedClientEnvelope) -> None:

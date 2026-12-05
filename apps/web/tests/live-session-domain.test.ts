@@ -5,18 +5,28 @@ import {
   MAX_GRID_SUBSCRIBE_IDS,
   WS_CLOSE_FORBIDDEN,
   buildPreviewLines,
+  computeEffectiveFocusedStudentId,
   computeGridScale,
+  computeGridSubscribeStudentIds,
   computeReconnectDelayMs,
   computeTakeoverRemainingSeconds,
+  createDefaultStage,
   createInitialLiveSessionState,
   filterAndPaginateRoster,
   formatStageDisplayLabel,
+  getVisibleStageFileName,
+  indexClampedAnnotations,
   isExamModeApiError,
   isTakeoverHeldBySelf,
   mapLiveAnnotationsToRemote,
   parseServerEnvelope,
   reduceLiveSessionState,
+  resolveShareFileKey,
+  shouldApplyTakeoverEdit,
+  shouldSendFocusSet,
+  shouldStopSharingOnFileChange,
   tokenizeCodePreviewLine,
+  type LiveAnnotation,
   type LiveRosterShare,
 } from "../src/lib/live-session-domain.ts";
 
@@ -38,6 +48,7 @@ function makeShare(
     revision: 1,
     started_at: "2026-12-05T08:00:00.000Z",
     updated_at: "2026-12-05T08:00:00.000Z",
+    last_code_at: null,
     disconnected_at: null,
     takeover: null,
     ...overrides,
@@ -472,4 +483,444 @@ test("reconnect backoff schedule, envelope parser, annotation mapper, and lightw
   assert.ok(pyTokens.some((t) => t.kind === "kw" && t.text === "def"));
   assert.ok(pyTokens.some((t) => t.kind === "str" && t.text === '"hi"'));
   assert.ok(pyTokens.some((t) => t.kind === "com" && t.text.includes("# note")));
+});
+
+test("file-switch consent stops sharing/takeover and blocks takeover.edit on mismatched files", () => {
+  assert.equal(resolveShareFileKey("file:10", "a.cpp"), "file:10");
+  assert.equal(resolveShareFileKey(null, "a.cpp"), "a.cpp");
+  assert.equal(resolveShareFileKey(null, null), null);
+
+  let state = createInitialLiveSessionState();
+  state = reduceLiveSessionState(state, { kind: "local.share_start", fileKey: "file:10" });
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: { v: 1, type: "share.started", seq: 1, ts: null, payload: { student_id: 9, revision: 1 } },
+  });
+  assert.equal(state.studentSelf.sharing, true);
+  assert.equal(state.studentSelf.shared_file_key, "file:10");
+
+  assert.deepEqual(
+    shouldStopSharingOnFileChange(state.studentSelf, "file:10", "file:10"),
+    { stop: false, viaTakeoverReclaim: false },
+  );
+  assert.deepEqual(
+    shouldStopSharingOnFileChange(state.studentSelf, "file:20", "file:10"),
+    { stop: true, viaTakeoverReclaim: false },
+  );
+  assert.deepEqual(
+    shouldStopSharingOnFileChange(state.studentSelf, null, "file:10"),
+    { stop: true, viaTakeoverReclaim: false },
+  );
+
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: {
+      v: 1,
+      type: "session.state_sync",
+      seq: 2,
+      ts: null,
+      payload: {
+        role_in_session: "student",
+        stage: { mode: "idle", stage_version: 0 },
+        whiteboard: { active_page_id: "page-1", pages: [], elements: [], files: {}, page_version: 0 },
+        self_state: {
+          sharing: true,
+          share_status: "active",
+          under_takeover: true,
+          takeover: {
+            student_id: 9,
+            teacher_id: 5,
+            teacher_name: "Coach",
+            revision: 1,
+            expires_at: "2026-12-05T09:00:00.000Z",
+          },
+          annotations: [],
+        },
+      },
+    },
+  });
+  assert.equal(state.studentSelf.shared_file_key, "file:10");
+  assert.deepEqual(
+    shouldStopSharingOnFileChange(state.studentSelf, "file:20", "file:10"),
+    { stop: true, viaTakeoverReclaim: true },
+  );
+
+  assert.equal(
+    shouldApplyTakeoverEdit({
+      sharing: true,
+      underTakeover: true,
+      sharedFileKey: "file:10",
+      activeFileKey: "file:10",
+      editRevision: 2,
+      lastAppliedRevision: 0,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldApplyTakeoverEdit({
+      sharing: true,
+      underTakeover: true,
+      sharedFileKey: "file:10",
+      activeFileKey: "file:20",
+      editRevision: 2,
+      lastAppliedRevision: 0,
+    }),
+    false,
+    "must never overwrite a different active file",
+  );
+  assert.equal(
+    shouldApplyTakeoverEdit({
+      sharing: true,
+      underTakeover: true,
+      sharedFileKey: null,
+      activeFileKey: "file:20",
+      editRevision: 2,
+      lastAppliedRevision: 0,
+    }),
+    false,
+    "must require non-null consented sharedFileKey",
+  );
+
+  state = reduceLiveSessionState(state, { kind: "local.share_stopped" });
+  assert.equal(state.studentSelf.sharing, false);
+  assert.equal(state.studentSelf.shared_file_key, null);
+  assert.equal(state.studentSelf.under_takeover, false);
+  assert.equal(state.lastRemoteEditRevision, 0);
+});
+
+test("focus.state avoids roster churn and focus.set does not loop on ack or roster updates", () => {
+  let state = createInitialLiveSessionState();
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: {
+      v: 1,
+      type: "session.state_sync",
+      seq: 1,
+      ts: "2026-12-05T08:00:00.000Z",
+      payload: {
+        role_in_session: "teacher",
+        stage: { mode: "idle", stage_version: 0 },
+        whiteboard: { active_page_id: "page-1", pages: [], elements: [], files: {}, page_version: 0 },
+        self_state: { conn_id: "conn-1", focused_student_id: null, grid_subscribed_ids: [] },
+        roster_shares: [
+          {
+            student_id: 42,
+            username: "stu42",
+            display_name: "Student 42",
+            status: "active",
+            hand_raised: false,
+            language: "cpp20",
+            file_name: "main.cpp",
+            revision: 1,
+            takeover: null,
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(state.stateSyncGeneration, 1);
+
+  const keyInitial = { publicId: "pub-1", stateSyncGeneration: 1, studentId: null };
+  assert.equal(shouldSendFocusSet(null, keyInitial), false);
+
+  const keyFocused = { publicId: "pub-1", stateSyncGeneration: 1, studentId: 42 };
+  assert.equal(shouldSendFocusSet(keyInitial, keyFocused), true);
+  assert.equal(shouldSendFocusSet(keyFocused, keyFocused), false, "must not re-send on focus.state ack");
+
+  const rosterBefore = state.rosterByStudentId;
+  const focusFrame = {
+    v: 1,
+    type: "focus.state",
+    seq: 2,
+    ts: "2026-12-05T08:00:01.000Z",
+    payload: {
+      student_id: 42,
+      code_snapshot: { code: "int main(){}", language: "cpp20", revision: 1 },
+      annotations: [],
+      takeover: null,
+    },
+  };
+  state = reduceLiveSessionState(state, { kind: "server.frame", frame: focusFrame });
+  assert.equal(state.rosterByStudentId, rosterBefore, "unchanged takeover keeps roster reference");
+  assert.equal(state.teacherSelf.focused_student_id, 42);
+
+  const stateAfterFirstFocus = state;
+  state = reduceLiveSessionState(state, { kind: "server.frame", frame: focusFrame });
+  assert.equal(state, stateAfterFirstFocus, "identical focus.state is a complete no-op");
+
+  const keyRehydrated = { publicId: "pub-1", stateSyncGeneration: 2, studentId: 42 };
+  assert.equal(shouldSendFocusSet(keyFocused, keyRehydrated), true, "reconnect re-hydrates focus");
+
+  const keyCleared = { publicId: "pub-1", stateSyncGeneration: 2, studentId: null };
+  assert.equal(shouldSendFocusSet(keyRehydrated, keyCleared), true, "closing drawer clears focus");
+  assert.equal(shouldSendFocusSet(keyCleared, keyCleared), false);
+
+  assert.equal(
+    computeEffectiveFocusedStudentId({
+      workspaceMode: "whiteboard",
+      focusedStudentId: 42,
+      stageStudentId: 42,
+      rosterByStudentId: state.rosterByStudentId,
+    }),
+    null,
+  );
+  assert.equal(
+    computeEffectiveFocusedStudentId({
+      workspaceMode: "split",
+      focusedStudentId: null,
+      stageStudentId: null,
+      rosterByStudentId: state.rosterByStudentId,
+    }),
+    42,
+  );
+});
+
+test("reclaim & stop sharing clears sharing state and resets takeover revision for new shares", () => {
+  let state = createInitialLiveSessionState();
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: {
+      v: 1,
+      type: "session.state_sync",
+      seq: 1,
+      ts: null,
+      payload: {
+        role_in_session: "student",
+        stage: { mode: "idle", stage_version: 0 },
+        whiteboard: { active_page_id: "page-1", pages: [], elements: [], files: {}, page_version: 0 },
+        self_state: { sharing: false },
+      },
+    },
+  });
+
+  state = reduceLiveSessionState(state, { kind: "local.share_start", fileKey: "file:1" });
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: { v: 1, type: "share.started", seq: 2, ts: null, payload: { student_id: 7, revision: 1 } },
+  });
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: {
+      v: 1,
+      type: "takeover.acquired",
+      seq: 3,
+      ts: null,
+      payload: {
+        student_id: 7,
+        teacher_id: 2,
+        teacher_name: "Coach",
+        revision: 8,
+        expires_at: "2026-12-05T09:00:00.000Z",
+      },
+    },
+  });
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: {
+      v: 1,
+      type: "takeover.edit",
+      seq: 4,
+      ts: null,
+      payload: { student_id: 7, teacher_id: 2, teacher_name: "Coach", code: "// rev9", revision: 9 },
+    },
+  });
+  assert.equal(state.lastRemoteEditRevision, 9);
+  assert.equal(state.lastTakeoverEdit?.code, "// rev9");
+
+  // Reclaim with stop_sharing=true immediately clears sharing, shared_file_key, and revision.
+  const genBeforeStop = state.shareGeneration;
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: {
+      v: 1,
+      type: "takeover.reclaimed",
+      seq: 5,
+      ts: null,
+      payload: { student_id: 7, read_only: false, stop_sharing: true },
+    },
+  });
+  assert.equal(state.studentSelf.sharing, false);
+  assert.equal(state.studentSelf.shared_file_key, null);
+  assert.equal(state.studentSelf.under_takeover, false);
+  assert.equal(state.lastRemoteEditRevision, 0);
+  assert.equal(state.lastTakeoverEdit, null);
+  assert.ok(state.shareGeneration > genBeforeStop);
+
+  // New share starts fresh at server revision 1; teacher takeover edit rev 2 MUST apply.
+  state = reduceLiveSessionState(state, { kind: "local.share_start", fileKey: "file:1" });
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: { v: 1, type: "share.started", seq: 6, ts: null, payload: { student_id: 7, revision: 1 } },
+  });
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: {
+      v: 1,
+      type: "takeover.acquired",
+      seq: 7,
+      ts: null,
+      payload: {
+        student_id: 7,
+        teacher_id: 2,
+        teacher_name: "Coach",
+        revision: 1,
+        expires_at: "2026-12-05T09:05:00.000Z",
+      },
+    },
+  });
+  state = reduceLiveSessionState(state, {
+    kind: "server.frame",
+    frame: {
+      v: 1,
+      type: "takeover.edit",
+      seq: 8,
+      ts: null,
+      payload: { student_id: 7, teacher_id: 2, teacher_name: "Coach", code: "// new share rev2", revision: 2 },
+    },
+  });
+  assert.equal(state.lastRemoteEditRevision, 2);
+  assert.equal(state.lastTakeoverEdit?.code, "// new share rev2");
+});
+
+test("anonymous showcase hides file_name while named showcase displays it", () => {
+  const baseStage = {
+    ...createDefaultStage(),
+    mode: "showcase_code" as const,
+    student_display_label: "Student #1",
+    code_snapshot: {
+      student_id: null,
+      code: "int main() {}",
+      language: "cpp20",
+      file_name: "alice_real_name.cpp",
+      problem_code: "P1001",
+      cursor: null,
+      revision: 1,
+      updated_at: null,
+    },
+  };
+  assert.equal(getVisibleStageFileName({ ...baseStage, anonymous: true }), null);
+  assert.equal(getVisibleStageFileName({ ...baseStage, anonymous: false }), "alice_real_name.cpp");
+});
+
+test("typing filter uses roster last_code_at without grid patches and grid.subscribe empties outside grid mode", () => {
+  const nowMs = Date.parse("2026-12-05T08:00:10.000Z");
+  let state = createInitialLiveSessionState();
+  state = reduceLiveSessionState(
+    state,
+    {
+      kind: "server.frame",
+      frame: {
+        v: 1,
+        type: "share.roster_updated",
+        seq: 1,
+        ts: "2026-12-05T08:00:08.000Z",
+        payload: {
+          student_id: 11,
+          username: "stu11",
+          display_name: "Student 11",
+          status: "active",
+          language: "cpp20",
+          last_code_at: "2026-12-05T08:00:08.000Z",
+          revision: 2,
+        },
+      },
+    },
+    Date.parse("2026-12-05T08:00:08.000Z"),
+  );
+  state = reduceLiveSessionState(
+    state,
+    {
+      kind: "server.frame",
+      frame: {
+        v: 1,
+        type: "share.roster_updated",
+        seq: 2,
+        ts: "2026-12-05T08:00:08.000Z",
+        payload: {
+          student_id: 12,
+          username: "stu12",
+          display_name: "Student 12",
+          status: "active",
+          language: "cpp20",
+          last_code_at: "2026-12-05T07:59:50.000Z",
+          revision: 1,
+        },
+      },
+    },
+    Date.parse("2026-12-05T07:59:50.000Z"),
+  );
+
+  const typingView = filterAndPaginateRoster(Object.values(state.rosterByStudentId), {
+    filter: "typing",
+    page: 1,
+    lastTypingAtByStudentId: state.lastTypingAtByStudentId,
+    nowMs,
+  });
+  assert.deepEqual(typingView.visibleStudentIds, [11]);
+  assert.equal(typingView.counts.typing, 1);
+
+  // Even without local lastTypingAtByStudentId (e.g. fresh state_sync), roster last_code_at populates Typing.
+  const fromRosterOnly = filterAndPaginateRoster(
+    [
+      makeShare(21, { last_code_at: "2026-12-05T08:00:07.000Z" }),
+      makeShare(22, { last_code_at: "2026-12-05T07:59:00.000Z" }),
+      makeShare(23, { status: "reconnecting", last_code_at: "2026-12-05T08:00:09.000Z" }),
+    ],
+    { filter: "typing", page: 1, nowMs },
+  );
+  assert.deepEqual(fromRosterOnly.visibleStudentIds, [21]);
+  assert.equal(fromRosterOnly.counts.typing, 1);
+
+  assert.deepEqual(computeGridSubscribeStudentIds("grid", [11, 12]), [11, 12]);
+  assert.deepEqual(computeGridSubscribeStudentIds("whiteboard", [11, 12]), []);
+  assert.deepEqual(computeGridSubscribeStudentIds("split", [11, 12]), []);
+});
+
+test("out-of-range annotations clamp strictly to [1, lineCount] without huge map allocation", () => {
+  const hugeAnn: LiveAnnotation = {
+    id: "huge",
+    line: 2,
+    end_line: 100_000_000,
+    column: null,
+    end_column: null,
+    message: "Huge range",
+    color: "red",
+    author_id: 1,
+    author_name: "Coach",
+    updated_at: null,
+  };
+  const beyondEndAnn: LiveAnnotation = {
+    id: "beyond",
+    line: 50,
+    end_line: 60,
+    column: null,
+    end_column: null,
+    message: "Out of bounds",
+    color: "amber",
+    author_id: 1,
+    author_name: "Coach",
+    updated_at: null,
+  };
+  const belowStartAnn: LiveAnnotation = {
+    id: "below",
+    line: -5,
+    end_line: 0,
+    column: null,
+    end_column: null,
+    message: "Zero line",
+    color: "blue",
+    author_id: 1,
+    author_name: "Coach",
+    updated_at: null,
+  };
+
+  const indexed = indexClampedAnnotations([hugeAnn, beyondEndAnn, belowStartAnn], 5);
+  assert.deepEqual(Array.from(indexed.annotationsByLine.keys()), [2, 3, 4, 5]);
+  assert.equal(indexed.annotationsByLine.size, 4);
+  assert.deepEqual(Array.from(indexed.annotationsEndingAt.keys()), [5]);
+  assert.equal(indexed.annotationsEndingAt.get(5)?.[0]?.id, "huge");
+
+  const emptyIndexed = indexClampedAnnotations([hugeAnn], 0);
+  assert.equal(emptyIndexed.annotationsByLine.size, 0);
+  assert.equal(emptyIndexed.annotationsEndingAt.size, 0);
 });

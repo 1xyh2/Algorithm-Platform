@@ -271,6 +271,8 @@ def _strip_student_pii_dict(
     if mask_student_id:
         if "student_id" in cleaned:
             cleaned["student_id"] = None
+        if "file_name" in cleaned:
+            cleaned["file_name"] = None
         if "student_display_label" in cleaned or anonymous_label is not None:
             cleaned["student_display_label"] = _resolve_anonymous_label(
                 anonymous_label,
@@ -345,7 +347,7 @@ def sanitize_stage_for_student(
         sanitized_snapshot = {
             "code": str(effective_snapshot.get("code") or ""),
             "language": str(effective_snapshot.get("language") or ""),
-            "file_name": effective_snapshot.get("file_name"),
+            "file_name": None if anonymous else effective_snapshot.get("file_name"),
             "problem_code": effective_snapshot.get("problem_code"),
             "cursor": effective_snapshot.get("cursor"),
             "revision": int(effective_snapshot.get("revision") or 0),
@@ -426,6 +428,8 @@ def sanitize_student_outbound_payload(
                 anonymous_label,
                 payload.get("student_display_label"),
             )
+            if msg_type == "stage.code_update" or "file_name" in cleaned:
+                cleaned["file_name"] = None
         return cleaned
 
     if msg_type == "stage.annotations_updated" or msg_type.startswith("annotation."):

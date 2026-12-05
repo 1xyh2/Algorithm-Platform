@@ -217,3 +217,36 @@ test("LiveSessionWsClient does not reconnect after session.ended frame", () => {
   sockets[0].triggerClose(1006, "");
   assert.equal(fakeTimers.timeouts.size, 0);
 });
+
+test("LiveSessionWsClient supports empty grid.subscribe (whiteboard/split) and reclaim stop_sharing", () => {
+  const sockets: FakeSocket[] = [];
+  const fakeTimers = createFakeTimers();
+
+  const client = new LiveSessionWsClient({
+    url: "ws://127.0.0.1/api/v1/live-sessions/pub-4/ws",
+    onAction: () => {},
+    createSocket: () => {
+      const sock = new FakeSocket();
+      sockets.push(sock);
+      return sock;
+    },
+    timers: fakeTimers.scheduler,
+    random: () => 0,
+  });
+
+  client.connect();
+  sockets[0].open();
+
+  client.sendGridSubscribe([]);
+  client.sendTakeoverReclaim(true);
+
+  const gridFrame = sockets[0].sent[0] as { type: string; payload: { student_ids: number[] } };
+  assert.equal(gridFrame.type, "grid.subscribe");
+  assert.deepEqual(gridFrame.payload.student_ids, []);
+
+  const reclaimFrame = sockets[0].sent[1] as { type: string; payload: { stop_sharing: boolean } };
+  assert.equal(reclaimFrame.type, "takeover.reclaim");
+  assert.equal(reclaimFrame.payload.stop_sharing, true);
+
+  client.disconnect();
+});

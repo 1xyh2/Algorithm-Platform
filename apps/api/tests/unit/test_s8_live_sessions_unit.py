@@ -1474,3 +1474,283 @@ def test_redis_realtime_url_signed_positive_db_parity(
     s3 = _make_settings(base_env, monkeypatch, REDIS_REALTIME_URL="redis://redis-cache:6379/+1?db=2")
     assert s3.effective_redis_realtime_url() == "redis://redis-cache:6379/+1?db=2"
 
+
+def test_anonymous_showcase_strips_file_name_on_all_student_frames() -> None:
+    secret_file = "alice_zhang_2026_dp.cpp"
+    stage_payload = {
+        "mode": StageMode.SHOWCASE_CODE.value,
+        "student_id": 42,
+        "student_username": "alice_zhang",
+        "student_display_name": "Alice Zhang",
+        "anonymous": True,
+        "anonymous_label": "Student #5",
+        "stage_version": 3,
+        "code_snapshot": {
+            "code": "int main() { return 0; }",
+            "language": "cpp20",
+            "file_name": secret_file,
+            "problem_code": "P1001",
+            "revision": 4,
+        },
+    }
+
+    sync_out = sanitize_student_outbound_payload("session.state_sync", {"stage": stage_payload})
+    assert sync_out["stage"]["code_snapshot"]["file_name"] is None
+    assert secret_file not in json.dumps(sync_out)
+
+    updated_out = sanitize_student_outbound_payload("stage.updated", stage_payload)
+    assert updated_out["code_snapshot"]["file_name"] is None
+    assert secret_file not in json.dumps(updated_out)
+
+    code_update_out = sanitize_student_outbound_payload(
+        "stage.code_update",
+        {
+            "student_id": 42,
+            "code": "int main() { return 1; }",
+            "language": "cpp20",
+            "file_name": secret_file,
+            "problem_code": "P1001",
+            "revision": 5,
+            "stage_version": 3,
+        },
+        stage_anonymous=True,
+        anonymous_label="Student #5",
+    )
+    assert code_update_out["anonymous"] is True
+    assert code_update_out["student_id"] is None
+    assert code_update_out["file_name"] is None
+    assert secret_file not in json.dumps(code_update_out)
+
+    named_out = sanitize_stage_for_student(
+        {**stage_payload, "anonymous": False},
+        student_display_name="Alice Zhang",
+    )
+    assert named_out["code_snapshot"]["file_name"] == secret_file
+
+
+def test_hub_takeover_reclaim_stop_sharing_and_throttled_typing_roster(
+    sample_settings: Settings,
+) -> None:
+    from app.modules.live_sessions.ws_protocol import ParsedClientEnvelope
+
+    class _FakeAsyncStore:
+        def __init__(self) -> None:
+            self.shares: dict[tuple[str, int], dict[str, Any]] = {}
+            self.snapshots: dict[tuple[str, int], dict[str, Any]] = {}
+            self.takeovers: dict[tuple[str, int], dict[str, Any]] = {}
+            self.stage: dict[str, dict[str, Any]] = {}
+            self.published_direct: list[tuple[str, int, str, dict[str, Any]]] = []
+            self.published_teachers: list[tuple[str, str, dict[str, Any]]] = []
+            self.published_broadcast: list[tuple[str, str, dict[str, Any]]] = []
+
+        async def get_share(self, pub: str, sid: int) -> dict[str, Any] | None:
+            raw = self.shares.get((pub, sid))
+            return dict(raw) if raw is not None else None
+
+        async def set_share(self, pub: str, sid: int, meta: dict[str, Any]) -> None:
+            self.shares[(pub, sid)] = dict(meta)
+
+        async def get_code_snapshot(self, pub: str, sid: int) -> dict[str, Any] | None:
+            raw = self.snapshots.get((pub, sid))
+            return dict(raw) if raw is not None else None
+
+        async def set_code_snapshot(self, pub: str, sid: int, snap: dict[str, Any]) -> None:
+            self.snapshots[(pub, sid)] = dict(snap)
+
+        async def get_takeover(self, pub: str, sid: int) -> dict[str, Any] | None:
+            raw = self.takeovers.get((pub, sid))
+            return dict(raw) if raw is not None else None
+
+        async def force_delete_takeover(self, pub: str, sid: int) -> dict[str, Any] | None:
+            return self.takeovers.pop((pub, sid), None)
+
+        async def delete_share_bundle(self, pub: str, sid: int) -> None:
+            self.shares.pop((pub, sid), None)
+            self.snapshots.pop((pub, sid), None)
+            self.takeovers.pop((pub, sid), None)
+
+        async def get_stage(self, pub: str) -> dict[str, Any]:
+            return dict(self.stage.get(pub, {"mode": "idle", "stage_version": 0}))
+
+        async def fallback_stage_if_student_atomic(
+            self,
+            pub: str,
+            sid: int,
+            *,
+            updated_at: str,
+        ) -> tuple[bool, dict[str, Any]]:
+            return False, await self.get_stage(pub)
+
+        async def publish_direct(
+            self,
+            pub: str,
+            *,
+            target_user_id: int,
+            msg_type: str,
+            payload: dict[str, Any],
+        ) -> None:
+            self.published_direct.append((pub, target_user_id, msg_type, dict(payload)))
+
+        async def publish_teachers(
+            self,
+            pub: str,
+            msg_type: str,
+            payload: dict[str, Any],
+        ) -> None:
+            self.published_teachers.append((pub, msg_type, dict(payload)))
+
+        async def publish_broadcast(
+            self,
+            pub: str,
+            msg_type: str,
+            payload: dict[str, Any],
+        ) -> None:
+            self.published_broadcast.append((pub, msg_type, dict(payload)))
+
+    now_box = [dt.datetime(2026, 12, 6, 12, 0, 0)]
+    fake_store = _FakeAsyncStore()
+    hub = SessionHub(
+        session_factory=lambda: None,  # type: ignore[arg-type]
+        async_redis_realtime=None,  # type: ignore[arg-type]
+        async_redis_cache=None,  # type: ignore[arg-type]
+        sync_redis_cache=None,  # type: ignore[arg-type]
+        settings=sample_settings,
+        clock=lambda: now_box[0],
+    )
+    hub._store = fake_store  # type: ignore[assignment]
+
+    stu_conn = WsConnection(
+        conn_id="stu-conn-1",
+        public_id="pub-live-1",
+        live_session_id=1,
+        org_id=1,
+        class_id=1,
+        user_id=77,
+        username="stu77",
+        display_name="Student 77",
+        actor_role=Role.STUDENT,
+        role_in_session=RoleInSession.STUDENT,
+        websocket=None,  # type: ignore[arg-type]
+    )
+
+    async def _run() -> None:
+        fake_store.shares[("pub-live-1", 77)] = {
+            "student_id": 77,
+            "username": "stu77",
+            "display_name": "Student 77",
+            "status": "active",
+            "hand_raised": False,
+            "language": "cpp20",
+            "file_name": "stu77_secret.cpp",
+            "problem_code": "P1001",
+            "revision": 1,
+            "last_code_at": None,
+        }
+        fake_store.stage["pub-live-1"] = {
+            "mode": StageMode.SHOWCASE_CODE.value,
+            "student_id": 77,
+            "anonymous": True,
+            "anonymous_label": "Student #1",
+            "stage_version": 2,
+        }
+
+        await hub._handle_share_code_update(
+            stu_conn,
+            ParsedClientEnvelope(
+                version=1,
+                msg_type="share.code_update",
+                seq=1,
+                ts=None,
+                payload={"code": "int x = 1;", "language": "cpp20", "file_name": "stu77_secret.cpp"},
+                raw_bytes=64,
+            ),
+        )
+        first_last_code_at = fake_store.shares[("pub-live-1", 77)]["last_code_at"]
+        assert first_last_code_at == "2026-12-06T12:00:00.000Z"
+        roster_updates = [p for _, t, p in fake_store.published_teachers if t == "share.roster_updated"]
+        assert len(roster_updates) == 1
+        assert roster_updates[0]["last_code_at"] == first_last_code_at
+        stage_updates = [p for _, t, p in fake_store.published_broadcast if t == "stage.code_update"]
+        assert len(stage_updates) == 1
+        assert stage_updates[0]["file_name"] is None
+        assert "stu77_secret.cpp" not in json.dumps(stage_updates[0])
+
+        # 0.5s later: Redis last_code_at advances, but share.roster_updated stays throttled.
+        now_box[0] = dt.datetime(2026, 12, 6, 12, 0, 0, 500_000)
+        await hub._handle_share_code_update(
+            stu_conn,
+            ParsedClientEnvelope(
+                version=1,
+                msg_type="share.code_update",
+                seq=2,
+                ts=None,
+                payload={"code": "int x = 2;", "language": "cpp20", "file_name": "stu77_secret.cpp"},
+                raw_bytes=64,
+            ),
+        )
+        assert fake_store.shares[("pub-live-1", 77)]["last_code_at"] == "2026-12-06T12:00:00.500Z"
+        roster_updates = [p for _, t, p in fake_store.published_teachers if t == "share.roster_updated"]
+        assert len(roster_updates) == 1
+
+        # 2.5s after first update: throttle window elapsed, share.roster_updated emits again.
+        now_box[0] = dt.datetime(2026, 12, 6, 12, 0, 2, 500_000)
+        await hub._handle_share_code_update(
+            stu_conn,
+            ParsedClientEnvelope(
+                version=1,
+                msg_type="share.code_update",
+                seq=3,
+                ts=None,
+                payload={"code": "int x = 3;", "language": "cpp20", "file_name": "stu77_secret.cpp"},
+                raw_bytes=64,
+            ),
+        )
+        roster_updates = [p for _, t, p in fake_store.published_teachers if t == "share.roster_updated"]
+        assert len(roster_updates) == 2
+        assert roster_updates[1]["last_code_at"] == "2026-12-06T12:00:02.500Z"
+
+        # Reclaim without stop_sharing keeps share and sets stop_sharing=False.
+        fake_store.takeovers[("pub-live-1", 77)] = {"teacher_id": 5, "teacher_name": "Coach"}
+        fake_store.published_direct.clear()
+        await hub._handle_takeover_reclaim(
+            stu_conn,
+            ParsedClientEnvelope(
+                version=1,
+                msg_type="takeover.reclaim",
+                seq=4,
+                ts=None,
+                payload={"stop_sharing": False},
+                raw_bytes=32,
+            ),
+        )
+        assert [t for _, _, t, _ in fake_store.published_direct] == ["takeover.reclaimed"]
+        assert fake_store.published_direct[0][3]["stop_sharing"] is False
+        assert ("pub-live-1", 77) in fake_store.shares
+
+        # Reclaim with stop_sharing=True deletes share and emits takeover.reclaimed(stop_sharing=True) + share.stopped.
+        fake_store.takeovers[("pub-live-1", 77)] = {"teacher_id": 5, "teacher_name": "Coach"}
+        fake_store.published_direct.clear()
+        fake_store.published_teachers.clear()
+        await hub._handle_takeover_reclaim(
+            stu_conn,
+            ParsedClientEnvelope(
+                version=1,
+                msg_type="takeover.reclaim",
+                seq=5,
+                ts=None,
+                payload={"stop_sharing": True},
+                raw_bytes=32,
+            ),
+        )
+        assert [t for _, _, t, _ in fake_store.published_direct] == [
+            "takeover.reclaimed",
+            "share.stopped",
+        ]
+        assert fake_store.published_direct[0][3]["stop_sharing"] is True
+        assert fake_store.published_direct[1][3]["student_id"] == 77
+        assert ("pub-live-1", 77) not in fake_store.shares
+        assert any(t == "share.roster_removed" for _, t, _ in fake_store.published_teachers)
+
+    asyncio.run(_run())
+
+

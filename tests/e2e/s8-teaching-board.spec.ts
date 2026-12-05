@@ -35,6 +35,19 @@ const TEACHER_EDITED_CPP = [
   "",
 ].join("\n");
 
+const SECOND_TAKEOVER_CPP = [
+  "#include <iostream>",
+  "// second takeover edit after reshare",
+  "int main() {",
+  "    long long a = 0, b = 0;",
+  "    if (std::cin >> a >> b) {",
+  '        std::cout << (a + b + 200) << "\\n";',
+  "    }",
+  "    return 0;",
+  "}",
+  "",
+].join("\n");
+
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
   await page.getByLabel("Username").fill(username);
@@ -119,6 +132,15 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
   const student1Page = await student1Ctx.newPage();
   const student2Page = await student2Ctx.newPage();
   const examStudentPage = await examStudentCtx.newPage();
+
+  let teacher1FocusSetFrames = 0;
+  teacher1Page.on("websocket", (ws) => {
+    ws.on("framesent", (evt) => {
+      if (typeof evt.payload === "string" && evt.payload.includes('"type":"focus.set"')) {
+        teacher1FocusSetFrames += 1;
+      }
+    });
+  });
 
   try {
     await loginViaUi(teacher1Page, TEACHER1_USERNAME, DEFAULT_PASSWORD);
@@ -299,12 +321,77 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
     const liveViewerBody = await student2Page.locator("body").innerText();
     expect(liveViewerBody).not.toContain(STU1_USERNAME);
     expect(liveViewerBody).not.toContain(STU1_DISPLAY_NAME);
+    expect(liveViewerBody).not.toContain("live_sum.cpp");
+    await expect(student2Page.getByTestId("student-stage-file-name")).toHaveCount(0);
     await expect(student2Page.getByTestId("student-stage-code-body")).toContainText(
       "Check long long sum output",
     );
     await expect(student2Page.getByTestId("student-stage-custom-run-output")).toContainText("42", {
       timeout: 10_000,
     });
+
+    await teacher1Page.getByTestId("focus-split-stage-btn").click();
+    await expect(teacher1Page.getByTestId("board-split-view")).toBeVisible({ timeout: 10_000 });
+    await expect(student2Page.getByTestId("student-stage-split")).toBeVisible({ timeout: 10_000 });
+    await expect(student2Page.getByTestId("student-stage-showcase-code")).toBeVisible();
+    await expect(
+      student2Page.locator('[data-testid="whiteboard-viewer-slot"][data-layout="split"]'),
+    ).toBeVisible();
+    expect(await student2Page.locator("body").innerText()).not.toContain("live_sum.cpp");
+
+    await teacher1Page.getByTestId("focus-takeover-acquire-btn").click();
+    await expect(student1Page.getByTestId("live-takeover-lock-banner")).toBeVisible({
+      timeout: 10_000,
+    });
+    await student1Page.getByTestId("live-reclaim-stop-btn").click();
+    await expect(student1Page.getByTestId("live-takeover-lock-banner")).toHaveCount(0, {
+      timeout: 10_000,
+    });
+    await expect(student1Page.getByTestId("live-start-sharing-btn")).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(student1Page.getByTestId("live-bar-status")).toContainText("not sharing");
+    await expect(student2Page.getByTestId("student-stage-mode-badge")).toContainText("whiteboard", {
+      timeout: 10_000,
+    });
+
+    await student1Page.getByTestId("live-start-sharing-btn").click();
+    await expect(student1Page.getByTestId("live-stop-sharing-btn")).toBeVisible({
+      timeout: 10_000,
+    });
+
+    await teacher1Page.getByTestId("board-mode-grid").click();
+    await expect(studentCard).toBeVisible({ timeout: 15_000 });
+    await studentCard.click();
+    await expect(teacher1Page.getByTestId("focus-drawer")).toBeVisible({ timeout: 10_000 });
+    await waitForMonacoReady(teacher1Page);
+    await teacher1Page.getByTestId("focus-takeover-acquire-btn").click();
+    await expect(teacher1Page.getByTestId("focus-takeover-banner")).toContainText(
+      "Floor Control Active (You)",
+      { timeout: 10_000 },
+    );
+    await expect(student1Page.getByTestId("live-takeover-lock-banner")).toBeVisible({
+      timeout: 10_000,
+    });
+    await editMonacoViaExecuteEdits(teacher1Page, SECOND_TAKEOVER_CPP);
+    await expect
+      .poll(() => getMonacoValue(student1Page), { timeout: 10_000 })
+      .toContain("second takeover edit after reshare");
+
+    await student1Page.getByTestId("workspace-new-file-btn").click();
+    await student1Page.getByTestId("ws-modal-name-input").fill("private_notes.cpp");
+    await student1Page.getByTestId("ws-modal-confirm-btn").click();
+    await expect(student1Page.getByTestId("live-takeover-lock-banner")).toHaveCount(0, {
+      timeout: 10_000,
+    });
+    await expect(student1Page.getByTestId("live-start-sharing-btn")).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(student1Page.getByTestId("live-bar-status")).toContainText("not sharing");
+    await expect(studentCard).toHaveCount(0, { timeout: 10_000 });
+    await expect(teacher1Page.getByTestId("focus-drawer")).toHaveCount(0, { timeout: 10_000 });
+    expect(teacher1FocusSetFrames).toBeGreaterThanOrEqual(2);
+    expect(teacher1FocusSetFrames).toBeLessThanOrEqual(12);
 
     await student1Page.goto(`/problems/${PROBLEM_CODE}`);
     await expect(student1Page.getByTestId("workspace-live-bar")).toBeVisible({ timeout: 15_000 });
@@ -322,7 +409,6 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
       timeout: 15_000,
     });
 
-    await teacher1Page.getByTestId("focus-drawer-close-btn").click();
     await teacher1Page.getByTestId("end-live-session-btn").click();
     await expect(teacher1Page.getByTestId("start-live-session-panel")).toBeVisible({
       timeout: 15_000,

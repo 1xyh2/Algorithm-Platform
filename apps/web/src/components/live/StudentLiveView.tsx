@@ -15,6 +15,7 @@ import {
 import {
   createInitialLiveSessionState,
   formatStageDisplayLabel,
+  getVisibleStageFileName,
   isExamModeApiError,
   reduceLiveSessionState,
   type LiveSessionAction,
@@ -159,6 +160,7 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
   const renderCodeStage = () => {
     const snap = stage.code_snapshot;
     const run = stage.custom_run;
+    const visibleFileName = getVisibleStageFileName(stage);
     return (
       <section className="sv-code-stage" data-testid="student-stage-showcase-code">
         <div className="sv-code-header">
@@ -175,7 +177,11 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
                 Anonymous Showcase
               </span>
             ) : null}
-            {snap?.file_name ? <span className="ws-quota-pill">{snap.file_name}</span> : null}
+            {visibleFileName ? (
+              <span className="ws-quota-pill" data-testid="student-stage-file-name">
+                {visibleFileName}
+              </span>
+            ) : null}
             {snap?.language ? <span className="ws-quota-pill">{snap.language}</span> : null}
             {snap?.problem_code ? <span className="ws-quota-pill">{snap.problem_code}</span> : null}
           </div>
