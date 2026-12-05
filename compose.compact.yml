@@ -33,12 +33,14 @@ services:
     mem_limit: 1024m
     environment:
       UVICORN_WORKERS: "2"
+      REDIS_REALTIME_URL: ${REDIS_REALTIME_URL:-}
 
   api-worker:
     cpus: 0.5
     mem_limit: 512m
     environment:
       TESTGEN_MAX_CONCURRENCY: "1"
+      REDIS_REALTIME_URL: ${REDIS_REALTIME_URL:-}
 
   web:
     cpus: 0.5

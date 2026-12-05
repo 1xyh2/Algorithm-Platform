@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
@@ -42,6 +43,8 @@ class Settings(BaseSettings):
     redis_mq_password: SecretStr
     redis_mq_db: int = Field(default=0, ge=0, le=15)
 
+    redis_realtime_url: SecretStr | None = None
+
     redis_socket_timeout_seconds: float = Field(default=2.0, gt=0.0, le=30.0)
 
     session_secret_salt: SecretStr
@@ -75,6 +78,8 @@ class Settings(BaseSettings):
     alert_cooldown_seconds: int = Field(default=900, ge=1, le=86400)
     alert_se_min_samples: int = Field(default=10, ge=1, le=10000)
     alert_normal_backlog_sustained_seconds: float = Field(default=120.0, ge=0.0, le=3600.0)
+    alert_ws_4408_delta_threshold: int = Field(default=5, ge=1, le=100000)
+    alert_ws_4408_window_seconds: int = Field(default=300, ge=10, le=86400)
     judge_engine_http_url: str = "http://judge-engine:8080"
     api_worker_internal_url: str = "http://api-worker:8001"
 
@@ -119,6 +124,16 @@ class Settings(BaseSettings):
     contest_rejudge_poll_interval_seconds: float = Field(default=1.0, gt=0.1, le=60.0)
     contest_rejudge_inflight_ttl_seconds: int = Field(default=300, ge=30, le=3600)
 
+    live_session_watchdog_interval_seconds: float = Field(default=30.0, gt=0.5, le=3600.0)
+    live_session_max_duration_seconds: int = Field(default=4 * 3600, ge=60, le=86400)
+    live_session_teacher_idle_seconds: int = Field(default=30 * 60, ge=30, le=86400)
+    live_session_student_grace_seconds: float = Field(default=30.0, gt=0.1, le=300.0)
+    live_session_ws_ping_interval_seconds: float = Field(default=20.0, gt=0.5, le=300.0)
+    live_session_ws_idle_timeout_seconds: float = Field(default=45.0, gt=1.0, le=600.0)
+    live_session_ws_send_timeout_seconds: float = Field(default=3.0, gt=0.1, le=60.0)
+    whiteboard_snapshot_retention_days: int = Field(default=30, ge=1, le=365)
+    whiteboard_snapshot_gc_interval_seconds: float = Field(default=3600.0, gt=1.0, le=86400.0)
+
     llm_base_url: str | None = None
     llm_api_key: SecretStr | None = None
     llm_testgen_model: str = "deepseek-chat"
@@ -162,6 +177,64 @@ class Settings(BaseSettings):
         if not value.get_secret_value().strip():
             raise ValueError("secret setting must not be blank")
         return value
+
+    @field_validator("redis_realtime_url", mode="before")
+    @classmethod
+    def _normalize_optional_redis_realtime_url(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        if isinstance(value, SecretStr):
+            cleaned = value.get_secret_value().strip()
+            return SecretStr(cleaned) if cleaned else None
+        return value
+
+    @model_validator(mode="after")
+    def _validate_redis_realtime_isolation(self) -> Settings:
+        raw_url = self.effective_redis_realtime_url()
+        if not raw_url:
+            return self
+        parsed = urlparse(raw_url)
+        if parsed.scheme not in ("redis", "rediss") or not parsed.hostname:
+            raise ValueError(
+                "REDIS_REALTIME_URL must be a valid redis:// or rediss:// URL with a hostname"
+            )
+        try:
+            rt_port = parsed.port or 6379
+        except ValueError as exc:
+            raise ValueError("REDIS_REALTIME_URL has an invalid port") from exc
+        if not (1 <= rt_port <= 65535):
+            raise ValueError("REDIS_REALTIME_URL port out of range")
+        raw_path = (parsed.path or "").lstrip("/")
+        if raw_path:
+            if not raw_path.isdigit():
+                raise ValueError("REDIS_REALTIME_URL database index must be an integer")
+            rt_db = int(raw_path)
+            if not (0 <= rt_db <= 15):
+                raise ValueError("REDIS_REALTIME_URL database index out of range")
+        else:
+            rt_db = 0
+
+        rt_host = parsed.hostname.strip().lower()
+        mq_host = self.redis_mq_host.strip().lower()
+        cache_host = self.redis_cache_host.strip().lower()
+        same_host_port_as_mq = rt_host == mq_host and rt_port == self.redis_mq_port
+        mq_distinct_from_cache = mq_host != cache_host or self.redis_mq_port != self.redis_cache_port
+        if rt_host == "redis-mq" or (
+            same_host_port_as_mq and (mq_distinct_from_cache or rt_db == self.redis_mq_db)
+        ):
+            raise ValueError(
+                "REDIS_REALTIME_URL must not target redis-mq (ADR-0004 isolation boundary)"
+            )
+        return self
+
+    def effective_redis_realtime_url(self) -> str | None:
+        if self.redis_realtime_url is None:
+            return None
+        cleaned = self.redis_realtime_url.get_secret_value().strip()
+        return cleaned or None
 
     def sqlalchemy_url(self) -> URL:
         if self.database_url is not None and self.database_url.get_secret_value().strip():
@@ -214,6 +287,12 @@ class Settings(BaseSettings):
                 parsed = make_url(raw_url)
                 if parsed.password:
                     values.append(parsed.password)
+        raw_rt_url = self.effective_redis_realtime_url()
+        if raw_rt_url:
+            values.append(raw_rt_url)
+            parsed_rt = urlparse(raw_rt_url)
+            if parsed_rt.password:
+                values.append(parsed_rt.password)
         return tuple(dict.fromkeys(values))
 
     def worker_bind_address(self) -> tuple[str, int]:
