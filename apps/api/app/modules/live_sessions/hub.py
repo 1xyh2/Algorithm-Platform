@@ -731,8 +731,15 @@ class SessionHub:
                     self._fanout_teachers(public_id, msg_type, payload)
                 elif ch == d_chan:
                     target_uid = envelope.get("target_user_id")
+                    exclude_cid = envelope.get("exclude_conn_id")
                     if isinstance(target_uid, int) and not isinstance(target_uid, bool):
-                        self._fanout_direct(public_id, target_uid, msg_type, payload)
+                        self._fanout_direct(
+                            public_id,
+                            target_uid,
+                            msg_type,
+                            payload,
+                            exclude_conn_id=exclude_cid if isinstance(exclude_cid, str) else None,
+                        )
         except asyncio.CancelledError:
             return
         except Exception:
@@ -805,9 +812,13 @@ class SessionHub:
         target_user_id: int,
         msg_type: str,
         payload: dict[str, Any],
+        *,
+        exclude_conn_id: str | None = None,
     ) -> None:
         conn_ids = list(self._connections_by_session.get(public_id, ()))
         for cid in conn_ids:
+            if exclude_conn_id is not None and cid == exclude_conn_id:
+                continue
             conn = self._connections_by_id.get(cid)
             if conn is None or conn.user_id != target_user_id:
                 continue
@@ -2194,6 +2205,13 @@ class SessionHub:
             "reclaimed_at": self._now_iso(),
         }
         self._enqueue_on_conn(conn, "takeover.reclaimed", reclaim_payload)
+        await self._store.publish_direct(
+            pub,
+            target_user_id=sid,
+            msg_type="takeover.reclaimed",
+            payload=reclaim_payload,
+            exclude_conn_id=conn.conn_id,
+        )
         await self._store.publish_teachers(pub, "takeover.reclaimed", reclaim_payload)
 
         if stop_sharing:
@@ -2203,13 +2221,17 @@ class SessionHub:
                 sid,
                 reason="student_reclaimed_and_stopped",
             )
-            self._enqueue_on_conn(
-                conn,
-                "share.stopped",
-                {
-                    "student_id": sid,
-                    "reason": "student_reclaimed_and_stopped",
-                },
+            stop_payload = {
+                "student_id": sid,
+                "reason": "student_reclaimed_and_stopped",
+            }
+            self._enqueue_on_conn(conn, "share.stopped", stop_payload)
+            await self._store.publish_direct(
+                pub,
+                target_user_id=sid,
+                msg_type="share.stopped",
+                payload=stop_payload,
+                exclude_conn_id=conn.conn_id,
             )
 
     async def _handle_stage_set(self, conn: WsConnection, env: ParsedClientEnvelope) -> None:

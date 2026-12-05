@@ -1588,8 +1588,9 @@ def test_hub_takeover_reclaim_stop_sharing_and_throttled_typing_roster(
             target_user_id: int,
             msg_type: str,
             payload: dict[str, Any],
+            exclude_conn_id: str | None = None,
         ) -> None:
-            self.published_direct.append((pub, target_user_id, msg_type, dict(payload)))
+            self.published_direct.append((pub, target_user_id, msg_type, dict(payload), exclude_conn_id))
 
         async def publish_teachers(
             self,
@@ -1756,6 +1757,33 @@ def test_hub_takeover_reclaim_stop_sharing_and_throttled_typing_roster(
         ]
         assert frames_stop[0][1]["stop_sharing"] is True
         assert frames_stop[1][1]["student_id"] == 77
+        assert [(t, exc) for _, _, t, _, exc in fake_store.published_direct[-2:]] == [
+            ("takeover.reclaimed", stu_conn.conn_id),
+            ("share.stopped", stu_conn.conn_id),
+        ]
+        stu_conn_tab2 = WsConnection(
+            conn_id="conn-stu-77-tab2",
+            public_id="pub-live-1",
+            live_session_id=1,
+            org_id=1,
+            class_id=1,
+            user_id=77,
+            username="stu77",
+            display_name="Student 77",
+            actor_role=Role.STUDENT,
+            role_in_session=RoleInSession.STUDENT,
+            websocket=None,  # type: ignore[arg-type]
+        )
+        hub._connections_by_id[stu_conn.conn_id] = stu_conn
+        hub._connections_by_id[stu_conn_tab2.conn_id] = stu_conn_tab2
+        hub._connections_by_session["pub-live-1"] = {stu_conn.conn_id, stu_conn_tab2.conn_id}
+        for _, uid, mtype, mpayload, exc_cid in fake_store.published_direct[-2:]:
+            hub._fanout_direct("pub-live-1", uid, mtype, mpayload, exclude_conn_id=exc_cid)
+        assert _drain_conn_frames(stu_conn) == []
+        assert [t for t, _ in _drain_conn_frames(stu_conn_tab2)] == [
+            "takeover.reclaimed",
+            "share.stopped",
+        ]
         assert ("pub-live-1", 77) not in fake_store.shares
         assert any(t == "share.roster_removed" for _, t, _ in fake_store.published_teachers)
 
