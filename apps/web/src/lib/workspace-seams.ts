@@ -44,14 +44,43 @@ export interface WorkspaceExamTemplateStatus {
 
 export function isTemplateImportBlockedByExam(
   examStatus: WorkspaceExamTemplateStatus | null | undefined,
-  policyHooks?: Pick<WorkspacePolicyHooks, "isWorkspaceTreeLocked" | "isInActiveExam">,
+  policyHooks?: Pick<WorkspacePolicyHooks, "isInActiveExam">,
 ): boolean {
-  return (
-    Boolean(examStatus?.in_active_exam) ||
-    Boolean(examStatus?.is_locked) ||
-    Boolean(policyHooks?.isInActiveExam) ||
-    Boolean(policyHooks?.isWorkspaceTreeLocked)
-  );
+  return Boolean(examStatus?.in_active_exam) || Boolean(policyHooks?.isInActiveExam);
+}
+
+export interface ExamStatusStalenessGuard {
+  beginRequest(): number;
+  latchActiveExam(): number;
+  shouldApply(requestSeq: number, nextInActiveExam: boolean): boolean;
+  isActiveExam(): boolean;
+}
+
+export function createExamStatusStalenessGuard(initialInActiveExam = false): ExamStatusStalenessGuard {
+  let latestSeq = 0;
+  let activeExam = initialInActiveExam;
+  return {
+    beginRequest() {
+      latestSeq += 1;
+      return latestSeq;
+    },
+    latchActiveExam() {
+      latestSeq += 1;
+      activeExam = true;
+      return latestSeq;
+    },
+    shouldApply(requestSeq: number, nextInActiveExam: boolean) {
+      if (requestSeq < latestSeq) {
+        return false;
+      }
+      latestSeq = requestSeq;
+      activeExam = nextInActiveExam;
+      return true;
+    },
+    isActiveExam() {
+      return activeExam;
+    },
+  };
 }
 
 export function resolveWorkspaceTemplatePolicyHooks(

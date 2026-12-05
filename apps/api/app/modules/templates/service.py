@@ -546,7 +546,6 @@ def create_code_template(
     now_utc: dt.datetime,
 ) -> CodeTemplateDetailResponse:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
 
     try:
         title = normalize_template_title(payload.title)
@@ -561,10 +560,13 @@ def create_code_template(
         raise ApiError(422, exc.code, exc.detail) from exc
 
     asset_ids = _validate_ugc_or_422(notes)
+    assert_org_active_for_execution(
+        db,
+        scoped.org_id,
+        lock_share=not bool(asset_ids),
+        lock_update=bool(asset_ids),
+    )
     _load_valid_topic_tags(db, topic_tag_ids)
-
-    if asset_ids:
-        assert_org_active_for_execution(db, scoped.org_id, lock_update=True)
 
     now = normalize_utc_naive(now_utc)
     auto_verified = should_auto_verify(scoped.actor_user.role, visibility)
@@ -654,6 +656,7 @@ def update_code_template(
     assert_org_active_for_execution(
         db,
         scoped.org_id,
+        lock_share=not needs_org_storage_lock,
         lock_update=needs_org_storage_lock,
     )
 
@@ -852,7 +855,7 @@ def rollback_code_template_revision(
     now_utc: dt.datetime,
 ) -> CodeTemplateDetailResponse:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    assert_org_active_for_execution(db, scoped.org_id, lock_share=True)
 
     template = _load_template_for_read(
         db,
@@ -915,7 +918,7 @@ def set_code_template_verified(
     now_utc: dt.datetime,
 ) -> CodeTemplateDetailResponse:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    assert_org_active_for_execution(db, scoped.org_id, lock_share=True)
     if not is_teacher_or_above(scoped.actor_user.role):
         raise ApiError(403, "FORBIDDEN", "Teacher or admin role required to verify templates")
 
@@ -975,7 +978,7 @@ def demote_code_template_private(
     now_utc: dt.datetime,
 ) -> CodeTemplateDetailResponse:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    assert_org_active_for_execution(db, scoped.org_id, lock_share=True)
     if not is_teacher_or_above(scoped.actor_user.role):
         raise ApiError(403, "FORBIDDEN", "Teacher or admin role required to demote templates")
 
@@ -1032,7 +1035,7 @@ def soft_delete_code_template(
     now_utc: dt.datetime,
 ) -> dict[str, Any]:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    assert_org_active_for_execution(db, scoped.org_id, lock_share=True)
 
     template = _load_template_for_read(
         db,
@@ -1086,7 +1089,7 @@ def restore_code_template(
     now_utc: dt.datetime,
 ) -> CodeTemplateDetailResponse:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    assert_org_active_for_execution(db, scoped.org_id, lock_share=True)
     if not is_admin_role(scoped.actor_user.role):
         raise ApiError(403, "FORBIDDEN", "Only Org Admin or Super Admin can restore templates")
 
@@ -1140,7 +1143,7 @@ def toggle_code_template_upvote(
     now_utc: dt.datetime,
 ) -> UpvoteStateResponse:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    assert_org_active_for_execution(db, scoped.org_id, lock_share=True)
 
     template = _load_template_for_read(
         db,
@@ -1301,7 +1304,18 @@ def create_template_comment(
     now_utc: dt.datetime,
 ) -> TemplateCommentItem:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    try:
+        content = normalize_comment_content(payload.content)
+    except TemplateValidationError as exc:
+        raise ApiError(422, exc.code, exc.detail) from exc
+
+    asset_ids = _validate_ugc_or_422(content)
+    assert_org_active_for_execution(
+        db,
+        scoped.org_id,
+        lock_share=not bool(asset_ids),
+        lock_update=bool(asset_ids),
+    )
 
     template = _load_template_for_read(
         db,
@@ -1309,12 +1323,6 @@ def create_template_comment(
         template_id,
         allow_deleted_for_admin=False,
     )
-    try:
-        content = normalize_comment_content(payload.content)
-    except TemplateValidationError as exc:
-        raise ApiError(422, exc.code, exc.detail) from exc
-
-    asset_ids = _validate_ugc_or_422(content)
 
     root_comment_id: int | None = None
     reply_to_user_id: int | None = None
@@ -1332,9 +1340,6 @@ def create_template_comment(
         else:
             root_comment_id = int(parent.root_comment_id)
         reply_to_user_id = parent.author_id
-
-    if asset_ids:
-        assert_org_active_for_execution(db, scoped.org_id, lock_update=True)
 
     now = normalize_utc_naive(now_utc)
     comment = TemplateComment(
@@ -1403,7 +1408,7 @@ def soft_delete_template_comment(
     now_utc: dt.datetime,
 ) -> dict[str, Any]:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    assert_org_active_for_execution(db, scoped.org_id, lock_share=True)
 
     template = _load_template_for_read(
         db,
@@ -1467,7 +1472,7 @@ def restore_template_comment(
     now_utc: dt.datetime,
 ) -> TemplateCommentItem:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    assert_org_active_for_execution(db, scoped.org_id, lock_share=True)
     if not is_admin_role(scoped.actor_user.role):
         raise ApiError(403, "FORBIDDEN", "Only Org Admin or Super Admin can restore template comments")
 
@@ -1553,7 +1558,7 @@ def toggle_template_comment_upvote(
     now_utc: dt.datetime,
 ) -> UpvoteStateResponse:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    assert_org_active_for_execution(db, scoped.org_id, lock_share=True)
 
     template = _load_template_for_read(
         db,

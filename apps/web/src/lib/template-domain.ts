@@ -192,6 +192,7 @@ export interface TemplateEditSnapshot {
   notes: string;
   topic_tag_ids: number[];
   free_tags: string[];
+  free_tags_raw?: string;
   visibility: TemplateVisibility;
   updated_at: string;
 }
@@ -203,6 +204,7 @@ export interface TemplateEditDraft {
   notes: string;
   topic_tag_ids: number[];
   free_tags: string[];
+  free_tags_raw?: string;
   visibility: TemplateVisibility;
   change_note?: string;
 }
@@ -247,9 +249,13 @@ export function buildTemplatePatchPayload(
     payload.topic_tag_ids = [...draft.topic_tag_ids];
   }
 
+  const initialFreeTagsRaw = initial.free_tags_raw ?? initial.free_tags.join(", ");
+  const freeTagsRawUnchanged =
+    draft.free_tags_raw !== undefined && draft.free_tags_raw === initialFreeTagsRaw;
   const freeTagsChanged =
-    initial.free_tags.length !== draft.free_tags.length ||
-    initial.free_tags.some((tag, idx) => tag !== draft.free_tags[idx]);
+    !freeTagsRawUnchanged &&
+    (initial.free_tags.length !== draft.free_tags.length ||
+      initial.free_tags.some((tag, idx) => tag !== draft.free_tags[idx]));
   if (freeTagsChanged) {
     payload.free_tags = [...draft.free_tags];
   }

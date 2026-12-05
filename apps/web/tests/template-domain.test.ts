@@ -14,6 +14,7 @@ import {
 import { validateWorkspaceNodeName } from "../src/lib/workspace-domain.ts";
 import {
   canAutoOpenInitialWorkspaceTemplate,
+  createExamStatusStalenessGuard,
   isTemplateImportBlockedByExam,
   reconcileTemplateImportState,
   resolveWorkspaceTemplatePolicyHooks,
@@ -265,4 +266,39 @@ test("buildTemplatePatchPayload sends diff-only fields and omits unchanged visib
     expected_updated_at: "2026-12-05T10:00:00.123000",
     visibility: "private",
   });
+
+  const commaTagInitial: TemplateEditSnapshot = {
+    ...initial,
+    free_tags: ["Graph, BFS"],
+    free_tags_raw: "Graph, BFS",
+  };
+  const titleOnlyCommaTagPatch = buildTemplatePatchPayload(commaTagInitial, {
+    title: "Breadth-first search",
+    language: "cpp20",
+    code: "struct SegTree {};",
+    notes: "Original notes",
+    topic_tag_ids: [2, 1],
+    free_tags: ["Graph", "BFS"],
+    free_tags_raw: "Graph, BFS",
+    visibility: "org_shared",
+  });
+  assert.deepEqual(titleOnlyCommaTagPatch, {
+    expected_updated_at: "2026-12-05T10:00:00.123000",
+    title: "Breadth-first search",
+  });
+  assert.equal("free_tags" in titleOnlyCommaTagPatch, false);
+});
+
+test("exam status staleness guard ignores older responses after newer active-exam update", () => {
+  assert.equal(
+    isTemplateImportBlockedByExam({ in_active_exam: false, is_locked: true }),
+    false,
+  );
+  const guard = createExamStatusStalenessGuard(false);
+  const oldConfirmReq = guard.beginRequest();
+  const newerPollReq = guard.beginRequest();
+  assert.equal(guard.shouldApply(newerPollReq, true), true);
+  assert.equal(guard.isActiveExam(), true);
+  assert.equal(guard.shouldApply(oldConfirmReq, false), false);
+  assert.equal(guard.isActiveExam(), true);
 });

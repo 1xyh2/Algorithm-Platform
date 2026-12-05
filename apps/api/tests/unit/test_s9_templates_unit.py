@@ -596,3 +596,104 @@ def test_update_code_template_enforces_expected_updated_at_optimistic_lock() -> 
     assert saved.visibility == "private"
     assert saved.notes == "Updated notes after reload"
     db.close()
+
+
+def test_ugc_markdown_prose_comparison_indented_code_and_list_ref_defs() -> None:
+    res_cmp = validate_ugc_markdown("When a<b the result is true.")
+    assert res_cmp.image_count == 0
+
+    res_indented = validate_ugc_markdown("Example:\n\n    std::vector<int> values;\n")
+    assert res_indented.image_count == 0
+
+    res_quoted_fence = validate_ugc_markdown("> ```cpp\n> std::vector<int> values;\n> ```\n")
+    assert res_quoted_fence.image_count == 0
+
+    uid = "8fd4fe6f-d75b-4a80-a37b-10919bde9891"
+    list_11_imgs = "\n".join(
+        [
+            "- item",
+            "  - nested",
+            f"    [pic]: /api/v1/assets/{uid}",
+            "",
+            " ".join(f"![i{k}][pic]" for k in range(11)),
+        ]
+    )
+    with pytest.raises(UgcMarkdownError) as exc_many:
+        validate_ugc_markdown(list_11_imgs)
+    assert exc_many.value.code == "UGC_TOO_MANY_IMAGES"
+
+    list_2_imgs = "\n".join(
+        [
+            "- item",
+            "  - nested",
+            f"    [pic]: /api/v1/assets/{uid}",
+            "",
+            "![a][pic] ![b][pic]",
+        ]
+    )
+    res_list = validate_ugc_markdown(list_2_imgs)
+    assert res_list.image_count == 2
+    assert res_list.asset_public_ids == (uid,)
+
+    with pytest.raises(UgcMarkdownError) as exc_tag:
+        validate_ugc_markdown("Hello <custom-el>world</custom-el>")
+    assert exc_tag.value.code == "UGC_RAW_HTML_FORBIDDEN"
+
+
+def test_regular_template_update_acquires_org_lock_before_template_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _make_sqlite_session()
+    org = Organization(name="OrgLock", slug="org-lock", timezone="UTC", status="active")
+    db.add(org)
+    db.flush()
+    tag = TopicTag(slug="lock-dp", name="DP")
+    db.add(tag)
+    db.flush()
+    user = User(
+        org_id=org.id,
+        username="stu_lock",
+        display_name="Stu Lock",
+        password_hash="x",
+        role="student",
+        status="active",
+    )
+    db.add(user)
+    db.commit()
+
+    from app.modules.templates import service as tpl_svc
+
+    lock_calls: list[tuple[bool, bool]] = []
+    orig_assert = tpl_svc.assert_org_active_for_execution
+
+    def _spy_org_lock(session_db: Any, org_id: int | None, *, lock_share: bool = False, lock_update: bool = False) -> Any:
+        lock_calls.append((lock_share, lock_update))
+        return orig_assert(session_db, org_id, lock_share=lock_share, lock_update=lock_update)
+
+    monkeypatch.setattr(tpl_svc, "assert_org_active_for_execution", _spy_org_lock)
+
+    scoped = _make_scoped(org, user)
+    t0 = dt.datetime(2026, 12, 5, 12, 0, 0)
+    created = create_code_template(
+        db,
+        scoped=scoped,
+        payload=CreateCodeTemplateRequest(
+            title="Lock Order",
+            language="cpp20",
+            code="int main() {}",
+            topic_tag_ids=[tag.id],
+            visibility="org_shared",
+        ),
+        now_utc=t0,
+    )
+    lock_calls.clear()
+    update_code_template(
+        db,
+        scoped=scoped,
+        payload=UpdateCodeTemplateRequest(title="Lock Order 2"),
+        template_id=created.id,
+        now_utc=t0 + dt.timedelta(seconds=5),
+    )
+    assert lock_calls == [(True, False)]
+    db.close()
+

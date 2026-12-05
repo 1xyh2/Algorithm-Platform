@@ -185,6 +185,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
       notes: template.notes ?? "",
       topic_tag_ids: template.topic_tags.map((t) => t.id),
       free_tags: [...template.free_tags],
+      free_tags_raw: template.free_tags.join(", "),
       visibility: template.visibility,
       updated_at: template.updated_at,
     };
@@ -241,6 +242,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
       notes: template.notes ?? "",
       topic_tag_ids: template.topic_tags.map((t) => t.id),
       free_tags: [...template.free_tags],
+      free_tags_raw: template.free_tags.join(", "),
       visibility: template.visibility,
       updated_at: template.updated_at,
     };
@@ -251,6 +253,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
       notes: editNotes,
       topic_tag_ids: editTagIds,
       free_tags: parsedFreeTags,
+      free_tags_raw: editFreeTags,
       visibility: editVisibility,
       change_note: editChangeNote,
     });

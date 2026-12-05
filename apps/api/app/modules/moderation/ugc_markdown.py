@@ -69,10 +69,18 @@ _EMAIL_AUTOLINK_RE = re.compile(
     r"<([a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
     r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*)>"
 )
-_RAW_HTML_FOLLOW_RE = re.compile(r"[A-Za-z!/?>]")
-_LINE_PREFIX_RE = re.compile(
-    r"[ ]{0,3}(?:(?:>[ ]?|(?:[-+*]|\d{1,9}[.)])[ \t]+)[ ]{0,3})*"
+_HTML_OPEN_TAG_RE = re.compile(
+    r"<[A-Za-z][A-Za-z0-9:-]*"
+    r"(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
+    r"\s*/?>"
 )
+_HTML_CLOSE_TAG_RE = re.compile(r"</[A-Za-z][A-Za-z0-9:-]*\s*>")
+_HTML_DECL_OR_PI_RE = re.compile(r"<!--|<!\[CDATA\[|<![A-Za-z]|<\?|<>")
+_LINE_PREFIX_RE = re.compile(
+    r"[ \t]*(?:(?:>[ ]?|(?:[-+*]|\d{1,9}[.)])[ \t]+)[ \t]*)*"
+)
+_BLOCKQUOTE_PREFIX_RE = re.compile(r"^(?:[ ]{0,3}>[ ]?)*")
+_LIST_MARKER_RE = re.compile(r"^(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)")
 _WHITESPACE_RUN_RE = re.compile(r"[ \t\r\n]+")
 _MATH_UNSAFE_CMD_RE = re.compile(
     r"\\(?:href|url|htmlData|htmlClass|htmlId|htmlStyle)\s*\{[^}]*(?:javascript|vbscript|data)\s*:",
@@ -102,41 +110,106 @@ def _normalize_ref_label(raw_label: str) -> str:
     return _WHITESPACE_RUN_RE.sub(" ", raw_label.strip()).casefold()
 
 
+def _leading_columns(line: str) -> tuple[int, str]:
+    col = 0
+    idx = 0
+    n = len(line)
+    while idx < n:
+        ch = line[idx]
+        if ch == " ":
+            col += 1
+            idx += 1
+        elif ch == "\t":
+            col += 4 - (col % 4)
+            idx += 1
+        else:
+            break
+    return col, line[idx:]
+
+
 def _strip_fenced_and_inline_code(raw: str) -> str:
     lines = raw.splitlines(keepends=True)
     outside_fence_lines: list[str] = []
     in_fence = False
     fence_char = ""
     fence_len = 0
+    in_indented_code = False
+    prev_blank_or_start = True
+    active_list_indent: int | None = None
 
     for line in lines:
-        stripped = line.lstrip(" ")
-        leading_spaces = len(line) - len(stripped)
-        if not in_fence:
-            if leading_spaces <= 3 and (stripped.startswith("```") or stripped.startswith("~~~")):
-                ch = stripped[0]
+        nl = "\n" if line.endswith("\n") else ""
+        bq_match = _BLOCKQUOTE_PREFIX_RE.match(line)
+        body = line[bq_match.end() :] if bq_match else line
+        lead_cols, rest = _leading_columns(body)
+        is_blank = rest.strip() == ""
+
+        if in_fence:
+            if lead_cols <= 3 and rest.startswith(fence_char * fence_len):
                 run = 0
-                while run < len(stripped) and stripped[run] == ch:
+                while run < len(rest) and rest[run] == fence_char:
                     run += 1
-                if run >= 3:
-                    rest = stripped[run:]
-                    if ch != "`" or "`" not in rest:
-                        in_fence = True
-                        fence_char = ch
-                        fence_len = run
-                        outside_fence_lines.append("\n" if line.endswith("\n") else "")
-                        continue
-            outside_fence_lines.append(line)
-        else:
-            if leading_spaces <= 3 and stripped.startswith(fence_char * fence_len):
-                run = 0
-                while run < len(stripped) and stripped[run] == fence_char:
-                    run += 1
-                if stripped[run:].strip() == "":
+                if rest[run:].strip() == "":
                     in_fence = False
                     fence_char = ""
                     fence_len = 0
-            outside_fence_lines.append("\n" if line.endswith("\n") else "")
+                    prev_blank_or_start = True
+            outside_fence_lines.append(nl)
+            continue
+
+        if is_blank:
+            in_indented_code = False
+            prev_blank_or_start = True
+            outside_fence_lines.append(line)
+            continue
+
+        effective_indent = lead_cols
+        if active_list_indent is not None:
+            if lead_cols >= active_list_indent:
+                effective_indent = lead_cols - active_list_indent
+            elif lead_cols < active_list_indent and not _LIST_MARKER_RE.match(rest):
+                active_list_indent = None
+
+        if effective_indent >= 4 and (prev_blank_or_start or in_indented_code):
+            in_indented_code = True
+            prev_blank_or_start = False
+            outside_fence_lines.append(nl)
+            continue
+
+        in_indented_code = False
+        list_m = _LIST_MARKER_RE.match(rest)
+        if list_m is not None and effective_indent <= 3:
+            marker_width = len(list_m.group(0).expandtabs(4))
+            active_list_indent = lead_cols + marker_width
+            after_marker = rest[list_m.end() :]
+            after_cols, after_rest = _leading_columns(after_marker)
+            if after_cols <= 3 and (after_rest.startswith("```") or after_rest.startswith("~~~")):
+                ch = after_rest[0]
+                run = 0
+                while run < len(after_rest) and after_rest[run] == ch:
+                    run += 1
+                if run >= 3 and (ch != "`" or "`" not in after_rest[run:]):
+                    in_fence = True
+                    fence_char = ch
+                    fence_len = run
+                    prev_blank_or_start = False
+                    outside_fence_lines.append(nl)
+                    continue
+        elif effective_indent <= 3 and (rest.startswith("```") or rest.startswith("~~~")):
+            ch = rest[0]
+            run = 0
+            while run < len(rest) and rest[run] == ch:
+                run += 1
+            if run >= 3 and (ch != "`" or "`" not in rest[run:]):
+                in_fence = True
+                fence_char = ch
+                fence_len = run
+                prev_blank_or_start = False
+                outside_fence_lines.append(nl)
+                continue
+
+        prev_blank_or_start = False
+        outside_fence_lines.append(line)
 
     without_fences = "".join(outside_fence_lines)
 
@@ -600,7 +673,11 @@ def _check_raw_html_and_autolinks(masked_prose_without_math: str) -> None:
             if email_match is not None:
                 i = email_match.end()
                 continue
-            if i + 1 < n and _RAW_HTML_FOLLOW_RE.match(masked_prose_without_math[i + 1]):
+            if (
+                _HTML_OPEN_TAG_RE.match(masked_prose_without_math, i) is not None
+                or _HTML_CLOSE_TAG_RE.match(masked_prose_without_math, i) is not None
+                or _HTML_DECL_OR_PI_RE.match(masked_prose_without_math, i) is not None
+            ):
                 raise UgcMarkdownError(
                     "UGC_RAW_HTML_FORBIDDEN",
                     "Raw HTML tags, comments, or declarations are not allowed in Markdown",

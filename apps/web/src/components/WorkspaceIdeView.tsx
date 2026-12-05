@@ -46,6 +46,7 @@ import {
 import {
   DEFAULT_WORKSPACE_POLICY_HOOKS,
   canAutoOpenInitialWorkspaceTemplate,
+  createExamStatusStalenessGuard,
   isTemplateImportBlockedByExam,
   resolveWorkspaceTemplatePolicyHooks,
   type WorkspacePolicyHooks,
@@ -115,6 +116,7 @@ export function WorkspaceIdeView({
   const [inActiveExam, setInActiveExam] = useState<boolean>(false);
   const [examStatusResolved, setExamStatusResolved] = useState<boolean>(user.role !== "student");
   const inActiveExamRef = useRef<boolean>(false);
+  const examStatusGuardRef = useRef(createExamStatusStalenessGuard(false));
   const [tree, setTree] = useState<WorkspaceTreePayload | null>(null);
   const [loadingTree, setLoadingTree] = useState(true);
   const [treeError, setTreeError] = useState<string | null>(null);
@@ -148,10 +150,7 @@ export function WorkspaceIdeView({
   const effectiveInActiveExam = inActiveExam || Boolean(policyHooks.isInActiveExam);
   const isTemplateImportBlocked =
     !examStatusResolved ||
-    isTemplateImportBlockedByExam(
-      { in_active_exam: effectiveInActiveExam, is_locked: examLock !== null },
-      policyHooks,
-    );
+    isTemplateImportBlockedByExam({ in_active_exam: effectiveInActiveExam }, policyHooks);
 
   const openTemplatePicker = useCallback(() => {
     if (
@@ -177,14 +176,28 @@ export function WorkspaceIdeView({
     [effectiveInActiveExam, examStatusResolved, isTreeLocked, openTemplatePicker, policyHooks],
   );
 
-  const applyActiveExamStatus = useCallback((activeExam: boolean) => {
-    inActiveExamRef.current = activeExam;
-    setInActiveExam(activeExam);
-    setExamStatusResolved(true);
-    if (activeExam) {
-      setTemplateModal(null);
-    }
-  }, []);
+  const applyActiveExamStatus = useCallback(
+    (activeExam: boolean, requestSeq?: number): boolean => {
+      if (requestSeq !== undefined) {
+        if (!examStatusGuardRef.current.shouldApply(requestSeq, activeExam)) {
+          return false;
+        }
+      } else if (activeExam) {
+        examStatusGuardRef.current.latchActiveExam();
+      } else {
+        const seq = examStatusGuardRef.current.beginRequest();
+        examStatusGuardRef.current.shouldApply(seq, false);
+      }
+      inActiveExamRef.current = activeExam;
+      setInActiveExam(activeExam);
+      setExamStatusResolved(true);
+      if (activeExam) {
+        setTemplateModal(null);
+      }
+      return true;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (effectiveInActiveExam || isTreeLocked) {
@@ -224,10 +237,17 @@ export function WorkspaceIdeView({
       return false;
     }
     if (user.role === "student") {
+      const requestSeq = examStatusGuardRef.current.beginRequest();
       try {
         const lockStatus = await fetchActiveExamLock();
-        const activeExam = Boolean(lockStatus.in_active_exam) || Boolean(lockStatus.is_locked);
-        applyActiveExamStatus(activeExam);
+        const activeExam = Boolean(lockStatus.in_active_exam);
+        const applied = applyActiveExamStatus(activeExam, requestSeq);
+        if (!applied) {
+          if (examStatusGuardRef.current.isActiveExam() || inActiveExamRef.current) {
+            setTemplateModal(null);
+          }
+          return false;
+        }
         if (lockStatus.is_locked) {
           setExamLock({
             contestId: lockStatus.contest_id,
@@ -249,7 +269,7 @@ export function WorkspaceIdeView({
         return false;
       }
     }
-    return !inActiveExamRef.current;
+    return !inActiveExamRef.current && !examStatusGuardRef.current.isActiveExam();
   }, [applyActiveExamStatus, effectiveInActiveExam, examStatusResolved, isTreeLocked, user.role]);
 
   const handleInsertTemplateIntoActive = useCallback(
@@ -268,9 +288,10 @@ export function WorkspaceIdeView({
     async (signal?: AbortSignal): Promise<WorkspaceTreePayload | null> => {
       try {
         if (user.role === "student") {
+          const requestSeq = examStatusGuardRef.current.beginRequest();
           const lockStatus = await fetchActiveExamLock(signal);
-          const activeExam = Boolean(lockStatus.in_active_exam) || Boolean(lockStatus.is_locked);
-          applyActiveExamStatus(activeExam);
+          const activeExam = Boolean(lockStatus.in_active_exam);
+          applyActiveExamStatus(activeExam, requestSeq);
           if (lockStatus.is_locked) {
             setExamLock({
               contestId: lockStatus.contest_id,
@@ -407,13 +428,16 @@ export function WorkspaceIdeView({
     }
     let cancelled = false;
     const checkLock = async () => {
+      const requestSeq = examStatusGuardRef.current.beginRequest();
       try {
         const lockStatus = await fetchActiveExamLock();
         if (cancelled) {
           return;
         }
-        const activeExam = Boolean(lockStatus.in_active_exam) || Boolean(lockStatus.is_locked);
-        applyActiveExamStatus(activeExam);
+        const activeExam = Boolean(lockStatus.in_active_exam);
+        if (!applyActiveExamStatus(activeExam, requestSeq)) {
+          return;
+        }
         if (lockStatus.is_locked) {
           setExamLock({
             contestId: lockStatus.contest_id,
