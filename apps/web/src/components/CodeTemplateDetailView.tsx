@@ -27,6 +27,7 @@ import {
 import {
   TEMPLATE_MAX_CODE_BYTES,
   TEMPLATE_MAX_TOPIC_TAGS,
+  buildTemplatePatchPayload,
   computeLineDiff,
   formatTemplateLanguageLabel,
   getTemplateBadgeLabel,
@@ -35,6 +36,7 @@ import {
   type CodeTemplateDetail,
   type CodeTemplateRevision,
   type TemplateCommentListResponse,
+  type TemplateEditSnapshot,
   type TemplateVisibility,
 } from "@/lib/template-domain";
 import type { TopicTagSummary } from "@/lib/types";
@@ -76,6 +78,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
   const [diffTargetRev, setDiffTargetRev] = useState<number | null>(null);
 
   const [editOpen, setEditOpen] = useState(false);
+  const [editInitialSnapshot, setEditInitialSnapshot] = useState<TemplateEditSnapshot | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editLanguage, setEditLanguage] = useState<WorkspaceLanguage>("cpp20");
   const [editVisibility, setEditVisibility] = useState<TemplateVisibility>("org_shared");
@@ -85,6 +88,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
   const [editNotes, setEditNotes] = useState("");
   const [editChangeNote, setEditChangeNote] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
+  const [editConflict, setEditConflict] = useState(false);
 
   const [demoteOpen, setDemoteOpen] = useState(false);
   const [demoteReason, setDemoteReason] = useState("");
@@ -174,15 +178,27 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
     if (!template) {
       return;
     }
-    setEditTitle(template.title);
-    setEditLanguage(template.language);
-    setEditVisibility(template.visibility);
-    setEditTagIds(template.topic_tags.map((t) => t.id));
-    setEditFreeTags(template.free_tags.join(", "));
-    setEditCode(template.code);
-    setEditNotes(template.notes ?? "");
+    const snapshot: TemplateEditSnapshot = {
+      title: template.title,
+      language: template.language,
+      code: template.code,
+      notes: template.notes ?? "",
+      topic_tag_ids: template.topic_tags.map((t) => t.id),
+      free_tags: [...template.free_tags],
+      visibility: template.visibility,
+      updated_at: template.updated_at,
+    };
+    setEditInitialSnapshot(snapshot);
+    setEditTitle(snapshot.title);
+    setEditLanguage(snapshot.language);
+    setEditVisibility(snapshot.visibility);
+    setEditTagIds(snapshot.topic_tag_ids);
+    setEditFreeTags(snapshot.free_tags.join(", "));
+    setEditCode(snapshot.code);
+    setEditNotes(snapshot.notes);
     setEditChangeNote("");
     setEditError(null);
+    setEditConflict(false);
     setEditOpen(true);
   };
 
@@ -205,6 +221,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
       return;
     }
     setEditError(null);
+    setEditConflict(false);
     const validationErr = validateTemplateFormInput({
       title: editTitle,
       language: editLanguage,
@@ -217,31 +234,55 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
       return;
     }
     const { tags: parsedFreeTags } = normalizeFreeTagsInput(editFreeTags);
+    const baseline: TemplateEditSnapshot = editInitialSnapshot ?? {
+      title: template.title,
+      language: template.language,
+      code: template.code,
+      notes: template.notes ?? "",
+      topic_tag_ids: template.topic_tags.map((t) => t.id),
+      free_tags: [...template.free_tags],
+      visibility: template.visibility,
+      updated_at: template.updated_at,
+    };
+    const patchPayload = buildTemplatePatchPayload(baseline, {
+      title: editTitle,
+      language: editLanguage,
+      code: editCode,
+      notes: editNotes,
+      topic_tag_ids: editTagIds,
+      free_tags: parsedFreeTags,
+      visibility: editVisibility,
+      change_note: editChangeNote,
+    });
     setActionBusy(true);
     try {
-      await updateCodeTemplate(
-        template.id,
-        {
-          title: editTitle.trim(),
-          language: editLanguage,
-          code: editCode,
-          notes: editNotes.trim() ? editNotes : null,
-          clear_notes: !editNotes.trim(),
-          topic_tag_ids: editTagIds,
-          free_tags: parsedFreeTags,
-          visibility: editVisibility,
-          change_note: editChangeNote.trim() || undefined,
-        },
-        targetOrgId,
-      );
+      await updateCodeTemplate(template.id, patchPayload, targetOrgId);
       setEditOpen(false);
+      setEditInitialSnapshot(null);
+      setEditConflict(false);
       setActionMessage("Template saved.");
       await loadAll();
     } catch (err: unknown) {
-      setEditError(err instanceof Error ? err.message : "Failed to save template");
+      if (err instanceof ApiClientError && (err.status === 409 || err.code === "TEMPLATE_CONFLICT")) {
+        setEditConflict(true);
+        setEditError(
+          err.message || "Template was modified by another user or moderator; reload before saving.",
+        );
+      } else {
+        setEditError(err instanceof Error ? err.message : "Failed to save template");
+      }
     } finally {
       setActionBusy(false);
     }
+  };
+
+  const handleReloadAfterConflict = async () => {
+    setEditOpen(false);
+    setEditInitialSnapshot(null);
+    setEditConflict(false);
+    setEditError(null);
+    await loadAll();
+    setActionMessage("Reloaded the latest template version.");
   };
 
   const handleToggleVerify = async () => {
@@ -1001,7 +1042,23 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
         <div className="tpl-modal-backdrop" role="dialog" aria-modal="true">
           <form className="tpl-modal" onSubmit={(e) => void handleEditSubmit(e)}>
             <h2 style={{ margin: 0 }}>Edit Code Template</h2>
-            {editError ? <div className="alert alert-danger">{editError}</div> : null}
+            {editError ? (
+              <div className="alert alert-danger" role="alert" data-testid="template-edit-error">
+                <div>{editError}</div>
+                {editConflict ? (
+                  <div style={{ marginTop: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      data-testid="template-edit-conflict-reload-btn"
+                      onClick={() => void handleReloadAfterConflict()}
+                    >
+                      Reload Latest Template
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 10 }}>
               <label className="form-field">

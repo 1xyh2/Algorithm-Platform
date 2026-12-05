@@ -75,6 +75,7 @@ import {
 } from "@/lib/workspace-drafts";
 import {
   DEFAULT_WORKSPACE_POLICY_HOOKS,
+  shouldShowTemplateInsertButton,
   type LiveShareAdapter,
   type WorkspacePolicyHooks,
 } from "@/lib/workspace-seams";
@@ -1719,8 +1720,7 @@ export function WorkspaceEditorPane({
     };
   }, [handleEditorChange, insertSnippetRef]);
 
-  const showTemplateHook =
-    !policyHooks.isWorkspaceTreeLocked && typeof policyHooks.onInsertTemplate === "function";
+  const showTemplateHook = shouldShowTemplateInsertButton(policyHooks);
 
   return (
     <div className="ws-editor-column" data-testid="workspace-editor-pane">
@@ -1782,7 +1782,12 @@ export function WorkspaceEditorPane({
               type="button"
               className="ws-btn"
               data-testid="workspace-insert-template-btn"
-              onClick={() => policyHooks.onInsertTemplate?.(contentRef.current)}
+              onClick={() => {
+                if (policyHooks.isInActiveExam || policyHooks.isWorkspaceTreeLocked) {
+                  return;
+                }
+                policyHooks.onInsertTemplate?.(contentRef.current);
+              }}
             >
               Insert Template
             </button>

@@ -3,13 +3,22 @@ import test from "node:test";
 
 import {
   TEMPLATE_MAX_CODE_BYTES,
+  buildTemplatePatchPayload,
   buildTemplateWorkspaceFilename,
   computeLineDiff,
   getTemplateBadgeLabel,
   normalizeFreeTagsInput,
   validateTemplateFormInput,
+  type TemplateEditSnapshot,
 } from "../src/lib/template-domain.ts";
 import { validateWorkspaceNodeName } from "../src/lib/workspace-domain.ts";
+import {
+  canAutoOpenInitialWorkspaceTemplate,
+  isTemplateImportBlockedByExam,
+  reconcileTemplateImportState,
+  resolveWorkspaceTemplatePolicyHooks,
+  shouldShowTemplateInsertButton,
+} from "../src/lib/workspace-seams.ts";
 
 test("normalizeFreeTagsInput trims, deduplicates case-insensitively, and enforces max 5 tags", () => {
   const ok = normalizeFreeTagsInput("  Lazy Prop ,  lazy prop,  线段树 ,  DP  ");
@@ -118,4 +127,142 @@ test("computeLineDiff produces accurate line-level additions, removals, and cont
   assert.ok(diff.some((line) => line.kind === "removed" && line.text === "int b = 2;"));
   assert.ok(diff.some((line) => line.kind === "added" && line.text === "long long b = 2;"));
   assert.ok(diff.some((line) => line.kind === "added" && line.text === "long long c = 3;"));
+});
+
+test("Exam Mode in_active_exam=true with is_locked=false hides and blocks template import and clears state", () => {
+  assert.equal(
+    isTemplateImportBlockedByExam({ in_active_exam: true, is_locked: false }),
+    true,
+  );
+  assert.equal(
+    isTemplateImportBlockedByExam({ in_active_exam: false, is_locked: false }),
+    false,
+  );
+
+  let pickerOpened = 0;
+  const examHooks = resolveWorkspaceTemplatePolicyHooks(
+    { isWorkspaceTreeLocked: false },
+    {
+      isTreeLocked: false,
+      inActiveExam: true,
+      examStatusResolved: true,
+      openTemplatePicker: () => {
+        pickerOpened += 1;
+      },
+    },
+  );
+  assert.equal(examHooks.isWorkspaceTreeLocked, false);
+  assert.equal(examHooks.isInActiveExam, true);
+  assert.equal(examHooks.onInsertTemplate, undefined);
+  assert.equal(shouldShowTemplateInsertButton(examHooks), false);
+
+  assert.equal(
+    canAutoOpenInitialWorkspaceTemplate({
+      loadingTree: false,
+      examStatusResolved: true,
+      inActiveExam: true,
+      isTreeLocked: false,
+      initialTemplateId: 42,
+      handledTemplateId: null,
+    }),
+    false,
+  );
+
+  const cleared = reconcileTemplateImportState(
+    {
+      modal: { mode: "direct", templateId: 42 },
+      preloadedTemplate: { id: 42, code: "int fast_pow() { return 1; }" },
+    },
+    true,
+  );
+  assert.deepEqual(cleared, { modal: null, preloadedTemplate: null });
+
+  const normalHooks = resolveWorkspaceTemplatePolicyHooks(
+    { isWorkspaceTreeLocked: false },
+    {
+      isTreeLocked: false,
+      inActiveExam: false,
+      examStatusResolved: true,
+      openTemplatePicker: () => {
+        pickerOpened += 1;
+      },
+    },
+  );
+  assert.equal(shouldShowTemplateInsertButton(normalHooks), true);
+  normalHooks.onInsertTemplate?.("");
+  assert.equal(pickerOpened, 1);
+
+  assert.equal(
+    canAutoOpenInitialWorkspaceTemplate({
+      loadingTree: false,
+      examStatusResolved: true,
+      inActiveExam: false,
+      isTreeLocked: false,
+      initialTemplateId: 42,
+      handledTemplateId: null,
+    }),
+    true,
+  );
+});
+
+test("buildTemplatePatchPayload sends diff-only fields and omits unchanged visibility", () => {
+  const initial: TemplateEditSnapshot = {
+    title: "Segment Tree",
+    language: "cpp20",
+    code: "struct SegTree {};",
+    notes: "Original notes",
+    topic_tag_ids: [2, 1],
+    free_tags: ["segtree", "lazy"],
+    visibility: "org_shared",
+    updated_at: "2026-12-05T10:00:00.123000",
+  };
+
+  const notesOnlyPatch = buildTemplatePatchPayload(initial, {
+    title: "Segment Tree",
+    language: "cpp20",
+    code: "struct SegTree {};",
+    notes: "Updated notes with complexity",
+    topic_tag_ids: [1, 2],
+    free_tags: ["segtree", "lazy"],
+    visibility: "org_shared",
+    change_note: "Clarified notes",
+  });
+  assert.deepEqual(notesOnlyPatch, {
+    expected_updated_at: "2026-12-05T10:00:00.123000",
+    notes: "Updated notes with complexity",
+    change_note: "Clarified notes",
+  });
+  assert.equal("visibility" in notesOnlyPatch, false);
+  assert.equal("title" in notesOnlyPatch, false);
+  assert.equal("code" in notesOnlyPatch, false);
+  assert.equal("topic_tag_ids" in notesOnlyPatch, false);
+
+  const clearNotesPatch = buildTemplatePatchPayload(initial, {
+    title: "Segment Tree",
+    language: "cpp20",
+    code: "struct SegTree {};",
+    notes: "   ",
+    topic_tag_ids: [2, 1],
+    free_tags: ["segtree", "lazy"],
+    visibility: "org_shared",
+  });
+  assert.deepEqual(clearNotesPatch, {
+    expected_updated_at: "2026-12-05T10:00:00.123000",
+    clear_notes: true,
+  });
+  assert.equal("visibility" in clearNotesPatch, false);
+
+  const explicitVisibilityPatch = buildTemplatePatchPayload(initial, {
+    title: "Segment Tree",
+    language: "cpp20",
+    code: "struct SegTree {};",
+    notes: "Original notes",
+    topic_tag_ids: [2, 1],
+    free_tags: ["segtree", "lazy"],
+    visibility: "private",
+  });
+  assert.deepEqual(explicitVisibilityPatch, {
+    expected_updated_at: "2026-12-05T10:00:00.123000",
+    visibility: "private",
+  });
 });

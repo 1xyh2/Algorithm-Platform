@@ -118,6 +118,19 @@ function sanitizeHastNode(node: HastNode, allowExternalImages: boolean): HastNod
       return null;
     }
 
+    if (tag === "img") {
+      const rawSrc =
+        node.properties && typeof node.properties.src === "string" ? node.properties.src : "";
+      const safeSrc = sanitizeMarkdownImageUrl(rawSrc, allowExternalImages);
+      if (!safeSrc) {
+        return null;
+      }
+      if (!node.properties) {
+        node.properties = {};
+      }
+      node.properties.src = safeSrc;
+    }
+
     if (node.properties) {
       for (const key of Object.keys(node.properties)) {
         if (key.toLowerCase().startsWith("on")) {
@@ -133,15 +146,6 @@ function sanitizeHastNode(node: HastNode, allowExternalImages: boolean): HastNod
         } else {
           node.properties.href = safeHref;
         }
-      }
-
-      if (tag === "img" && "src" in node.properties) {
-        const rawSrc = typeof node.properties.src === "string" ? node.properties.src : "";
-        const safeSrc = sanitizeMarkdownImageUrl(rawSrc, allowExternalImages);
-        if (!safeSrc) {
-          return null;
-        }
-        node.properties.src = safeSrc;
       }
     }
   }

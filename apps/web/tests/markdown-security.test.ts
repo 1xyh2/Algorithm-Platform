@@ -132,16 +132,44 @@ test("UGC mode (allowExternalImages=false) blocks external/relative images while
   const ugcMarkdown = [
     `![allowed](${validAsset})`,
     "",
+    "![allowed-ref][good-ref]",
+    "",
+    "![good-ref][]",
+    "",
+    "![good-ref]",
+    "",
     "![blocked-https](https://evil.example/pixel.png)",
+    "",
+    "![blocked-ref][evil-ref]",
+    "",
+    "![evil-ref][]",
+    "",
+    "![evil-ref]",
+    "",
+    "![blocked-bypass][evil-ref](after)",
+    "",
+    "[![nested-blocked][evil-ref]][safe-link]",
     "",
     "![blocked-rel](./figure.png)",
     "",
+    "<custom-el attr=1>custom-text</custom-el>",
+    "",
     "[safe external link](https://oi-wiki.org/)",
+    "",
+    `[good-ref]: ${validAsset}`,
+    "[evil-ref]: https://evil.example/ref-tracker.png",
+    "[safe-link]: https://oi-wiki.org/",
   ].join("\n");
 
   const ugcHtml = renderSafeMarkdownToHtml(ugcMarkdown, { allowExternalImages: false });
   assert.equal(ugcHtml.includes(`src="${validAsset}"`), true, `expected platform asset img: ${ugcHtml}`);
+  assert.equal(
+    (ugcHtml.match(new RegExp(`src="${validAsset.replaceAll("/", "\\/")}"`, "g")) ?? []).length,
+    4,
+    `expected 4 platform asset images rendered: ${ugcHtml}`,
+  );
   assert.equal(ugcHtml.includes("evil.example"), false, `external img must be stripped: ${ugcHtml}`);
   assert.equal(ugcHtml.includes("./figure.png"), false, `relative img must be stripped: ${ugcHtml}`);
+  assert.equal(ugcHtml.includes("<custom-el"), false, `custom HTML tag must be stripped: ${ugcHtml}`);
   assert.equal(ugcHtml.includes('href="https://oi-wiki.org/"'), true, `safe external link must remain: ${ugcHtml}`);
 });

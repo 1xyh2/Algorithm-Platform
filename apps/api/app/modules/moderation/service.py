@@ -4,6 +4,7 @@ import datetime as dt
 from typing import Any
 
 from sqlalchemy import case, delete, func, select, update
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -19,6 +20,7 @@ from app.models.community import (
     TemplateComment,
 )
 from app.models.org_user import User, utc_now
+from app.modules.orgs.quotas import is_mysql_session
 
 _UPVOTE_TARGET_MODELS: dict[str, Any] = {
     "code_template": CodeTemplate,
@@ -79,23 +81,39 @@ def toggle_content_upvote(
         raise ValueError(f"Unsupported upvote target_type: {target_type!r}")
 
     model_cls = _UPVOTE_TARGET_MODELS[target_type]
+    mysql = is_mysql_session(db)
     if upvote:
         inserted = False
-        try:
-            with db.begin_nested():
-                db.add(
-                    ContentUpvote(
-                        target_type=target_type,
-                        target_id=target_id,
-                        user_id=user_id,
-                        org_id=org_id,
-                        created_at=now_utc or utc_now(),
-                    )
+        created_ts = now_utc or utc_now()
+        if mysql:
+            res = db.execute(
+                mysql_insert(ContentUpvote)
+                .prefix_with("IGNORE")
+                .values(
+                    target_type=target_type,
+                    target_id=target_id,
+                    user_id=user_id,
+                    org_id=org_id,
+                    created_at=created_ts,
                 )
-                db.flush()
-                inserted = True
-        except IntegrityError:
-            inserted = False
+            )
+            inserted = bool(res.rowcount and res.rowcount > 0)
+        else:
+            try:
+                with db.begin_nested():
+                    db.add(
+                        ContentUpvote(
+                            target_type=target_type,
+                            target_id=target_id,
+                            user_id=user_id,
+                            org_id=org_id,
+                            created_at=created_ts,
+                        )
+                    )
+                    db.flush()
+                    inserted = True
+            except IntegrityError:
+                inserted = False
 
         if inserted:
             db.execute(
@@ -125,9 +143,10 @@ def toggle_content_upvote(
             )
             db.flush()
 
-    count = db.execute(
-        select(model_cls.upvote_count).where(model_cls.id == target_id)
-    ).scalar_one()
+    count_stmt = select(model_cls.upvote_count).where(model_cls.id == target_id)
+    if mysql:
+        count_stmt = count_stmt.with_for_update(read=True)
+    count = db.execute(count_stmt).scalar_one()
     return upvote, int(count)
 
 

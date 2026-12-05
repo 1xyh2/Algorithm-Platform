@@ -182,6 +182,88 @@ export interface UpdateCodeTemplatePayload {
   free_tags?: string[];
   visibility?: TemplateVisibility;
   change_note?: string | null;
+  expected_updated_at?: string;
+}
+
+export interface TemplateEditSnapshot {
+  title: string;
+  language: WorkspaceLanguage;
+  code: string;
+  notes: string;
+  topic_tag_ids: number[];
+  free_tags: string[];
+  visibility: TemplateVisibility;
+  updated_at: string;
+}
+
+export interface TemplateEditDraft {
+  title: string;
+  language: WorkspaceLanguage;
+  code: string;
+  notes: string;
+  topic_tag_ids: number[];
+  free_tags: string[];
+  visibility: TemplateVisibility;
+  change_note?: string;
+}
+
+export function buildTemplatePatchPayload(
+  initial: TemplateEditSnapshot,
+  draft: TemplateEditDraft,
+): UpdateCodeTemplatePayload {
+  const payload: UpdateCodeTemplatePayload = {
+    expected_updated_at: initial.updated_at,
+  };
+
+  const trimmedTitle = draft.title.trim();
+  if (trimmedTitle !== initial.title.trim()) {
+    payload.title = trimmedTitle;
+  }
+
+  if (draft.language !== initial.language) {
+    payload.language = draft.language;
+  }
+
+  if (draft.code !== initial.code) {
+    payload.code = draft.code;
+  }
+
+  const initialNotesTrimmed = initial.notes.trim();
+  const draftNotesTrimmed = draft.notes.trim();
+  if (draft.notes !== initial.notes && (initialNotesTrimmed !== "" || draftNotesTrimmed !== "")) {
+    if (!draftNotesTrimmed) {
+      payload.clear_notes = true;
+    } else {
+      payload.notes = draft.notes;
+    }
+  }
+
+  const initialTagSet = [...new Set(initial.topic_tag_ids)].sort((a, b) => a - b);
+  const draftTagSet = [...new Set(draft.topic_tag_ids)].sort((a, b) => a - b);
+  const tagsChanged =
+    initialTagSet.length !== draftTagSet.length ||
+    initialTagSet.some((id, idx) => id !== draftTagSet[idx]);
+  if (tagsChanged) {
+    payload.topic_tag_ids = [...draft.topic_tag_ids];
+  }
+
+  const freeTagsChanged =
+    initial.free_tags.length !== draft.free_tags.length ||
+    initial.free_tags.some((tag, idx) => tag !== draft.free_tags[idx]);
+  if (freeTagsChanged) {
+    payload.free_tags = [...draft.free_tags];
+  }
+
+  if (draft.visibility !== initial.visibility) {
+    payload.visibility = draft.visibility;
+  }
+
+  const trimmedChangeNote = (draft.change_note ?? "").trim();
+  if (trimmedChangeNote) {
+    payload.change_note = trimmedChangeNote;
+  }
+
+  return payload;
 }
 
 export interface DiffLine {

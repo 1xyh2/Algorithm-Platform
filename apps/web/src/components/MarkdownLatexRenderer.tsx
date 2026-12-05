@@ -39,7 +39,11 @@ export function MarkdownLatexRenderer({
           [rehypeSanitizeUrls, { allowExternalImages }],
           [rehypeHighlight, { detect: false, ignoreMissing: true }],
         ]}
-        urlTransform={sanitizeMarkdownUrl}
+        urlTransform={(url, key) =>
+          key === "src"
+            ? sanitizeMarkdownImageUrl(url, allowExternalImages)
+            : sanitizeMarkdownUrl(url)
+        }
         components={{
           a: ({ href, children, ...props }) => {
             const safeHref = sanitizeMarkdownUrl(href);

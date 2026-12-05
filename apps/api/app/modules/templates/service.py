@@ -37,6 +37,7 @@ from app.modules.problems.assets_service import (
 from app.modules.problems.markdown_validation import (
     build_ngram_boolean_query,
     escape_like_pattern,
+    extract_asset_public_ids,
 )
 from app.modules.templates.domain import (
     ALLOWED_TEMPLATE_SORTS,
@@ -255,6 +256,16 @@ def _build_free_tag_clause(db: Session, raw_free_tag: str) -> Any:
     return func.lower(CodeTemplate.free_tags_text).like(pattern, escape="\\")
 
 
+def _next_updated_at(previous: dt.datetime | None, now: dt.datetime) -> dt.datetime:
+    normalized_now = normalize_utc_naive(now)
+    if previous is None:
+        return normalized_now
+    normalized_prev = normalize_utc_naive(previous)
+    if normalized_now <= normalized_prev:
+        return normalized_prev + dt.timedelta(milliseconds=1)
+    return normalized_now
+
+
 def _load_template_for_read(
     db: Session,
     scoped: OrgScopedAuthContext,
@@ -264,8 +275,10 @@ def _load_template_for_read(
     allow_deleted_for_admin: bool = True,
 ) -> CodeTemplate:
     stmt = select(CodeTemplate).where(CodeTemplate.id == template_id)
-    if for_update and is_mysql_session(db):
-        stmt = stmt.with_for_update()
+    if for_update:
+        stmt = stmt.execution_options(populate_existing=True)
+        if is_mysql_session(db):
+            stmt = stmt.with_for_update()
     template = db.execute(stmt).scalar_one_or_none()
     if template is None:
         raise ApiError(404, "TEMPLATE_NOT_FOUND", "Code template not found")
@@ -550,6 +563,9 @@ def create_code_template(
     asset_ids = _validate_ugc_or_422(notes)
     _load_valid_topic_tags(db, topic_tag_ids)
 
+    if asset_ids:
+        assert_org_active_for_execution(db, scoped.org_id, lock_update=True)
+
     now = normalize_utc_naive(now_utc)
     auto_verified = should_auto_verify(scoped.actor_user.role, visibility)
 
@@ -630,7 +646,16 @@ def update_code_template(
     now_utc: dt.datetime,
 ) -> CodeTemplateDetailResponse:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    needs_org_storage_lock = (
+        not payload.clear_notes
+        and payload.notes is not None
+        and bool(extract_asset_public_ids([payload.notes]))
+    )
+    assert_org_active_for_execution(
+        db,
+        scoped.org_id,
+        lock_update=needs_org_storage_lock,
+    )
 
     template = _load_template_for_read(
         db,
@@ -645,6 +670,21 @@ def update_code_template(
         author_id=template.author_id,
     ):
         raise ApiError(403, "FORBIDDEN", "Only the template author or an admin can edit this template")
+
+    if payload.expected_updated_at is not None:
+        expected_ts = normalize_utc_naive(payload.expected_updated_at)
+        current_ts = normalize_utc_naive(template.updated_at)
+        if expected_ts != current_ts:
+            raise ApiError(
+                409,
+                "TEMPLATE_CONFLICT",
+                "Template was modified by another user or moderator; reload before saving",
+                extra={
+                    "current_updated_at": current_ts.isoformat(),
+                    "current_visibility": template.visibility,
+                    "current_revision_no": int(template.current_revision_no),
+                },
+            )
 
     try:
         next_title = (
@@ -692,7 +732,7 @@ def update_code_template(
     if next_topic_tag_ids is not None:
         _load_valid_topic_tags(db, next_topic_tag_ids)
 
-    now = normalize_utc_naive(now_utc)
+    now = _next_updated_at(template.updated_at, now_utc)
     content_changed = (
         next_title != template.title
         or next_language != template.language
@@ -748,7 +788,7 @@ def update_code_template(
 
     template.updated_at = now
 
-    if asset_ids:
+    if asset_ids and payload.notes is not None and not payload.clear_notes:
         attach_assets_to_target(
             db,
             public_ids=asset_ids,
@@ -837,7 +877,7 @@ def rollback_code_template_revision(
     if target_rev is None:
         raise ApiError(404, "REVISION_NOT_FOUND", "Code template revision not found")
 
-    now = normalize_utc_naive(now_utc)
+    now = _next_updated_at(template.updated_at, now_utc)
     template.title = target_rev.title
     template.language = target_rev.language
     template.code = target_rev.code
@@ -874,6 +914,7 @@ def set_code_template_verified(
     reason: str | None,
     now_utc: dt.datetime,
 ) -> CodeTemplateDetailResponse:
+    enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
     assert_org_active_for_execution(db, scoped.org_id)
     if not is_teacher_or_above(scoped.actor_user.role):
         raise ApiError(403, "FORBIDDEN", "Teacher or admin role required to verify templates")
@@ -897,7 +938,7 @@ def set_code_template_verified(
     except TemplateValidationError as exc:
         raise ApiError(422, exc.code, exc.detail) from exc
 
-    now = normalize_utc_naive(now_utc)
+    now = _next_updated_at(template.updated_at, now_utc)
     previous_verified = bool(template.is_verified)
     template.is_verified = verified
     template.verified_by = scoped.actor_user.id if verified else None
@@ -933,6 +974,7 @@ def demote_code_template_private(
     reason: str,
     now_utc: dt.datetime,
 ) -> CodeTemplateDetailResponse:
+    enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
     assert_org_active_for_execution(db, scoped.org_id)
     if not is_teacher_or_above(scoped.actor_user.role):
         raise ApiError(403, "FORBIDDEN", "Teacher or admin role required to demote templates")
@@ -952,7 +994,7 @@ def demote_code_template_private(
     except TemplateValidationError as exc:
         raise ApiError(422, exc.code, exc.detail) from exc
 
-    now = normalize_utc_naive(now_utc)
+    now = _next_updated_at(template.updated_at, now_utc)
     previous_verified = bool(template.is_verified)
     template.visibility = "private"
     template.is_verified = False
@@ -1011,7 +1053,7 @@ def soft_delete_code_template(
     except TemplateValidationError as exc:
         raise ApiError(422, exc.code, exc.detail) from exc
 
-    now = normalize_utc_naive(now_utc)
+    now = _next_updated_at(template.updated_at, now_utc)
     template.deleted_at = now
     template.deleted_by = scoped.actor_user.id
     template.updated_at = now
@@ -1043,6 +1085,7 @@ def restore_code_template(
     reason: str | None,
     now_utc: dt.datetime,
 ) -> CodeTemplateDetailResponse:
+    enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
     assert_org_active_for_execution(db, scoped.org_id)
     if not is_admin_role(scoped.actor_user.role):
         raise ApiError(403, "FORBIDDEN", "Only Org Admin or Super Admin can restore templates")
@@ -1062,7 +1105,7 @@ def restore_code_template(
     except TemplateValidationError as exc:
         raise ApiError(422, exc.code, exc.detail) from exc
 
-    now = normalize_utc_naive(now_utc)
+    now = _next_updated_at(template.updated_at, now_utc)
     previous_deleted_by = template.deleted_by
     template.deleted_at = None
     template.deleted_by = None
@@ -1290,6 +1333,9 @@ def create_template_comment(
             root_comment_id = int(parent.root_comment_id)
         reply_to_user_id = parent.author_id
 
+    if asset_ids:
+        assert_org_active_for_execution(db, scoped.org_id, lock_update=True)
+
     now = normalize_utc_naive(now_utc)
     comment = TemplateComment(
         org_id=scoped.org_id,
@@ -1420,6 +1466,7 @@ def restore_template_comment(
     reason: str | None,
     now_utc: dt.datetime,
 ) -> TemplateCommentItem:
+    enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
     assert_org_active_for_execution(db, scoped.org_id)
     if not is_admin_role(scoped.actor_user.role):
         raise ApiError(403, "FORBIDDEN", "Only Org Admin or Super Admin can restore template comments")

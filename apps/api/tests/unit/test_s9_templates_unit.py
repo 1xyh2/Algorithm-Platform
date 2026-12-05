@@ -9,15 +9,26 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.db import Base
 from app.models.audit import AuditLog
+from app.models.classroom import Classroom, ClassStudent
 from app.models.community import (
     CodeTemplate,
     ContentUpvote,
     ModerationLog,
     TemplateComment,
 )
+from app.models.contest import Contest, ContestTargetClass
 from app.models.org_user import Organization, User
-from app.models.problem import MediaAsset
-from app.modules.auth.types import ActorUser, AuthContext, Role, UserStatus
+from app.models.problem import MediaAsset, TopicTag
+from app.modules.auth.errors import ApiError
+from app.modules.auth.types import (
+    ActingOrg,
+    ActorUser,
+    AuthContext,
+    OrgScopedAuthContext,
+    OrgStatus,
+    Role,
+    UserStatus,
+)
 from app.modules.moderation.service import record_moderation_log, toggle_content_upvote
 from app.modules.moderation.ugc_markdown import UgcMarkdownError, validate_ugc_markdown
 from app.modules.problems.assets_service import ASSET_TARGET_AUTHORIZERS
@@ -33,7 +44,17 @@ from app.modules.templates.domain import (
     validate_template_language,
     validate_template_visibility,
 )
-from app.modules.templates.service import register_template_asset_authorizers
+from app.modules.templates.router import _require_template_org_scope
+from app.modules.templates.schemas import CreateCodeTemplateRequest, UpdateCodeTemplateRequest
+from app.modules.templates.service import (
+    create_code_template,
+    demote_code_template_private,
+    register_template_asset_authorizers,
+    restore_code_template,
+    restore_template_comment,
+    set_code_template_verified,
+    update_code_template,
+)
 
 
 def _make_sqlite_session() -> Session:
@@ -70,9 +91,11 @@ def test_validate_ugc_markdown_accepts_safe_notes_code_math_and_up_to_10_assets(
     images_md = "\n".join(f"![img{i}](/api/v1/assets/{aid})" for i, aid in enumerate(asset_ids))
     md = "\n\n".join(
         [
-            "Complexity: $O(n \\log n)$ when $a < b$ and $x < y$.",
-            "Use `std::vector<int>` and `a < b` inline.",
-            "```cpp\n#include <iostream>\n// <script>literal in code fence</script>\n```",
+            "Complexity: $O(n \\log n)$ when $a < b$ and $x < y$ and $x<y$.",
+            "Comparisons outside math: a < b and x <= y and n < 10.",
+            "Safe autolinks: <https://oi-wiki.org/ds/seg/> and <mailto:coach@example.org>.",
+            "Use `std::vector<int>`, `<custom-el>`, and `a < b` inline.",
+            "```cpp\n#include <iostream>\n// <script>literal in code fence</script>\n<custom-el attr=1>ok</custom-el>\n```",
             "[OI Wiki](https://oi-wiki.org/ds/seg/)",
             images_md,
         ]
@@ -90,14 +113,37 @@ def test_validate_ugc_markdown_accepts_safe_notes_code_math_and_up_to_10_assets(
         ("<img/src=x/onerror=alert(1)>", "UGC_RAW_HTML_FORBIDDEN"),
         ('<iframe src="https://evil.example"></iframe>', "UGC_RAW_HTML_FORBIDDEN"),
         ("<svg onload=alert(1)>", "UGC_RAW_HTML_FORBIDDEN"),
+        ("<custom-el>", "UGC_RAW_HTML_FORBIDDEN"),
+        ("<custom-el attr=1>body</custom-el>", "UGC_RAW_HTML_FORBIDDEN"),
+        ("<foo>bar</foo>", "UGC_RAW_HTML_FORBIDDEN"),
+        ("</div>", "UGC_RAW_HTML_FORBIDDEN"),
+        ("<!DOCTYPE html>", "UGC_RAW_HTML_FORBIDDEN"),
+        ('<?xml version="1.0"?>', "UGC_RAW_HTML_FORBIDDEN"),
+        ("<>", "UGC_RAW_HTML_FORBIDDEN"),
+        ("\\\\<custom-el>", "UGC_RAW_HTML_FORBIDDEN"),
+        ("[x](<custom-el>bar)", "UGC_RAW_HTML_FORBIDDEN"),
         ("<!-- hidden html -->", "UGC_RAW_HTML_FORBIDDEN"),
+        ("<javascript:alert(1)>", "UGC_UNSAFE_URL"),
         ("[bad](javascript:alert(1))", "UGC_UNSAFE_URL"),
+        ("[bad][r]\n\n[r]: javascript:alert(1)", "UGC_UNSAFE_URL"),
         ("[bad](data:text/plain;base64,SGVsbG8=)", "UGC_UNSAFE_URL"),
         ("[bad](data:text/html,<script>alert(1)</script>)", "UGC_RAW_HTML_FORBIDDEN"),
         ("![ext](https://evil.example/tracker.png)", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
         ("![ext](http://cdn.example/pic.jpg)", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
         ("![rel](./local.png)", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
         ("![ref][fig]\n\n[fig]: https://evil.example/pic.png", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
+        ("![fig]\n\n[fig]: https://evil.example/pic.png", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
+        ("![fig][]\n\n[fig]: https://evil.example/pic.png", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
+        ("![x][r](bypass)\n\n[r]: https://evil.example/pic.png", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
+        ("![x][r]\n\n[r]:\n  https://evil.example/pic.png", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
+        ("![x][r]\n\n> [r]: https://evil.example/pic.png", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
+        ("![x][my ref]\n\n[MY   REF]: https://evil.example/pic.png", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
+        ("[prefix ![x](https://evil.example/pic.png)]", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
+        ("[prefix ![r]]\n\n[r]: https://evil.example/pic.png", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
+        (
+            "[![badge][imgref]][lnk]\n\n[imgref]: https://evil.example/b.png\n[lnk]: https://example.com",
+            "UGC_EXTERNAL_IMAGE_FORBIDDEN",
+        ),
         ("[![badge](https://evil.example/b.png)](https://example.com)", "UGC_EXTERNAL_IMAGE_FORBIDDEN"),
         ("$\\href{javascript:alert(1)}{click}$", "UGC_UNSAFE_MARKDOWN"),
     ],
@@ -115,6 +161,34 @@ def test_validate_ugc_markdown_rejects_more_than_10_images() -> None:
     with pytest.raises(UgcMarkdownError) as exc_info:
         validate_ugc_markdown(md)
     assert exc_info.value.code == "UGC_TOO_MANY_IMAGES"
+
+    shared_id = str(uuid.uuid4())
+    repeated_refs_11 = "\n".join(
+        ["![r]" for _ in range(11)] + ["", f"[r]: /api/v1/assets/{shared_id}"]
+    )
+    with pytest.raises(UgcMarkdownError) as exc_rep:
+        validate_ugc_markdown(repeated_refs_11)
+    assert exc_rep.value.code == "UGC_TOO_MANY_IMAGES"
+
+    repeated_refs_10 = "\n".join(
+        [
+            "![a][my ref]",
+            "![my ref][]",
+            "![my ref]",
+            "![b][MY   REF]",
+            "![c][my ref](trailing)",
+            "![my ref]",
+            "![my ref]",
+            "![my ref]",
+            "![my ref]",
+            "![my ref]",
+            "",
+            f"[my ref]: </api/v1/assets/{shared_id}>",
+        ]
+    )
+    valid_res = validate_ugc_markdown(repeated_refs_10)
+    assert valid_res.image_count == 10
+    assert valid_res.asset_public_ids == (shared_id,)
 
 
 def test_template_domain_validators_and_policies() -> None:
@@ -332,4 +406,193 @@ def test_template_and_comment_asset_authorizers_enforce_private_and_soft_delete(
     db.commit()
     assert auth_cmt(db, _make_ctx(author), cmt_asset, now) is False
     assert auth_cmt(db, _make_ctx(admin), cmt_asset, now) is True
+    db.close()
+
+
+def _make_scoped(org: Organization, user: User) -> OrgScopedAuthContext:
+    ctx = _make_ctx(user, acting_org_id=org.id if user.role == Role.SUPER_ADMIN.value else None)
+    return OrgScopedAuthContext(
+        auth=ctx,
+        org=ActingOrg(
+            id=org.id,
+            name=org.name,
+            slug=org.slug,
+            timezone=org.timezone,
+            status=OrgStatus(org.status),
+        ),
+    )
+
+
+def test_exam_mode_check_precedes_teacher_and_admin_role_checks_even_when_workspace_unlocked() -> None:
+    db = _make_sqlite_session()
+    org = Organization(name="Org Exam", slug="org-exam", status="active")
+    db.add(org)
+    db.flush()
+
+    teacher = User(
+        org_id=org.id,
+        username="t_exam",
+        display_name="Teacher",
+        password_hash="x",
+        role="teacher",
+        status="active",
+    )
+    student = User(
+        org_id=org.id,
+        username="s_exam",
+        display_name="Student",
+        password_hash="x",
+        role="student",
+        status="active",
+    )
+    db.add_all([teacher, student])
+    db.flush()
+
+    cls = Classroom(org_id=org.id, name="Class Exam", status="active")
+    db.add(cls)
+    db.flush()
+    db.add(ClassStudent(class_id=cls.id, student_id=student.id, org_id=org.id))
+
+    now = dt.datetime(2026, 12, 5, 10, 0, 0)
+    exam = Contest(
+        org_id=org.id,
+        title="Unlocked Workspace Exam",
+        scoring_mode="icpc",
+        enrollment_mode="classes",
+        start_at=now - dt.timedelta(minutes=5),
+        end_at=now + dt.timedelta(minutes=55),
+        status="running",
+        is_exam_mode=True,
+        lock_workspace_tree=False,
+        created_by=teacher.id,
+    )
+    db.add(exam)
+    db.flush()
+    db.add(ContestTargetClass(contest_id=exam.id, class_id=cls.id, org_id=org.id))
+    db.commit()
+
+    stu_scoped = _make_scoped(org, student)
+
+    for required_role in (Role.STUDENT, Role.TEACHER, Role.ORG_ADMIN):
+        dep = _require_template_org_scope(required_role)
+        with pytest.raises(ApiError) as exc_dep:
+            dep(scoped=stu_scoped, db=db, now_utc=now)
+        assert exc_dep.value.status_code == 403
+        assert exc_dep.value.code == "EXAM_MODE_ACTIVE"
+
+    for fn in (
+        lambda: set_code_template_verified(
+            db, scoped=stu_scoped, template_id=1, verified=True, reason=None, now_utc=now
+        ),
+        lambda: demote_code_template_private(
+            db, scoped=stu_scoped, template_id=1, reason="reason", now_utc=now
+        ),
+        lambda: restore_code_template(
+            db, scoped=stu_scoped, template_id=1, reason=None, now_utc=now
+        ),
+        lambda: restore_template_comment(
+            db, scoped=stu_scoped, template_id=1, comment_id=1, reason=None, now_utc=now
+        ),
+    ):
+        with pytest.raises(ApiError) as exc_svc:
+            fn()
+        assert exc_svc.value.status_code == 403
+        assert exc_svc.value.code == "EXAM_MODE_ACTIVE"
+
+    exam.status = "ended"
+    exam.end_at = now - dt.timedelta(minutes=1)
+    db.commit()
+
+    dep_teacher = _require_template_org_scope(Role.TEACHER)
+    with pytest.raises(ApiError) as exc_role:
+        dep_teacher(scoped=stu_scoped, db=db, now_utc=now)
+    assert exc_role.value.status_code == 403
+    assert exc_role.value.code == "FORBIDDEN"
+    db.close()
+
+
+def test_update_code_template_enforces_expected_updated_at_optimistic_lock() -> None:
+    db = _make_sqlite_session()
+    org = Organization(name="Org Lock", slug="org-lock", status="active")
+    tag = TopicTag(slug="dp-lock", name="DP", sort_order=1)
+    db.add_all([org, tag])
+    db.flush()
+
+    student = User(
+        org_id=org.id,
+        username="stu_lock",
+        display_name="Student",
+        password_hash="x",
+        role="student",
+        status="active",
+    )
+    teacher = User(
+        org_id=org.id,
+        username="tch_lock",
+        display_name="Teacher",
+        password_hash="x",
+        role="teacher",
+        status="active",
+    )
+    db.add_all([student, teacher])
+    db.commit()
+
+    stu_scoped = _make_scoped(org, student)
+    tch_scoped = _make_scoped(org, teacher)
+    t0 = dt.datetime(2026, 12, 5, 11, 0, 0, 123000)
+
+    created = create_code_template(
+        db,
+        scoped=stu_scoped,
+        payload=CreateCodeTemplateRequest(
+            title="DP Template",
+            language="cpp20",
+            code="int dp[100];",
+            notes="Original notes",
+            topic_tag_ids=[tag.id],
+            visibility="org_shared",
+        ),
+        now_utc=t0,
+    )
+
+    demoted = demote_code_template_private(
+        db,
+        scoped=tch_scoped,
+        template_id=created.id,
+        reason="Add complexity notes first",
+        now_utc=t0,
+    )
+    assert demoted.visibility == "private"
+    assert demoted.updated_at > created.updated_at
+
+    with pytest.raises(ApiError) as exc_conflict:
+        update_code_template(
+            db,
+            scoped=stu_scoped,
+            template_id=created.id,
+            payload=UpdateCodeTemplateRequest(
+                notes="Updated notes",
+                visibility="org_shared",
+                expected_updated_at=created.updated_at,
+            ),
+            now_utc=t0 + dt.timedelta(seconds=5),
+        )
+    assert exc_conflict.value.status_code == 409
+    assert exc_conflict.value.code == "TEMPLATE_CONFLICT"
+
+    row = db.get(CodeTemplate, created.id)
+    assert row is not None and row.visibility == "private"
+
+    saved = update_code_template(
+        db,
+        scoped=stu_scoped,
+        template_id=created.id,
+        payload=UpdateCodeTemplateRequest(
+            notes="Updated notes after reload",
+            expected_updated_at=demoted.updated_at,
+        ),
+        now_utc=t0 + dt.timedelta(seconds=10),
+    )
+    assert saved.visibility == "private"
+    assert saved.notes == "Updated notes after reload"
     db.close()

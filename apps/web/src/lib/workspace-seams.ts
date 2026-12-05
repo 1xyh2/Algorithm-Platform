@@ -28,12 +28,92 @@ export interface LiveShareAdapter {
 
 export interface WorkspacePolicyHooks {
   isWorkspaceTreeLocked: boolean;
+  isInActiveExam?: boolean;
   onInsertTemplate?: (code: string) => void;
 }
 
 export const DEFAULT_WORKSPACE_POLICY_HOOKS: Readonly<WorkspacePolicyHooks> = Object.freeze({
   isWorkspaceTreeLocked: false,
+  isInActiveExam: false,
 });
+
+export interface WorkspaceExamTemplateStatus {
+  in_active_exam: boolean;
+  is_locked?: boolean;
+}
+
+export function isTemplateImportBlockedByExam(
+  examStatus: WorkspaceExamTemplateStatus | null | undefined,
+  policyHooks?: Pick<WorkspacePolicyHooks, "isWorkspaceTreeLocked" | "isInActiveExam">,
+): boolean {
+  return (
+    Boolean(examStatus?.in_active_exam) ||
+    Boolean(examStatus?.is_locked) ||
+    Boolean(policyHooks?.isInActiveExam) ||
+    Boolean(policyHooks?.isWorkspaceTreeLocked)
+  );
+}
+
+export function resolveWorkspaceTemplatePolicyHooks(
+  policyHooks: WorkspacePolicyHooks,
+  state: {
+    isTreeLocked: boolean;
+    inActiveExam: boolean;
+    examStatusResolved?: boolean;
+    openTemplatePicker: () => void;
+  },
+): WorkspacePolicyHooks {
+  const effectiveInActiveExam = Boolean(state.inActiveExam) || Boolean(policyHooks.isInActiveExam);
+  const templateBlocked =
+    state.isTreeLocked || effectiveInActiveExam || state.examStatusResolved === false;
+  return {
+    ...policyHooks,
+    isWorkspaceTreeLocked: state.isTreeLocked,
+    isInActiveExam: effectiveInActiveExam,
+    onInsertTemplate: templateBlocked
+      ? undefined
+      : (policyHooks.onInsertTemplate ?? state.openTemplatePicker),
+  };
+}
+
+export function shouldShowTemplateInsertButton(policyHooks: WorkspacePolicyHooks): boolean {
+  return (
+    !policyHooks.isWorkspaceTreeLocked &&
+    !policyHooks.isInActiveExam &&
+    typeof policyHooks.onInsertTemplate === "function"
+  );
+}
+
+export function canAutoOpenInitialWorkspaceTemplate(params: {
+  loadingTree: boolean;
+  examStatusResolved: boolean;
+  inActiveExam: boolean;
+  isTreeLocked: boolean;
+  initialTemplateId: number | null;
+  handledTemplateId: number | null;
+}): boolean {
+  if (
+    params.loadingTree ||
+    !params.examStatusResolved ||
+    params.inActiveExam ||
+    params.isTreeLocked ||
+    !params.initialTemplateId ||
+    params.handledTemplateId === params.initialTemplateId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function reconcileTemplateImportState<TModal, TPayload>(
+  state: { modal: TModal | null; preloadedTemplate: TPayload | null },
+  inActiveExam: boolean,
+): { modal: TModal | null; preloadedTemplate: TPayload | null } {
+  if (inActiveExam) {
+    return { modal: null, preloadedTemplate: null };
+  }
+  return state;
+}
 
 export function createNoOpLiveShareAdapter(): LiveShareAdapter {
   return {

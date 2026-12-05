@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import concurrent.futures
 import datetime as dt
 import os
+import threading
 import uuid
 
 import httpx
@@ -524,22 +526,61 @@ def test_cross_org_404_private_protection_and_exam_mode_403_matrix(seeded_env, d
     try:
         r_list = stu_a1.get("/api/v1/templates")
         assert r_list.status_code == 403 and r_list.json()["code"] == "EXAM_MODE_ACTIVE"
-        assert stu_a1.get(f"/api/v1/templates/{shared_id}").status_code == 403
-        assert stu_a1.post(
-            "/api/v1/templates",
-            json={"title": "Blocked", "language": "cpp20", "code": "int x;", "topic_tag_ids": [t1]},
-        ).status_code == 403
-        assert stu_a1.get(f"/api/v1/templates/{shared_id}/revisions").status_code == 403
-        assert stu_a1.post(f"/api/v1/templates/{shared_id}/upvote").status_code == 403
-        assert stu_a1.get(f"/api/v1/templates/{shared_id}/comments").status_code == 403
-        assert stu_a1.get(shared_asset["url"]).status_code == 403
-        assert stu_a1.post(
-            "/api/v1/assets",
-            files={"file": ("blocked.png", MINIMAL_PNG, "image/png")},
-        ).status_code == 403
+        for resp in (
+            stu_a1.get(f"/api/v1/templates/{shared_id}"),
+            stu_a1.post(
+                "/api/v1/templates",
+                json={"title": "Blocked", "language": "cpp20", "code": "int x;", "topic_tag_ids": [t1]},
+            ),
+            stu_a1.patch(f"/api/v1/templates/{shared_id}", json={"notes": "blocked"}),
+            stu_a1.delete(f"/api/v1/templates/{shared_id}"),
+            stu_a1.post(f"/api/v1/templates/{shared_id}/restore"),
+            stu_a1.get(f"/api/v1/templates/{shared_id}/revisions"),
+            stu_a1.post(f"/api/v1/templates/{shared_id}/revisions/1/rollback"),
+            stu_a1.post(f"/api/v1/templates/{shared_id}/verify"),
+            stu_a1.delete(f"/api/v1/templates/{shared_id}/verify"),
+            stu_a1.post(
+                f"/api/v1/templates/{shared_id}/demote-private",
+                json={"reason": "student attempt during exam"},
+            ),
+            stu_a1.post(f"/api/v1/templates/{shared_id}/upvote"),
+            stu_a1.get(f"/api/v1/templates/{shared_id}/comments"),
+            stu_a1.post(f"/api/v1/templates/{shared_id}/comments/1/restore"),
+            stu_a1.get(shared_asset["url"]),
+            stu_a1.post(
+                "/api/v1/assets",
+                files={"file": ("blocked.png", MINIMAL_PNG, "image/png")},
+            ),
+        ):
+            assert resp.status_code == 403, f"expected 403, got {resp.status_code} {resp.text}"
+            assert resp.json()["code"] == "EXAM_MODE_ACTIVE", f"expected EXAM_MODE_ACTIVE, got {resp.text}"
 
         assert tch_a.get(f"/api/v1/templates/{shared_id}").status_code == 200
         assert tch_a.get(shared_asset["url"]).status_code == 200
+
+        with session_factory() as db:
+            row = db.get(Contest, exam_id)
+            assert row is not None
+            row.lock_workspace_tree = False
+            db.commit()
+
+        lock_resp = stu_a1.get("/api/v1/contests/active-exam-lock")
+        assert lock_resp.status_code == 200, lock_resp.text
+        assert lock_resp.json()["in_active_exam"] is True
+        assert lock_resp.json()["is_locked"] is False
+
+        for unlocked_resp in (
+            stu_a1.get("/api/v1/templates"),
+            stu_a1.post(f"/api/v1/templates/{shared_id}/verify"),
+            stu_a1.post(
+                f"/api/v1/templates/{shared_id}/demote-private",
+                json={"reason": "unlocked workspace exam attempt"},
+            ),
+            stu_a1.post(f"/api/v1/templates/{shared_id}/restore"),
+            stu_a1.post(f"/api/v1/templates/{shared_id}/comments/1/restore"),
+        ):
+            assert unlocked_resp.status_code == 403
+            assert unlocked_resp.json()["code"] == "EXAM_MODE_ACTIVE"
     finally:
         with session_factory() as db:
             row = db.get(Contest, exam_id)
@@ -895,3 +936,223 @@ def test_ugc_xss_external_image_svg_quota_and_orphan_gc(seeded_env, db_ctx) -> N
             if org_row is not None:
                 org_row.max_storage_bytes = prev_limit
                 db.commit()
+
+
+def test_stale_patch_conflict_preserves_teacher_demote_private(seeded_env) -> None:
+    stu_a1: httpx.Client = seeded_env["clients"]["stu_a1"]
+    tch_a: httpx.Client = seeded_env["clients"]["tch_a"]
+    t1 = seeded_env["tag_ids"][0]
+
+    r_create = stu_a1.post(
+        "/api/v1/templates",
+        json={
+            "title": "Optimistic Lock Demote Target",
+            "language": "cpp20",
+            "code": "int solve() { return 1; }",
+            "notes": "Initial notes",
+            "topic_tag_ids": [t1],
+            "visibility": "org_shared",
+        },
+    )
+    assert r_create.status_code == 201, r_create.text
+    created = r_create.json()
+    tpl_id = created["id"]
+    stale_updated_at = created["updated_at"]
+
+    r_demote = tch_a.post(
+        f"/api/v1/templates/{tpl_id}/demote-private",
+        json={"reason": "Needs edge-case documentation before org sharing"},
+    )
+    assert r_demote.status_code == 200, r_demote.text
+    demoted = r_demote.json()
+    assert demoted["visibility"] == "private"
+    assert demoted["updated_at"] != stale_updated_at
+
+    r_stale = stu_a1.patch(
+        f"/api/v1/templates/{tpl_id}",
+        json={
+            "notes": "Stale client edit",
+            "visibility": "org_shared",
+            "expected_updated_at": stale_updated_at,
+        },
+    )
+    assert r_stale.status_code == 409, r_stale.text
+    assert r_stale.json()["code"] == "TEMPLATE_CONFLICT"
+
+    r_check = stu_a1.get(f"/api/v1/templates/{tpl_id}")
+    assert r_check.status_code == 200
+    assert r_check.json()["visibility"] == "private"
+    assert r_check.json()["notes"] == "Initial notes"
+
+    r_fresh = stu_a1.patch(
+        f"/api/v1/templates/{tpl_id}",
+        json={
+            "notes": "Updated notes after reloading",
+            "expected_updated_at": demoted["updated_at"],
+        },
+    )
+    assert r_fresh.status_code == 200, r_fresh.text
+    assert r_fresh.json()["visibility"] == "private"
+    assert r_fresh.json()["notes"] == "Updated notes after reloading"
+
+
+def test_concurrent_same_org_asset_attaching_writes_have_zero_deadlocks_and_exact_storage(
+    seeded_env, db_ctx
+) -> None:
+    _settings, _engine, session_factory = db_ctx
+    stu_a1: httpx.Client = seeded_env["clients"]["stu_a1"]
+    t1 = seeded_env["tag_ids"][0]
+    org_a_id = seeded_env["org_a_id"]
+    pw = seeded_env["pw"]
+    uname1 = seeded_env["stu_a1"][1]
+    uname2 = seeded_env["stu_a2"][1]
+
+    base_tpl_resp = stu_a1.post(
+        "/api/v1/templates",
+        json={
+            "title": "Concurrency Comment Target",
+            "language": "cpp20",
+            "code": "int main() { return 0; }",
+            "topic_tag_ids": [t1],
+            "visibility": "org_shared",
+        },
+    )
+    assert base_tpl_resp.status_code == 201, base_tpl_resp.text
+    base_tpl_id = base_tpl_resp.json()["id"]
+
+    worker_count = 12
+    clients = [
+        _login(uname1 if idx % 2 == 0 else uname2, pw) for idx in range(worker_count)
+    ]
+    try:
+        patch_targets: dict[int, int] = {}
+        for idx in range(worker_count):
+            if idx % 3 == 2:
+                r_seed = clients[idx].post(
+                    "/api/v1/templates",
+                    json={
+                        "title": f"Concurrent Patch Target {idx}",
+                        "language": "cpp20",
+                        "code": f"int p_{idx}() {{ return {idx}; }}",
+                        "topic_tag_ids": [t1],
+                        "visibility": "org_shared",
+                    },
+                )
+                assert r_seed.status_code == 201, r_seed.text
+                patch_targets[idx] = r_seed.json()["id"]
+
+        uploaded = [_upload_png(clients[idx]) for idx in range(worker_count)]
+        expected_delta = sum(int(item["size_bytes"]) for item in uploaded)
+        assert expected_delta > 0
+
+        with session_factory() as db:
+            org_before = db.get(Organization, org_a_id)
+            assert org_before is not None
+            storage_before = int(org_before.storage_used_bytes)
+
+        barrier = threading.Barrier(worker_count)
+
+        def _worker(idx: int) -> tuple[int, int, str]:
+            asset = uploaded[idx]
+            client = clients[idx]
+            barrier.wait(timeout=15)
+            if idx % 3 == 0:
+                resp = client.post(
+                    "/api/v1/templates",
+                    json={
+                        "title": f"Concurrent Asset Template {idx}",
+                        "language": "cpp20",
+                        "code": f"int fn_{idx}() {{ return {idx}; }}",
+                        "notes": f"Diagram ![img{idx}]({asset['url']})",
+                        "topic_tag_ids": [t1],
+                        "visibility": "org_shared",
+                    },
+                )
+                return 201, resp.status_code, resp.text
+            if idx % 3 == 1:
+                resp = client.post(
+                    f"/api/v1/templates/{base_tpl_id}/comments",
+                    json={"content": f"Concurrent comment {idx} ![c{idx}]({asset['url']})"},
+                )
+                return 201, resp.status_code, resp.text
+            resp = client.patch(
+                f"/api/v1/templates/{patch_targets[idx]}",
+                json={"notes": f"Patched diagram ![p{idx}]({asset['url']})"},
+            )
+            return 200, resp.status_code, resp.text
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+            results = list(pool.map(_worker, range(worker_count)))
+
+        for idx, (expected_status, status_code, body_text) in enumerate(results):
+            assert status_code == expected_status, (
+                f"worker {idx} expected {expected_status}, got {status_code}: {body_text}"
+            )
+
+        with session_factory() as db:
+            org_after = db.get(Organization, org_a_id)
+            assert org_after is not None
+            assert int(org_after.storage_used_bytes) == storage_before + expected_delta
+            for item in uploaded:
+                row = db.execute(
+                    select(MediaAsset).where(MediaAsset.public_id == item["public_id"])
+                ).scalar_one()
+                assert row.status == "attached"
+                assert row.attached_target_type in ("code_template", "template_comment")
+    finally:
+        for c in clients:
+            c.close()
+
+
+def test_concurrent_duplicate_upvotes_return_authoritative_count(seeded_env) -> None:
+    stu_a1: httpx.Client = seeded_env["clients"]["stu_a1"]
+    t1 = seeded_env["tag_ids"][0]
+    pw = seeded_env["pw"]
+    uname1 = seeded_env["stu_a1"][1]
+
+    tpl_id = stu_a1.post(
+        "/api/v1/templates",
+        json={
+            "title": "Concurrent Upvote Target",
+            "language": "cpp20",
+            "code": "int main() { return 0; }",
+            "topic_tag_ids": [t1],
+            "visibility": "org_shared",
+        },
+    ).json()["id"]
+
+    worker_count = 6
+    clients = [_login(uname1, pw) for _ in range(worker_count)]
+    try:
+        up_barrier = threading.Barrier(worker_count)
+
+        def _up(idx: int) -> tuple[int, dict]:
+            up_barrier.wait(timeout=15)
+            resp = clients[idx].post(f"/api/v1/templates/{tpl_id}/upvote")
+            return resp.status_code, resp.json()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+            up_results = list(pool.map(_up, range(worker_count)))
+
+        for status_code, data in up_results:
+            assert status_code == 200
+            assert data["upvoted"] is True
+            assert data["upvote_count"] == 1
+
+        down_barrier = threading.Barrier(worker_count)
+
+        def _down(idx: int) -> tuple[int, dict]:
+            down_barrier.wait(timeout=15)
+            resp = clients[idx].delete(f"/api/v1/templates/{tpl_id}/upvote")
+            return resp.status_code, resp.json()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+            down_results = list(pool.map(_down, range(worker_count)))
+
+        for status_code, data in down_results:
+            assert status_code == 200
+            assert data["upvoted"] is False
+            assert data["upvote_count"] == 0
+    finally:
+        for c in clients:
+            c.close()

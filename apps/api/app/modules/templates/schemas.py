@@ -101,6 +101,7 @@ class UpdateCodeTemplateRequest(BaseModel):
     free_tags: list[str] | None = None
     visibility: str | None = None
     change_note: str | None = None
+    expected_updated_at: dt.datetime | None = None
 
 
 class CodeTemplateRevisionItem(BaseModel):

@@ -16,6 +16,7 @@ import {
   WORKSPACE_LANGUAGE_ORDER,
   type WorkspaceLanguage,
 } from "@/lib/workspace-domain";
+import { reconcileTemplateImportState } from "@/lib/workspace-seams";
 
 import "./templates.css";
 
@@ -25,9 +26,14 @@ interface TemplateInsertModalProps {
   hasActiveFile: boolean;
   activeLanguage?: WorkspaceLanguage;
   actingOrgId?: number | null;
+  inActiveExam?: boolean;
+  onExamModeBlocked?: () => void;
   onClose: () => void;
-  onInsertIntoActiveFile: (template: CodeTemplateDetail) => void;
-  onCreateFileFromTemplate: (template: CodeTemplateDetail, filename: string) => Promise<void>;
+  onInsertIntoActiveFile: (template: CodeTemplateDetail) => boolean | Promise<boolean> | void;
+  onCreateFileFromTemplate: (
+    template: CodeTemplateDetail,
+    filename: string,
+  ) => Promise<boolean | void>;
 }
 
 export function TemplateInsertModal({
@@ -36,6 +42,8 @@ export function TemplateInsertModal({
   hasActiveFile,
   activeLanguage,
   actingOrgId,
+  inActiveExam = false,
+  onExamModeBlocked,
   onClose,
   onInsertIntoActiveFile,
   onCreateFileFromTemplate,
@@ -56,8 +64,28 @@ export function TemplateInsertModal({
   const listCtrlRef = useRef<AbortController | null>(null);
   const detailCtrlRef = useRef<AbortController | null>(null);
 
+  const clearTemplateState = useCallback(() => {
+    listCtrlRef.current?.abort();
+    detailCtrlRef.current?.abort();
+    setItems([]);
+    setSelectedId(null);
+    setDetail(null);
+    setNewFilename("");
+    setError(null);
+    setLoadingList(false);
+    setLoadingDetail(false);
+  }, []);
+
+  useEffect(() => {
+    if (!inActiveExam) {
+      return;
+    }
+    clearTemplateState();
+    onClose();
+  }, [clearTemplateState, inActiveExam, onClose]);
+
   const loadList = useCallback(async () => {
-    if (mode !== "picker") {
+    if (mode !== "picker" || inActiveExam) {
       return;
     }
     listCtrlRef.current?.abort();
@@ -93,6 +121,12 @@ export function TemplateInsertModal({
       if (isAbortError(err)) {
         return;
       }
+      if (err instanceof ApiClientError && err.code === "EXAM_MODE_ACTIVE") {
+        clearTemplateState();
+        onExamModeBlocked?.();
+        onClose();
+        return;
+      }
       setError(
         err instanceof ApiClientError || err instanceof Error
           ? err.message
@@ -103,16 +137,29 @@ export function TemplateInsertModal({
         setLoadingList(false);
       }
     }
-  }, [actingOrgId, languageFilter, mode, searchQuery]);
+  }, [
+    actingOrgId,
+    clearTemplateState,
+    inActiveExam,
+    languageFilter,
+    mode,
+    onClose,
+    onExamModeBlocked,
+    searchQuery,
+  ]);
 
   useEffect(() => {
-    if (mode === "picker") {
+    if (mode === "picker" && !inActiveExam) {
       void loadList();
     }
     return () => listCtrlRef.current?.abort();
-  }, [loadList, mode]);
+  }, [inActiveExam, loadList, mode]);
 
   useEffect(() => {
+    if (inActiveExam) {
+      clearTemplateState();
+      return;
+    }
     const targetId = mode === "direct" ? initialTemplateId : selectedId;
     if (!targetId) {
       setDetail(null);
@@ -136,6 +183,12 @@ export function TemplateInsertModal({
         if (isAbortError(err)) {
           return;
         }
+        if (err instanceof ApiClientError && err.code === "EXAM_MODE_ACTIVE") {
+          clearTemplateState();
+          onExamModeBlocked?.();
+          onClose();
+          return;
+        }
         setDetail(null);
         setError(
           err instanceof ApiClientError || err instanceof Error
@@ -149,10 +202,23 @@ export function TemplateInsertModal({
         }
       });
     return () => controller.abort();
-  }, [actingOrgId, initialTemplateId, mode, selectedId]);
+  }, [
+    actingOrgId,
+    clearTemplateState,
+    inActiveExam,
+    initialTemplateId,
+    mode,
+    onClose,
+    onExamModeBlocked,
+    selectedId,
+  ]);
 
   const handleCreateFile = async () => {
-    if (!detail) {
+    if (!detail || inActiveExam) {
+      if (inActiveExam) {
+        clearTemplateState();
+        onClose();
+      }
       return;
     }
     setBusy(true);
@@ -161,8 +227,11 @@ export function TemplateInsertModal({
       const targetName =
         newFilename.trim() ||
         buildTemplateWorkspaceFilename(detail.title, detail.language, detail.id);
-      await onCreateFileFromTemplate(detail, targetName);
-      onClose();
+      const created = await onCreateFileFromTemplate(detail, targetName);
+      clearTemplateState();
+      if (created !== false) {
+        onClose();
+      }
     } catch (err: unknown) {
       setError(
         err instanceof ApiClientError || err instanceof Error
@@ -174,15 +243,38 @@ export function TemplateInsertModal({
     }
   };
 
-  const handleInsert = () => {
-    if (!detail || !hasActiveFile) {
+  const handleInsert = async () => {
+    if (!detail || !hasActiveFile || inActiveExam) {
+      if (inActiveExam) {
+        clearTemplateState();
+        onClose();
+      }
       return;
     }
-    onInsertIntoActiveFile(detail);
-    onClose();
+    setBusy(true);
+    setError(null);
+    try {
+      const applied = await onInsertIntoActiveFile(detail);
+      clearTemplateState();
+      if (applied !== false) {
+        onClose();
+      }
+    } catch (err: unknown) {
+      setError(
+        err instanceof ApiClientError || err instanceof Error
+          ? err.message
+          : "Failed to insert template",
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const badge = detail ? getTemplateBadgeLabel(detail) : null;
+  const effectiveDetail = reconcileTemplateImportState(
+    { modal: true, preloadedTemplate: detail },
+    inActiveExam,
+  ).preloadedTemplate;
+  const badge = effectiveDetail ? getTemplateBadgeLabel(effectiveDetail) : null;
 
   return (
     <div
@@ -284,7 +376,7 @@ export function TemplateInsertModal({
 
         {loadingDetail ? (
           <div style={{ fontSize: 12.5, color: "#94a3b8" }}>Loading template source...</div>
-        ) : detail ? (
+        ) : effectiveDetail ? (
           <>
             <div
               style={{
@@ -297,15 +389,15 @@ export function TemplateInsertModal({
               }}
             >
               <div>
-                <strong data-testid="template-import-title">{detail.title}</strong> ·{" "}
-                <span className="mono">{formatTemplateLanguageLabel(detail.language)}</span> ·{" "}
-                <span>{badge?.label}</span> · by {detail.author.display_name} (r
-                {detail.current_revision_no})
+                <strong data-testid="template-import-title">{effectiveDetail.title}</strong> ·{" "}
+                <span className="mono">{formatTemplateLanguageLabel(effectiveDetail.language)}</span> ·{" "}
+                <span>{badge?.label}</span> · by {effectiveDetail.author.display_name} (r
+                {effectiveDetail.current_revision_no})
               </div>
             </div>
 
             <pre className="tpl-ws-preview" data-testid="template-import-preview">
-              {detail.code}
+              {effectiveDetail.code}
             </pre>
 
             <label className="ws-modal-field">
@@ -326,16 +418,16 @@ export function TemplateInsertModal({
               <button
                 type="button"
                 className="ws-btn"
-                disabled={busy || !hasActiveFile}
+                disabled={busy || !hasActiveFile || inActiveExam}
                 data-testid="template-insert-active-btn"
-                onClick={handleInsert}
+                onClick={() => void handleInsert()}
               >
                 Insert into Active File
               </button>
               <button
                 type="button"
                 className="ws-btn ws-btn-primary"
-                disabled={busy}
+                disabled={busy || inActiveExam}
                 data-testid="template-create-file-btn"
                 onClick={() => void handleCreateFile()}
               >

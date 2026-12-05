@@ -45,6 +45,9 @@ import {
 } from "@/lib/workspace-domain";
 import {
   DEFAULT_WORKSPACE_POLICY_HOOKS,
+  canAutoOpenInitialWorkspaceTemplate,
+  isTemplateImportBlockedByExam,
+  resolveWorkspaceTemplatePolicyHooks,
   type WorkspacePolicyHooks,
 } from "@/lib/workspace-seams";
 
@@ -109,6 +112,9 @@ export function WorkspaceIdeView({
   const preferredLanguage = normalizeWorkspaceLanguage(user.preferred_language);
 
   const [examLock, setExamLock] = useState<ActiveWorkspaceExamLock | null>(null);
+  const [inActiveExam, setInActiveExam] = useState<boolean>(false);
+  const [examStatusResolved, setExamStatusResolved] = useState<boolean>(user.role !== "student");
+  const inActiveExamRef = useRef<boolean>(false);
   const [tree, setTree] = useState<WorkspaceTreePayload | null>(null);
   const [loadingTree, setLoadingTree] = useState(true);
   const [treeError, setTreeError] = useState<string | null>(null);
@@ -139,44 +145,132 @@ export function WorkspaceIdeView({
   const fileLoadSeqRef = useRef(0);
 
   const isTreeLocked = policyHooks.isWorkspaceTreeLocked || examLock !== null;
+  const effectiveInActiveExam = inActiveExam || Boolean(policyHooks.isInActiveExam);
+  const isTemplateImportBlocked =
+    !examStatusResolved ||
+    isTemplateImportBlockedByExam(
+      { in_active_exam: effectiveInActiveExam, is_locked: examLock !== null },
+      policyHooks,
+    );
+
   const openTemplatePicker = useCallback(() => {
+    if (
+      inActiveExamRef.current ||
+      effectiveInActiveExam ||
+      isTreeLocked ||
+      !examStatusResolved
+    ) {
+      setTemplateModal(null);
+      return;
+    }
     setTemplateModal({ mode: "picker" });
-  }, []);
+  }, [effectiveInActiveExam, examStatusResolved, isTreeLocked]);
+
   const effectivePolicyHooks = useMemo<WorkspacePolicyHooks>(
-    () => ({
-      ...policyHooks,
-      isWorkspaceTreeLocked: isTreeLocked,
-      onInsertTemplate: isTreeLocked
-        ? undefined
-        : policyHooks.onInsertTemplate ?? openTemplatePicker,
-    }),
-    [isTreeLocked, openTemplatePicker, policyHooks],
+    () =>
+      resolveWorkspaceTemplatePolicyHooks(policyHooks, {
+        isTreeLocked,
+        inActiveExam: effectiveInActiveExam,
+        examStatusResolved,
+        openTemplatePicker,
+      }),
+    [effectiveInActiveExam, examStatusResolved, isTreeLocked, openTemplatePicker, policyHooks],
   );
 
+  const applyActiveExamStatus = useCallback((activeExam: boolean) => {
+    inActiveExamRef.current = activeExam;
+    setInActiveExam(activeExam);
+    setExamStatusResolved(true);
+    if (activeExam) {
+      setTemplateModal(null);
+    }
+  }, []);
+
   useEffect(() => {
-    if (isTreeLocked) {
+    if (effectiveInActiveExam || isTreeLocked) {
       setTemplateModal(null);
       return;
     }
     if (
-      !loadingTree &&
-      initialTemplateId &&
-      initialTemplateHandledRef.current !== initialTemplateId
+      initialTemplateId !== null &&
+      canAutoOpenInitialWorkspaceTemplate({
+        loadingTree,
+        examStatusResolved,
+        inActiveExam: effectiveInActiveExam,
+        isTreeLocked,
+        initialTemplateId,
+        handledTemplateId: initialTemplateHandledRef.current,
+      })
     ) {
       initialTemplateHandledRef.current = initialTemplateId;
       setTemplateModal({ mode: "direct", templateId: initialTemplateId });
     }
-  }, [initialTemplateId, isTreeLocked, loadingTree]);
+  }, [
+    effectiveInActiveExam,
+    examStatusResolved,
+    initialTemplateId,
+    isTreeLocked,
+    loadingTree,
+  ]);
 
-  const handleInsertTemplateIntoActive = useCallback((template: CodeTemplateDetail) => {
-    insertSnippetRef.current?.(template.code);
-  }, []);
+  const verifyTemplateImportAllowed = useCallback(async (): Promise<boolean> => {
+    if (
+      inActiveExamRef.current ||
+      effectiveInActiveExam ||
+      isTreeLocked ||
+      !examStatusResolved
+    ) {
+      setTemplateModal(null);
+      return false;
+    }
+    if (user.role === "student") {
+      try {
+        const lockStatus = await fetchActiveExamLock();
+        const activeExam = Boolean(lockStatus.in_active_exam) || Boolean(lockStatus.is_locked);
+        applyActiveExamStatus(activeExam);
+        if (lockStatus.is_locked) {
+          setExamLock({
+            contestId: lockStatus.contest_id,
+            contestTitle: lockStatus.contest_title,
+            endAt: lockStatus.end_at,
+            singleDeviceLock: lockStatus.single_device_lock,
+          });
+          setTree(null);
+          setActiveFile(null);
+          setSelectedFileId(null);
+          setTreeError(null);
+        }
+        if (activeExam) {
+          setTemplateModal(null);
+          return false;
+        }
+      } catch {
+        setTemplateModal(null);
+        return false;
+      }
+    }
+    return !inActiveExamRef.current;
+  }, [applyActiveExamStatus, effectiveInActiveExam, examStatusResolved, isTreeLocked, user.role]);
+
+  const handleInsertTemplateIntoActive = useCallback(
+    async (template: CodeTemplateDetail): Promise<boolean> => {
+      const allowed = await verifyTemplateImportAllowed();
+      if (!allowed) {
+        return false;
+      }
+      insertSnippetRef.current?.(template.code);
+      return true;
+    },
+    [verifyTemplateImportAllowed],
+  );
 
   const refreshTree = useCallback(
     async (signal?: AbortSignal): Promise<WorkspaceTreePayload | null> => {
       try {
         if (user.role === "student") {
           const lockStatus = await fetchActiveExamLock(signal);
+          const activeExam = Boolean(lockStatus.in_active_exam) || Boolean(lockStatus.is_locked);
+          applyActiveExamStatus(activeExam);
           if (lockStatus.is_locked) {
             setExamLock({
               contestId: lockStatus.contest_id,
@@ -191,6 +285,8 @@ export function WorkspaceIdeView({
             return null;
           }
           setExamLock(null);
+        } else {
+          applyActiveExamStatus(false);
         }
         const nextTree = await fetchWorkspaceTree(signal);
         setExamLock(null);
@@ -213,6 +309,7 @@ export function WorkspaceIdeView({
         if (err instanceof ApiClientError) {
           const lockNotice = extractExamWorkspaceLockFromPayload(err.code, err.payload);
           if (lockNotice) {
+            applyActiveExamStatus(true);
             setExamLock({
               contestId: lockNotice.contestId,
               contestTitle: lockNotice.contestTitle,
@@ -236,7 +333,7 @@ export function WorkspaceIdeView({
         setLoadingTree(false);
       }
     },
-    [user.role],
+    [applyActiveExamStatus, user.role],
   );
 
   const openFileById = useCallback(async (nodeId: number, flushCurrent = true) => {
@@ -261,6 +358,7 @@ export function WorkspaceIdeView({
       if (err instanceof ApiClientError) {
         const lockNotice = extractExamWorkspaceLockFromPayload(err.code, err.payload);
         if (lockNotice) {
+          applyActiveExamStatus(true);
           setExamLock({
             contestId: lockNotice.contestId,
             contestTitle: lockNotice.contestTitle,
@@ -285,7 +383,7 @@ export function WorkspaceIdeView({
         setLoadingFile(false);
       }
     }
-  }, []);
+  }, [applyActiveExamStatus]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -314,6 +412,8 @@ export function WorkspaceIdeView({
         if (cancelled) {
           return;
         }
+        const activeExam = Boolean(lockStatus.in_active_exam) || Boolean(lockStatus.is_locked);
+        applyActiveExamStatus(activeExam);
         if (lockStatus.is_locked) {
           setExamLock({
             contestId: lockStatus.contest_id,
@@ -345,7 +445,7 @@ export function WorkspaceIdeView({
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
     };
-  }, [user.role]);
+  }, [applyActiveExamStatus, user.role]);
 
   const activeProblemCode = activeFile?.node.problem_code ?? null;
 
@@ -461,7 +561,11 @@ export function WorkspaceIdeView({
   );
 
   const handleCreateFileFromTemplate = useCallback(
-    async (template: CodeTemplateDetail, filename: string) => {
+    async (template: CodeTemplateDetail, filename: string): Promise<boolean> => {
+      const allowed = await verifyTemplateImportAllowed();
+      if (!allowed) {
+        return false;
+      }
       const created = await createWorkspaceFile({
         name: filename,
         parent_id: null,
@@ -472,8 +576,9 @@ export function WorkspaceIdeView({
       setActiveFile(created);
       setFileReloadToken((n) => n + 1);
       await refreshTree();
+      return true;
     },
-    [refreshTree],
+    [refreshTree, verifyTemplateImportAllowed],
   );
 
   const openCreateFolderModal = (parentId: number | null) => {
@@ -1406,13 +1511,15 @@ export function WorkspaceIdeView({
           </div>
         </div>
       ) : null}
-      {templateModal && !isTreeLocked ? (
+      {templateModal && !isTemplateImportBlocked ? (
         <TemplateInsertModal
           mode={templateModal.mode}
           initialTemplateId={templateModal.mode === "direct" ? templateModal.templateId : null}
           hasActiveFile={activeFile !== null}
           activeLanguage={activeFile?.node.language ?? preferredLanguage}
           actingOrgId={isSuperAdmin ? actingOrgId : undefined}
+          inActiveExam={effectiveInActiveExam}
+          onExamModeBlocked={() => applyActiveExamStatus(true)}
           onClose={() => setTemplateModal(null)}
           onInsertIntoActiveFile={handleInsertTemplateIntoActive}
           onCreateFileFromTemplate={handleCreateFileFromTemplate}
