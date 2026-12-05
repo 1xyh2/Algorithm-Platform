@@ -166,6 +166,8 @@ def recompute_problem_and_user_status(
         Submission.finished_at,
         Submission.created_at,
     ).where(*sub_filters)
+    if is_mysql:
+        sub_rows_stmt = sub_rows_stmt.with_for_update(read=True)
     terminal_rows = db.execute(sub_rows_stmt).all()
 
     total_cnt = len(terminal_rows)

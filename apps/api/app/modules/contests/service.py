@@ -107,6 +107,7 @@ from app.modules.orgs.quotas import (
     release_org_judge_slot,
 )
 from app.modules.orgs.schemas import ClassStatus
+from app.modules.orgs.service import get_authorized_teach_class
 from app.modules.problems.limits import compute_all_effective_limits, compute_effective_limits
 from app.modules.problems.schemas import (
     EffectiveLimitResponse,
@@ -1046,8 +1047,8 @@ def list_teach_contests(
 ) -> TeachContestListResponse:
     now = _effective_now(now_utc)
     teacher_class_ids = _get_teacher_class_ids(db, scoped)
-    if scoped.actor_user.role == Role.TEACHER and class_id is not None and class_id not in teacher_class_ids:
-        raise ApiError(403, "FORBIDDEN", "You are not assigned to the requested class")
+    if class_id is not None:
+        get_authorized_teach_class(db, scoped, class_id)
 
     filters: list[Any] = [Contest.org_id == scoped.org_id]
     if status_filter is not None:
