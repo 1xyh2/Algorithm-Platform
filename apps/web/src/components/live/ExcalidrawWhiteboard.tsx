@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   CaptureUpdateAction,
   Excalidraw,
@@ -29,6 +29,8 @@ type Props = {
   board: LiveWhiteboardState;
   client?: LiveSessionWsClient | null;
   review?: boolean;
+  prepareToLeave?: RefObject<(() => Promise<void>) | null>;
+  changingPage?: boolean;
   save?: (label?: string, preview?: string) => Promise<void>;
 };
 
@@ -60,7 +62,7 @@ async function readImage(id: string, url: string, signal: AbortSignal): Promise<
   };
 }
 
-export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
+export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLeave, changingPage }: Props) {
   const editor = useRef<ExcalidrawImperativeAPI | null>(null);
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [error, setError] = useState("");
@@ -72,6 +74,9 @@ export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
   const [saving, setSaving] = useState(false);
   const [showLaser, setShowLaser] = useState(false);
   const [localView, setLocalView] = useState({ scrollX: 0, scrollY: 0, zoom: 1 });
+  const confirmed = useRef(new Map<string, ElementVersion>());
+  const pendingUploads = useRef(0);
+  const uploadFailures = useRef(0);
   const known = useRef(new Map<string, ElementVersion>());
   const uploaded = useRef(new Map<string, { url: string; mimeType: string }>());
   const dirty = useRef(false);
@@ -111,6 +116,7 @@ export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
     const ordered = [...incoming].sort(compareSceneOrder);
     for (const remote of restoreElements(ordered, null)) {
       const version = { version: remote.version, versionNonce: remote.versionNonce };
+      confirmed.current.set(remote.id, version);
       if (newerElement(remote, known.current.get(remote.id))) known.current.set(remote.id, version);
       if (newerElement(remote, local.get(remote.id))) {
         local.set(remote.id, remote);
@@ -176,6 +182,40 @@ export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
           known.current.set(el.id, { version: el.version, versionNonce: el.versionNonce });
       } else if (elements.length) dirty.current = true;
     };
+    let mounted = true;
+    if (prepareToLeave) {
+      prepareToLeave.current = async () => {
+        const failures = uploadFailures.current;
+        // A successful socket write can still be rejected by the server.
+        known.current = new Map(confirmed.current);
+        let lastProgress = Date.now();
+        let remaining = Infinity;
+        let uploading = pendingUploads.current;
+        while (mounted) {
+          if (uploadFailures.current !== failures)
+            throw new Error("Image upload failed. Paste the image again before changing pages.");
+          if (!client.isOpen())
+            throw new Error("Could not sync this page. Check your connection and try again.");
+
+          const pending = api.getSceneElementsIncludingDeleted().filter(
+            (el) => newerElement(el, confirmed.current.get(el.id)),
+          );
+          if (!pending.length && !pendingUploads.current) return;
+          if (pending.length < remaining || uploading !== pendingUploads.current)
+            lastProgress = Date.now();
+          uploading = pendingUploads.current;
+          if (uploading && Date.now() - lastProgress >= 60_000)
+            throw new Error("Image upload is still pending. Try changing pages when it finishes.");
+          if (!uploading && Date.now() - lastProgress >= 5000)
+            throw new Error("Your edits have not been confirmed. Try changing pages again.");
+          remaining = pending.length;
+          dirty.current = true;
+          flush();
+          await new Promise((resolve) => setTimeout(resolve, 55));
+        }
+        throw new Error("The whiteboard page changed.");
+      };
+    }
     const initial = initialViewport.current;
     if (initial.page_id === page) {
       api.updateScene({
@@ -194,11 +234,13 @@ export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
         viewport.current = null;
     }, 120);
     return () => {
+      mounted = false;
+      if (prepareToLeave) prepareToLeave.current = null;
       flush();
       clearInterval(updates);
       clearInterval(pans);
     };
-  }, [api, client, page]);
+  }, [api, client, page, prepareToLeave]);
 
   useEffect(() => {
     if (!api || client || review || !following || board.viewport.page_id !== page) return;
@@ -270,7 +312,7 @@ export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
   }
 
   return (
-    <div className="wb-canvas">
+    <div className="wb-canvas" inert={changingPage}>
       {error && <div role="alert">{error}</div>}
       {save && (
         <div className="wb-actions">
@@ -382,6 +424,7 @@ export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
           validateEmbeddable={false}
           onPaste={async ({ files }) => {
             if (!client) return false;
+            pendingUploads.current++;
             try {
               for (const [id, file] of Object.entries(files ?? {})) {
                 if (uploaded.current.has(id) || whiteboardAssetUrl(board.files[id])) continue;
@@ -396,14 +439,26 @@ export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
               }
               return true;
             } catch (err) {
+              uploadFailures.current++;
               setError(err instanceof Error ? err.message : "Could not upload pasted image.");
               return false;
+            } finally {
+              pendingUploads.current--;
             }
           }}
           generateIdForFile={async (file) => {
-            const asset = await uploadMediaAsset(file);
-            uploaded.current.set(asset.public_id, { url: asset.url, mimeType: asset.mime_type });
-            return asset.public_id;
+            pendingUploads.current++;
+            try {
+              const asset = await uploadMediaAsset(file);
+              uploaded.current.set(asset.public_id, { url: asset.url, mimeType: asset.mime_type });
+              return asset.public_id;
+            } catch (err) {
+              uploadFailures.current++;
+              setError(err instanceof Error ? err.message : "Could not upload pasted image.");
+              throw err;
+            } finally {
+              pendingUploads.current--;
+            }
           }}
           onChange={() => {
             // The API exists before async initialization. Changes start after it finishes.

@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import { WhiteboardCanvas } from "./WhiteboardCanvas";
 import type { LiveSessionMeta, LiveWhiteboardState } from "@/lib/live-session-domain";
 import type { LiveSessionWsClient } from "@/lib/live-ws-client";
@@ -14,7 +15,11 @@ export interface WhiteboardStageSlotProps {
   onToggleBroadcastWhiteboard?: () => void;
 }
 
-export function WhiteboardStageSlot({
+export function WhiteboardStageSlot(props: WhiteboardStageSlotProps) {
+  return <WhiteboardPage key={props.whiteboard.active_page_id} {...props} />;
+}
+
+function WhiteboardPage({
   session,
   wsClient,
   whiteboard,
@@ -25,6 +30,39 @@ export function WhiteboardStageSlot({
 }: WhiteboardStageSlotProps) {
   const activePage =
     whiteboard.pages.find((p) => p.id === whiteboard.active_page_id) ?? whiteboard.pages[0];
+
+  const prepareToLeave = useRef<(() => Promise<void>) | null>(null);
+  const navigating = useRef(false);
+  const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [changing, setChanging] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => () => {
+    navigating.current = false;
+    clearTimeout(timeout.current);
+  }, []);
+
+  async function changePage(send: () => boolean) {
+    if (navigating.current) return;
+    navigating.current = true;
+    setChanging(true);
+    setError("");
+    try {
+      await prepareToLeave.current?.();
+      if (!navigating.current) return;
+      if (!send()) throw new Error("Could not change pages. Check your connection and try again.");
+      timeout.current = setTimeout(() => {
+        navigating.current = false;
+        setChanging(false);
+        setError("Page change was not confirmed. Try again.");
+      }, 5000);
+    } catch (err) {
+      if (!navigating.current) return;
+      navigating.current = false;
+      setChanging(false);
+      setError(err instanceof Error ? err.message : "Could not sync this page.");
+    }
+  }
 
   return (
     <section
@@ -45,7 +83,11 @@ export function WhiteboardStageSlot({
                 aria-selected={page.id === whiteboard.active_page_id}
                 className={page.id === whiteboard.active_page_id ? "active" : ""}
                 data-testid={`wb-page-tab-${idx + 1}`}
-                onClick={() => wsClient?.sendWbPageSelect(page.id)}
+                disabled={changing}
+                onClick={() => {
+                  if (page.id !== activePage?.id && wsClient)
+                    void changePage(() => wsClient.sendWbPageSelect(page.id));
+                }}
               >
                 P{idx + 1}
               </button>
@@ -54,8 +96,8 @@ export function WhiteboardStageSlot({
               type="button"
               title="Add whiteboard page (max 10)"
               data-testid="wb-page-add-btn"
-              disabled={whiteboard.pages.length >= 10}
-              onClick={() => wsClient?.sendWbPageCreate()}
+              disabled={changing || whiteboard.pages.length >= 10}
+              onClick={() => wsClient && void changePage(() => wsClient.sendWbPageCreate())}
             >
               +
             </button>
@@ -67,6 +109,7 @@ export function WhiteboardStageSlot({
             <button
               type="button"
               className="tb-btn tb-btn-xs"
+              disabled={changing}
               data-testid="wb-page-delete-btn"
               onClick={() => wsClient?.sendWbPageDelete(activePage.id)}
             >
@@ -86,7 +129,15 @@ export function WhiteboardStageSlot({
         </div>
       </div>
 
-      <WhiteboardCanvas key={whiteboard.active_page_id} board={whiteboard} client={wsClient} save={onSaveSnapshot} />
+      {error && <div role="alert">{error}</div>}
+      {changing && <div role="status">Syncing page changes…</div>}
+      <WhiteboardCanvas
+        board={whiteboard}
+        client={wsClient}
+        save={onSaveSnapshot}
+        prepareToLeave={prepareToLeave}
+        changingPage={changing}
+      />
     </section>
   );
 }
