@@ -2193,12 +2193,7 @@ class SessionHub:
             "stop_sharing": stop_sharing,
             "reclaimed_at": self._now_iso(),
         }
-        await self._store.publish_direct(
-            pub,
-            target_user_id=sid,
-            msg_type="takeover.reclaimed",
-            payload=reclaim_payload,
-        )
+        self._enqueue_on_conn(conn, "takeover.reclaimed", reclaim_payload)
         await self._store.publish_teachers(pub, "takeover.reclaimed", reclaim_payload)
 
         if stop_sharing:
@@ -2208,11 +2203,10 @@ class SessionHub:
                 sid,
                 reason="student_reclaimed_and_stopped",
             )
-            await self._store.publish_direct(
-                pub,
-                target_user_id=sid,
-                msg_type="share.stopped",
-                payload={
+            self._enqueue_on_conn(
+                conn,
+                "share.stopped",
+                {
                     "student_id": sid,
                     "reason": "student_reclaimed_and_stopped",
                 },

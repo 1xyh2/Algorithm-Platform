@@ -1709,9 +1709,15 @@ def test_hub_takeover_reclaim_stop_sharing_and_throttled_typing_roster(
         assert len(roster_updates) == 2
         assert roster_updates[1]["last_code_at"] == "2026-12-06T12:00:02.500Z"
 
+        def _drain_conn_frames(conn_obj: WsConnection) -> list[tuple[str, dict[str, Any]]]:
+            items: list[tuple[str, dict[str, Any]]] = []
+            while (f := conn_obj.queue.pop_left()) is not None:
+                items.append((f.msg_type, f.payload))
+            return items
+
         # Reclaim without stop_sharing keeps share and sets stop_sharing=False.
         fake_store.takeovers[("pub-live-1", 77)] = {"teacher_id": 5, "teacher_name": "Coach"}
-        fake_store.published_direct.clear()
+        _drain_conn_frames(stu_conn)
         await hub._handle_takeover_reclaim(
             stu_conn,
             ParsedClientEnvelope(
@@ -1723,13 +1729,14 @@ def test_hub_takeover_reclaim_stop_sharing_and_throttled_typing_roster(
                 raw_bytes=32,
             ),
         )
-        assert [t for _, _, t, _ in fake_store.published_direct] == ["takeover.reclaimed"]
-        assert fake_store.published_direct[0][3]["stop_sharing"] is False
+        frames_keep = _drain_conn_frames(stu_conn)
+        assert [t for t, _ in frames_keep] == ["takeover.reclaimed"]
+        assert frames_keep[0][1]["stop_sharing"] is False
         assert ("pub-live-1", 77) in fake_store.shares
 
-        # Reclaim with stop_sharing=True deletes share and emits takeover.reclaimed(stop_sharing=True) + share.stopped.
+        # Reclaim with stop_sharing=True deletes share and enqueues takeover.reclaimed(stop_sharing=True)
+        # + share.stopped directly in FIFO order before any subsequent share.start.
         fake_store.takeovers[("pub-live-1", 77)] = {"teacher_id": 5, "teacher_name": "Coach"}
-        fake_store.published_direct.clear()
         fake_store.published_teachers.clear()
         await hub._handle_takeover_reclaim(
             stu_conn,
@@ -1742,12 +1749,13 @@ def test_hub_takeover_reclaim_stop_sharing_and_throttled_typing_roster(
                 raw_bytes=32,
             ),
         )
-        assert [t for _, _, t, _ in fake_store.published_direct] == [
+        frames_stop = _drain_conn_frames(stu_conn)
+        assert [t for t, _ in frames_stop] == [
             "takeover.reclaimed",
             "share.stopped",
         ]
-        assert fake_store.published_direct[0][3]["stop_sharing"] is True
-        assert fake_store.published_direct[1][3]["student_id"] == 77
+        assert frames_stop[0][1]["stop_sharing"] is True
+        assert frames_stop[1][1]["student_id"] == 77
         assert ("pub-live-1", 77) not in fake_store.shares
         assert any(t == "share.roster_removed" for _, t, _ in fake_store.published_teachers)
 
