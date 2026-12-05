@@ -498,13 +498,84 @@ def _apply_terminal_event(
 
         post_commit_org_id = submission.org_id
         if submission.is_terminal:
+            dup_sub_id = int(submission.id)
+            dup_job_id = str(submission.judge_job_id)
+            dup_verdict = submission.verdict
+            dup_pid = int(submission.problem_id)
+            dup_uid = int(submission.user_id)
+            dup_org_id = submission.org_id
+            dup_ctx_type = str(submission.context_type)
+            dup_ctx_id = int(submission.context_id) if submission.context_id is not None else None
             db.rollback()
+            if rejudge:
+                retry_now = get_clock_now(
+                    clock=clock,
+                    redis_cache=redis_cache,
+                    settings=settings,
+                )
+                if dup_ctx_type != "contest":
+                    if is_mysql:
+                        db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+                    recompute_problem_and_user_status(
+                        db,
+                        problem_id=dup_pid,
+                        user_ids=[dup_uid],
+                        fallback_org_by_user={dup_uid: dup_org_id},
+                        now=retry_now,
+                    )
+                    db.commit()
+                elif dup_ctx_id is not None:
+                    contest_status = db.execute(
+                        select(Contest.status).where(Contest.id == dup_ctx_id)
+                    ).scalar_one_or_none()
+                    remaining_pending = int(
+                        db.execute(
+                            select(func.count(Submission.id)).where(
+                                Submission.context_type == "contest",
+                                Submission.context_id == dup_ctx_id,
+                                Submission.is_terminal.is_(False),
+                            )
+                        ).scalar_one()
+                    )
+                    db.rollback()
+                    if contest_status == ContestStatus.FINALIZED.value:
+                        if remaining_pending == 0:
+                            from app.modules.contests.lifecycle import (
+                                backfill_contest_problem_counters,
+                            )
+
+                            backfill_contest_problem_counters(
+                                db,
+                                contest_id=dup_ctx_id,
+                                now=retry_now,
+                                force_recompute=True,
+                            )
+                        else:
+                            if is_mysql:
+                                db.execute(
+                                    text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                                )
+                            recompute_problem_and_user_status(
+                                db,
+                                problem_id=dup_pid,
+                                user_ids=[dup_uid],
+                                fallback_org_by_user={dup_uid: dup_org_id},
+                                now=retry_now,
+                            )
+                            db.commit()
+                try:
+                    invalidate_profile_analytics_cache(redis_cache, dup_uid)
+                except Exception:
+                    logger.warning(
+                        "failed to invalidate profile analytics cache during rejudge retry",
+                        extra={"user_id": dup_uid},
+                    )
             logger.info(
                 "duplicate terminal event ignored for submission",
                 extra={
-                    "submission_id": submission.id,
-                    "judge_job_id": submission.judge_job_id,
-                    "existing_verdict": submission.verdict,
+                    "submission_id": dup_sub_id,
+                    "judge_job_id": dup_job_id,
+                    "existing_verdict": dup_verdict,
                     "ignored_verdict": verdict,
                 },
             )

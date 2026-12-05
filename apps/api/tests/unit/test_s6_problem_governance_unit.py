@@ -1853,3 +1853,180 @@ def test_publish_problem_locks_problem_before_bundle_verification(
         published = prob_service.publish_problem(db, prob, testcases_dir=tmp_path)
         assert published.status == "published"
         assert events[:2] == ["lock_problem", "verify_bundle"]
+
+
+def test_practice_rejudge_enqueues_to_redis_even_if_post_commit_counter_recompute_raises(
+    sqlite_sf: sessionmaker[Session],
+    sample_settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typing import cast
+
+    from redis import Redis
+
+    from app.modules.governance import service as gov_service
+
+    with sqlite_sf() as db:
+        fx = _seed_two_orgs(db)
+        prob, bundle_v1 = _create_problem_with_bundle(
+            db,
+            tmp_path,
+            code="P2508",
+            org=fx["org_a"],
+            creator=fx["teacher_a"],
+            visibility="org_only",
+            charge_org_storage=False,
+        )
+        spec_v2 = build_validated_bundle_from_files([("1.in", b"10 20\n"), ("1.out", b"30\n")])
+        bundle_v2, _ = create_test_bundle_for_problem(
+            db,
+            problem=prob,
+            uploaded_by=fx["teacher_a"].id,
+            provenance="imported",
+            spec=spec_v2,
+            testcases_dir=tmp_path,
+            charge_org_storage=False,
+        )
+        prob.active_test_bundle_id = bundle_v2.id
+        sub = Submission(
+            org_id=fx["org_a"].id,
+            user_id=fx["student_a1"].id,
+            problem_id=prob.id,
+            context_type="practice",
+            language="cpp20",
+            bundle_id=bundle_v1.bundle_id,
+            bundle_version=bundle_v1.version,
+            judge_job_id="sub_p2508_v1",
+            status="finished",
+            verdict="AC",
+            passed_cases=1,
+            total_cases=1,
+            is_terminal=True,
+        )
+        db.add(sub)
+        db.flush()
+        db.add(SubmissionDetail(submission_id=sub.id, source_code="int main(){return 0;}"))
+        db.commit()
+
+        def _boom(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("simulated mysql 1205 lock wait timeout")
+
+        monkeypatch.setattr(gov_service, "recompute_problem_and_user_status", _boom)
+
+        fake_mq = FakeRedis()
+        fake_cache = FakeRedis()
+        resp = rejudge_practice_submissions(
+            db,
+            id_or_code=prob.problem_code,
+            payload=PracticeRejudgeRequest(only_outdated_bundle=True),
+            redis_mq=cast(Redis, fake_mq),
+            redis_cache=cast(Redis, fake_cache),
+            settings=sample_settings.model_copy(update={"testcases_dir": str(tmp_path)}),
+        )
+        assert resp.queued_count == 1
+        assert resp.failed_count == 0
+        assert len([entry for entry in fake_mq.streams if entry[0] == STREAM_JOBS_LOW]) == 1
+        db.expire_all()
+        refreshed = db.get(Submission, sub.id)
+        assert refreshed is not None
+        assert refreshed.status == "pending"
+        assert refreshed.is_terminal is False
+
+
+def test_practice_rejudge_terminal_result_retry_repairs_stale_counters_after_post_commit_failure(
+    sqlite_sf: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typing import cast
+
+    from redis import Redis
+
+    from app.modules.judge_transport.contract import JobSummaryData, JudgeResultEvent
+    from app.modules.submissions import result_handler as rh
+
+    with sqlite_sf() as db:
+        fx = _seed_two_orgs(db)
+        prob, bundle_v1 = _create_problem_with_bundle(
+            db,
+            tmp_path,
+            code="P2509",
+            org=fx["org_a"],
+            creator=fx["teacher_a"],
+            visibility="org_only",
+            charge_org_storage=False,
+        )
+        rj_job_id = generate_rejudge_job_id()
+        sub = Submission(
+            org_id=fx["org_a"].id,
+            user_id=fx["student_a1"].id,
+            problem_id=prob.id,
+            context_type="practice",
+            language="cpp20",
+            bundle_id=bundle_v1.bundle_id,
+            bundle_version=bundle_v1.version,
+            judge_job_id=rj_job_id,
+            status="pending",
+            verdict=None,
+            passed_cases=0,
+            total_cases=1,
+            is_terminal=False,
+        )
+        db.add(sub)
+        db.flush()
+        db.add(SubmissionDetail(submission_id=sub.id, source_code="int main(){return 0;}"))
+        db.commit()
+        prob_id = int(prob.id)
+        stu_id = int(fx["student_a1"].id)
+
+    event = JudgeResultEvent(
+        schema_version="1.0",
+        job_id=rj_job_id,
+        seq=1,
+        event_type="finished",
+        is_final=True,
+        verdict="AC",
+        error=None,
+        compile=None,
+        summary=JobSummaryData(raw_score=100, max_score=100, time_ms=5, memory_kb=1024),
+        exit_code=0,
+        stdout=None,
+        stdout_truncated=False,
+        stderr=None,
+        stderr_truncated=False,
+        raw={},
+    )
+
+    orig_recompute = rh.recompute_problem_and_user_status
+    calls = {"n": 0}
+
+    def _fail_once(*args: Any, **kwargs: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("simulated mysql 1205 lock wait timeout")
+        orig_recompute(*args, **kwargs)
+
+    monkeypatch.setattr(rh, "recompute_problem_and_user_status", _fail_once)
+    fake_cache = cast(Redis, FakeRedis())
+
+    with pytest.raises(RuntimeError, match="1205"):
+        rh.apply_submission_result(sqlite_sf, fake_cache, event)
+
+    with sqlite_sf() as db:
+        prob_mid = db.get(Problem, prob_id)
+        assert prob_mid is not None
+        assert prob_mid.submission_count == 0
+        assert prob_mid.accepted_count == 0
+
+    assert rh.apply_submission_result(sqlite_sf, fake_cache, event) is True
+
+    with sqlite_sf() as db:
+        prob_after = db.get(Problem, prob_id)
+        ups_after = db.get(UserProblemStatus, (stu_id, prob_id))
+        assert prob_after is not None
+        assert prob_after.submission_count == 1
+        assert prob_after.accepted_count == 1
+        assert ups_after is not None
+        assert ups_after.status == "ac"
+        assert ups_after.attempt_count == 1
