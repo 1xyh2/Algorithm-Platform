@@ -6,12 +6,6 @@ import { expect, test, type Page } from "@playwright/test";
 const SUPER_ADMIN_USERNAME = process.env.E2E_SUPER_ADMIN_USERNAME || "admin";
 const SUPER_ADMIN_PASSWORD = process.env.E2E_SUPER_ADMIN_PASSWORD || "";
 
-const FORBIDDEN_UNSHIPPED_PREFIXES = [
-  "/templates",
-  "/discussions",
-  "/teach/board",
-];
-
 function crc32(buf: Buffer): number {
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i += 1) {
@@ -101,15 +95,7 @@ function createStoreZipBuffer(entries: Array<{ name: string; data: Buffer }>): B
   return Buffer.concat([...localParts, centralDir, eocd]);
 }
 
-async function assertNoUnshippedChrome(page: Page): Promise<void> {
-  const hrefs = await page.locator("a[href]").evaluateAll((els) =>
-    els.map((el) => el.getAttribute("href") || ""),
-  );
-  for (const href of hrefs) {
-    for (const forbidden of FORBIDDEN_UNSHIPPED_PREFIXES) {
-      expect(href.startsWith(forbidden), `unexpected unshipped nav link: ${href}`).toBe(false);
-    }
-  }
+async function assertNoPlaceholderText(page: Page): Promise<void> {
   const bodyText = await page.locator("body").innerText();
   expect(bodyText).not.toMatch(/coming soon/i);
   expect(bodyText).not.toMatch(/phase 1a shell route/i);
@@ -182,7 +168,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
 
     await loginViaUi(adminPage, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
     await expect(adminPage).toHaveURL(/\/admin$/);
-    await assertNoUnshippedChrome(adminPage);
+    await assertNoPlaceholderText(adminPage);
 
     await adminPage.goto("/admin/orgs");
     await adminPage.getByLabel("Organization Name").fill(orgName);
@@ -205,7 +191,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await expect(banner).toBeVisible();
     await expect(banner).toContainText("X-Acting-Org-Id:");
     await expect(banner).toContainText(orgName);
-    await assertNoUnshippedChrome(adminPage);
+    await assertNoPlaceholderText(adminPage);
     await banner.getByRole("button", { name: "Exit Context" }).click();
     await expect(banner).toHaveCount(0);
 
@@ -216,7 +202,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await teacherPage.getByLabel("Confirm new password").fill(orgAdminPass);
     await teacherPage.getByRole("button", { name: "Update Password" }).click();
     await expect(teacherPage).toHaveURL(/\/org$/);
-    await assertNoUnshippedChrome(teacherPage);
+    await assertNoPlaceholderText(teacherPage);
 
     await teacherPage.goto("/org/classes");
     await teacherPage.getByLabel("Class Name", { exact: true }).fill(className);
@@ -332,7 +318,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await studentPage.getByLabel("Confirm new password").fill(stu1Pass);
     await studentPage.getByRole("button", { name: "Update Password" }).click();
     await expect(studentPage).toHaveURL(/\/dashboard$/);
-    await assertNoUnshippedChrome(studentPage);
+    await assertNoPlaceholderText(studentPage);
 
     await studentPage.getByTestId("daily-checkin-btn").click();
     await expect(studentPage.getByTestId("daily-fortune-card")).toBeVisible();
@@ -462,7 +448,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
 
     await studentPage.getByTestId("nav-my-profile-link").click();
     await expect(studentPage).toHaveURL(new RegExp(`/profile/${stu1User}$`));
-    await assertNoUnshippedChrome(studentPage);
+    await assertNoPlaceholderText(studentPage);
     await expect(studentPage.getByTestId("profile-distinct-ac-count")).toHaveText("1");
     await expect(studentPage.getByTestId("profile-diff-easy")).toHaveText("1");
     await expect(studentPage.getByTestId("profile-submissions-365d")).toHaveText("1");

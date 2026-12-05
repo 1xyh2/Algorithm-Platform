@@ -77,8 +77,8 @@ test("Teacher creates & publishes Assignment -> Student solves via Problem Bank 
     await loginViaUi(teacherPage, TEACHER_USERNAME, DEFAULT_PASSWORD);
     await expect(teacherPage).toHaveURL(/\/teach$/);
 
-    for (const hiddenHref of ["/assignments", "/contests", "/templates", "/discussions"]) {
-      await expect(teacherPage.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
+    for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
+      await expect(teacherPage.locator(`nav a[href="${href}"]`)).toBeVisible();
     }
 
     await teacherPage.goto("/teach/assignments");

@@ -55,9 +55,9 @@ with Session(engine) as db:
     db.add(org)
     db.flush()
 
-    def mk_user(uname: str, dname: str, role: str) -> User:
+    def mk_user(uname: str, dname: str, role: str, org_id: int = org.id) -> User:
         u = User(
-            org_id=org.id,
+            org_id=org_id,
             username=uname,
             display_name=dname,
             password_hash=pw_hash,
@@ -76,6 +76,11 @@ with Session(engine) as db:
     exam_stu = mk_user("e2e_live_exam_stu", "Exam Locked Student", "student")
 
     mk_user("e2e_live_org_admin", "Live Org Admin", "org_admin")
+
+    other_org = Organization(name="Other Classroom Org", slug="e2e-other-classroom", timezone="UTC", status="active")
+    db.add(other_org)
+    db.flush()
+    mk_user("e2e_other_org_admin", "Other Org Admin", "org_admin", other_org.id)
 
     live_cls = Classroom(org_id=org.id, name="OI Live Class A", status="active")
     exam_cls = Classroom(org_id=org.id, name="OI Exam Class B", status="active")

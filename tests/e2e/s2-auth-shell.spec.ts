@@ -14,27 +14,11 @@ const ENV = {
   orgBetaSlug: process.env.E2E_ORG_BETA_SLUG || "haidian-algo",
 };
 
-const FORBIDDEN_UNSHIPPED_PREFIXES = [
-  "/assignments",
-  "/contests",
-  "/templates",
-  "/discussions",
-  "/teach/board",
-  "/teach/assignments",
-  "/org/settings",
-  "/admin/governance",
-  "/admin/system",
+const studentNav = [
+  "Home", "Problems", "Coding Workspace", "Assignments", "Contests", "Code Templates", "Discussions",
 ];
 
-async function assertNoUnshippedChrome(page: Page): Promise<void> {
-  const hrefs = await page.locator("a[href]").evaluateAll((els) =>
-    els.map((el) => el.getAttribute("href") || ""),
-  );
-  for (const href of hrefs) {
-    for (const forbidden of FORBIDDEN_UNSHIPPED_PREFIXES) {
-      expect(href.startsWith(forbidden), `unexpected unshipped nav link: ${href}`).toBe(false);
-    }
-  }
+async function assertNoPlaceholderText(page: Page): Promise<void> {
   const bodyText = await page.locator("body").innerText();
   expect(bodyText).not.toMatch(/coming soon/i);
   expect(bodyText).not.toMatch(/phase 1a shell route/i);
@@ -53,7 +37,7 @@ test("unauthenticated visits redirect to /login?next=... with no org selector", 
   await expect(page.getByLabel("Username")).toBeVisible();
   await expect(page.getByLabel("Password")).toBeVisible();
   await expect(page.locator("select")).toHaveCount(0);
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 });
 
 test("student role-home redirect, filtered Option A nav, and unified 403 page", async ({ page }) => {
@@ -66,13 +50,13 @@ test("student role-home redirect, filtered Option A nav, and unified 403 page", 
 
   const primaryNav = page.getByRole("navigation", { name: "Primary navigation" });
   const navLabels = await primaryNav.locator("a").allTextContents();
-  expect(navLabels).toEqual(["Home", "Problems", "Coding Workspace"]);
+  expect(navLabels).toEqual(studentNav);
   await expect(page.getByTestId("acting-org-banner")).toHaveCount(0);
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.goto("/problems");
   await expect(page.getByRole("heading", { name: "Problems" })).toBeVisible();
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.goto("/org");
   await expect(page).toHaveURL(/\/403\?from=%2Forg/);
@@ -94,17 +78,17 @@ test("teacher login respects ?next= and shows compact /teach sub-nav", async ({ 
 
   const primaryNav = page.getByRole("navigation", { name: "Primary navigation" });
   const navLabels = await primaryNav.locator("a").allTextContents();
-  expect(navLabels).toEqual(["Home", "Problems", "Coding Workspace", "Teaching"]);
+  expect(navLabels).toEqual([...studentNav, "Teaching"]);
 
   const subNav = page.getByRole("navigation", { name: "Section navigation" });
   const subLabels = await subNav.locator("a").allTextContents();
-  expect(subLabels).toEqual(["Overview", "Classes", "Problems", "Attendance"]);
+  expect(subLabels).toEqual(["Overview", "Classes", "Problems", "Attendance", "Teaching Board", "Assignments & Contests"]);
   await expect(page.getByRole("main").getByText(ENV.orgAlphaName)).toBeVisible();
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.goto("/workspace");
   await expect(page.getByRole("heading", { name: "Coding Workspace" })).toBeVisible();
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.goto("/org");
   await expect(page).toHaveURL(/\/403\?from=%2Forg/);
@@ -117,7 +101,7 @@ test("org admin lands on /org and retains Teaching superset navigation", async (
 
   const primaryNav = page.getByRole("navigation", { name: "Primary navigation" });
   const navLabels = await primaryNav.locator("a").allTextContents();
-  expect(navLabels).toEqual(["Home", "Problems", "Coding Workspace", "Teaching", "Org Admin"]);
+  expect(navLabels).toEqual([...studentNav, "Teaching", "Org Admin"]);
 
   const subNav = page.getByRole("navigation", { name: "Section navigation" });
   expect(await subNav.locator("a").allTextContents()).toEqual([
@@ -125,10 +109,12 @@ test("org admin lands on /org and retains Teaching superset navigation", async (
     "Teachers",
     "Students",
     "Classes",
+    "Import API Tokens",
+    "Settings & Audit Logs",
   ]);
   await expect(page.getByText(ENV.orgAlphaName).first()).toBeVisible();
   await expect(page.getByText(ENV.studentUsername)).toBeVisible();
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await primaryNav.getByRole("link", { name: "Teaching" }).click();
   await expect(page).toHaveURL(/\/teach$/);
@@ -156,7 +142,7 @@ test("forced password change gates all routes until password is updated", async 
 
   await expect(page).toHaveURL(/\/dashboard$/);
   await expect(page.getByTestId("user-role-badge")).toContainText("Student");
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.getByRole("button", { name: "Sign Out" }).click();
   await expect(page).toHaveURL(/\/login$/);
@@ -180,9 +166,7 @@ test("super admin X-Acting-Org-Id banner enter, switch, tab isolation, and exit"
 
     const primaryNav = tab1.getByRole("navigation", { name: "Primary navigation" });
     expect(await primaryNav.locator("a").allTextContents()).toEqual([
-      "Home",
-      "Problems",
-      "Coding Workspace",
+      ...studentNav,
       "Teaching",
       "Org Admin",
       "Platform Admin",
@@ -193,9 +177,13 @@ test("super admin X-Acting-Org-Id banner enter, switch, tab isolation, and exit"
       "Overview",
       "Organizations",
       "Public Problems",
+      "Import API Tokens",
+      "Promotion Governance",
+      "Audit Logs",
+      "System Health",
     ]);
     await expect(tab1.getByTestId("acting-org-banner")).toHaveCount(0);
-    await assertNoUnshippedChrome(tab1);
+    await assertNoPlaceholderText(tab1);
 
     await primaryNav.getByRole("link", { name: "Org Admin" }).click();
     await expect(tab1).toHaveURL(/\/org$/);

@@ -90,7 +90,7 @@ test("an assigned solution and its problem discussion reach the organization exp
   }));
 });
 
-test("students check in to a live class from their dashboard", async ({ teacher, student }) => {
+test("students check in to a live class from their dashboard", async ({ teacher, student, admin, otherAdmin }) => {
   test.setTimeout(90_000);
   const title = `Roll call ${randomUUID()}`;
   await teacher.goto("/teach/board");
@@ -106,12 +106,18 @@ test("students check in to a live class from their dashboard", async ({ teacher,
     await teacher.getByTestId("attendance-title-input").fill(title);
     await teacher.getByTestId("create-linked-attendance-submit").click();
     const code = await teacher.getByTestId("linked-attendance-code").innerText();
+    await admin.reload();
+    await expect(admin.getByRole("link", { name: `Join OI Live Class A · ${title}` })).toBeVisible();
+    await otherAdmin.reload();
+    await expect(otherAdmin.getByRole("heading", { name: "Active live classes" })).toBeVisible();
+    await expect(otherAdmin.getByRole("link", { name: `Join OI Live Class A · ${title}` })).toHaveCount(0);
     await student.goto("/dashboard");
     const attendance = student.getByTestId(/^active-attendance-session-/).filter({ hasText: title });
     await attendance.getByRole("textbox").fill(code.trim());
     await attendance.getByRole("button", { name: /check in/i }).click();
     await expect(attendance.getByTestId(/^active-attendance-status-/)).toHaveText("present");
-    await student.goto(`/live/${session}`);
+    await student.getByRole("link", { name: `Join OI Live Class A · ${title}` }).click();
+    await expect(student).toHaveURL(new RegExp(`/live/${session}$`));
     await expect(student.getByTestId("student-live-view")).toHaveAttribute("data-ws-status", "connected");
     await teacher.getByTestId("linked-attendance-modal").getByRole("button", { name: "Close" }).click();
     await teacher.getByTestId("end-live-session-btn").click();
@@ -119,5 +125,54 @@ test("students check in to a live class from their dashboard", async ({ teacher,
   } catch (error) {
     await teacher.request.post(`/api/v1/live-sessions/${session}/end`);
     throw error;
+  }
+});
+
+test("role homepages expose classroom and community activity within the organization", async ({
+  teacher, student, admin, otherAdmin, examStudent,
+}) => {
+  const title = `Class notes ${randomUUID()}`;
+  const discussion = await teacher.request.post("/api/v1/discussions", {
+    data: { scope_type: "org_forum", category: "qa", title, content: "Review the class notes." },
+  });
+  await expect(discussion).toBeOK();
+  const tags = await teacher.request.get("/api/v1/topic-tags");
+  await expect(tags).toBeOK();
+  const templateTitle = `Class template ${randomUUID()}`;
+  const template = await teacher.request.post("/api/v1/templates", {
+    data: {
+      title: templateTitle, visibility: "org_shared", language: "cpp20", code: "int main() {}",
+      topic_tag_ids: [(await tags.json())[0].id],
+    },
+  });
+  await expect(template).toBeOK();
+
+  for (const [page, home] of [[student, "/dashboard"], [teacher, "/teach"], [admin, "/org"]] as const) {
+    await page.goto(home);
+    const primary = page.getByRole("navigation", { name: "Primary navigation" });
+    await expect(primary.getByRole("link", { name: "Code Templates" })).toHaveAttribute("href", "/templates");
+    await expect(primary.getByRole("link", { name: "Discussions" })).toHaveAttribute("href", "/discussions");
+    await expect(primary.getByRole("link", { name: "Teaching" })).toHaveCount(home === "/dashboard" ? 0 : 1);
+    await expect(primary.getByRole("link", { name: "Org Admin" })).toHaveCount(home === "/org" ? 1 : 0);
+    await expect(page.getByRole("heading", { name: "Active live classes" })).toBeVisible();
+    await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: templateTitle, exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Community summary" })).toHaveCount(home === "/org" ? 1 : 0);
+  }
+  await teacher.getByRole("navigation", { name: "Section navigation" }).getByRole("link", { name: "Teaching Board" }).click();
+  await expect(teacher).toHaveURL(/\/teach\/board$/);
+
+  await otherAdmin.reload();
+  await expect(otherAdmin.getByRole("heading", { name: "Community summary" })).toBeVisible();
+  await expect(otherAdmin.getByRole("link", { name: title, exact: true })).toHaveCount(0);
+  await expect(otherAdmin.getByRole("link", { name: templateTitle, exact: true })).toHaveCount(0);
+
+  const activity = examStudent.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/home/activity");
+  await examStudent.reload();
+  const denied = await activity;
+  expect(denied.status()).toBe(403);
+  expect((await denied.json()).code).toBe("EXAM_MODE_ACTIVE");
+  for (const name of ["Active live classes", "Recent discussions", "Recently updated shared templates"]) {
+    await expect(examStudent.getByRole("heading", { name })).toHaveCount(0);
   }
 });

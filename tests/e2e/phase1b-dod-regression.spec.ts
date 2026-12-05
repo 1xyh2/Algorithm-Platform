@@ -14,12 +14,6 @@ const WEBHOOK_SECRET_CANARY =
   process.env.WEBHOOK_SECRET_CANARY || "CANARY_SPEC3_DOD_WEBHOOK_778899";
 const EXPECTED_BACKUP_SNAPSHOT_ID = process.env.E2E_EXPECTED_BACKUP_SNAPSHOT_ID || "";
 
-const FORBIDDEN_PHASE3_PREFIXES = [
-  "/templates",
-  "/discussions",
-  "/teach/board",
-];
-
 function crc32(buf: Buffer): number {
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i += 1) {
@@ -109,15 +103,7 @@ function createStoreZipBuffer(entries: Array<{ name: string; data: Buffer }>): B
   return Buffer.concat([...localParts, centralDir, eocd]);
 }
 
-async function assertNoPhase3Chrome(page: Page): Promise<void> {
-  const hrefs = await page.locator("a[href]").evaluateAll((els) =>
-    els.map((el) => el.getAttribute("href") || ""),
-  );
-  for (const href of hrefs) {
-    for (const forbidden of FORBIDDEN_PHASE3_PREFIXES) {
-      expect(href.startsWith(forbidden), `unexpected Phase 3 nav link: ${href}`).toBe(false);
-    }
-  }
+async function assertNoPlaceholderText(page: Page): Promise<void> {
   const bodyText = await page.locator("body").innerText();
   expect(bodyText).not.toMatch(/coming soon/i);
   expect(bodyText).not.toMatch(/phase 1a shell route/i);
@@ -358,7 +344,7 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
 
     await loginViaUi(adminPage, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
     await expect(adminPage).toHaveURL(/\/admin$/);
-    await assertNoPhase3Chrome(adminPage);
+    await assertNoPlaceholderText(adminPage);
     for (const phase1bHref of [
       "/admin/import-tokens",
       "/admin/governance",
@@ -387,7 +373,7 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
       orgAdminPass,
       /\/org$/,
     );
-    await assertNoPhase3Chrome(orgAdminPage);
+    await assertNoPlaceholderText(orgAdminPage);
     for (const orgPhase1bHref of ["/org/import-tokens", "/org/settings"]) {
       await expect(orgAdminPage.locator(`a[href="${orgPhase1bHref}"]`).first()).toBeVisible();
     }
@@ -459,7 +445,7 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
       teacherPass,
       /\/teach$/,
     );
-    await assertNoPhase3Chrome(teacherPage);
+    await assertNoPlaceholderText(teacherPage);
 
     await teacherPage.goto(`/teach/problems/${s5ProblemCode}/testdata`);
     await expect(teacherPage.getByTestId("problem-testdata-teach")).toBeVisible({ timeout: 15000 });
@@ -513,7 +499,7 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
       studentPass,
       /\/dashboard$/,
     );
-    await assertNoPhase3Chrome(stu1Page);
+    await assertNoPlaceholderText(stu1Page);
 
     await stu1Page.goto(`/problems/${s5ProblemCode}`);
     await expect(stu1Page.getByTestId("problem-statement-panel")).toBeVisible({ timeout: 15000 });
