@@ -13,18 +13,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.assignment import Assignment, AssignmentProblem, AssignmentTarget
 from app.models.attendance import AttendanceAuditLog, AttendanceRecord, AttendanceSession
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
+from app.models.community import (
+    CodeTemplate,
+    CodeTemplateRevision,
+    CodeTemplateTopicTag,
+    DiscussionReply,
+    DiscussionThread,
+    ModerationLog,
+    TemplateComment,
+)
 from app.models.contest import (
     Contest,
     ContestParticipant,
     ContestProblem,
     ContestTargetClass,
 )
+from app.models.live_session import LiveSession
 from app.models.org_user import Organization, User
 from app.models.problem import (
     MediaAsset,
@@ -1211,6 +1221,130 @@ def _iter_contests(db: Session, org_id: int) -> Iterator[dict[str, Any]]:
             _safe_expunge(db, contest)
 
 
+def _export_rows(db: Session, query: Select) -> Iterator[dict[str, Any]]:
+    for row in db.execute(query).mappings():
+        yield {
+            key: _iso_utc(value) if isinstance(value, dt.datetime) else value
+            for key, value in row.items()
+        }
+
+
+def _org_pages(
+    db: Session,
+    query: Select,
+    model: type[CodeTemplate | DiscussionThread | ModerationLog | LiveSession],
+    org_id: int,
+) -> Iterator[dict[int, dict[str, Any]]]:
+    last_id = 0
+    while True:
+        batch = (
+            query.where(model.org_id == org_id, model.id > last_id)
+            .order_by(model.id)
+            .limit(_DB_PAGE_SIZE)
+        )
+        page = {row["id"]: row for row in _export_rows(db, batch)}
+        if not page:
+            return
+        yield page
+        last_id = max(page)
+
+
+def _iter_code_templates(db: Session, org_id: int) -> Iterator[dict[str, Any]]:
+    template = CodeTemplate
+    query = select(
+        template.id, template.org_id, template.author_id, template.title, template.language,
+        template.code, template.notes, template.free_tags_json.label("free_tags"),
+        template.visibility, template.is_verified, template.verified_by, template.verified_at,
+        template.current_revision_no, template.upvote_count, template.deleted_at,
+        template.deleted_by, template.created_at, template.updated_at,
+    )
+    for page in _org_pages(db, query, template, org_id):
+        for record in page.values():
+            record["topic_tag_ids"] = []
+            record["revisions"] = []
+            record["comments"] = []
+        link = CodeTemplateTopicTag
+        for template_id, tag_id in db.execute(
+            select(link.template_id, link.tag_id)
+            .where(link.template_id.in_(page))
+            .order_by(link.template_id, link.tag_id)
+        ):
+            page[template_id]["topic_tag_ids"].append(tag_id)
+        revision = CodeTemplateRevision
+        revisions = (
+            select(
+                revision.id, revision.template_id, revision.revision_no, revision.editor_id,
+                revision.title, revision.language, revision.code, revision.notes,
+                revision.change_note, revision.created_at,
+            )
+            .where(revision.org_id == org_id, revision.template_id.in_(page))
+            .order_by(revision.template_id, revision.revision_no)
+        )
+        for row in _export_rows(db, revisions):
+            page[row["template_id"]]["revisions"].append(row)
+        comment = TemplateComment
+        comments = (
+            select(
+                comment.id, comment.template_id, comment.author_id, comment.root_comment_id,
+                comment.reply_to_user_id, comment.content, comment.upvote_count,
+                comment.deleted_at, comment.deleted_by, comment.created_at, comment.updated_at,
+            )
+            .where(comment.org_id == org_id, comment.template_id.in_(page))
+            .order_by(comment.template_id, comment.id)
+        )
+        for row in _export_rows(db, comments):
+            page[row["template_id"]]["comments"].append(row)
+        yield from page.values()
+
+
+def _iter_discussions(db: Session, org_id: int) -> Iterator[dict[str, Any]]:
+    thread = DiscussionThread
+    query = select(
+        thread.id, thread.org_id, thread.scope_type, thread.problem_id, thread.class_id,
+        thread.category, thread.author_id, thread.title, thread.content, thread.is_pinned,
+        thread.is_locked, thread.accepted_reply_id, thread.reply_count, thread.upvote_count,
+        thread.last_activity_at, thread.deleted_at, thread.deleted_by, thread.created_at,
+        thread.updated_at,
+    )
+    for page in _org_pages(db, query, thread, org_id):
+        for record in page.values():
+            record["replies"] = []
+        reply = DiscussionReply
+        replies = (
+            select(
+                reply.id, reply.thread_id, reply.author_id, reply.root_reply_id,
+                reply.reply_to_user_id, reply.content, reply.upvote_count, reply.deleted_at,
+                reply.deleted_by, reply.created_at, reply.updated_at,
+            )
+            .where(reply.org_id == org_id, reply.thread_id.in_(page))
+            .order_by(reply.thread_id, reply.id)
+        )
+        for row in _export_rows(db, replies):
+            page[row["thread_id"]]["replies"].append(row)
+        yield from page.values()
+
+
+def _iter_moderation_logs(db: Session, org_id: int) -> Iterator[dict[str, Any]]:
+    log = ModerationLog
+    query = select(
+        log.id, log.org_id, log.actor_user_id, log.action, log.target_type, log.target_id,
+        log.reason, log.created_at,
+    )
+    for page in _org_pages(db, query, log, org_id):
+        yield from page.values()
+
+
+def _iter_live_sessions(db: Session, org_id: int) -> Iterator[dict[str, Any]]:
+    live = LiveSession
+    query = select(
+        live.id, live.public_id, live.org_id, live.class_id, live.started_by, live.ended_by,
+        live.title, live.status, live.end_reason, live.resumed_from_snapshot_id, live.started_at,
+        live.ended_at, live.created_at, live.updated_at,
+    )
+    for page in _org_pages(db, query, live, org_id):
+        yield from page.values()
+
+
 def build_org_export_zip_atomic(
     db: Session,
     *,
@@ -1280,6 +1414,16 @@ def build_org_export_zip_atomic(
             contest_count = writer.write_json_array(
                 "contests.json", _iter_contests(db, org_id)
             )
+
+            phase3_counts = {
+                name: writer.write_json_array(f"{name}.json", records)
+                for name, records in (
+                    ("code_templates", _iter_code_templates(db, org_id)),
+                    ("discussions", _iter_discussions(db, org_id)),
+                    ("moderation_logs", _iter_moderation_logs(db, org_id)),
+                    ("live_sessions", _iter_live_sessions(db, org_id)),
+                )
+            }
 
             outer_bytes_before_problems = writer.current_compressed_bytes()
             problem_count, built_volumes = _build_problem_volumes(
@@ -1352,6 +1496,7 @@ def build_org_export_zip_atomic(
                 "submissions": submission_count,
                 "assignments": assignment_count,
                 "contests": contest_count,
+                **phase3_counts,
             }
             manifest_payload = {
                 "schema_version": "1.0",
