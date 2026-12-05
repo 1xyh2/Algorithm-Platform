@@ -11,6 +11,7 @@ from app.core.clock import normalize_utc_naive
 from app.models.assignment import Assignment, AssignmentProblem
 from app.models.attendance import AttendanceRecord, AttendanceSession
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
+from app.models.community import ModerationLog
 from app.models.contest import Contest, ContestParticipant
 from app.models.org_user import Organization, User, utc_now
 from app.models.problem import Problem, ProblemStatement
@@ -62,6 +63,7 @@ from app.modules.contests.scoring import (
     should_mask_oi_submission,
 )
 from app.modules.contests.service import _restrict_student_ids_for_partial_teacher
+from app.modules.discussions.service import list_discussion_threads
 from app.modules.homepages.judge_probe import probe_judge_engine
 from app.modules.homepages.schemas import (
     AdminHomeResponse,
@@ -71,7 +73,11 @@ from app.modules.homepages.schemas import (
     DashboardHomeResponse,
     DashboardPracticeSummary,
     DashboardRecentSubmissionItem,
+    HomeActivity,
     HomeAttendanceSessionItem,
+    HomeCommunity,
+    HomeHighlight,
+    HomeLiveClass,
     HomeProblemSummaryItem,
     OrgAttendanceSummary,
     OrgHomeResponse,
@@ -83,12 +89,14 @@ from app.modules.homepages.schemas import (
     TeachProblemQueueSummary,
     TeachTodayAttendanceSummary,
 )
+from app.modules.live_sessions.service import visible_active_live_classes
 from app.modules.orgs.schemas import ClassStatus
 from app.modules.orgs.service import get_authorized_teach_class
 from app.modules.problems.service import (
     can_view_problem,
     resolve_submission_problem_title,
 )
+from app.modules.templates.service import list_code_templates
 
 
 def _acting_org_to_response(org: ActingOrg) -> ActingOrgResponse:
@@ -1434,3 +1442,44 @@ def build_admin_home(
         total_problem_count=total_problems,
         judge_engine=judge_status,
     )
+
+
+def build_home_activity(
+    db: Session,
+    *,
+    scoped: OrgScopedAuthContext,
+    now_utc: dt.datetime,
+    live: bool,
+    community: bool,
+    moderation: bool,
+) -> HomeActivity:
+    classes = None
+    if live:
+        classes = [
+            HomeLiveClass(
+                public_id=session.public_id, class_id=session.class_id, class_name=name, title=session.title
+            )
+            for session, name in visible_active_live_classes(db, ctx=scoped.auth, now_utc=now_utc)
+        ]
+
+    highlights = None
+    if community:
+        threads = list_discussion_threads(
+            db, scoped=scoped, now_utc=now_utc, homepage_highlights=True, page_size=3
+        )
+        templates = list_code_templates(
+            db, scoped=scoped, now_utc=now_utc, visibility="org_shared", page_size=3
+        )
+        moderation_count = None
+        if moderation and scoped.auth.has_role_at_least(Role.ORG_ADMIN):
+            moderation_count = db.execute(
+                select(func.count(ModerationLog.id)).where(ModerationLog.org_id == scoped.org_id)
+            ).scalar_one()
+        highlights = HomeCommunity(
+            discussions=[HomeHighlight(id=t.id, title=t.title) for t in threads.items],
+            templates=[HomeHighlight(id=t.id, title=t.title) for t in templates.items],
+            discussion_count=threads.total,
+            shared_template_count=templates.total,
+            moderation_count=moderation_count,
+        )
+    return HomeActivity(live_classes=classes, community=highlights)

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { HomeActivityCards } from "@/components/HomeActivityCards";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { ApiClientError, isAbortError } from "@/lib/api-client";
 import {
@@ -397,6 +398,8 @@ export function DashboardHomeView() {
           {error}
         </div>
       ) : null}
+
+      {data && (!isSuperAdmin || actingOrgId !== null) && <HomeActivityCards key={scopeKey} />}
 
       {loading && !data ? (
         <section className="card" data-testid="dashboard-loading">

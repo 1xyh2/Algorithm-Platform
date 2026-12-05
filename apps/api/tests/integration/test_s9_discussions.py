@@ -16,6 +16,7 @@ from app.models import (
     AuditLog,
     Classroom,
     ClassStudent,
+    ClassTeacher,
     CodeTemplate,
     Contest,
     ContestProblem,
@@ -312,6 +313,12 @@ def test_active_contest_problem_discussion_auto_lock_cross_org_and_end_restore(
         contest_id = contest.id
 
     try:
+        for viewer in (stu_a1, tch_a, adm_a):
+            home = viewer.get("/api/v1/home/activity?community=true")
+            assert home.status_code == 200, home.text
+            highlights = {item["id"] for item in home.json()["community"]["discussions"]}
+            assert forum_a_id in highlights
+            assert p_thread_a_id not in highlights
         for stu_client in (stu_a1, stu_a2):
             st = stu_client.get(f"/api/v1/problems/{prob_code}/discussion-status")
             assert st.status_code == 200
@@ -495,6 +502,8 @@ def test_cross_org_404_and_exam_mode_403_before_role_checks(db_ctx, seeded_env) 
 
     try:
         for resp in (
+            stu_a1.get("/api/v1/home/activity?live=true"),
+            stu_a1.get("/api/v1/home/activity?community=true"),
             stu_a1.get("/api/v1/discussions"),
             stu_a1.get("/api/v1/discussions/classes"),
             stu_a1.get(f"/api/v1/discussions/{thread_id}"),
@@ -1024,6 +1033,9 @@ def test_private_upsolving_discussion_visibility(db_ctx, seeded_env) -> None:
         client = clients[role]
         eligible = role == "stu_a1"
         assert client.get(f"{path}/{thread_id}").status_code == (200 if eligible else 404)
+        home = client.get("/api/v1/home/activity?community=true")
+        assert home.status_code == 200, home.text
+        assert any(item["id"] == thread_id for item in home.json()["community"]["discussions"]) == eligible
         for params in ({}, {"q": title}, {"problem_code": code}):
             result = client.get(path, params=params)
             if "problem_code" in params and not eligible:
@@ -1075,3 +1087,57 @@ def test_image_edit_replaces_only_current_target(db_ctx, seeded_env, target) -> 
         for url in (first, second, foreign):
             asset = db.scalar(select(MediaAsset).where(MediaAsset.public_id == url.split("/")[-1]))
             assert (asset.status, asset.attached_target_type, asset.attached_target_id) == ("pending", None, None)
+
+
+def test_role_home_activity(db_ctx, seeded_env) -> None:
+    clients = seeded_env["clients"]
+    admin = clients["adm_a"]
+    class_id = seeded_env["cls_a_id"]
+    _, _, sessions = db_ctx
+    with sessions() as db:
+        db.add(ClassTeacher(org_id=seeded_env["org_a_id"], class_id=class_id,
+                            teacher_id=seeded_env["tch_a"][0]))
+        db.commit()
+
+    live = admin.post("/api/v1/live-sessions", json={"class_id": class_id, "title": "Class practice"})
+    assert live.status_code == 201, live.text
+    session_id = live.json()["public_id"]
+    for visibility in ("org_shared", "private"):
+        template = clients["stu_a1"].post("/api/v1/templates", json={
+            "title": f"{visibility} recurrence", "visibility": visibility,
+            "code": "int dp[10];", "language": "cpp20", "topic_tag_ids": seeded_env["tag_ids"][:1],
+        })
+        assert template.status_code == 201, template.text
+        if visibility == "org_shared":
+            verified = admin.post(f"/api/v1/templates/{template.json()['id']}/verify")
+            assert verified.status_code == 200, verified.text
+
+    for role in ("stu_a1", "stu_a2", "tch_a", "adm_a", "adm_b"):
+        result = clients[role].get("/api/v1/home/activity?live=true&community=true&moderation=true")
+        assert result.status_code == 200, result.text
+        activity = result.json()
+        sessions_visible = [item["public_id"] for item in activity["live_classes"]]
+        assert (session_id in sessions_visible) == (role in {"stu_a1", "tch_a", "adm_a"})
+        feed = activity["community"]
+        titles = [item["title"] for item in feed["templates"]]
+        assert "private recurrence" not in titles
+        assert ("org_shared recurrence" in titles) == (role != "adm_b")
+        if role == "adm_a":
+            assert feed["moderation_count"] >= 1
+        if role.startswith("adm_"):
+            assert feed["moderation_count"] == clients[role].get("/api/v1/moderation/logs").json()["total"]
+        else:
+            assert feed["moderation_count"] is None
+
+    assert admin.get("/api/v1/home/activity?live=true").json()["community"] is None
+    assert admin.get("/api/v1/home/activity?community=true").json()["live_classes"] is None
+    assert clients["super_admin"].get("/api/v1/home/activity?live=true").status_code == 400
+    with sessions() as db:
+        db.get(Classroom, class_id).status = "archived"
+        db.commit()
+    assert admin.get("/api/v1/home/activity?live=true").json()["live_classes"] == []
+    with sessions() as db:
+        db.get(Classroom, class_id).status = "active"
+        db.commit()
+    assert admin.post(f"/api/v1/live-sessions/{session_id}/end", json={}).status_code == 200
+    assert admin.get("/api/v1/home/activity?live=true").json()["live_classes"] == []

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { HomeActivityCards } from "@/components/HomeActivityCards";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { ApiClientError, fetchOrgMembers, isAbortError } from "@/lib/api-client";
 import { fetchOrgHome } from "@/lib/attendance-api";
@@ -156,6 +157,7 @@ export function OrgHomeView() {
         </div>
       ) : currentData ? (
         <>
+          <HomeActivityCards key={scopeKey} orgOverview />
           <div className="card-grid" style={{ marginBottom: 0 }}>
             <section className="card">
               <div className="stat-label">Organization</div>
