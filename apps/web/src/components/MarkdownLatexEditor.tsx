@@ -13,6 +13,7 @@ interface MarkdownLatexEditorProps {
   placeholder?: string;
   rows?: number;
   allowImageUpload?: boolean;
+  allowExternalImages?: boolean;
   actingOrgId?: number | null;
   testIdPrefix?: string;
 }
@@ -27,6 +28,7 @@ export function MarkdownLatexEditor({
   placeholder,
   rows = 8,
   allowImageUpload = true,
+  allowExternalImages = true,
   actingOrgId,
   testIdPrefix,
 }: MarkdownLatexEditorProps) {
@@ -68,12 +70,7 @@ export function MarkdownLatexEditor({
     });
   };
 
-  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) {
-      return;
-    }
+  const uploadImageFile = async (file: File) => {
     uploadControllerRef.current?.abort();
     const controller = new AbortController();
     uploadControllerRef.current = controller;
@@ -101,6 +98,47 @@ export function MarkdownLatexEditor({
       if (epoch === scopeEpochRef.current) {
         setUploading(false);
       }
+    }
+  };
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) {
+      return;
+    }
+    await uploadImageFile(file);
+  };
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!allowImageUpload) {
+      return;
+    }
+    const items = event.clipboardData?.items;
+    if (!items) {
+      return;
+    }
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          event.preventDefault();
+          void uploadImageFile(file);
+          return;
+        }
+      }
+    }
+  };
+
+  const handleDrop = (event: React.DragEvent<HTMLTextAreaElement>) => {
+    if (!allowImageUpload) {
+      return;
+    }
+    const file = event.dataTransfer?.files?.[0];
+    if (file && file.type.startsWith("image/")) {
+      event.preventDefault();
+      void uploadImageFile(file);
     }
   };
 
@@ -196,6 +234,13 @@ export function MarkdownLatexEditor({
             placeholder={placeholder}
             data-testid={testIdPrefix ? `${testIdPrefix}-textarea` : undefined}
             onChange={(e) => onChange(e.target.value)}
+            onPaste={handlePaste}
+            onDragOver={(e) => {
+              if (allowImageUpload && e.dataTransfer?.types?.includes("Files")) {
+                e.preventDefault();
+              }
+            }}
+            onDrop={handleDrop}
           />
         ) : null}
         {mode !== "write" ? (
@@ -203,7 +248,11 @@ export function MarkdownLatexEditor({
             className="md-preview-pane"
             data-testid={testIdPrefix ? `${testIdPrefix}-preview` : undefined}
           >
-            <MarkdownLatexRenderer content={value} emptyText="Live Markdown + LaTeX preview..." />
+            <MarkdownLatexRenderer
+              content={value}
+              allowExternalImages={allowExternalImages}
+              emptyText="Live Markdown + LaTeX preview..."
+            />
           </div>
         ) : null}
       </div>

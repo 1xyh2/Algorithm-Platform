@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useActingOrg } from "@/components/AppShell";
 import { MonacoCodeEditor } from "@/components/MonacoCodeEditor";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
+import { TemplateInsertModal } from "@/components/TemplateInsertModal";
 import { WorkspaceEditorPane } from "@/components/WorkspaceEditorPane";
 import { ApiClientError, fetchProblemDetail, isAbortError } from "@/lib/api-client";
 import { fetchActiveExamLock } from "@/lib/contest-api";
@@ -13,6 +14,7 @@ import {
   extractExamWorkspaceLockFromPayload,
   formatContestTimestamp,
 } from "@/lib/contest-domain";
+import type { CodeTemplateDetail } from "@/lib/template-domain";
 import type { ProblemDetail } from "@/lib/types";
 import {
   createWorkspaceFile,
@@ -50,6 +52,7 @@ import "./workspace.css";
 
 interface WorkspaceIdeViewProps {
   initialFileId?: number | null;
+  initialTemplateId?: number | null;
   policyHooks?: WorkspacePolicyHooks;
 }
 
@@ -97,6 +100,7 @@ interface ActiveWorkspaceExamLock {
 
 export function WorkspaceIdeView({
   initialFileId = null,
+  initialTemplateId = null,
   policyHooks = DEFAULT_WORKSPACE_POLICY_HOOKS,
 }: WorkspaceIdeViewProps) {
   const { user, actingOrg, actingOrgId } = useActingOrg();
@@ -126,17 +130,47 @@ export function WorkspaceIdeView({
   const [loadingProblem, setLoadingProblem] = useState(false);
   const [problemDrawerError, setProblemDrawerError] = useState<string | null>(null);
 
+  const [templateModal, setTemplateModal] = useState<
+    null | { mode: "picker" } | { mode: "direct"; templateId: number }
+  >(null);
+  const initialTemplateHandledRef = useRef<number | null>(null);
   const flushSaveRef = useRef<(() => Promise<WorkspaceFileDetail | null>) | null>(null);
+  const insertSnippetRef = useRef<((snippet: string) => void) | null>(null);
   const fileLoadSeqRef = useRef(0);
 
   const isTreeLocked = policyHooks.isWorkspaceTreeLocked || examLock !== null;
+  const openTemplatePicker = useCallback(() => {
+    setTemplateModal({ mode: "picker" });
+  }, []);
   const effectivePolicyHooks = useMemo<WorkspacePolicyHooks>(
     () => ({
       ...policyHooks,
       isWorkspaceTreeLocked: isTreeLocked,
+      onInsertTemplate: isTreeLocked
+        ? undefined
+        : policyHooks.onInsertTemplate ?? openTemplatePicker,
     }),
-    [isTreeLocked, policyHooks],
+    [isTreeLocked, openTemplatePicker, policyHooks],
   );
+
+  useEffect(() => {
+    if (isTreeLocked) {
+      setTemplateModal(null);
+      return;
+    }
+    if (
+      !loadingTree &&
+      initialTemplateId &&
+      initialTemplateHandledRef.current !== initialTemplateId
+    ) {
+      initialTemplateHandledRef.current = initialTemplateId;
+      setTemplateModal({ mode: "direct", templateId: initialTemplateId });
+    }
+  }, [initialTemplateId, isTreeLocked, loadingTree]);
+
+  const handleInsertTemplateIntoActive = useCallback((template: CodeTemplateDetail) => {
+    insertSnippetRef.current?.(template.code);
+  }, []);
 
   const refreshTree = useCallback(
     async (signal?: AbortSignal): Promise<WorkspaceTreePayload | null> => {
@@ -422,6 +456,22 @@ export function WorkspaceIdeView({
         prev && prev.node.id === patched.id ? { ...prev, node: patched } : prev,
       );
       void refreshTree();
+    },
+    [refreshTree],
+  );
+
+  const handleCreateFileFromTemplate = useCallback(
+    async (template: CodeTemplateDetail, filename: string) => {
+      const created = await createWorkspaceFile({
+        name: filename,
+        parent_id: null,
+        language: template.language,
+        content: template.code,
+      });
+      setSelectedFileId(created.node.id);
+      setActiveFile(created);
+      setFileReloadToken((n) => n + 1);
+      await refreshTree();
     },
     [refreshTree],
   );
@@ -988,6 +1038,7 @@ export function WorkspaceIdeView({
             actingOrgId={isSuperAdmin ? actingOrgId : undefined}
             policyHooks={effectivePolicyHooks}
             flushSaveRef={flushSaveRef}
+            insertSnippetRef={insertSnippetRef}
             onFileMaterialized={handleFileMaterialized}
             onFileUpdated={handleFileUpdated}
             onNodePatched={handleNodePatched}
@@ -1354,6 +1405,18 @@ export function WorkspaceIdeView({
             </div>
           </div>
         </div>
+      ) : null}
+      {templateModal && !isTreeLocked ? (
+        <TemplateInsertModal
+          mode={templateModal.mode}
+          initialTemplateId={templateModal.mode === "direct" ? templateModal.templateId : null}
+          hasActiveFile={activeFile !== null}
+          activeLanguage={activeFile?.node.language ?? preferredLanguage}
+          actingOrgId={isSuperAdmin ? actingOrgId : undefined}
+          onClose={() => setTemplateModal(null)}
+          onInsertIntoActiveFile={handleInsertTemplateIntoActive}
+          onCreateFileFromTemplate={handleCreateFileFromTemplate}
+        />
       ) : null}
     </div>
   );
