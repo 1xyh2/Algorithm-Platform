@@ -126,6 +126,7 @@ def post_teach_attendance_session(
         title=payload.title,
         duration_minutes=payload.duration_minutes,
         late_grace_minutes=payload.late_grace_minutes,
+        live_session_id=payload.live_session_id,
         redis_cache=request.app.state.redis_clients.cache,
     )
     record_super_admin_org_write(

@@ -12,25 +12,29 @@ from sqlalchemy.orm import Session
 from app.core.clock import get_now
 from app.core.config import Settings
 from app.core.db import get_db
-from app.models.problem import MediaAsset, Problem
+from app.models.problem import MediaAsset
 from app.modules.audit.recorder import emit_post_commit_audit, stage_audit_event
 from app.modules.auth.audit import AuditEvent, AuditRecorder
 from app.modules.auth.errors import ApiError
 from app.modules.auth.rbac import (
     get_audit_recorder,
     get_auth_context,
-    require_min_role,
 )
-from app.modules.auth.types import AuthContext, Role
-from app.modules.contests.service import can_view_problem_via_started_contest
-from app.modules.orgs.quotas import enforce_and_charge_org_storage
+from app.modules.auth.types import AuthContext
+from app.modules.orgs.quotas import (
+    assert_org_active_for_execution,
+    enforce_and_charge_org_storage,
+)
 from app.modules.problems.asset_storage import AssetStorage
+from app.modules.problems.assets_service import (
+    authorize_media_asset_read,
+    enforce_asset_upload_allowed,
+)
 from app.modules.problems.media_validation import (
     ALLOWED_IMAGE_MIME_TYPES,
     detect_allowed_image_magic,
 )
 from app.modules.problems.schemas import MediaAssetUploadResponse
-from app.modules.problems.service import can_view_problem
 
 router = APIRouter(prefix="/api/v1/assets", tags=["media-assets"])
 
@@ -123,13 +127,18 @@ async def _read_bounded_upload(upload: UploadFile, max_bytes: int) -> bytes:
 async def upload_media_asset(
     request: Request,
     file: UploadFile = File(...),
-    ctx: AuthContext = Depends(require_min_role(Role.TEACHER)),
+    ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
+    now_utc: dt.datetime = Depends(get_now),
 ) -> MediaAssetUploadResponse:
     settings: Settings = request.app.state.settings
     redis_cache: Redis = request.app.state.redis_clients.cache
     storage = _get_asset_storage(request)
+
+    enforce_asset_upload_allowed(db, ctx, now_utc=now_utc)
+    if ctx.effective_org_id is not None:
+        assert_org_active_for_execution(db, ctx.effective_org_id)
 
     allowed, retry_after = _check_upload_rate_limit(
         redis_cache,
@@ -245,25 +254,7 @@ def get_media_asset(
     if asset is None:
         raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
 
-    if asset.status == "pending":
-        if not ctx.is_super_admin:
-            if not ctx.has_role_at_least(Role.TEACHER) or asset.org_id != ctx.effective_org_id:
-                raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
-        elif ctx.is_acting_org and asset.org_id != ctx.effective_org_id:
-            raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
-    elif asset.status == "attached":
-        if asset.problem_id is None:
-            raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
-        problem = db.get(Problem, asset.problem_id)
-        if problem is None or (
-            not can_view_problem(ctx, problem)
-            and not can_view_problem_via_started_contest(
-                db, ctx, problem.id, now_utc=now_utc
-            )
-        ):
-            raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
-    else:
-        raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")
+    authorize_media_asset_read(db, ctx, asset, now_utc=now_utc)
 
     if asset.mime_type not in ALLOWED_IMAGE_MIME_TYPES:
         raise ApiError(404, "ASSET_NOT_FOUND", "Asset not found")

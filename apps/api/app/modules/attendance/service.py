@@ -16,6 +16,7 @@ from app.models.attendance import (
     UserDailyCheckin,
 )
 from app.models.classroom import Classroom, ClassStudent
+from app.models.live_session import LiveSession
 from app.models.org_user import Organization, User, utc_now
 from app.modules.attendance.domain import (
     AttendanceRecordStatus,
@@ -323,12 +324,33 @@ def create_attendance_session(
     title: str | None,
     duration_minutes: int,
     late_grace_minutes: int,
+    live_session_id: int | None = None,
+    commit: bool = True,
     now_utc: dt.datetime | None = None,
     redis_cache: Redis | None = None,
 ) -> AttendanceSessionDetailResponse:
     cls = get_authorized_teach_class(db, scoped, class_id)
     if cls.status != ClassStatus.ACTIVE.value:
         raise ApiError(400, "CLASS_ARCHIVED", "Cannot start attendance in an archived class")
+
+    resolved_live_session_id: int | None = None
+    if live_session_id is not None:
+        live_sess = db.get(LiveSession, live_session_id)
+        if live_sess is None or live_sess.org_id != scoped.org_id:
+            raise ApiError(404, "LIVE_SESSION_NOT_FOUND", "Live session not found")
+        if live_sess.class_id != cls.id:
+            raise ApiError(
+                400,
+                "LIVE_SESSION_CLASS_MISMATCH",
+                "Live session does not belong to this class",
+            )
+        if live_sess.status != "active":
+            raise ApiError(
+                409,
+                "LIVE_SESSION_ENDED",
+                "Cannot link attendance to an ended live session",
+            )
+        resolved_live_session_id = live_sess.id
 
     clean_title = title.strip() if title is not None else None
     if clean_title == "":
@@ -342,7 +364,7 @@ def create_attendance_session(
         org_id=scoped.org_id,
         class_id=cls.id,
         created_by=scoped.actor_user.id,
-        live_session_id=None,
+        live_session_id=resolved_live_session_id,
         title=clean_title,
         checkin_code=generate_checkin_code(6),
         status=AttendanceSessionStatus.OPEN.value,
@@ -380,8 +402,11 @@ def create_attendance_session(
             )
         )
 
-    db.commit()
-    db.refresh(session)
+    if commit:
+        db.commit()
+        db.refresh(session)
+    else:
+        db.flush()
     _invalidate_profile_analytics_cache_many(redis_cache, active_student_ids)
     return _build_session_detail(db, session, class_name=cls.name, now_utc=opens_at)
 
