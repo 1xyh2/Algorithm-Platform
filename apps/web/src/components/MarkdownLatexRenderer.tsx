@@ -9,6 +9,7 @@ import remarkMath from "remark-math";
 import {
   KATEX_OPTIONS,
   rehypeSanitizeUrls,
+  sanitizeMarkdownImageUrl,
   sanitizeMarkdownUrl,
 } from "@/lib/markdown-security";
 
@@ -16,12 +17,14 @@ interface MarkdownLatexRendererProps {
   content: string;
   className?: string;
   emptyText?: string;
+  allowExternalImages?: boolean;
 }
 
 export function MarkdownLatexRenderer({
   content,
   className,
   emptyText,
+  allowExternalImages = true,
 }: MarkdownLatexRendererProps) {
   if (!content.trim()) {
     return emptyText ? <p className="muted-note">{emptyText}</p> : null;
@@ -33,10 +36,14 @@ export function MarkdownLatexRenderer({
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[
           [rehypeKatex, KATEX_OPTIONS],
-          rehypeSanitizeUrls,
+          [rehypeSanitizeUrls, { allowExternalImages }],
           [rehypeHighlight, { detect: false, ignoreMissing: true }],
         ]}
-        urlTransform={sanitizeMarkdownUrl}
+        urlTransform={(url, key) =>
+          key === "src"
+            ? sanitizeMarkdownImageUrl(url, allowExternalImages)
+            : sanitizeMarkdownUrl(url)
+        }
         components={{
           a: ({ href, children, ...props }) => {
             const safeHref = sanitizeMarkdownUrl(href);
@@ -56,7 +63,10 @@ export function MarkdownLatexRenderer({
             );
           },
           img: ({ src, alt, ...props }) => {
-            const safeSrc = typeof src === "string" ? sanitizeMarkdownUrl(src) : "";
+            const safeSrc =
+              typeof src === "string"
+                ? sanitizeMarkdownImageUrl(src, allowExternalImages)
+                : "";
             if (!safeSrc) {
               return null;
             }

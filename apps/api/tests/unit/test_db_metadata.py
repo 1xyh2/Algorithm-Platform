@@ -19,15 +19,22 @@ from app.models import (
     Classroom,
     ClassStudent,
     ClassTeacher,
+    CodeTemplate,
+    CodeTemplateRevision,
+    CodeTemplateTopicTag,
+    ContentUpvote,
     Contest,
     ContestParticipant,
     ContestProblem,
     ContestTargetClass,
     DataIssueReport,
+    DiscussionReply,
+    DiscussionThread,
     ImportApiToken,
     LiveSession,
     LiveWhiteboardSnapshot,
     MediaAsset,
+    ModerationLog,
     Organization,
     OrgExport,
     Problem,
@@ -37,6 +44,7 @@ from app.models import (
     PromotionRequest,
     Submission,
     SubmissionDetail,
+    TemplateComment,
     TestBundle,
     TestcaseGenJob,
     TopicTag,
@@ -342,8 +350,8 @@ def test_workspace_models_registered_with_expected_constraints() -> None:
     assert fk.ondelete == "CASCADE"
 
 
-def test_s8_phase3_36_table_schema() -> None:
-    expected_36_tables = {
+def test_s9_phase3_44_table_schema() -> None:
+    expected_44_tables = {
         "organizations",
         "users",
         "classes",
@@ -380,9 +388,143 @@ def test_s8_phase3_36_table_schema() -> None:
         "contest_participants",
         "live_sessions",
         "live_whiteboard_snapshots",
+        "code_templates",
+        "code_template_topic_tags",
+        "code_template_revisions",
+        "template_comments",
+        "discussion_threads",
+        "discussion_replies",
+        "content_upvotes",
+        "moderation_logs",
     }
-    assert set(Base.metadata.tables.keys()) == expected_36_tables
-    assert len(Base.metadata.tables) == 36
+    assert set(Base.metadata.tables.keys()) == expected_44_tables
+    assert len(Base.metadata.tables) == 44
+
+    tpl_tbl = CodeTemplate.__table__
+    assert tpl_tbl.primary_key.name == "pk_code_templates"
+    assert {c.name for c in tpl_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_code_templates_language_valid",
+        "ck_code_templates_visibility_valid",
+    }
+    assert {fk.name: fk.ondelete for fk in tpl_tbl.foreign_key_constraints} == {
+        "fk_code_templates_org_id_organizations": "RESTRICT",
+        "fk_code_templates_author_id_users": "RESTRICT",
+        "fk_code_templates_verified_by_users": "RESTRICT",
+        "fk_code_templates_deleted_by_users": "RESTRICT",
+    }
+    assert {ix.name for ix in tpl_tbl.indexes} == {
+        "ix_code_templates_org_filter",
+        "ix_code_templates_org_author",
+        "ft_code_templates_search",
+    }
+    ft_tpl_idx = next(ix for ix in tpl_tbl.indexes if ix.name == "ft_code_templates_search")
+    assert [col.name for col in ft_tpl_idx.columns] == ["title", "notes", "free_tags_text"]
+    assert "code" not in [col.name for col in ft_tpl_idx.columns]
+
+    tpl_tags_tbl = CodeTemplateTopicTag.__table__
+    assert tpl_tags_tbl.primary_key.name == "pk_code_template_topic_tags"
+    assert [col.name for col in tpl_tags_tbl.primary_key.columns] == ["template_id", "tag_id"]
+    assert {fk.name: fk.ondelete for fk in tpl_tags_tbl.foreign_key_constraints} == {
+        "fk_code_template_topic_tags_template_id_code_templates": "CASCADE",
+        "fk_code_template_topic_tags_tag_id_topic_tags": "CASCADE",
+    }
+    assert {ix.name for ix in tpl_tags_tbl.indexes} == {
+        "ix_code_template_topic_tags_tag_template",
+    }
+
+    rev_tbl = CodeTemplateRevision.__table__
+    assert rev_tbl.primary_key.name == "pk_code_template_revisions"
+    assert {c.name for c in rev_tbl.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_code_template_revisions_template_rev",
+    }
+    assert {fk.name: fk.ondelete for fk in rev_tbl.foreign_key_constraints} == {
+        "fk_code_template_revisions_org_id_organizations": "RESTRICT",
+        "fk_code_template_revisions_template_id_code_templates": "CASCADE",
+        "fk_code_template_revisions_editor_id_users": "RESTRICT",
+    }
+
+    cmt_tbl = TemplateComment.__table__
+    assert cmt_tbl.primary_key.name == "pk_template_comments"
+    assert {fk.name: fk.ondelete for fk in cmt_tbl.foreign_key_constraints} == {
+        "fk_template_comments_org_id_organizations": "RESTRICT",
+        "fk_template_comments_template_id_code_templates": "RESTRICT",
+        "fk_template_comments_author_id_users": "RESTRICT",
+        "fk_template_comments_root_comment_id_template_comments": "RESTRICT",
+        "fk_template_comments_reply_to_user_id_users": "RESTRICT",
+        "fk_template_comments_deleted_by_users": "RESTRICT",
+    }
+    assert {ix.name for ix in cmt_tbl.indexes} == {
+        "ix_template_comments_template_root_created",
+        "ix_template_comments_org_author",
+    }
+
+    thr_tbl = DiscussionThread.__table__
+    assert thr_tbl.primary_key.name == "pk_discussion_threads"
+    assert {c.name for c in thr_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_discussion_threads_scope_valid",
+        "ck_discussion_threads_category_valid",
+        "ck_discussion_threads_scope_problem_consistency",
+    }
+    assert {fk.name: fk.ondelete for fk in thr_tbl.foreign_key_constraints} == {
+        "fk_discussion_threads_org_id_organizations": "RESTRICT",
+        "fk_discussion_threads_problem_id_problems": "RESTRICT",
+        "fk_discussion_threads_class_id_classes": "RESTRICT",
+        "fk_discussion_threads_author_id_users": "RESTRICT",
+        "fk_discussion_threads_deleted_by_users": "RESTRICT",
+        "fk_discussion_threads_accepted_reply_id_discussion_replies": "SET NULL",
+    }
+    assert {ix.name for ix in thr_tbl.indexes} == {
+        "ix_discussion_threads_org_problem_feed",
+        "ix_discussion_threads_org_forum_feed",
+        "ix_discussion_threads_org_author",
+        "ft_discussion_threads_search",
+    }
+    ft_thr_idx = next(ix for ix in thr_tbl.indexes if ix.name == "ft_discussion_threads_search")
+    assert [col.name for col in ft_thr_idx.columns] == ["title", "content"]
+
+    rep_tbl_disc = DiscussionReply.__table__
+    assert rep_tbl_disc.primary_key.name == "pk_discussion_replies"
+    assert {fk.name: fk.ondelete for fk in rep_tbl_disc.foreign_key_constraints} == {
+        "fk_discussion_replies_org_id_organizations": "RESTRICT",
+        "fk_discussion_replies_thread_id_discussion_threads": "RESTRICT",
+        "fk_discussion_replies_author_id_users": "RESTRICT",
+        "fk_discussion_replies_root_reply_id_discussion_replies": "RESTRICT",
+        "fk_discussion_replies_reply_to_user_id_users": "RESTRICT",
+        "fk_discussion_replies_deleted_by_users": "RESTRICT",
+    }
+    assert {ix.name for ix in rep_tbl_disc.indexes} == {
+        "ix_discussion_replies_thread_root_created",
+        "ix_discussion_replies_org_author",
+    }
+
+    upv_tbl = ContentUpvote.__table__
+    assert upv_tbl.primary_key.name == "pk_content_upvotes"
+    assert [col.name for col in upv_tbl.primary_key.columns] == ["target_type", "target_id", "user_id"]
+    assert {c.name for c in upv_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_content_upvotes_target_type_valid",
+    }
+    assert {fk.name: fk.ondelete for fk in upv_tbl.foreign_key_constraints} == {
+        "fk_content_upvotes_user_id_users": "CASCADE",
+        "fk_content_upvotes_org_id_organizations": "RESTRICT",
+    }
+    assert {ix.name for ix in upv_tbl.indexes} == {
+        "ix_content_upvotes_org_user_type",
+    }
+
+    mod_tbl = ModerationLog.__table__
+    assert mod_tbl.primary_key.name == "pk_moderation_logs"
+    assert {c.name for c in mod_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_moderation_logs_target_type_valid",
+        "ck_moderation_logs_action_valid",
+    }
+    assert {fk.name: fk.ondelete for fk in mod_tbl.foreign_key_constraints} == {
+        "fk_moderation_logs_org_id_organizations": "RESTRICT",
+        "fk_moderation_logs_actor_user_id_users": "RESTRICT",
+    }
+    assert {ix.name for ix in mod_tbl.indexes} == {
+        "ix_moderation_logs_org_created",
+        "ix_moderation_logs_target",
+    }
 
     ls_tbl = LiveSession.__table__
     assert ls_tbl.primary_key.name == "pk_live_sessions"

@@ -1,7 +1,7 @@
 "use client";
 
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 
 import { WORKSPACE_LANGUAGES, type WorkspaceLanguage } from "@/lib/workspace-domain";
 import {
@@ -36,6 +36,7 @@ export interface MonacoCodeEditorProps {
   onSaveShortcut?: () => void;
   liveShareAdapter?: LiveShareAdapter;
   onLiveShareReady?: (bridge: LiveShareAdapter) => void;
+  insertSnippetRef?: MutableRefObject<((snippet: string) => void) | null>;
   policyHooks?: WorkspacePolicyHooks;
 }
 
@@ -48,6 +49,7 @@ export function MonacoCodeEditor({
   onSaveShortcut,
   liveShareAdapter,
   onLiveShareReady,
+  insertSnippetRef,
   policyHooks = DEFAULT_WORKSPACE_POLICY_HOOKS,
 }: MonacoCodeEditorProps) {
   ensureOfflineMonacoLoader();
@@ -61,6 +63,8 @@ export function MonacoCodeEditor({
   const onLiveShareReadyRef = useRef(onLiveShareReady);
   const latestValueRef = useRef(value);
   const editorRef = useRef<MonacoEditorLike | null>(null);
+  const insertSnippetPropRef = useRef(insertSnippetRef);
+  const editorInstanceRef = useRef<Parameters<OnMount>[0] | null>(null);
   const resolvedAdapter = useMemo(
     () => liveShareAdapter ?? createNoOpLiveShareAdapter(),
     [liveShareAdapter],
@@ -76,6 +80,32 @@ export function MonacoCodeEditor({
   useEffect(() => {
     onLiveShareReadyRef.current = onLiveShareReady;
   }, [onLiveShareReady]);
+
+  useEffect(() => {
+    insertSnippetPropRef.current = insertSnippetRef;
+    const editor = editorInstanceRef.current;
+    if (insertSnippetRef && editor) {
+      insertSnippetRef.current = (snippet: string) => {
+        const selection = editor.getSelection();
+        const model = editor.getModel();
+        if (!model) {
+          return;
+        }
+        const range = selection ?? model.getFullModelRange();
+        editor.pushUndoStop();
+        editor.executeEdits("template-insert", [
+          { range, text: snippet, forceMoveMarkers: true },
+        ]);
+        editor.pushUndoStop();
+        editor.focus();
+      };
+    }
+    return () => {
+      if (insertSnippetRef) {
+        insertSnippetRef.current = null;
+      }
+    };
+  }, [insertSnippetRef]);
 
   useEffect(() => {
     return () => {
@@ -115,6 +145,24 @@ export function MonacoCodeEditor({
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       onSaveShortcutRef.current?.();
     });
+
+    editorInstanceRef.current = editor;
+    if (insertSnippetPropRef.current) {
+      insertSnippetPropRef.current.current = (snippet: string) => {
+        const selection = editor.getSelection();
+        const model = editor.getModel();
+        if (!model) {
+          return;
+        }
+        const range = selection ?? model.getFullModelRange();
+        editor.pushUndoStop();
+        editor.executeEdits("template-insert", [
+          { range, text: snippet, forceMoveMarkers: true },
+        ]);
+        editor.pushUndoStop();
+        editor.focus();
+      };
+    }
 
     for (const dispose of adapterCleanupRef.current) {
       dispose();

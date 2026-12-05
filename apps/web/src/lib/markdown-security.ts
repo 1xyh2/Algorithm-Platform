@@ -15,6 +15,15 @@ export const KATEX_OPTIONS = {
 };
 
 const ASCII_CONTROL_RE = /[\u0000-\u001F\u007F]/;
+const PLATFORM_ASSET_URL_RE =
+  /^\/api\/v1\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isPlatformAssetImageUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) {
+    return false;
+  }
+  return PLATFORM_ASSET_URL_RE.test(rawUrl.trim());
+}
 
 export function isSafeMarkdownUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) {
@@ -61,6 +70,24 @@ export function sanitizeMarkdownUrl(rawUrl: string | null | undefined): string {
   return rawUrl.trim();
 }
 
+export function sanitizeMarkdownImageUrl(
+  rawUrl: string | null | undefined,
+  allowExternalImages = true,
+): string {
+  const safe = sanitizeMarkdownUrl(rawUrl);
+  if (!safe) {
+    return "";
+  }
+  if (!allowExternalImages && !isPlatformAssetImageUrl(safe)) {
+    return "";
+  }
+  return safe;
+}
+
+export interface SanitizeUrlsOptions {
+  allowExternalImages?: boolean;
+}
+
 interface HastNode {
   type?: string;
   tagName?: string;
@@ -80,7 +107,7 @@ const DISALLOWED_TAGS = new Set([
   "link",
 ]);
 
-function sanitizeHastNode(node: HastNode): HastNode | null {
+function sanitizeHastNode(node: HastNode, allowExternalImages: boolean): HastNode | null {
   if (node.type === "raw") {
     return null;
   }
@@ -89,6 +116,19 @@ function sanitizeHastNode(node: HastNode): HastNode | null {
     const tag = (node.tagName || "").toLowerCase();
     if (DISALLOWED_TAGS.has(tag)) {
       return null;
+    }
+
+    if (tag === "img") {
+      const rawSrc =
+        node.properties && typeof node.properties.src === "string" ? node.properties.src : "";
+      const safeSrc = sanitizeMarkdownImageUrl(rawSrc, allowExternalImages);
+      if (!safeSrc) {
+        return null;
+      }
+      if (!node.properties) {
+        node.properties = {};
+      }
+      node.properties.src = safeSrc;
     }
 
     if (node.properties) {
@@ -107,22 +147,13 @@ function sanitizeHastNode(node: HastNode): HastNode | null {
           node.properties.href = safeHref;
         }
       }
-
-      if (tag === "img" && "src" in node.properties) {
-        const rawSrc = typeof node.properties.src === "string" ? node.properties.src : "";
-        const safeSrc = sanitizeMarkdownUrl(rawSrc);
-        if (!safeSrc) {
-          return null;
-        }
-        node.properties.src = safeSrc;
-      }
     }
   }
 
   if (Array.isArray(node.children)) {
     const cleanedChildren: HastNode[] = [];
     for (const child of node.children) {
-      const cleaned = sanitizeHastNode(child);
+      const cleaned = sanitizeHastNode(child, allowExternalImages);
       if (cleaned !== null) {
         cleanedChildren.push(cleaned);
       }
@@ -133,20 +164,24 @@ function sanitizeHastNode(node: HastNode): HastNode | null {
   return node;
 }
 
-export function rehypeSanitizeUrls() {
+export function rehypeSanitizeUrls(options?: SanitizeUrlsOptions) {
+  const allowExternalImages = options?.allowExternalImages ?? true;
   return (tree: HastNode): void => {
-    sanitizeHastNode(tree);
+    sanitizeHastNode(tree, allowExternalImages);
   };
 }
 
-export function renderSafeMarkdownToHtml(markdown: string): string {
+export function renderSafeMarkdownToHtml(
+  markdown: string,
+  options?: SanitizeUrlsOptions,
+): string {
   const file = unified()
     .use(remarkParse)
     .use(remarkGfm)
     .use(remarkMath)
     .use(remarkRehype, { allowDangerousHtml: false })
     .use(rehypeKatex, KATEX_OPTIONS)
-    .use(rehypeSanitizeUrls)
+    .use(rehypeSanitizeUrls, options)
     .use(rehypeHighlight, { detect: false, ignoreMissing: true })
     .use(rehypeStringify, { allowDangerousHtml: false })
     .processSync(markdown);

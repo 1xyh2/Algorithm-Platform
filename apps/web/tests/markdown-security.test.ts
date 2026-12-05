@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  isPlatformAssetImageUrl,
   isSafeMarkdownUrl,
   renderSafeMarkdownToHtml,
+  sanitizeMarkdownImageUrl,
   sanitizeMarkdownUrl,
 } from "../src/lib/markdown-security.ts";
 
@@ -113,4 +115,61 @@ test("renderSafeMarkdownToHtml renders valid KaTeX math, safe asset images, and 
   assert.equal(html.includes('href="./guide.md"'), true, `expected relative link in: ${html}`);
   assert.equal(html.includes('href="/guide.md"'), true, `expected root-relative link in: ${html}`);
   assert.equal(html.includes("hljs"), true, `expected highlighted code block in: ${html}`);
+});
+
+test("UGC mode (allowExternalImages=false) blocks external/relative images while preserving /api/v1/assets/{uuid}", () => {
+  const validAsset = "/api/v1/assets/11111111-2222-4333-8444-555555555555";
+  assert.equal(isPlatformAssetImageUrl(validAsset), true);
+  assert.equal(isPlatformAssetImageUrl("https://evil.example/tracker.png"), false);
+  assert.equal(isPlatformAssetImageUrl("./local.png"), false);
+
+  assert.equal(sanitizeMarkdownImageUrl(validAsset, false), validAsset);
+  assert.equal(sanitizeMarkdownImageUrl("https://evil.example/tracker.png", false), "");
+  assert.equal(sanitizeMarkdownImageUrl("http://cdn.example/pic.jpg", false), "");
+  assert.equal(sanitizeMarkdownImageUrl("./figure.png", false), "");
+  assert.equal(sanitizeMarkdownImageUrl("https://cdn.example/pic.jpg", true), "https://cdn.example/pic.jpg");
+
+  const ugcMarkdown = [
+    `![allowed](${validAsset})`,
+    "",
+    "![allowed-ref][good-ref]",
+    "",
+    "![good-ref][]",
+    "",
+    "![good-ref]",
+    "",
+    "![blocked-https](https://evil.example/pixel.png)",
+    "",
+    "![blocked-ref][evil-ref]",
+    "",
+    "![evil-ref][]",
+    "",
+    "![evil-ref]",
+    "",
+    "![blocked-bypass][evil-ref](after)",
+    "",
+    "[![nested-blocked][evil-ref]][safe-link]",
+    "",
+    "![blocked-rel](./figure.png)",
+    "",
+    "<custom-el attr=1>custom-text</custom-el>",
+    "",
+    "[safe external link](https://oi-wiki.org/)",
+    "",
+    `[good-ref]: ${validAsset}`,
+    "[evil-ref]: https://evil.example/ref-tracker.png",
+    "[safe-link]: https://oi-wiki.org/",
+  ].join("\n");
+
+  const ugcHtml = renderSafeMarkdownToHtml(ugcMarkdown, { allowExternalImages: false });
+  assert.equal(ugcHtml.includes(`src="${validAsset}"`), true, `expected platform asset img: ${ugcHtml}`);
+  assert.equal(
+    (ugcHtml.match(new RegExp(`src="${validAsset.replaceAll("/", "\\/")}"`, "g")) ?? []).length,
+    4,
+    `expected 4 platform asset images rendered: ${ugcHtml}`,
+  );
+  assert.equal(ugcHtml.includes("evil.example"), false, `external img must be stripped: ${ugcHtml}`);
+  assert.equal(ugcHtml.includes("./figure.png"), false, `relative img must be stripped: ${ugcHtml}`);
+  assert.equal(ugcHtml.includes("<custom-el"), false, `custom HTML tag must be stripped: ${ugcHtml}`);
+  assert.equal(ugcHtml.includes('href="https://oi-wiki.org/"'), true, `safe external link must remain: ${ugcHtml}`);
 });
