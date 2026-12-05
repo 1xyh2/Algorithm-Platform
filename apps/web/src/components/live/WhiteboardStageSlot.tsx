@@ -52,9 +52,7 @@ function WhiteboardPage({
       if (!navigating.current) return;
       if (!send()) throw new Error("Could not change pages. Check your connection and try again.");
       timeout.current = setTimeout(() => {
-        navigating.current = false;
-        setChanging(false);
-        setError("Page change was not confirmed. Try again.");
+        setError("Still waiting for the server. Reload the board to see the current page.");
       }, 5000);
     } catch (err) {
       if (!navigating.current) return;
