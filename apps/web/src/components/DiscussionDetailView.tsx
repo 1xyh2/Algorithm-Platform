@@ -41,6 +41,7 @@ import {
   type DiscussionThreadDetail,
 } from "@/lib/discussion-domain";
 import { hasRoleAtLeast } from "@/lib/types";
+import { useDiscussionRefresh } from "@/lib/use-discussion-refresh";
 
 import "./discussions.css";
 
@@ -114,7 +115,29 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     return () => controller.abort();
   }, [isSuperAdmin, loadingOrgs, needsActingOrg, switchingOrg, targetOrgId]);
 
-  const loadThreadAndReplies = useCallback(async () => {
+  const hideRestrictedThread = useCallback((err: unknown) => {
+    if (!(err instanceof ApiClientError) || ![
+      "EXAM_MODE_ACTIVE", PROBLEM_DISCUSSION_LOCKED_CODE, "DISCUSSION_NOT_FOUND", "ORG_INACTIVE",
+    ].includes(err.code)) {
+      return false;
+    }
+    controllerRef.current?.abort();
+    ++reqSeqRef.current;
+    setThread(null);
+    setRepliesData(null);
+    setEditingThread(false);
+    setEditSnapshot(null);
+    setEditingReply(null);
+    setReplyTo(null);
+    setLoading(false);
+    setError(err.message);
+    setExamLocked(err.code === "EXAM_MODE_ACTIVE");
+    setContestLockedMsg(err.code === PROBLEM_DISCUSSION_LOCKED_CODE
+      ? err.message || PROBLEM_DISCUSSION_LOCKED_MESSAGE : null);
+    return true;
+  }, []);
+
+  const loadThreadAndReplies = useCallback(async (background = false) => {
     if ((isSuperAdmin && loadingOrgs) || switchingOrg) {
       return;
     }
@@ -133,10 +156,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     controllerRef.current = controller;
     const seq = ++reqSeqRef.current;
 
-    setLoading(true);
-    setError(null);
-    setContestLockedMsg(null);
-    setExamLocked(false);
+    if (!background) setLoading(true);
     try {
       const [detail, replies] = await Promise.all([
         fetchDiscussionDetail(threadId, targetOrgId, controller.signal),
@@ -150,20 +170,20 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       if (seq !== reqSeqRef.current || controller.signal.aborted) {
         return;
       }
+      setExamLocked(false);
+      setContestLockedMsg(null);
+      setError(null);
       setThread(detail);
       setRepliesData(replies);
     } catch (err: unknown) {
-      if (seq !== reqSeqRef.current || isAbortError(err)) {
+      if (seq !== reqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
         return;
       }
-      setThread(null);
-      setRepliesData(null);
-      if (err instanceof ApiClientError && err.code === "EXAM_MODE_ACTIVE") {
-        setExamLocked(true);
-        setError(err.message);
-      } else if (err instanceof ApiClientError && err.code === PROBLEM_DISCUSSION_LOCKED_CODE) {
-        setContestLockedMsg(err.message || PROBLEM_DISCUSSION_LOCKED_MESSAGE);
-      } else {
+      if (!hideRestrictedThread(err)) {
+        setThread(null);
+        setRepliesData(null);
+        setContestLockedMsg(null);
+        setExamLocked(false);
         setError(err instanceof Error ? err.message : "Discussion thread not found");
       }
     } finally {
@@ -172,6 +192,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       }
     }
   }, [
+    hideRestrictedThread,
     includeDeletedReplies,
     isAdmin,
     isSuperAdmin,
@@ -186,6 +207,8 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     void loadThreadAndReplies();
     return () => controllerRef.current?.abort();
   }, [loadThreadAndReplies]);
+
+  useDiscussionRefresh(loadThreadAndReplies, !needsActingOrg);
 
   const openThreadEdit = () => {
     if (!thread) {
@@ -237,10 +260,11 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     setActionBusy(true);
     try {
       const updated = await updateDiscussion(thread.id, patch, targetOrgId);
-      setThread(updated);
+      setThread((current) => current?.id === updated.id ? updated : current);
       setEditingThread(false);
       setActionNotice("Discussion updated.");
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setEditError(
         err instanceof ApiClientError || err instanceof Error
           ? err.message
@@ -261,6 +285,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
         prev ? { ...prev, my_upvoted: res.upvoted, upvote_count: res.upvote_count } : prev,
       );
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setError(err instanceof Error ? err.message : "Failed to toggle upvote");
     }
   };
@@ -273,9 +298,10 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     setError(null);
     try {
       const updated = await pinDiscussion(thread.id, !thread.is_pinned, null, targetOrgId);
-      setThread(updated);
+      setThread((current) => current?.id === updated.id ? updated : current);
       setActionNotice(updated.is_pinned ? "Thread pinned." : "Thread unpinned.");
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setError(err instanceof Error ? err.message : "Failed to toggle pin");
     } finally {
       setActionBusy(false);
@@ -290,9 +316,10 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     setError(null);
     try {
       const updated = await lockDiscussion(thread.id, !thread.is_locked, null, targetOrgId);
-      setThread(updated);
+      setThread((current) => current?.id === updated.id ? updated : current);
       setActionNotice(updated.is_locked ? "Thread locked (read-only)." : "Thread unlocked.");
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setError(err instanceof Error ? err.message : "Failed to toggle lock");
     } finally {
       setActionBusy(false);
@@ -303,7 +330,8 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     if (!thread) {
       return;
     }
-    const reason = window.prompt("Optional reason for deleting this discussion thread:", "") ?? null;
+    const reason = window.prompt("Optional reason for deleting this discussion thread:", "");
+    if (reason === null) return;
     setActionBusy(true);
     setError(null);
     try {
@@ -311,6 +339,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       setActionNotice("Thread deleted.");
       await loadThreadAndReplies();
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setError(err instanceof Error ? err.message : "Failed to delete discussion");
     } finally {
       setActionBusy(false);
@@ -329,6 +358,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       setActionNotice("Thread restored.");
       await loadThreadAndReplies();
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setError(err instanceof Error ? err.message : "Failed to restore discussion");
     } finally {
       setActionBusy(false);
@@ -361,6 +391,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       setReplyTo(null);
       await loadThreadAndReplies();
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setReplyError(
         err instanceof ApiClientError || err instanceof Error
           ? err.message
@@ -397,6 +428,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       setEditingReply(null);
       await loadThreadAndReplies();
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setReplyError(
         err instanceof ApiClientError || err instanceof Error
           ? err.message
@@ -411,11 +443,13 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     if (!thread) {
       return;
     }
-    const reason = window.prompt("Optional reason for deleting this reply:", "") ?? null;
+    const reason = window.prompt("Optional reason for deleting this reply:", "");
+    if (reason === null) return;
     try {
       await softDeleteDiscussionReply(thread.id, replyId, reason, targetOrgId);
       await loadThreadAndReplies();
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setReplyError(err instanceof Error ? err.message : "Failed to delete reply");
     }
   };
@@ -428,6 +462,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       await restoreDiscussionReply(thread.id, replyId, null, targetOrgId);
       await loadThreadAndReplies();
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setReplyError(err instanceof Error ? err.message : "Failed to restore reply");
     }
   };
@@ -440,6 +475,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       await toggleDiscussionReplyUpvote(thread.id, replyId, !currentlyUpvoted, targetOrgId);
       await loadThreadAndReplies();
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setReplyError(err instanceof Error ? err.message : "Failed to update reply upvote");
     }
   };
@@ -456,9 +492,10 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
         null,
         targetOrgId,
       );
-      setThread(updated);
+      setThread((current) => current?.id === updated.id ? updated : current);
       await loadThreadAndReplies();
     } catch (err: unknown) {
+      if (hideRestrictedThread(err)) return;
       setReplyError(err instanceof Error ? err.message : "Failed to update accepted answer");
     }
   };

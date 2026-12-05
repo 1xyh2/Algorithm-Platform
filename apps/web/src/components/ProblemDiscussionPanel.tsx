@@ -20,6 +20,7 @@ import {
   type DiscussionThreadSummary,
   type ProblemDiscussionStatus,
 } from "@/lib/discussion-domain";
+import { useDiscussionRefresh } from "@/lib/use-discussion-refresh";
 
 import "./discussions.css";
 
@@ -53,7 +54,7 @@ export function ProblemDiscussionPanel({
   const reqSeqRef = useRef(0);
   const controllerRef = useRef<AbortController | null>(null);
 
-  const loadPanel = useCallback(async () => {
+  const loadPanel = useCallback(async (background = false) => {
     if (needsActingOrg) {
       setStatus(null);
       setThreads([]);
@@ -69,9 +70,7 @@ export function ProblemDiscussionPanel({
     controllerRef.current = controller;
     const seq = ++reqSeqRef.current;
 
-    setLoading(true);
-    setError(null);
-    setExamLocked(false);
+    if (!background) setLoading(true);
     try {
       const nextStatus = await fetchProblemDiscussionStatus(
         problemCode,
@@ -81,9 +80,12 @@ export function ProblemDiscussionPanel({
       if (seq !== reqSeqRef.current || controller.signal.aborted) {
         return;
       }
+      setError(null);
+      setExamLocked(false);
       setStatus(nextStatus);
 
       if (nextStatus.locked_by_active_contest && !isTeacherOrAbove) {
+        setComposerOpen(false);
         setThreads([]);
         setTotal(0);
         setLoading(false);
@@ -107,9 +109,13 @@ export function ProblemDiscussionPanel({
       setThreads(listRes.items);
       setTotal(listRes.total);
     } catch (err: unknown) {
-      if (seq !== reqSeqRef.current || isAbortError(err)) {
+      if (seq !== reqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
         return;
       }
+      setComposerOpen(false);
+      setThreads([]);
+      setTotal(0);
+      setStatus(null);
       if (err instanceof ApiClientError && err.code === "EXAM_MODE_ACTIVE") {
         setExamLocked(true);
         setError(err.message);
@@ -123,8 +129,6 @@ export function ProblemDiscussionPanel({
           locked_by_active_contest: true,
           message: err.message || PROBLEM_DISCUSSION_LOCKED_MESSAGE,
         });
-        setThreads([]);
-        setTotal(0);
       } else {
         setError(err instanceof Error ? err.message : "Failed to load problem discussions");
       }
@@ -139,6 +143,8 @@ export function ProblemDiscussionPanel({
     void loadPanel();
     return () => controllerRef.current?.abort();
   }, [loadPanel]);
+
+  useDiscussionRefresh(loadPanel, !needsActingOrg);
 
   const handleCreate = async (event: FormEvent) => {
     event.preventDefault();
@@ -174,6 +180,15 @@ export function ProblemDiscussionPanel({
       setComposerOpen(false);
       await loadPanel();
     } catch (err: unknown) {
+      if (err instanceof ApiClientError && [
+        "EXAM_MODE_ACTIVE", PROBLEM_DISCUSSION_LOCKED_CODE, "PROBLEM_NOT_FOUND", "ORG_INACTIVE",
+      ].includes(err.code)) {
+        setThreads([]);
+        setTotal(0);
+        setComposerOpen(false);
+        await loadPanel();
+        return;
+      }
       setSubmitError(
         err instanceof ApiClientError || err instanceof Error
           ? err.message
@@ -232,6 +247,10 @@ export function ProblemDiscussionPanel({
         </div>
       </section>
     );
+  }
+
+  if (!status && error) {
+    return <section className="card" role="alert">{error}</section>;
   }
 
   const allowedCategories = getAllowedCategoriesForRole(isTeacherOrAbove);

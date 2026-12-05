@@ -26,6 +26,7 @@ import {
   type DiscussionThreadListResponse,
 } from "@/lib/discussion-domain";
 import { hasRoleAtLeast } from "@/lib/types";
+import { useDiscussionRefresh } from "@/lib/use-discussion-refresh";
 
 import "./discussions.css";
 
@@ -97,7 +98,7 @@ export function DiscussionsView() {
     return () => controller.abort();
   }, [isSuperAdmin, loadingOrgs, needsActingOrg, switchingOrg, targetOrgId]);
 
-  const loadDiscussions = useCallback(async () => {
+  const loadDiscussions = useCallback(async (background = false) => {
     if ((isSuperAdmin && loadingOrgs) || switchingOrg) {
       return;
     }
@@ -114,9 +115,7 @@ export function DiscussionsView() {
     controllerRef.current = controller;
     const seq = ++reqSeqRef.current;
 
-    setLoading(true);
-    setError(null);
-    setExamLocked(false);
+    if (!background) setLoading(true);
     try {
       const data = await fetchDiscussions(
         {
@@ -133,15 +132,17 @@ export function DiscussionsView() {
         controller.signal,
       );
       if (seq === reqSeqRef.current && !controller.signal.aborted) {
+        setExamLocked(false);
+        setError(null);
         setLoaded({ scopeKey, data });
       }
     } catch (err: unknown) {
-      if (seq !== reqSeqRef.current || isAbortError(err)) {
+      if (seq !== reqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
         return;
       }
+      setLoaded(null);
       if (err instanceof ApiClientError && err.code === "EXAM_MODE_ACTIVE") {
         setExamLocked(true);
-        setLoaded(null);
         setError(err.message);
       } else {
         setError(err instanceof Error ? err.message : "Failed to load discussions");
@@ -173,6 +174,8 @@ export function DiscussionsView() {
     return () => controllerRef.current?.abort();
   }, [loadDiscussions]);
 
+  useDiscussionRefresh(loadDiscussions, !needsActingOrg);
+
   const handleFilterSubmit = (event: FormEvent) => {
     event.preventDefault();
     setPage(1);
@@ -199,6 +202,10 @@ export function DiscussionsView() {
         };
       });
     } catch (err: unknown) {
+      if (err instanceof ApiClientError && err.status === 403) {
+        setLoaded(null);
+        await loadDiscussions();
+      }
       setError(err instanceof Error ? err.message : "Failed to update upvote");
     }
   };

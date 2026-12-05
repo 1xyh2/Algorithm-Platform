@@ -3625,6 +3625,48 @@ def get_locked_discussion_problem_ids_for_org(
     return {int(pid) for pid in rows}
 
 
+def student_contest_problem_ids(ctx: AuthContext, *, now_utc: dt.datetime):
+    """Problems available through class membership or explicit contest registration."""
+    org_id = ctx.effective_org_id
+    participant = exists().where(
+        ContestParticipant.contest_id == Contest.id,
+        ContestParticipant.user_id == ctx.actor_user.id,
+        or_(
+            Contest.enrollment_mode != EnrollmentMode.CLASSES.value,
+            ContestParticipant.enrolled_via == EnrolledVia.WHITELIST.value,
+        ),
+    )
+    class_member = exists(
+        select(1)
+        .select_from(ContestTargetClass)
+        .join(ClassStudent, ClassStudent.class_id == ContestTargetClass.class_id)
+        .where(
+            ContestTargetClass.contest_id == Contest.id,
+            ContestTargetClass.org_id == org_id,
+            ClassStudent.org_id == org_id,
+            ClassStudent.student_id == ctx.actor_user.id,
+        )
+    )
+    return (
+        select(ContestProblem.problem_id)
+        .join(Contest, Contest.id == ContestProblem.contest_id)
+        .where(
+            ContestProblem.org_id == org_id,
+            Contest.org_id == org_id,
+            Contest.status != ContestStatus.DRAFT.value,
+            Contest.start_at <= now_utc,
+            or_(
+                Contest.upsolving_enabled.is_(True),
+                and_(
+                    Contest.status.in_((ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)),
+                    Contest.end_at > now_utc,
+                ),
+            ),
+            or_(participant, and_(Contest.enrollment_mode == EnrollmentMode.CLASSES.value, class_member)),
+        )
+    )
+
+
 def can_view_problem_via_started_contest(
     db: Session,
     ctx: AuthContext,
@@ -3636,6 +3678,9 @@ def can_view_problem_via_started_contest(
     if org_id is None:
         return False
     now = _effective_now(now_utc)
+    if ctx.actor_user.role == Role.STUDENT:
+        query = student_contest_problem_ids(ctx, now_utc=now)
+        return db.scalar(query.where(ContestProblem.problem_id == problem_id).limit(1)) is not None
     contests = (
         db.execute(
             select(Contest)

@@ -989,3 +989,89 @@ def test_reconcile_platform_counters_heals_all_five_community_counters_mysql(
         assert report2.discussion_replies_upvote_count_updated == 0
         assert report2.code_templates_upvote_count_updated == 0
         assert report2.template_comments_upvote_count_updated == 0
+
+
+def test_private_upsolving_discussion_visibility(db_ctx, seeded_env) -> None:
+    _, _, sessions = db_ctx
+    org = seeded_env["org_a_id"]
+    teacher = seeded_env["tch_a"][0]
+    now = dt.datetime.now(dt.UTC).replace(tzinfo=None)
+    code = f"UP{seeded_env['suffix'].upper()}"
+    with sessions() as db:
+        problem = Problem(problem_code=code, visibility="private", status="published",
+                          difficulty="medium", created_by=teacher, origin_org_id=org)
+        contest = Contest(org_id=org, created_by=teacher, title="Class practice",
+                          scoring_mode="icpc", enrollment_mode="classes", status="ended",
+                          start_at=now - dt.timedelta(hours=2), end_at=now - dt.timedelta(hours=1),
+                          upsolving_enabled=True)
+        db.add_all([problem, contest])
+        db.flush()
+        db.add(ContestProblem(contest_id=contest.id, org_id=org, problem_id=problem.id,
+                              label="A", sort_order=0))
+        db.add(ContestTargetClass(contest_id=contest.id, org_id=org, class_id=seeded_env["cls_a_id"]))
+        db.commit()
+
+    clients = seeded_env["clients"]
+    title = "Postmatch recurrence"
+    path = "/api/v1/discussions"
+    response = clients["stu_a1"].post(path, json={
+        "scope_type": "problem", "problem_code": code, "category": "qa",
+        "title": title, "content": "Can the state be smaller?",
+    })
+    assert response.status_code == 201, response.text
+    thread_id = response.json()["id"]
+    for role in ("stu_a1", "stu_a2", "stu_b"):
+        client = clients[role]
+        eligible = role == "stu_a1"
+        assert client.get(f"{path}/{thread_id}").status_code == (200 if eligible else 404)
+        for params in ({}, {"q": title}, {"problem_code": code}):
+            result = client.get(path, params=params)
+            if "problem_code" in params and not eligible:
+                assert result.status_code == 404
+                continue
+            assert result.status_code == 200
+            assert any(item["id"] == thread_id for item in result.json()["items"]) == eligible
+
+
+@pytest.mark.parametrize("target", ["discussion_thread", "discussion_reply"])
+def test_image_edit_replaces_only_current_target(db_ctx, seeded_env, target) -> None:
+    _, _, sessions = db_ctx
+    author = seeded_env["clients"]["stu_a2"]
+    reader = seeded_env["clients"]["stu_a1"]
+    path = "/api/v1/discussions"
+    thread = author.post(path, json={"scope_type": "org_forum", "category": "qa",
+                                     "title": "Illustrated solution", "content": "Initial content"})
+    assert thread.status_code == 201
+    path += f"/{thread.json()['id']}"
+    if target == "discussion_reply":
+        reply = author.post(f"{path}/replies", json={"content": "Initial answer"})
+        assert reply.status_code == 201
+        path += f"/replies/{reply.json()['id']}"
+    first, second = [_upload_png(author)["url"] for _ in range(2)]
+    foreign = _upload_png(reader)["url"]
+
+    def edit(url):
+        return author.patch(path, json={"content": f"![figure]({url})"})
+
+    assert edit(first).status_code == 200
+    assert edit(foreign).status_code == 404
+    assert reader.get(first).status_code == 200
+    assert edit(second).status_code == 200
+    assert reader.get(first).status_code == 404
+    assert reader.get(second).status_code == 200
+    # Two unconditional edits can both commit. Only the final content owns an image.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        assert all(r.status_code == 200 for r in pool.map(edit, (first, second)))
+    with sessions() as db:
+        target_id = int(path.split("/")[-1])
+        row = db.get(DiscussionThread if target == "discussion_thread" else DiscussionReply, target_id)
+        attached = db.scalars(select(MediaAsset.public_id).where(
+            MediaAsset.attached_target_type == target, MediaAsset.attached_target_id == target_id,
+        )).all()
+        assert len(attached) == 1
+        assert row.content == f"![figure](/api/v1/assets/{attached[0]})"
+    assert author.patch(path, json={"content": "Text only"}).status_code == 200
+    with sessions() as db:
+        for url in (first, second, foreign):
+            asset = db.scalar(select(MediaAsset).where(MediaAsset.public_id == url.split("/")[-1]))
+            assert (asset.status, asset.attached_target_type, asset.attached_target_id) == ("pending", None, None)

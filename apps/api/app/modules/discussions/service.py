@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.clock import normalize_utc_naive
 from app.models.classroom import Classroom
 from app.models.community import DiscussionReply, DiscussionThread
-from app.models.org_user import User
+from app.models.org_user import Organization, User
 from app.models.problem import MediaAsset, Problem
 from app.modules.auth.errors import ApiError
 from app.modules.auth.types import AuthContext, OrgScopedAuthContext, Role
@@ -21,6 +21,7 @@ from app.modules.contests.service import (
     get_active_exam_lock_status,
     get_locked_discussion_problem_ids_for_org,
     is_problem_discussion_locked_for_org,
+    student_contest_problem_ids,
 )
 from app.modules.discussions.domain import (
     DELETED_REPLY_TOMBSTONE,
@@ -78,7 +79,6 @@ from app.modules.problems.assets_service import (
 from app.modules.problems.markdown_validation import (
     build_ngram_boolean_query,
     escape_like_pattern,
-    extract_asset_public_ids,
 )
 from app.modules.problems.service import (
     _choose_primary_statement,
@@ -585,6 +585,9 @@ def list_discussion_threads(
             filters.append(
                 or_(
                     DiscussionThread.problem_id.is_(None),
+                    DiscussionThread.problem_id.in_(
+                        student_contest_problem_ids(scoped.auth, now_utc=now_utc)
+                    ),
                     exists(
                         select(1).where(
                             Problem.id == DiscussionThread.problem_id,
@@ -858,6 +861,28 @@ def get_discussion_thread_detail(
     return _build_thread_detail(db, scoped, thread, locked_by_contest=locked_by_contest)
 
 
+def _detach_obsolete_images(
+    db: Session, org: Organization, target_type: str, target_id: int, retained_ids: tuple[str, ...]
+) -> None:
+    query = select(MediaAsset).where(
+        MediaAsset.org_id == org.id,
+        MediaAsset.problem_id.is_(None),
+        MediaAsset.attached_target_type == target_type,
+        MediaAsset.attached_target_id == target_id,
+        MediaAsset.status == "attached",
+        MediaAsset.public_id.not_in(retained_ids),
+    ).with_for_update()
+    removed = db.scalars(query).all()
+    if removed:
+        for asset in removed:
+            asset.status = "pending"
+            asset.attached_target_type = None
+            asset.attached_target_id = None
+            asset.attached_at = None
+        org.storage_used_bytes = max(0, org.storage_used_bytes - sum(a.size_bytes for a in removed))
+        db.flush()
+
+
 def update_discussion_thread(
     db: Session,
     *,
@@ -867,10 +892,8 @@ def update_discussion_thread(
     now_utc: dt.datetime,
 ) -> DiscussionThreadDetailResponse:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    needs_org_storage_lock = payload.content is not None and bool(
-        extract_asset_public_ids([payload.content])
-    )
-    assert_org_active_for_execution(
+    needs_org_storage_lock = payload.content is not None
+    org = assert_org_active_for_execution(
         db,
         scoped.org_id,
         lock_share=not needs_org_storage_lock,
@@ -964,7 +987,9 @@ def update_discussion_thread(
     thread.class_id = next_class_id
     thread.updated_at = now
 
-    if asset_ids and payload.content is not None:
+    if payload.content is not None:
+        assert org is not None
+        _detach_obsolete_images(db, org, "discussion_thread", thread.id, asset_ids)
         attach_assets_to_target(
             db,
             public_ids=asset_ids,
@@ -1724,13 +1749,7 @@ def update_discussion_reply(
     now_utc: dt.datetime,
 ) -> DiscussionReplyItem:
     enforce_not_in_exam_mode(db, scoped.auth, now_utc=now_utc)
-    needs_org_storage_lock = bool(extract_asset_public_ids([payload.content]))
-    assert_org_active_for_execution(
-        db,
-        scoped.org_id,
-        lock_share=not needs_org_storage_lock,
-        lock_update=needs_org_storage_lock,
-    )
+    org = assert_org_active_for_execution(db, scoped.org_id, lock_update=True)
 
     thread, _locked = _load_thread_for_read(
         db,
@@ -1782,17 +1801,18 @@ def update_discussion_reply(
     reply.content = content
     reply.updated_at = now
 
-    if asset_ids:
-        attach_assets_to_target(
-            db,
-            public_ids=asset_ids,
-            target_type="discussion_reply",
-            target_id=reply.id,
-            org_id=scoped.org_id,
-            actor_user_id=scoped.actor_user.id,
-            actor_role=scoped.actor_user.role,
-            now_utc=now,
-        )
+    assert org is not None
+    _detach_obsolete_images(db, org, "discussion_reply", reply.id, asset_ids)
+    attach_assets_to_target(
+        db,
+        public_ids=asset_ids,
+        target_type="discussion_reply",
+        target_id=reply.id,
+        org_id=scoped.org_id,
+        actor_user_id=scoped.actor_user.id,
+        actor_role=scoped.actor_user.role,
+        now_utc=now,
+    )
 
     db.commit()
     db.refresh(reply)
