@@ -56,7 +56,11 @@ function defaultStartEndLocal(): { start: string; end: string } {
   };
 }
 
-export function TeachContestsPanel() {
+export function TeachContestsPanel({
+  initialOpenCreate = false,
+}: {
+  initialOpenCreate?: boolean;
+}) {
   const router = useRouter();
   const { user, actingOrg, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
 
@@ -68,7 +72,7 @@ export function TeachContestsPanel() {
   const [statusFilter, setStatusFilter] = useState<ContestStatus | "">("");
   const [modeFilter, setModeFilter] = useState<ContestScoringMode | "">("");
 
-  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [showCreateForm, setShowCreateForm] = useState(initialOpenCreate);
   const initialTimes = useMemo(() => defaultStartEndLocal(), []);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -150,6 +154,12 @@ export function TeachContestsPanel() {
       setLoading(false);
     }
   }, [modeFilter, statusFilter, targetOrgId]);
+
+  useEffect(() => {
+    if (initialOpenCreate) {
+      setShowCreateForm(true);
+    }
+  }, [initialOpenCreate]);
 
   useEffect(() => {
     if (waitingForInitialOrg || switchingOrg || needsActingOrg) {

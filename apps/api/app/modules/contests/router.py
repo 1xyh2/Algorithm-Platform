@@ -486,6 +486,7 @@ def get_teach_contest_proctor_route(
 def post_teach_contest_acknowledge_alerts(
     contest_id: int,
     user_id: int,
+    request: Request,
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
@@ -496,6 +497,7 @@ def post_teach_contest_acknowledge_alerts(
         scoped=scoped,
         contest_id=contest_id,
         user_id=user_id,
+        redis_cache=request.app.state.redis_clients.cache,
         audit_recorder=audit_recorder,
         now_utc=now_utc,
     )

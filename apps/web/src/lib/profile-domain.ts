@@ -99,6 +99,53 @@ export interface ProfileRecentSubmissionItem {
   created_at: string;
 }
 
+export interface ProfileContestHistoryItem {
+  contest_id: number;
+  title: string;
+  scoring_mode: "cf" | "icpc" | "oi" | "ioi" | string;
+  start_at: string;
+  final_score: number;
+  solved_count: number;
+  penalty: number;
+  final_rank: number | null;
+  total_participants: number;
+  percentile: number | null;
+  is_exam_mode: boolean;
+  rank_hidden: boolean;
+  proctor_alert_count?: number | null;
+}
+
+export interface ProfilePercentileTrendPoint {
+  contest_id: number;
+  title: string;
+  start_at: string;
+  final_rank: number;
+  total_participants: number;
+  percentile: number;
+}
+
+export interface ProfileAssignmentProgressItem {
+  assignment_id: number;
+  title: string;
+  due_at: string | null;
+  hard_deadline: boolean;
+  is_overdue: boolean;
+  completed_on_time: number;
+  completed_late: number;
+  total_problems: number;
+  completion_rate: number;
+}
+
+export interface ProfileExamProctorAlertItem {
+  contest_id: number;
+  contest_title: string;
+  switched_at: string;
+  old_ip: string | null;
+  new_ip: string | null;
+  acknowledged_by: number | null;
+  acknowledged_at: string | null;
+}
+
 export interface ProfileAnalyticsResponse {
   user_id: number;
   username: string;
@@ -118,6 +165,10 @@ export interface ProfileAnalyticsResponse {
   attendance: ProfileAttendanceOverview;
   practice: ProfilePracticeOverview;
   recent_submissions: ProfileRecentSubmissionItem[];
+  contest_history: ProfileContestHistoryItem[];
+  percentile_trend: ProfilePercentileTrendPoint[];
+  assignment_progress: ProfileAssignmentProgressItem[];
+  exam_proctor_alerts?: ProfileExamProctorAlertItem[] | null;
 }
 
 export interface SelfProfileUpdatePayload {
@@ -294,4 +345,109 @@ export function buildAvatarInitials(displayName: string, username: string): stri
     return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
   }
   return source.slice(0, 2).toUpperCase();
+}
+
+export function formatContestPercentile(
+  percentile: number | null,
+  rankHidden: boolean,
+): string {
+  if (rankHidden) {
+    return "Hidden (Exam Mode)";
+  }
+  if (percentile === null || !Number.isFinite(percentile)) {
+    return "—";
+  }
+  return `Top ${percentile.toFixed(1)}%`;
+}
+
+export function computeProgressBarPercent(rate: number): number {
+  if (!Number.isFinite(rate) || rate <= 0) {
+    return 0;
+  }
+  return Math.min(100, Math.max(0, Math.round(rate * 100)));
+}
+
+export interface PercentileTrendChartDot {
+  contest_id: number;
+  title: string;
+  start_at: string;
+  final_rank: number;
+  total_participants: number;
+  percentile: number;
+  x: number;
+  y: number;
+}
+
+export interface PercentileTrendGridLine {
+  label: string;
+  value: number;
+  y: number;
+}
+
+export interface PercentileTrendChartModel {
+  width: number;
+  height: number;
+  padLeft: number;
+  padRight: number;
+  padTop: number;
+  padBottom: number;
+  gridLines: PercentileTrendGridLine[];
+  polylinePoints: string;
+  dots: PercentileTrendChartDot[];
+}
+
+export function buildPercentileTrendChartModel(
+  points: readonly ProfilePercentileTrendPoint[],
+  width = 640,
+  height = 176,
+): PercentileTrendChartModel {
+  const padLeft = 56;
+  const padRight = 24;
+  const padTop = 18;
+  const padBottom = 28;
+  const plotW = Math.max(1, width - padLeft - padRight);
+  const plotH = Math.max(1, height - padTop - padBottom);
+
+  const yForPercentile = (pct: number): number => {
+    const clamped = Math.min(100, Math.max(0, pct));
+    return Number((padTop + (clamped / 100) * plotH).toFixed(2));
+  };
+
+  const gridLines: PercentileTrendGridLine[] = [0, 25, 50, 75, 100].map((val) => ({
+    label: `Top ${val}%`,
+    value: val,
+    y: yForPercentile(val),
+  }));
+
+  const dots: PercentileTrendChartDot[] = points.map((pt, idx) => {
+    const x =
+      points.length === 1
+        ? Number((padLeft + plotW / 2).toFixed(2))
+        : Number((padLeft + (idx / (points.length - 1)) * plotW).toFixed(2));
+    const y = yForPercentile(pt.percentile);
+    return {
+      contest_id: pt.contest_id,
+      title: pt.title,
+      start_at: pt.start_at,
+      final_rank: pt.final_rank,
+      total_participants: pt.total_participants,
+      percentile: pt.percentile,
+      x,
+      y,
+    };
+  });
+
+  const polylinePoints = dots.map((dot) => `${dot.x},${dot.y}`).join(" ");
+
+  return {
+    width,
+    height,
+    padLeft,
+    padRight,
+    padTop,
+    padBottom,
+    gridLines,
+    polylinePoints,
+    dots,
+  };
 }

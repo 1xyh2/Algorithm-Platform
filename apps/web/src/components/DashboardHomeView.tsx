@@ -16,6 +16,15 @@ import {
   formatUtcTimestamp,
   type DashboardHomeResponse,
 } from "@/lib/attendance-types";
+import { formatAssignmentTimestamp, formatCompletionPercent } from "@/lib/assignment-domain";
+import {
+  SCORING_MODE_META,
+  formatContestCountdown,
+  parseUtcIsoMs,
+  type ContestScoringMode,
+} from "@/lib/contest-domain";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import { computeProgressBarPercent } from "@/lib/profile-domain";
 import {
   fetchSubmissionDetail,
   formatSubmissionMemoryKb,
@@ -24,6 +33,7 @@ import {
 } from "@/lib/submission-api";
 import { ROLE_LABELS, hasRoleAtLeast } from "@/lib/types";
 import "./attendance-home.css";
+import "./profile.css";
 import "./workspace.css";
 
 interface LoadedDashboardState {
@@ -50,6 +60,8 @@ export function DashboardHomeView() {
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [drawerError, setDrawerError] = useState<string | null>(null);
   const [drawerDetail, setDrawerDetail] = useState<SubmissionDetail | null>(null);
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const [tickMs, setTickMs] = useState(() => Date.now());
 
   const scopeEpochRef = useRef(0);
   const requestIdRef = useRef(0);
@@ -109,6 +121,11 @@ export function DashboardHomeView() {
         }
         setLoaded({ scopeKey, data: res });
         setError(null);
+        const srvMs = parseUtcIsoMs(res.server_time_utc);
+        if (!Number.isNaN(srvMs)) {
+          setClockOffsetMs(srvMs - Date.now());
+          setTickMs(Date.now());
+        }
       } catch (err: unknown) {
         if (
           controller.signal.aborted ||
@@ -311,11 +328,19 @@ export function DashboardHomeView() {
     }
   };
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setTickMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const data =
     !waitingForInitialOrg && !switchingOrg && loaded?.scopeKey === scopeKey ? loaded.data : null;
   const daily = data?.daily_checkin ?? null;
   const activeSessions = data?.active_attendance_sessions ?? [];
   const recentProblems = data?.recent_problems ?? [];
+  const upcomingAssignments = data?.upcoming_assignments ?? [];
+  const upcomingContests = data?.upcoming_contests ?? [];
+  const nowServerMs = tickMs + clockOffsetMs;
   const practiceSummary = data?.practice_summary ?? {
     distinct_ac_count: 0,
     attempted_count: 0,
@@ -488,6 +513,165 @@ export function DashboardHomeView() {
                 </div>
               )}
             </section>
+          ) : null}
+
+          {isFeatureEnabled("assignmentsAndContests") ? (
+            <div className="home-two-col">
+              {user.role === "student" ? (
+                <section className="card" data-testid="dashboard-upcoming-assignments">
+                  <div className="card-header-row">
+                    <div>
+                      <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                        Upcoming &amp; Due Assignments
+                      </h2>
+                      <p className="muted-note">
+                        Published assignments targeting your classes or account.
+                      </p>
+                    </div>
+                    <Link href="/assignments" className="btn btn-sm">
+                      All Assignments
+                    </Link>
+                  </div>
+
+                  {upcomingAssignments.length === 0 ? (
+                    <p className="muted-note">No active assignments assigned to you right now.</p>
+                  ) : (
+                    <div className="section-stack" style={{ gap: 10 }}>
+                      {upcomingAssignments.map((asgn) => {
+                        const completedTotal = asgn.completed_on_time + asgn.completed_late;
+                        const pctWidth = computeProgressBarPercent(asgn.completion_rate);
+                        return (
+                          <div
+                            key={asgn.assignment_id}
+                            className="session-card-item"
+                            data-testid={`dashboard-assignment-item-${asgn.assignment_id}`}
+                          >
+                            <div className="card-header-row" style={{ marginBottom: 0 }}>
+                              <Link
+                                href={`/assignments/${asgn.assignment_id}`}
+                                className="text-link"
+                                style={{ fontWeight: 700 }}
+                              >
+                                {asgn.title}
+                              </Link>
+                              <div className="pill-list">
+                                <span
+                                  className={`badge ${asgn.hard_deadline ? "badge-danger" : "badge-accent"}`}
+                                >
+                                  {asgn.hard_deadline ? "Hard Deadline" : "Soft Deadline"}
+                                </span>
+                                {asgn.is_overdue ? (
+                                  <span className="badge badge-danger">Overdue</span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="muted-note" style={{ fontSize: 12 }}>
+                              Due: {formatAssignmentTimestamp(asgn.due_at, tz)}
+                            </div>
+                            <div className="profile-bar-row">
+                              <div className="profile-bar-head">
+                                <span className="mono">
+                                  {completedTotal}/{asgn.total_problems} solved
+                                  {asgn.completed_late > 0
+                                    ? ` (${asgn.completed_late} late)`
+                                    : ""}
+                                </span>
+                                <span className="mono">
+                                  {formatCompletionPercent(asgn.completion_rate)}
+                                </span>
+                              </div>
+                              <div className="profile-bar-track">
+                                <div
+                                  className="profile-bar-fill easy"
+                                  style={{ width: `${pctWidth}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              ) : null}
+
+              <section className="card" data-testid="dashboard-upcoming-contests">
+                <div className="card-header-row">
+                  <div>
+                    <h2 className="section-heading" style={{ marginBottom: 2 }}>
+                      Upcoming &amp; Running Contests
+                    </h2>
+                    <p className="muted-note">
+                      Live and scheduled contests available in your organization.
+                    </p>
+                  </div>
+                  <Link href="/contests" className="btn btn-sm">
+                    All Contests
+                  </Link>
+                </div>
+
+                {upcomingContests.length === 0 ? (
+                  <p className="muted-note">No upcoming or running contests right now.</p>
+                ) : (
+                  <div className="section-stack" style={{ gap: 10 }}>
+                    {upcomingContests.map((contest) => {
+                      const isRunning = contest.effective_phase === "running";
+                      const modeMeta =
+                        SCORING_MODE_META[contest.scoring_mode as ContestScoringMode] ?? null;
+                      const countdownText = isRunning
+                        ? `Ends in ${formatContestCountdown(contest.end_at, nowServerMs)}`
+                        : `Starts in ${formatContestCountdown(contest.start_at, nowServerMs)}`;
+                      return (
+                        <div
+                          key={contest.contest_id}
+                          className={`session-card-item${isRunning ? " active-highlight" : ""}`}
+                          data-testid={`dashboard-contest-item-${contest.contest_id}`}
+                        >
+                          <div className="card-header-row" style={{ marginBottom: 0 }}>
+                            <div>
+                              <strong>{contest.title}</strong>
+                              <div className="pill-list" style={{ marginTop: 4 }}>
+                                <span className="badge mono">
+                                  {modeMeta
+                                    ? modeMeta.shortLabel
+                                    : contest.scoring_mode.toUpperCase()}
+                                </span>
+                                <span
+                                  className={`badge ${isRunning ? "badge-success" : "badge-accent"}`}
+                                >
+                                  {isRunning ? "Running" : "Upcoming"}
+                                </span>
+                                {contest.is_exam_mode ? (
+                                  <span
+                                    className="badge badge-danger"
+                                    data-testid={`dashboard-contest-exam-badge-${contest.contest_id}`}
+                                  >
+                                    Exam Mode
+                                  </span>
+                                ) : null}
+                                {contest.is_enrolled ? (
+                                  <span className="badge badge-success">Enrolled</span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <Link
+                              href={`/contests/${contest.contest_id}`}
+                              className={`btn btn-sm ${isRunning ? "btn-primary" : ""}`}
+                              data-testid={`dashboard-contest-enter-${contest.contest_id}`}
+                            >
+                              {isRunning ? "Enter Contest" : "View Contest"}
+                            </Link>
+                          </div>
+                          <div className="muted-note mono" style={{ fontSize: 12 }}>
+                            {countdownText} · {formatUtcTimestamp(contest.start_at, tz)}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
           ) : null}
 
           <div className="home-two-col">

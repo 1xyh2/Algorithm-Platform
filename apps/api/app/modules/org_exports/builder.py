@@ -16,8 +16,15 @@ from typing import IO, Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.models.assignment import Assignment, AssignmentProblem, AssignmentTarget
 from app.models.attendance import AttendanceAuditLog, AttendanceRecord, AttendanceSession
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
+from app.models.contest import (
+    Contest,
+    ContestParticipant,
+    ContestProblem,
+    ContestTargetClass,
+)
 from app.models.org_user import Organization, User
 from app.models.problem import (
     MediaAsset,
@@ -25,6 +32,7 @@ from app.models.problem import (
     ProblemTopicTag,
 )
 from app.models.submission import Submission
+from app.modules.contests.exam import parse_proctor_alerts
 from app.modules.importer.service import (
     ALLOWED_STATEMENT_LANGUAGES,
     IMPORT_ZIP_LIMITS,
@@ -986,6 +994,223 @@ def _iter_submissions(db: Session, org_id: int) -> Iterator[dict[str, Any]]:
             _safe_expunge(db, sub)
 
 
+def _iter_assignments(db: Session, org_id: int) -> Iterator[dict[str, Any]]:
+    last_id = 0
+    while True:
+        rows = (
+            db.execute(
+                select(Assignment)
+                .where(Assignment.org_id == org_id, Assignment.id > last_id)
+                .options(
+                    selectinload(Assignment.creator),
+                    selectinload(Assignment.problem_links).selectinload(AssignmentProblem.problem),
+                    selectinload(Assignment.targets).selectinload(AssignmentTarget.classroom),
+                    selectinload(Assignment.targets).selectinload(AssignmentTarget.student),
+                )
+                .order_by(Assignment.id.asc())
+                .limit(_CLASS_PAGE_SIZE)
+            )
+            .scalars()
+            .all()
+        )
+        if not rows:
+            break
+        for asgn in rows:
+            last_id = asgn.id
+            ordered_links = sorted(
+                asgn.problem_links,
+                key=lambda link: (int(link.sort_order), int(link.problem_id)),
+            )
+            class_targets = sorted(
+                (
+                    t
+                    for t in asgn.targets
+                    if t.target_type == "class" and t.class_id is not None
+                ),
+                key=lambda t: int(t.class_id or 0),
+            )
+            student_targets = sorted(
+                (
+                    t
+                    for t in asgn.targets
+                    if t.target_type == "student" and t.student_id is not None
+                ),
+                key=lambda t: int(t.student_id or 0),
+            )
+            yield {
+                "id": asgn.id,
+                "org_id": asgn.org_id,
+                "title": asgn.title,
+                "description": asgn.description,
+                "created_by": asgn.created_by,
+                "created_by_username": asgn.creator.username if asgn.creator is not None else None,
+                "status": asgn.status,
+                "published_at": _iso_utc(asgn.published_at),
+                "due_at": _iso_utc(asgn.due_at),
+                "hard_deadline": bool(asgn.hard_deadline),
+                "created_at": _iso_utc(asgn.created_at),
+                "updated_at": _iso_utc(asgn.updated_at),
+                "problems": [
+                    {
+                        "problem_id": link.problem_id,
+                        "problem_code": (
+                            link.problem.problem_code if link.problem is not None else None
+                        ),
+                        "sort_order": int(link.sort_order),
+                    }
+                    for link in ordered_links
+                ],
+                "targets": {
+                    "classes": [
+                        {
+                            "class_id": t.class_id,
+                            "class_name": t.classroom.name if t.classroom is not None else None,
+                        }
+                        for t in class_targets
+                    ],
+                    "students": [
+                        {
+                            "student_id": t.student_id,
+                            "username": t.student.username if t.student is not None else None,
+                            "display_name": (
+                                t.student.display_name if t.student is not None else None
+                            ),
+                        }
+                        for t in student_targets
+                    ],
+                },
+            }
+            for link in asgn.problem_links:
+                _safe_expunge(db, link)
+            for t in asgn.targets:
+                _safe_expunge(db, t)
+            _safe_expunge(db, asgn)
+
+
+def _iter_contests(db: Session, org_id: int) -> Iterator[dict[str, Any]]:
+    last_id = 0
+    while True:
+        rows = (
+            db.execute(
+                select(Contest)
+                .where(Contest.org_id == org_id, Contest.id > last_id)
+                .options(
+                    selectinload(Contest.creator),
+                    selectinload(Contest.target_classes).selectinload(
+                        ContestTargetClass.classroom
+                    ),
+                    selectinload(Contest.problem_links).selectinload(ContestProblem.problem),
+                    selectinload(Contest.participants).selectinload(ContestParticipant.user),
+                )
+                .order_by(Contest.id.asc())
+                .limit(_CLASS_PAGE_SIZE)
+            )
+            .scalars()
+            .all()
+        )
+        if not rows:
+            break
+        for contest in rows:
+            last_id = contest.id
+            ordered_classes = sorted(
+                contest.target_classes,
+                key=lambda item: int(item.class_id),
+            )
+            ordered_problems = sorted(
+                contest.problem_links,
+                key=lambda item: (int(item.sort_order), int(item.id)),
+            )
+            finalized_participants = sorted(
+                (p for p in contest.participants if bool(p.is_finalized)),
+                key=lambda p: (
+                    0 if p.final_rank is not None else 1,
+                    int(p.final_rank) if p.final_rank is not None else 10**9,
+                    int(p.user_id),
+                ),
+            )
+            yield {
+                "id": contest.id,
+                "org_id": contest.org_id,
+                "title": contest.title,
+                "description": contest.description,
+                "created_by": contest.created_by,
+                "created_by_username": (
+                    contest.creator.username if contest.creator is not None else None
+                ),
+                "scoring_mode": contest.scoring_mode,
+                "enrollment_mode": contest.enrollment_mode,
+                "has_access_code": bool(contest.access_code),
+                "status": contest.status,
+                "start_at": _iso_utc(contest.start_at),
+                "end_at": _iso_utc(contest.end_at),
+                "freeze_minutes_before_end": int(contest.freeze_minutes_before_end),
+                "unfrozen_at": _iso_utc(contest.unfrozen_at),
+                "upsolving_enabled": bool(contest.upsolving_enabled),
+                "is_exam_mode": bool(contest.is_exam_mode),
+                "hide_standings_from_students": bool(contest.hide_standings_from_students),
+                "disclose_exam_rank_to_students": bool(contest.disclose_exam_rank_to_students),
+                "lock_workspace_tree": bool(contest.lock_workspace_tree),
+                "single_device_lock": bool(contest.single_device_lock),
+                "announcements": list(contest.announcements_json or []),
+                "standings_version": int(contest.standings_version),
+                "finalized_at": _iso_utc(contest.finalized_at),
+                "created_at": _iso_utc(contest.created_at),
+                "updated_at": _iso_utc(contest.updated_at),
+                "target_classes": [
+                    {
+                        "class_id": tc.class_id,
+                        "class_name": tc.classroom.name if tc.classroom is not None else None,
+                    }
+                    for tc in ordered_classes
+                ],
+                "problems": [
+                    {
+                        "problem_id": cp.problem_id,
+                        "problem_code": cp.problem.problem_code if cp.problem is not None else None,
+                        "label": cp.label,
+                        "sort_order": int(cp.sort_order),
+                        "max_score": int(cp.max_score),
+                        "wrong_penalty": int(cp.wrong_penalty),
+                        "pinned_bundle_id": cp.pinned_bundle_id,
+                        "pinned_bundle_version": cp.pinned_bundle_version,
+                        "pinned_time_limit_ms": cp.pinned_time_limit_ms,
+                        "pinned_memory_limit_kb": cp.pinned_memory_limit_kb,
+                        "pinned_at": _iso_utc(cp.pinned_at),
+                    }
+                    for cp in ordered_problems
+                ],
+                "participants": [
+                    {
+                        "user_id": part.user_id,
+                        "username": part.user.username if part.user is not None else None,
+                        "display_name": part.user.display_name if part.user is not None else None,
+                        "enrolled_via": part.enrolled_via,
+                        "participation_status": part.participation_status,
+                        "submission_count": int(part.submission_count),
+                        "score": int(part.score),
+                        "solved_count": int(part.solved_count),
+                        "penalty": int(part.penalty),
+                        "last_effective_at": _iso_utc(part.last_effective_at),
+                        "final_rank": part.final_rank,
+                        "total_participants": part.total_participants,
+                        "final_score": part.final_score,
+                        "is_finalized": bool(part.is_finalized),
+                        "finalized_at": _iso_utc(part.finalized_at),
+                        "joined_at": _iso_utc(part.joined_at),
+                        "proctor_alert_count": len(parse_proctor_alerts(part.proctor_alerts_json)),
+                    }
+                    for part in finalized_participants
+                ],
+            }
+            for tc in contest.target_classes:
+                _safe_expunge(db, tc)
+            for cp in contest.problem_links:
+                _safe_expunge(db, cp)
+            for part in contest.participants:
+                _safe_expunge(db, part)
+            _safe_expunge(db, contest)
+
+
 def build_org_export_zip_atomic(
     db: Session,
     *,
@@ -1048,6 +1273,12 @@ def build_org_export_zip_atomic(
             )
             submission_count = writer.write_json_array(
                 "submissions/submissions.json", _iter_submissions(db, org_id)
+            )
+            assignment_count = writer.write_json_array(
+                "assignments.json", _iter_assignments(db, org_id)
+            )
+            contest_count = writer.write_json_array(
+                "contests.json", _iter_contests(db, org_id)
             )
 
             outer_bytes_before_problems = writer.current_compressed_bytes()
@@ -1119,6 +1350,8 @@ def build_org_export_zip_atomic(
                 "attendance_sessions": session_count,
                 "attendance_records": record_count,
                 "submissions": submission_count,
+                "assignments": assignment_count,
+                "contests": contest_count,
             }
             manifest_payload = {
                 "schema_version": "1.0",
@@ -1128,6 +1361,8 @@ def build_org_export_zip_atomic(
                 "org_name": org_name,
                 "org_status": org_status,
                 "exported_at": _iso_utc(dt.datetime.now(dt.timezone.utc)),
+                "assignments_count": assignment_count,
+                "contests_count": contest_count,
                 "counts": counts,
                 "problem_import_volumes": problem_import_volumes,
                 "files": writer.manifest_files,

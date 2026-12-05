@@ -13,10 +13,11 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models.attendance import AttendanceRecord, AttendanceSession, UserDailyCheckin
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
-from app.models.contest import Contest
+from app.models.contest import Contest, ContestParticipant
 from app.models.org_user import Organization, User, utc_now
 from app.models.problem import Problem, ProblemStatement, ProblemTopicTag, TopicTag
 from app.models.submission import Submission, UserProblemStatus
+from app.modules.assignments.progress import compute_student_assignment_progress_summaries
 from app.modules.attendance.domain import (
     AttendanceRecordStatus,
     compute_daily_checkin_streak,
@@ -32,11 +33,17 @@ from app.modules.auth.passwords import (
 )
 from app.modules.auth.schemas import UserSummaryResponse
 from app.modules.auth.types import ActorUser, AuthContext, Role, UserStatus
+from app.modules.contests.exam import parse_proctor_alerts
 from app.modules.contests.isolation import (
     active_contest_submission_exclusion_clause,
     get_unfinalized_contest_ids,
 )
-from app.modules.contests.scoring import should_mask_oi_submission
+from app.modules.contests.scoring import (
+    ContestStatus,
+    EnrollmentMode,
+    ParticipationStatus,
+    should_mask_oi_submission,
+)
 from app.modules.orgs.schemas import ClassStatus
 from app.modules.orgs.validators import validate_preferred_language
 from app.modules.problems.service import (
@@ -57,10 +64,14 @@ from app.modules.profiles.domain import (
     ClassAttendanceSummaryStats,
     ClassSeed,
     CsvRecentSubmissionRow,
+    RawContestParticipationData,
+    RawExamProctorAlertData,
     TopicMasteryCount,
     TopicTagNode,
     build_heatmap_365d,
     iter_student_summary_report_csv,
+    project_contest_history_and_trend,
+    project_exam_proctor_alerts,
     roll_up_topic_tag_mastery,
     safe_csv_filename_slug,
     summarize_attendance_entries,
@@ -69,13 +80,17 @@ from app.modules.profiles.domain import (
 )
 from app.modules.profiles.schemas import (
     ProfileAnalyticsResponse,
+    ProfileAssignmentProgressItem,
     ProfileAttendanceCalendarItem,
     ProfileAttendanceCounts,
     ProfileAttendanceOverview,
     ProfileClassAttendanceSummary,
     ProfileClassRef,
+    ProfileContestHistoryItem,
     ProfileDailyCheckinBadge,
     ProfileDifficultyBreakdown,
+    ProfileExamProctorAlertItem,
+    ProfilePercentileTrendPoint,
     ProfilePracticeOverview,
     ProfileRecentSubmissionItem,
     ProfileTopicMasteryItem,
@@ -84,8 +99,9 @@ from app.modules.profiles.schemas import (
 
 logger = logging.getLogger(__name__)
 
-_CACHE_SCHEMA_VERSION = 3
+_CACHE_SCHEMA_VERSION = 4
 _RECENT_SUBMISSIONS_LIMIT = 20
+_PROCTOR_ALERTS_LIMIT = 50
 
 
 def _choose_problem_title(statements: Sequence[ProblemStatement], fallback_code: str) -> str:
@@ -147,6 +163,52 @@ def _can_viewer_view_submission_detail(
     ):
         return False
     return True
+
+
+def _can_viewer_access_contest_proctor_data(
+    ctx: AuthContext,
+    contest: Contest | None,
+    *,
+    teacher_class_ids: set[int] | None,
+    target_student_class_ids: set[int] | None = None,
+) -> bool:
+    if contest is None:
+        return False
+    role = ctx.actor_user.role
+    if role == Role.STUDENT:
+        return False
+    if ctx.is_super_admin:
+        if ctx.is_acting_org and contest.org_id != ctx.effective_org_id:
+            return False
+        return True
+    if contest.org_id != ctx.effective_org_id:
+        return False
+    if role == Role.ORG_ADMIN:
+        return True
+    if role != Role.TEACHER:
+        return False
+
+    allowed_classes = teacher_class_ids or set()
+    target_class_ids = {int(tc.class_id) for tc in contest.target_classes}
+    is_creator = contest.created_by == ctx.actor_user.id
+    if target_class_ids:
+        shared_target_classes = target_class_ids & allowed_classes
+        if not shared_target_classes:
+            return False
+        if target_class_ids.issubset(allowed_classes):
+            return True
+        student_classes = target_student_class_ids or set()
+        return bool(shared_target_classes & student_classes)
+    if contest.enrollment_mode == EnrollmentMode.CLASSES.value:
+        return is_creator and contest.status == ContestStatus.DRAFT.value
+    if is_creator:
+        return True
+    if (
+        contest.enrollment_mode == EnrollmentMode.ORG_OPEN.value
+        and contest.status != ContestStatus.DRAFT.value
+    ):
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -468,6 +530,71 @@ def _compute_base_profile_snapshot(
             }
         )
 
+    contest_history_raw: list[dict[str, Any]] = []
+    exam_proctor_alerts_raw: list[dict[str, Any]] = []
+    if target.org_id is not None:
+        cp_rows = db.execute(
+            select(ContestParticipant, Contest)
+            .join(Contest, Contest.id == ContestParticipant.contest_id)
+            .where(
+                ContestParticipant.user_id == target.id,
+                ContestParticipant.org_id == target.org_id,
+                Contest.org_id == target.org_id,
+                Contest.status != ContestStatus.DRAFT.value,
+            )
+            .order_by(Contest.start_at.desc(), Contest.id.desc())
+        ).all()
+        for part, contest in cp_rows:
+            parsed_alerts = parse_proctor_alerts(part.proctor_alerts_json)
+            for alert in parsed_alerts:
+                exam_proctor_alerts_raw.append(
+                    {
+                        "contest_id": int(contest.id),
+                        "contest_title": contest.title,
+                        "switched_at": alert["switched_at"],
+                        "old_ip": alert["old_ip"],
+                        "new_ip": alert["new_ip"],
+                        "acknowledged_by": alert["acknowledged_by"],
+                        "acknowledged_at": alert["acknowledged_at"],
+                    }
+                )
+
+            if (
+                contest.status == ContestStatus.FINALIZED.value
+                and bool(part.is_finalized)
+                and part.participation_status != ParticipationStatus.ABSENT.value
+                and int(part.submission_count) >= 1
+                and part.final_rank is not None
+            ):
+                contest_history_raw.append(
+                    {
+                        "contest_id": int(contest.id),
+                        "title": contest.title,
+                        "scoring_mode": str(contest.scoring_mode),
+                        "start_at": contest.start_at.isoformat(),
+                        "final_score": (
+                            int(part.final_score)
+                            if part.final_score is not None
+                            else int(part.score)
+                        ),
+                        "solved_count": int(part.solved_count),
+                        "penalty": int(part.penalty),
+                        "final_rank": int(part.final_rank),
+                        "total_participants": int(part.total_participants or 0),
+                        "is_exam_mode": bool(contest.is_exam_mode),
+                        "disclose_exam_rank_to_students": bool(
+                            contest.disclose_exam_rank_to_students
+                        ),
+                        "proctor_alert_count": len(parsed_alerts),
+                    }
+                )
+
+        exam_proctor_alerts_raw.sort(
+            key=lambda item: (str(item["switched_at"]), int(item["contest_id"])),
+            reverse=True,
+        )
+        exam_proctor_alerts_raw = exam_proctor_alerts_raw[:_PROCTOR_ALERTS_LIMIT]
+
     return {
         "schema_version": _CACHE_SCHEMA_VERSION,
         "user_id": int(target.id),
@@ -498,6 +625,8 @@ def _compute_base_profile_snapshot(
             "last_checkin_date": checkin_dates[0].isoformat() if checkin_dates else None,
         },
         "recent_submissions": recent_submissions,
+        "contest_history_raw": contest_history_raw,
+        "exam_proctor_alerts_raw": exam_proctor_alerts_raw,
     }
 
 
@@ -601,17 +730,30 @@ def _project_snapshot_for_viewer(
         )
         live_problems = {int(p.id): p for p in prob_rows}
 
-    recent_contest_ids = list(
+    raw_contest_history = snapshot.get("contest_history_raw", [])
+    raw_proctor_alerts = snapshot.get("exam_proctor_alerts_raw", [])
+    all_contest_ids = list(
         dict.fromkeys(
-            int(item["context_id"])
-            for item in raw_recent
-            if item.get("context_type") == "contest" and item.get("context_id") is not None
+            [
+                int(item["context_id"])
+                for item in raw_recent
+                if item.get("context_type") == "contest" and item.get("context_id") is not None
+            ]
+            + [int(row["contest_id"]) for row in raw_contest_history if "contest_id" in row]
+            + [int(a["contest_id"]) for a in raw_proctor_alerts if "contest_id" in a]
         )
     )
     live_contests: dict[int, Contest] = {}
-    if recent_contest_ids:
+    if all_contest_ids:
         contest_rows = (
-            db.execute(select(Contest).where(Contest.id.in_(recent_contest_ids))).scalars().all()
+            db.execute(
+                select(Contest)
+                .options(selectinload(Contest.target_classes))
+                .where(Contest.id.in_(all_contest_ids))
+                .execution_options(populate_existing=True)
+            )
+            .scalars()
+            .all()
         )
         live_contests = {int(c.id): c for c in contest_rows}
 
@@ -663,6 +805,162 @@ def _project_snapshot_for_viewer(
                 created_at=dt.datetime.fromisoformat(str(item["created_at"])),
             )
         )
+
+    viewer_is_student = ctx.actor_user.role == Role.STUDENT
+    authorized_contest_ids: set[int] | None = None
+    if not viewer_is_student:
+        target_student_class_ids: set[int] = set()
+        if ctx.actor_user.role == Role.TEACHER and snapshot.get("org_id") is not None:
+            target_student_class_ids = {
+                int(cid)
+                for cid in db.execute(
+                    select(ClassStudent.class_id).where(
+                        ClassStudent.org_id == int(snapshot["org_id"]),
+                        ClassStudent.student_id == int(snapshot["user_id"]),
+                    )
+                )
+                .scalars()
+                .all()
+            }
+        authorized_contest_ids = {
+            cid
+            for cid, contest_obj in live_contests.items()
+            if _can_viewer_access_contest_proctor_data(
+                ctx,
+                contest_obj,
+                teacher_class_ids=access.allowed_class_ids,
+                target_student_class_ids=target_student_class_ids,
+            )
+        }
+
+    raw_contest_entries: list[RawContestParticipationData] = []
+    for row in raw_contest_history:
+        cid = int(row["contest_id"])
+        live_contest = live_contests.get(cid)
+        raw_contest_entries.append(
+            RawContestParticipationData(
+                contest_id=cid,
+                title=str(row["title"]),
+                scoring_mode=str(row["scoring_mode"]),
+                start_at=str(row["start_at"]),
+                final_score=int(row["final_score"]),
+                solved_count=int(row["solved_count"]),
+                penalty=int(row["penalty"]),
+                final_rank=int(row["final_rank"]),
+                total_participants=int(row["total_participants"]),
+                is_exam_mode=(
+                    bool(live_contest.is_exam_mode)
+                    if live_contest is not None
+                    else bool(row.get("is_exam_mode", False))
+                ),
+                disclose_exam_rank_to_students=(
+                    bool(live_contest.disclose_exam_rank_to_students)
+                    if live_contest is not None
+                    else False
+                ),
+                proctor_alert_count=int(row.get("proctor_alert_count", 0)),
+            )
+        )
+    projected_history, projected_trend = project_contest_history_and_trend(
+        raw_contest_entries,
+        viewer_is_student=viewer_is_student,
+        authorized_contest_ids=authorized_contest_ids,
+    )
+    contest_history_items = [
+        ProfileContestHistoryItem(
+            contest_id=item.contest_id,
+            title=item.title,
+            scoring_mode=item.scoring_mode,
+            start_at=dt.datetime.fromisoformat(item.start_at),
+            final_score=item.final_score,
+            solved_count=item.solved_count,
+            penalty=item.penalty,
+            final_rank=item.final_rank,
+            total_participants=item.total_participants,
+            percentile=item.percentile,
+            is_exam_mode=item.is_exam_mode,
+            rank_hidden=item.rank_hidden,
+            proctor_alert_count=item.proctor_alert_count,
+        )
+        for item in projected_history
+    ]
+    percentile_trend_items = [
+        ProfilePercentileTrendPoint(
+            contest_id=pt.contest_id,
+            title=pt.title,
+            start_at=dt.datetime.fromisoformat(pt.start_at),
+            final_rank=pt.final_rank,
+            total_participants=pt.total_participants,
+            percentile=pt.percentile,
+        )
+        for pt in projected_trend
+    ]
+
+    raw_alert_entries = [
+        RawExamProctorAlertData(
+            contest_id=int(a["contest_id"]),
+            contest_title=str(a["contest_title"]),
+            switched_at=str(a["switched_at"]),
+            old_ip=a.get("old_ip"),
+            new_ip=a.get("new_ip"),
+            acknowledged_by=(
+                int(a["acknowledged_by"]) if a.get("acknowledged_by") is not None else None
+            ),
+            acknowledged_at=(
+                str(a["acknowledged_at"]) if a.get("acknowledged_at") is not None else None
+            ),
+        )
+        for a in raw_proctor_alerts
+    ]
+    projected_alerts = project_exam_proctor_alerts(
+        raw_alert_entries,
+        viewer_is_student=viewer_is_student,
+        authorized_contest_ids=authorized_contest_ids,
+    )
+    exam_proctor_alert_items: list[ProfileExamProctorAlertItem] | None = (
+        None
+        if projected_alerts is None
+        else [
+            ProfileExamProctorAlertItem(
+                contest_id=a.contest_id,
+                contest_title=a.contest_title,
+                switched_at=a.switched_at,
+                old_ip=a.old_ip,
+                new_ip=a.new_ip,
+                acknowledged_by=a.acknowledged_by,
+                acknowledged_at=a.acknowledged_at,
+            )
+            for a in projected_alerts
+        ]
+    )
+
+    assignment_progress_items: list[ProfileAssignmentProgressItem] = []
+    if (
+        str(snapshot["role"]) == Role.STUDENT.value
+        and snapshot.get("org_id") is not None
+    ):
+        asgn_rows = compute_student_assignment_progress_summaries(
+            db,
+            org_id=int(snapshot["org_id"]),
+            student_id=int(snapshot["user_id"]),
+            now_utc=now_utc,
+            allowed_class_ids=access.allowed_class_ids,
+            limit=20,
+        )
+        assignment_progress_items = [
+            ProfileAssignmentProgressItem(
+                assignment_id=row.assignment_id,
+                title=row.title,
+                due_at=row.due_at,
+                hard_deadline=row.hard_deadline,
+                is_overdue=row.is_overdue,
+                completed_on_time=row.completed_on_time,
+                completed_late=row.completed_late,
+                total_problems=row.total_problems,
+                completion_rate=row.completion_rate,
+            )
+            for row in asgn_rows
+        ]
 
     manage_class_id: int | None = None
     if access.can_manage and visible_enrolled:
@@ -773,6 +1071,10 @@ def _project_snapshot_for_viewer(
             ),
         ),
         recent_submissions=recent_items,
+        contest_history=contest_history_items,
+        percentile_trend=percentile_trend_items,
+        assignment_progress=assignment_progress_items,
+        exam_proctor_alerts=exam_proctor_alert_items,
     )
 
 

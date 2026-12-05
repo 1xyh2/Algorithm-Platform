@@ -1190,7 +1190,32 @@ def update_contest(
         contest.updated_at = now
         db.commit()
         if disclose_changed and redis_cache is not None:
-            refresh_contest_standings_cache(db, redis_cache, contest.id)
+            from app.modules.profiles.cache import invalidate_profile_analytics_cache_many
+
+            try:
+                refresh_contest_standings_cache(db, redis_cache, contest.id)
+            except Exception:
+                logger.warning(
+                    "failed to refresh contest standings cache after disclosure update",
+                    extra={"contest_id": contest.id},
+                )
+            participant_uids = [
+                int(uid)
+                for uid in db.execute(
+                    select(ContestParticipant.user_id).where(
+                        ContestParticipant.contest_id == contest.id
+                    )
+                )
+                .scalars()
+                .all()
+            ]
+            try:
+                invalidate_profile_analytics_cache_many(redis_cache, participant_uids)
+            except Exception:
+                logger.warning(
+                    "failed to invalidate profile analytics cache after disclosure update",
+                    extra={"contest_id": contest.id},
+                )
         loaded = _load_contest_with_relations(db, contest.id)
         assert loaded is not None
         return _build_teach_contest_detail(
@@ -3822,6 +3847,7 @@ def acknowledge_contest_participant_alerts(
     scoped: OrgScopedAuthContext,
     contest_id: int,
     user_id: int,
+    redis_cache: Redis | None = None,
     audit_recorder: AuditRecorder | None = None,
     now_utc: dt.datetime | None = None,
 ) -> ProctorAlertsAcknowledgeResponse:
@@ -3884,6 +3910,10 @@ def acknowledge_contest_participant_alerts(
         )
         stage_audit_event(db, audit_event, audit_recorder=audit_recorder)
         db.commit()
+        if redis_cache is not None:
+            from app.modules.profiles.cache import invalidate_profile_analytics_cache
+
+            invalidate_profile_analytics_cache(redis_cache, user_id)
         if audit_recorder is not None:
             emit_post_commit_audit(audit_recorder, audit_event)
     else:

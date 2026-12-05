@@ -533,6 +533,9 @@ def ensure_student_exam_session_bound(
     stage_audit_event(db, audit_event, audit_recorder=audit_recorder)
     db.commit()
 
+    from app.modules.profiles.cache import invalidate_profile_analytics_cache
+
+    invalidate_profile_analytics_cache(redis_cache, ctx.actor_user.id)
     revoked = (
         revoke_all_user_sessions(
             redis_cache,
@@ -703,6 +706,9 @@ def handle_student_login_exam_handover(
         keep_session_id=new_session.session_id,
     )
     db.commit()
+    from app.modules.profiles.cache import invalidate_profile_analytics_cache
+
+    invalidate_profile_analytics_cache(redis_cache, user.id)
     if audit_recorder is not None:
         for event in staged_events:
             emit_post_commit_audit(audit_recorder, event)

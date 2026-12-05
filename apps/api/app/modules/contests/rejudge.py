@@ -697,8 +697,15 @@ def cancel_pending_org_rejudge_backlog(
 
         now = normalize_utc_naive(utc_now())
         is_mysql = is_mysql_session(db)
+        contest_status_by_id = {
+            int(row[0]): str(row[1])
+            for row in db.execute(
+                select(Contest.id, Contest.status).where(Contest.id.in_(restored_contest_ids))
+            ).all()
+        }
         for cid, uid in sorted(restored_participant_pairs):
-            refresh_contest_participant_score(db, contest_id=cid, user_id=uid, now=now)
+            if contest_status_by_id.get(cid) != ContestStatus.FINALIZED.value:
+                refresh_contest_participant_score(db, contest_id=cid, user_id=uid, now=now)
         db.commit()
 
         invalidated_users: set[int] = set()
@@ -917,10 +924,14 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
                         ).one_or_none()
                         if sub_row is not None:
                             r_uid, r_pid = int(sub_row[0]), int(sub_row[1])
-                            refresh_contest_participant_score(
-                                db, contest_id=contest_id, user_id=r_uid, now=now_restore
-                            )
-                            db.commit()
+                            contest_status = db.execute(
+                                select(Contest.status).where(Contest.id == contest_id)
+                            ).scalar_one_or_none()
+                            if contest_status != ContestStatus.FINALIZED.value:
+                                refresh_contest_participant_score(
+                                    db, contest_id=contest_id, user_id=r_uid, now=now_restore
+                                )
+                                db.commit()
                             finalized, aff_uids = finalize_contest_in_db(
                                 db,
                                 contest_id=contest_id,
@@ -948,10 +959,11 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
                                 now=now_restore,
                             )
                             db.commit()
-                            try:
-                                refresh_contest_standings_cache(db, redis_cache, contest_id)
-                            except Exception:
-                                pass
+                            if finalized or contest_status != ContestStatus.FINALIZED.value:
+                                try:
+                                    refresh_contest_standings_cache(db, redis_cache, contest_id)
+                                except Exception:
+                                    pass
                             for u in aff_uids:
                                 invalidate_profile_analytics_cache(redis_cache, u)
                     else:

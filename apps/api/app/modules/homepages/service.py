@@ -7,12 +7,27 @@ from collections.abc import Sequence
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.clock import normalize_utc_naive
+from app.models.assignment import Assignment, AssignmentProblem
 from app.models.attendance import AttendanceRecord, AttendanceSession
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
-from app.models.contest import Contest
+from app.models.contest import Contest, ContestParticipant
 from app.models.org_user import Organization, User, utc_now
 from app.models.problem import Problem, ProblemStatement
 from app.models.submission import Submission, UserProblemStatus
+from app.modules.assignments.domain import (
+    AssignmentStatus,
+    AssignmentTargetType,
+    compute_assignment_progress,
+    derive_assignment_cell_status,
+)
+from app.modules.assignments.progress import compute_student_assignment_progress_summaries
+from app.modules.assignments.service import (
+    _compute_teacher_matrix_scope,
+    _fetch_user_problem_status_map,
+    _is_problem_student_visible_in_org,
+    _resolve_target_students,
+)
 from app.modules.attendance.domain import (
     AttendanceRecordStatus,
     AttendanceSessionStatus,
@@ -33,14 +48,25 @@ from app.modules.auth.types import (
     Role,
     UserStatus,
 )
+from app.modules.contests.exam import count_unacknowledged_alerts
 from app.modules.contests.isolation import (
     active_contest_submission_exclusion_clause,
     get_unfinalized_contest_ids,
 )
-from app.modules.contests.scoring import should_mask_oi_submission
+from app.modules.contests.scoring import (
+    ContestStatus,
+    EffectiveContestPhase,
+    EnrolledVia,
+    EnrollmentMode,
+    derive_effective_contest_phase,
+    should_mask_oi_submission,
+)
+from app.modules.contests.service import _restrict_student_ids_for_partial_teacher
 from app.modules.homepages.judge_probe import probe_judge_engine
 from app.modules.homepages.schemas import (
     AdminHomeResponse,
+    DashboardAssignmentItem,
+    DashboardContestItem,
     DashboardDifficultyBreakdown,
     DashboardHomeResponse,
     DashboardPracticeSummary,
@@ -51,6 +77,8 @@ from app.modules.homepages.schemas import (
     OrgHomeResponse,
     StudentNeedingAttentionItem,
     TeachClassOption,
+    TeachHomeAssignmentItem,
+    TeachHomeContestItem,
     TeachHomeResponse,
     TeachProblemQueueSummary,
     TeachTodayAttendanceSummary,
@@ -150,6 +178,176 @@ def _build_session_items(
             )
         )
     return items
+
+
+def _build_dashboard_upcoming_assignments(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    now_utc: dt.datetime,
+) -> list[DashboardAssignmentItem]:
+    if ctx.actor_user.role != Role.STUDENT or ctx.actor_user.org_id is None:
+        return []
+    rows = compute_student_assignment_progress_summaries(
+        db,
+        org_id=int(ctx.actor_user.org_id),
+        student_id=ctx.actor_user.id,
+        now_utc=now_utc,
+        limit=10,
+    )
+    return [
+        DashboardAssignmentItem(
+            assignment_id=row.assignment_id,
+            title=row.title,
+            due_at=row.due_at,
+            hard_deadline=row.hard_deadline,
+            is_overdue=row.is_overdue,
+            completed_on_time=row.completed_on_time,
+            completed_late=row.completed_late,
+            total_problems=row.total_problems,
+            completion_rate=row.completion_rate,
+        )
+        for row in rows
+    ]
+
+
+def _build_dashboard_upcoming_contests(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    now_utc: dt.datetime,
+) -> list[DashboardContestItem]:
+    org_id = ctx.effective_org_id
+    if org_id is None:
+        return []
+
+    contests = (
+        db.execute(
+            select(Contest)
+            .options(selectinload(Contest.target_classes))
+            .where(
+                Contest.org_id == org_id,
+                Contest.status.in_((ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)),
+            )
+            .order_by(Contest.start_at.asc(), Contest.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    if not contests:
+        return []
+
+    active_candidates: list[tuple[Contest, EffectiveContestPhase]] = []
+    for contest in contests:
+        phase = derive_effective_contest_phase(
+            status=contest.status,
+            start_at=contest.start_at,
+            end_at=contest.end_at,
+            now_utc=now_utc,
+        )
+        if phase in (EffectiveContestPhase.SCHEDULED, EffectiveContestPhase.RUNNING):
+            active_candidates.append((contest, phase))
+    if not active_candidates:
+        return []
+
+    candidate_ids = [int(c.id) for c, _ in active_candidates]
+    part_rows = (
+        db.execute(
+            select(ContestParticipant).where(
+                ContestParticipant.contest_id.in_(candidate_ids),
+                ContestParticipant.user_id == ctx.actor_user.id,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    part_by_cid = {int(row.contest_id): row for row in part_rows}
+
+    student_cids: set[int] = set()
+    if ctx.actor_user.role == Role.STUDENT:
+        student_cids = {
+            int(cid)
+            for cid in db.execute(
+                select(ClassStudent.class_id)
+                .join(Classroom, Classroom.id == ClassStudent.class_id)
+                .where(
+                    ClassStudent.org_id == org_id,
+                    Classroom.org_id == org_id,
+                    ClassStudent.student_id == ctx.actor_user.id,
+                )
+            )
+            .scalars()
+            .all()
+        }
+
+    teacher_cids: set[int] = set()
+    if ctx.actor_user.role == Role.TEACHER:
+        teacher_cids = {
+            int(cid)
+            for cid in db.execute(
+                select(ClassTeacher.class_id).where(
+                    ClassTeacher.org_id == org_id,
+                    ClassTeacher.teacher_id == ctx.actor_user.id,
+                )
+            )
+            .scalars()
+            .all()
+        }
+
+    items: list[DashboardContestItem] = []
+    for contest, phase in active_candidates:
+        part = part_by_cid.get(int(contest.id))
+        target_cids = {int(tc.class_id) for tc in contest.target_classes}
+        if ctx.actor_user.role == Role.STUDENT:
+            if contest.enrollment_mode == EnrollmentMode.WHITELIST.value:
+                if part is None:
+                    continue
+                is_enrolled = True
+            elif contest.enrollment_mode == EnrollmentMode.CLASSES.value:
+                if (target_cids & student_cids) or (
+                    part is not None and part.enrolled_via == EnrolledVia.WHITELIST.value
+                ):
+                    is_enrolled = True
+                else:
+                    continue
+            else:
+                is_enrolled = part is not None
+        elif ctx.actor_user.role == Role.TEACHER:
+            if target_cids:
+                if not (target_cids & teacher_cids):
+                    continue
+            elif (
+                contest.created_by != ctx.actor_user.id
+                and contest.enrollment_mode != EnrollmentMode.ORG_OPEN.value
+            ):
+                continue
+            is_enrolled = True
+        else:
+            is_enrolled = True
+
+        items.append(
+            DashboardContestItem(
+                contest_id=int(contest.id),
+                title=contest.title,
+                scoring_mode=str(contest.scoring_mode),
+                effective_phase=phase.value,
+                start_at=contest.start_at,
+                end_at=contest.end_at,
+                is_exam_mode=bool(contest.is_exam_mode),
+                is_enrolled=is_enrolled,
+                single_device_lock=bool(contest.single_device_lock),
+                lock_workspace_tree=bool(contest.lock_workspace_tree),
+            )
+        )
+
+    items.sort(
+        key=lambda item: (
+            0 if item.effective_phase == EffectiveContestPhase.RUNNING.value else 1,
+            normalize_utc_naive(item.start_at),
+            item.contest_id,
+        )
+    )
+    return items[:10]
 
 
 def build_dashboard_home(
@@ -293,6 +491,17 @@ def build_dashboard_home(
             )
         )
 
+    upcoming_assignments = _build_dashboard_upcoming_assignments(
+        db,
+        ctx=ctx,
+        now_utc=effective_now,
+    )
+    upcoming_contests = _build_dashboard_upcoming_contests(
+        db,
+        ctx=ctx,
+        now_utc=effective_now,
+    )
+
     return DashboardHomeResponse(
         daily_checkin=daily_checkin,
         active_attendance_sessions=active_sessions,
@@ -308,6 +517,9 @@ def build_dashboard_home(
             ),
         ),
         recent_submissions=recent_submissions,
+        upcoming_assignments=upcoming_assignments,
+        upcoming_contests=upcoming_contests,
+        server_time_utc=effective_now,
     )
 
 
@@ -336,6 +548,334 @@ def _count_recent_submissions_7d(
     for uid, cnt in rows:
         counts[int(uid)] = int(cnt)
     return counts
+
+
+def _build_teach_ongoing_assignments(
+    db: Session,
+    *,
+    scoped: OrgScopedAuthContext,
+    visible_class_ids: Sequence[int],
+    selected_class_id: int | None,
+) -> list[TeachHomeAssignmentItem]:
+    teacher_class_ids = set(visible_class_ids)
+    if scoped.actor_user.role == Role.TEACHER and selected_class_id is None and not teacher_class_ids:
+        return []
+
+    rows = (
+        db.execute(
+            select(Assignment)
+            .options(
+                selectinload(Assignment.problem_links).selectinload(AssignmentProblem.problem),
+                selectinload(Assignment.targets),
+            )
+            .where(
+                Assignment.org_id == scoped.org_id,
+                Assignment.status == AssignmentStatus.PUBLISHED.value,
+            )
+            .order_by(
+                Assignment.due_at.is_(None).asc(),
+                Assignment.due_at.asc(),
+                Assignment.published_at.desc(),
+                Assignment.id.desc(),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not rows:
+        return []
+
+    matched: list[tuple[Assignment, list[int], list[int]]] = []
+    all_student_ids: set[int] = set()
+    all_problem_ids: set[int] = set()
+
+    for asgn in rows:
+        class_target_ids = {
+            int(t.class_id)
+            for t in asgn.targets
+            if t.target_type == AssignmentTargetType.CLASS.value and t.class_id is not None
+        }
+        if selected_class_id is not None:
+            if selected_class_id not in class_target_ids:
+                continue
+        elif scoped.actor_user.role == Role.TEACHER:
+            if not (class_target_ids & teacher_class_ids):
+                continue
+
+        visible_problem_ids = [
+            int(link.problem_id)
+            for link in asgn.problem_links
+            if link.problem.status == "published"
+            and _is_problem_student_visible_in_org(link.problem, scoped.org_id)
+        ]
+        restrict_class_ids, include_direct = _compute_teacher_matrix_scope(
+            scoped,
+            asgn,
+            teacher_class_ids,
+        )
+        resolved = _resolve_target_students(
+            db,
+            org_id=scoped.org_id,
+            targets=asgn.targets,
+            restrict_class_ids=restrict_class_ids,
+            include_direct_students=include_direct,
+            filter_class_id=selected_class_id,
+        )
+        student_ids = [int(entry.user.id) for entry in resolved]
+        all_student_ids.update(student_ids)
+        all_problem_ids.update(visible_problem_ids)
+        matched.append((asgn, visible_problem_ids, student_ids))
+        if len(matched) >= 10:
+            break
+
+    if not matched:
+        return []
+
+    status_map = _fetch_user_problem_status_map(
+        db,
+        user_ids=sorted(all_student_ids),
+        problem_ids=sorted(all_problem_ids),
+    )
+
+    items: list[TeachHomeAssignmentItem] = []
+    for asgn, visible_problem_ids, student_ids in matched:
+        if student_ids and visible_problem_ids:
+            rates: list[float] = []
+            for sid in student_ids:
+                cell_statuses = [
+                    derive_assignment_cell_status(
+                        status_map.get((sid, pid)),
+                        published_at=asgn.published_at,
+                        due_at=asgn.due_at,
+                        hard_deadline=bool(asgn.hard_deadline),
+                    )
+                    for pid in visible_problem_ids
+                ]
+                rates.append(compute_assignment_progress(cell_statuses).completion_rate)
+            avg_rate = round(sum(rates) / len(rates), 4)
+        else:
+            avg_rate = 0.0
+        items.append(
+            TeachHomeAssignmentItem(
+                assignment_id=int(asgn.id),
+                title=asgn.title,
+                due_at=asgn.due_at,
+                hard_deadline=bool(asgn.hard_deadline),
+                problem_count=len(visible_problem_ids),
+                target_student_count=len(student_ids),
+                avg_completion_rate=avg_rate,
+            )
+        )
+    return items
+
+
+def _build_teach_active_contests(
+    db: Session,
+    *,
+    scoped: OrgScopedAuthContext,
+    visible_class_ids: Sequence[int],
+    selected_class_id: int | None,
+    now_utc: dt.datetime,
+) -> list[TeachHomeContestItem]:
+    teacher_class_ids = set(visible_class_ids)
+    contests = (
+        db.execute(
+            select(Contest)
+            .options(
+                selectinload(Contest.target_classes),
+                selectinload(Contest.participants),
+            )
+            .where(
+                Contest.org_id == scoped.org_id,
+                Contest.status.in_((ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)),
+            )
+            .order_by(Contest.start_at.asc(), Contest.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    if not contests:
+        return []
+
+    items: list[TeachHomeContestItem] = []
+    for contest in contests:
+        phase = derive_effective_contest_phase(
+            status=contest.status,
+            start_at=contest.start_at,
+            end_at=contest.end_at,
+            now_utc=now_utc,
+        )
+        if phase not in (EffectiveContestPhase.SCHEDULED, EffectiveContestPhase.RUNNING):
+            continue
+
+        target_cids = {int(tc.class_id) for tc in contest.target_classes}
+        if selected_class_id is not None:
+            if selected_class_id not in target_cids:
+                continue
+        elif scoped.actor_user.role == Role.TEACHER:
+            if target_cids:
+                if not (target_cids & teacher_class_ids):
+                    continue
+            elif contest.enrollment_mode == EnrollmentMode.CLASSES.value:
+                continue
+            elif (
+                contest.created_by != scoped.actor_user.id
+                and contest.enrollment_mode != EnrollmentMode.ORG_OPEN.value
+            ):
+                continue
+
+        visible_student_ids = _restrict_student_ids_for_partial_teacher(
+            db,
+            scoped,
+            contest,
+            teacher_class_ids,
+        )
+        participants = [
+            p
+            for p in contest.participants
+            if visible_student_ids is None or int(p.user_id) in visible_student_ids
+        ]
+        unack_alerts = sum(
+            count_unacknowledged_alerts(p.proctor_alerts_json) for p in participants
+        )
+        items.append(
+            TeachHomeContestItem(
+                contest_id=int(contest.id),
+                title=contest.title,
+                scoring_mode=str(contest.scoring_mode),
+                effective_phase=phase.value,
+                start_at=contest.start_at,
+                end_at=contest.end_at,
+                is_exam_mode=bool(contest.is_exam_mode),
+                participant_count=len(participants),
+                unacknowledged_alert_count=unack_alerts,
+            )
+        )
+
+    items.sort(
+        key=lambda item: (
+            0 if item.effective_phase == EffectiveContestPhase.RUNNING.value else 1,
+            normalize_utc_naive(item.start_at),
+            item.contest_id,
+        )
+    )
+    return items[:10]
+
+
+def _count_overdue_incomplete_assignments_by_student(
+    db: Session,
+    *,
+    scoped: OrgScopedAuthContext,
+    target_attention_class_ids: Sequence[int],
+    selected_class_id: int | None,
+    student_classes: dict[int, list[int]],
+    teacher_class_ids: set[int],
+    now_utc: dt.datetime,
+) -> dict[int, int]:
+    if not student_classes:
+        return {}
+
+    overdue_assignments = (
+        db.execute(
+            select(Assignment)
+            .options(
+                selectinload(Assignment.problem_links).selectinload(AssignmentProblem.problem),
+                selectinload(Assignment.targets),
+            )
+            .where(
+                Assignment.org_id == scoped.org_id,
+                Assignment.status == AssignmentStatus.PUBLISHED.value,
+                Assignment.due_at.is_not(None),
+                Assignment.due_at < now_utc,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not overdue_assignments:
+        return {}
+
+    attention_class_set = set(target_attention_class_ids)
+    candidates: list[tuple[Assignment, list[int], list[int]]] = []
+    all_sids: set[int] = set()
+    all_pids: set[int] = set()
+
+    for asgn in overdue_assignments:
+        visible_pids = [
+            int(link.problem_id)
+            for link in asgn.problem_links
+            if link.problem.status == "published"
+            and _is_problem_student_visible_in_org(link.problem, scoped.org_id)
+        ]
+        if not visible_pids:
+            continue
+
+        class_targets = {
+            int(t.class_id)
+            for t in asgn.targets
+            if t.target_type == AssignmentTargetType.CLASS.value and t.class_id is not None
+        }
+        direct_targets = {
+            int(t.student_id)
+            for t in asgn.targets
+            if t.target_type == AssignmentTargetType.STUDENT.value and t.student_id is not None
+        }
+
+        affected_sids: list[int] = []
+        if class_targets:
+            if scoped.actor_user.role == Role.TEACHER and not (class_targets & teacher_class_ids):
+                continue
+            matched_classes = class_targets & attention_class_set
+            include_direct = selected_class_id is None and (
+                scoped.actor_user.role != Role.TEACHER
+                or class_targets.issubset(teacher_class_ids)
+            )
+            if not matched_classes and not include_direct:
+                continue
+            for sid, cids in student_classes.items():
+                if any(cid in matched_classes for cid in cids) or (
+                    include_direct and sid in direct_targets
+                ):
+                    affected_sids.append(sid)
+        else:
+            if selected_class_id is not None:
+                continue
+            if scoped.actor_user.role == Role.TEACHER and asgn.created_by != scoped.actor_user.id:
+                continue
+            for sid in student_classes:
+                if sid in direct_targets:
+                    affected_sids.append(sid)
+
+        if affected_sids:
+            all_sids.update(affected_sids)
+            all_pids.update(visible_pids)
+            candidates.append((asgn, visible_pids, affected_sids))
+
+    if not candidates:
+        return {}
+
+    status_map = _fetch_user_problem_status_map(
+        db,
+        user_ids=sorted(all_sids),
+        problem_ids=sorted(all_pids),
+    )
+
+    overdue_counts: dict[int, int] = defaultdict(int)
+    for asgn, visible_pids, affected_sids in candidates:
+        for sid in affected_sids:
+            cell_statuses = [
+                derive_assignment_cell_status(
+                    status_map.get((sid, pid)),
+                    published_at=asgn.published_at,
+                    due_at=asgn.due_at,
+                    hard_deadline=bool(asgn.hard_deadline),
+                )
+                for pid in visible_pids
+            ]
+            progress = compute_assignment_progress(cell_statuses)
+            if progress.completed_total < progress.total_problems:
+                overdue_counts[sid] += 1
+    return dict(overdue_counts)
 
 
 def build_teach_home(
@@ -604,14 +1144,26 @@ def build_teach_home(
             start_utc=seven_day_start_utc,
             end_utc=today_end_utc,
         )
+        overdue_counts = _count_overdue_incomplete_assignments_by_student(
+            db,
+            scoped=scoped,
+            target_attention_class_ids=target_attention_class_ids,
+            selected_class_id=selected_class_id,
+            student_classes=student_classes,
+            teacher_class_ids=set(visible_class_ids),
+            now_utc=effective_now,
+        )
 
         for sid, user in student_users.items():
             recent_subs = sub_counts.get(sid, 0)
             absent_info = absent_in_latest.get(sid)
             is_absent_latest = absent_info is not None
+            overdue_asgn_count = overdue_counts.get(sid, 0)
             reasons: list[str] = []
             if is_absent_latest:
                 reasons.append("absent_latest_closed_session")
+            if overdue_asgn_count > 0:
+                reasons.append("overdue_incomplete_assignment")
             if recent_subs == 0:
                 reasons.append("no_recent_submissions_7d")
             if not reasons:
@@ -628,6 +1180,7 @@ def build_teach_home(
                     recent_submissions_7d=recent_subs,
                     absent_latest_closed_session=is_absent_latest,
                     latest_closed_session_id=absent_info[1] if absent_info is not None else None,
+                    overdue_assignment_count=overdue_asgn_count,
                     reasons=reasons,
                 )
             )
@@ -635,10 +1188,26 @@ def build_teach_home(
         attention_items.sort(
             key=lambda item: (
                 0 if item.absent_latest_closed_session else 1,
+                0 if item.overdue_assignment_count > 0 else 1,
+                -item.overdue_assignment_count,
                 item.recent_submissions_7d,
                 item.student_id,
             )
         )
+
+    ongoing_assignments = _build_teach_ongoing_assignments(
+        db,
+        scoped=scoped,
+        visible_class_ids=visible_class_ids,
+        selected_class_id=selected_class_id,
+    )
+    active_contests = _build_teach_active_contests(
+        db,
+        scoped=scoped,
+        visible_class_ids=visible_class_ids,
+        selected_class_id=selected_class_id,
+        now_utc=effective_now,
+    )
 
     return TeachHomeResponse(
         organization=_acting_org_to_response(scoped.org),
@@ -651,6 +1220,9 @@ def build_teach_home(
         today_attendance=today_attendance,
         problem_queue=problem_queue,
         students_needing_attention=attention_items,
+        ongoing_assignments=ongoing_assignments,
+        active_contests=active_contests,
+        server_time_utc=effective_now,
     )
 
 
@@ -751,6 +1323,37 @@ def build_org_home(
         .all()
     )
 
+    active_assignments_count = int(
+        db.execute(
+            select(func.count(Assignment.id)).where(
+                Assignment.org_id == scoped.org_id,
+                Assignment.status == AssignmentStatus.PUBLISHED.value,
+            )
+        ).scalar_one()
+    )
+    contest_rows = db.execute(
+        select(Contest.status, Contest.start_at, Contest.end_at).where(
+            Contest.org_id == scoped.org_id
+        )
+    ).all()
+    active_contests_count = 0
+    running_contests_count = 0
+    finalized_contests_count = 0
+    for c_status, c_start, c_end in contest_rows:
+        if c_status == ContestStatus.FINALIZED.value:
+            finalized_contests_count += 1
+        phase = derive_effective_contest_phase(
+            status=c_status,
+            start_at=c_start,
+            end_at=c_end,
+            now_utc=effective_now,
+        )
+        if phase == EffectiveContestPhase.RUNNING:
+            running_contests_count += 1
+            active_contests_count += 1
+        elif phase == EffectiveContestPhase.SCHEDULED:
+            active_contests_count += 1
+
     return OrgHomeResponse(
         organization=_acting_org_to_response(scoped.org),
         actor_user_id=scoped.actor_user.id,
@@ -779,6 +1382,10 @@ def build_org_home(
             ),
             recent_sessions=_build_session_items(db, recent_sessions, class_names, effective_now),
         ),
+        active_assignments_count=active_assignments_count,
+        active_contests_count=active_contests_count,
+        running_contests_count=running_contests_count,
+        finalized_contests_count=finalized_contests_count,
     )
 
 
