@@ -284,9 +284,9 @@ fi
   E2E_BASE_URL="http://127.0.0.1:${NGINX_PORT}" \
   E2E_LIVE_STU1_ID="$E2E_STU1_ID" \
   E2E_LIVE_PROBLEM_CODE="$E2E_PROBLEM_CODE" \
-  npx playwright test s8-teaching-board.spec.ts
+  npx playwright test s8-teaching-board.spec.ts s8-whiteboard.spec.ts
 )
-pass "Multi-context Playwright E2E suite (s8-teaching-board.spec.ts) passed through Nginx"
+pass "Teaching board and whiteboard Playwright suites passed through Nginx"
 
 echo "=== 6. Tear down and assert zero leftover Docker resources ==="
 cleanup_stack

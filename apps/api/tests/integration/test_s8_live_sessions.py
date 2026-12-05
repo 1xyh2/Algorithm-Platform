@@ -881,6 +881,20 @@ def test_whiteboard_limits_student_raster_assets_snapshots_resume_and_orphan_gc(
                 err_delta_big = await _recv_type(ws_t1, "error")
                 assert err_delta_big["payload"]["code"] == "PAYLOAD_TOO_LARGE"
 
+                # Fill a second page through the same WS endpoint a drawing client uses.
+                target = created_pages[0]
+                for index in range(35):
+                    await ws_t1.send(_frame("wb.elements_delta", {
+                        "page_id": target,
+                        "elements": [{"id": f"stroke-{index}", "version": 1, "text": "x" * 60000}],
+                    }))
+                    if index == 34:
+                        rejected = await _recv_type(ws_t1, "error")
+                        assert rejected["payload"]["code"] == "WB_PAGE_SIZE_LIMIT_EXCEEDED"
+                    else:
+                        await _recv_type(ws_t1, "wb.elements_delta")
+                    await asyncio.sleep(0.05)
+
         asyncio.run(_wb_flow())
 
         snap_resp = t1_c.post(
@@ -934,6 +948,18 @@ def test_whiteboard_limits_student_raster_assets_snapshots_resume_and_orphan_gc(
 
         asyncio.run(_verify_resumed())
         t1_c.post(f"/api/v1/live-sessions/{resumed_pub}/end")
+
+        with sf() as db:
+            snapshot = db.get(LiveWhiteboardSnapshot, snap_id)
+            assert snapshot is not None
+            assert abs(snapshot.expires_at - snapshot.created_at - dt.timedelta(days=30)) < dt.timedelta(minutes=1)
+            snapshot.expires_at = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(seconds=1)
+            db.commit()
+        assert s1_c.get(f"/api/v1/whiteboard-snapshots/{snap_id}").status_code == 404
+        expired_resume = t1_c.post("/api/v1/live-sessions", json={
+            "class_id": fx["cls1_id"], "resume_snapshot_id": snap_id,
+        })
+        assert expired_resume.status_code == 410
 
         for _ in range(29):
             r = s1_c.post("/api/v1/assets", files={"file": ("rl.png", MINIMAL_PNG, "image/png")})

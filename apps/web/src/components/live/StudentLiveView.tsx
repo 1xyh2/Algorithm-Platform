@@ -273,6 +273,7 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
         {sessionEnded ? (
           <div className="sv-idle-stage" data-testid="student-session-ended">
             <h1 style={{ margin: 0, fontSize: 20, color: "#f8fafc" }}>Live Session Ended</h1>
+            <Link href={`/classes/${detail.class_id}/whiteboard-snapshots`}>Review whiteboard snapshots</Link>
             <p style={{ margin: 0, maxWidth: 440 }}>
               This classroom live session has ended (reason:{" "}
               {liveState.endReason ?? detail.end_reason ?? "manual"}).
