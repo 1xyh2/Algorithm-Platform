@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { test } from "./phase3-fixtures";
+import { publishProblemDiscussion, test } from "./phase3-fixtures";
 
 test("an assigned solution and its problem discussion reach the organization export", async ({
   teacher, page: student, admin, problemCode,
@@ -62,10 +62,8 @@ test("an assigned solution and its problem discussion reach the organization exp
   await student.getByTestId("problem-disc-title-input").fill(title);
   const explanation = "Adding the two input values passes the sample.";
   await student.getByTestId("problem-disc-editor-textarea").fill(explanation);
-  await student.getByTestId("problem-disc-submit-btn").click();
-  await student.getByRole("link", { name: title, exact: true }).click();
+  const threadId = await publishProblemDiscussion(student);
   await expect(student.getByTestId("detail-content")).toContainText(explanation);
-  const threadId = Number(new URL(student.url()).pathname.split("/").pop());
 
   await admin.goto("/org/settings");
   const queued = admin.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/api/v1/org/exports"));

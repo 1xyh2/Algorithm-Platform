@@ -35,3 +35,16 @@ export const test = base.extend<Record<Role, Page> & { problemCode: string }>({
     await use(code);
   },
 });
+
+export async function publishProblemDiscussion(page: Page) {
+  const created = page.waitForResponse(response =>
+    response.request().method() === "POST" && new URL(response.url()).pathname === "/api/v1/discussions"
+  );
+  await page.getByTestId("problem-disc-submit-btn").click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const { id }: { id: number } = await response.json();
+  expect(id).toBeGreaterThan(0);
+  await page.goto(`/discussions/${id}`);
+  return id;
+}

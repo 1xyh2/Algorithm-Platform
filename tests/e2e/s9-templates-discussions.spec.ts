@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { test } from "./phase3-fixtures";
+import { publishProblemDiscussion, test } from "./phase3-fixtures";
 
 test("students publish, revise and import a template before a teacher demotes it", async ({
   student, peer, teacher,
@@ -118,11 +118,9 @@ test("a problem discussion retains its image, math and accepted reply through lo
     }, "image/png"));
   });
   await expect(draft).toHaveValue(/!\[diagram\]\(\/api\/v1\/assets\//);
-  await student.getByTestId("problem-disc-submit-btn").click();
-  await student.getByRole("link", { name: title, exact: true }).click();
+  const id = await publishProblemDiscussion(student);
   await expect(student.getByTestId("detail-title")).toHaveText(title);
   const url = student.url();
-  const id = new URL(url).pathname.split("/").pop();
   const content = student.getByTestId("detail-content");
   await expect(content.locator(".katex")).toBeVisible();
   await expect(content.getByAltText("diagram")).toHaveJSProperty("naturalWidth", 1);
@@ -134,7 +132,22 @@ test("a problem discussion retains its image, math and accepted reply through lo
     const result = peer.waitForResponse(r => r.url().includes("/api/v1/discussions?") &&
       new URL(r.url()).searchParams.get("q") === query);
     await peer.getByTestId("disc-search-submit").click();
-    expect((await result).ok()).toBeTruthy();
+    const firstPage = await result;
+    expect(firstPage.ok()).toBeTruthy();
+    let matches = await firstPage.json();
+    while (!matches.items.some((item: { id: number }) => item.id === id) &&
+      matches.page * matches.page_size < matches.total) {
+      const nextPage = matches.page + 1;
+      const next = peer.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/v1/discussions" && url.searchParams.get("q") === query &&
+          Number(url.searchParams.get("page")) === nextPage;
+      });
+      await peer.getByRole("button", { name: "Next", exact: true }).click();
+      const response = await next;
+      expect(response.ok()).toBeTruthy();
+      matches = await response.json();
+    }
     if (query.endsWith("nomatch")) {
       await expect(peer.getByTestId("discussions-empty")).toBeVisible();
     } else {
@@ -207,4 +220,7 @@ test("a problem discussion retains its image, math and accepted reply through lo
   await expect(content.getByAltText("diagram")).toHaveJSProperty("naturalWidth", 1);
   await expect(student.getByTestId(/^reply-accepted-badge-/)).toBeVisible();
   await expect(student.getByTestId(/^reply-children-/)).toContainText("That explains the bound.");
+  await teacher.reload();
+  await teacher.getByTestId("detail-pin-btn").click();
+  await expect(teacher.getByTestId("detail-pin-btn")).toHaveText("Pin");
 });
