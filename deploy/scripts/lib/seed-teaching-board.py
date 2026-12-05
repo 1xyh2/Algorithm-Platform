@@ -75,6 +75,8 @@ with Session(engine) as db:
     stu2 = mk_user("e2e_live_stu2", "Live Student Two", "student")
     exam_stu = mk_user("e2e_live_exam_stu", "Exam Locked Student", "student")
 
+    mk_user("e2e_live_org_admin", "Live Org Admin", "org_admin")
+
     live_cls = Classroom(org_id=org.id, name="OI Live Class A", status="active")
     exam_cls = Classroom(org_id=org.id, name="OI Exam Class B", status="active")
     db.add_all([live_cls, exam_cls])
