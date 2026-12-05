@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
@@ -30,6 +31,7 @@ import {
   reduceLiveSessionState,
   shouldSendFocusSet,
   type BoardWorkspaceMode,
+  type WhiteboardPageCommand,
   type FocusSyncKey,
   type GridFilterMode,
   type LiveSessionAction,
@@ -70,7 +72,6 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
   const [startAttendanceGrace, setStartAttendanceGrace] = useState("2");
   const [startingSession, setStartingSession] = useState(false);
   const [endingSession, setEndingSession] = useState(false);
-  const [savingSnapshot, setSavingSnapshot] = useState(false);
 
   const [linkedAttendanceOpen, setLinkedAttendanceOpen] = useState(false);
   const [linkedAttendanceDetail, setLinkedAttendanceDetail] =
@@ -336,6 +337,25 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
     liveState.stateSyncGeneration,
   ]);
 
+  function sendPageCommand(command: WhiteboardPageCommand) {
+    const client = wsClientRef.current;
+    if (!client) return false;
+    let sent: boolean;
+    switch (command.kind) {
+      case "create":
+        sent = client.sendWbPageCreate();
+        break;
+      case "select":
+        sent = client.sendWbPageSelect(command.pageId);
+        break;
+      case "delete":
+        sent = client.sendWbPageDelete(command.pageId);
+        break;
+    }
+    if (sent) dispatch({ kind: "local.wb_page_sent", command });
+    return sent;
+  }
+
   const handleStartSession = async () => {
     if (selectedClassId === null) {
       return;
@@ -415,16 +435,15 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
     }
   };
 
-  const handleSaveSnapshot = async (label?: string) => {
+  const handleSaveSnapshot = async (label?: string, preview?: string) => {
     if (!activeSession) {
       return;
     }
-    setSavingSnapshot(true);
     setPageError(null);
     try {
       const snap = await createManualWhiteboardSnapshot(
         activeSession.public_id,
-        { label: label ?? null },
+        { label: label ?? null, preview_asset_id: preview },
         targetOrgId,
       );
       setStatusNotice(`Saved whiteboard snapshot #${snap.id} (${snap.page_count} page(s)).`);
@@ -434,8 +453,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
           ? err.message
           : "Failed to save whiteboard snapshot",
       );
-    } finally {
-      setSavingSnapshot(false);
+      throw err;
     }
   };
 
@@ -742,6 +760,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                     ))}
                   </select>
                 </label>
+                {selectedClassId && snapshots.length > 0 && <Link href={`/classes/${selectedClassId}/whiteboard-snapshots`}>Review whiteboard snapshots</Link>}
 
                 <div
                   style={{
@@ -812,37 +831,12 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
             )}
           </div>
         </div>
-      ) : workspaceMode === "whiteboard" ? (
-        <div className="tb-workspace-body">
-          <WhiteboardStageSlot
-            session={
-              liveState.session ?? {
-                id: activeSession.id,
-                public_id: activeSession.public_id,
-                org_id: activeSession.org_id,
-                class_id: activeSession.class_id,
-                class_name: activeSession.class_name,
-                title: activeSession.title,
-                status: activeSession.status,
-                started_at: activeSession.started_at,
-              }
-            }
-            wsClient={wsClientRef.current}
-            whiteboard={liveState.whiteboard}
-            mode="whiteboard"
-            isOnAir={
-              liveState.stage.mode === "whiteboard" || liveState.stage.mode === "split"
-            }
-            savingSnapshot={savingSnapshot}
-            onSaveSnapshot={handleSaveSnapshot}
-            onToggleBroadcastWhiteboard={() =>
-              handleSetStage(liveState.stage.mode === "whiteboard" ? "idle" : "whiteboard")
-            }
-          />
-        </div>
-      ) : workspaceMode === "split" ? (
-        <div className="tb-split-panes" data-testid="board-split-view">
-          {splitTargetStudent ? (
+      ) : (
+        <div
+          className={workspaceMode === "split" ? "tb-split-panes" : "tb-workspace-body"}
+          data-testid={workspaceMode === "split" ? "board-split-view" : undefined}
+        >
+          {workspaceMode === "split" && (splitTargetStudent ? (
             <FocusDrawer
               inline
               sessionPublicId={activeSession.public_id}
@@ -866,72 +860,64 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                 with the Live Whiteboard.
               </p>
             </div>
-          )}
+          ))}
           <WhiteboardStageSlot
-            session={
-              liveState.session ?? {
-                id: activeSession.id,
-                public_id: activeSession.public_id,
-                org_id: activeSession.org_id,
-                class_id: activeSession.class_id,
-                class_name: activeSession.class_name,
-                title: activeSession.title,
-                status: activeSession.status,
-                started_at: activeSession.started_at,
-              }
-            }
+            key={`${activeSession.public_id}:${liveState.stateSyncGeneration}`}
+            sessionPublicId={activeSession.public_id}
             wsClient={wsClientRef.current}
             whiteboard={liveState.whiteboard}
-            mode="split"
+            pendingCommand={liveState.pendingPageCommand}
+            sendPageCommand={sendPageCommand}
+            mode={workspaceMode}
             isOnAir={
               liveState.stage.mode === "whiteboard" || liveState.stage.mode === "split"
             }
-            savingSnapshot={savingSnapshot}
             onSaveSnapshot={handleSaveSnapshot}
             onToggleBroadcastWhiteboard={() =>
               handleSetStage(liveState.stage.mode === "whiteboard" ? "idle" : "whiteboard")
             }
           />
-        </div>
-      ) : (
-        <div className="tb-workspace-body">
-          <LiveGridPanel
-            gridView={gridView}
-            filter={gridFilter}
-            focusedStudentId={focusedStudentId}
-            stage={liveState.stage}
-            codeByStudentId={liveState.codeByStudentId}
-            annotationsByStudentId={liveState.annotationsByStudentId}
-            classStudents={selectedClass?.students ?? []}
-            onFilterChange={(next) => {
-              setGridFilter(next);
-              setGridPage(1);
-            }}
-            onPageChange={(nextPage) => setGridPage(nextPage)}
-            onFocusStudent={(sid) => setFocusedStudentId(sid)}
-            onShowcaseStudent={(sid, anon) =>
-              handleSetStage("showcase_code", { studentId: sid, anonymous: anon })
-            }
-            onForceStopStudent={(sid) => wsClientRef.current?.sendShareForceStop(sid)}
-            onInviteStudent={(sid, msg) => wsClientRef.current?.sendShareInvite(sid, msg)}
-          />
+          {workspaceMode === "grid" && (
+            <>
+              <LiveGridPanel
+                gridView={gridView}
+                filter={gridFilter}
+                focusedStudentId={focusedStudentId}
+                stage={liveState.stage}
+                codeByStudentId={liveState.codeByStudentId}
+                annotationsByStudentId={liveState.annotationsByStudentId}
+                classStudents={selectedClass?.students ?? []}
+                onFilterChange={(next) => {
+                  setGridFilter(next);
+                  setGridPage(1);
+                }}
+                onPageChange={(nextPage) => setGridPage(nextPage)}
+                onFocusStudent={(sid) => setFocusedStudentId(sid)}
+                onShowcaseStudent={(sid, anon) =>
+                  handleSetStage("showcase_code", { studentId: sid, anonymous: anon })
+                }
+                onForceStopStudent={(sid) => wsClientRef.current?.sendShareForceStop(sid)}
+                onInviteStudent={(sid, msg) => wsClientRef.current?.sendShareInvite(sid, msg)}
+              />
 
-          {focusedStudent ? (
-            <FocusDrawer
-              sessionPublicId={activeSession.public_id}
-              student={focusedStudent}
-              snapshot={liveState.codeByStudentId[focusedStudent.student_id] ?? null}
-              annotations={liveState.annotationsByStudentId[focusedStudent.student_id] ?? []}
-              stage={liveState.stage}
-              myConnId={liveState.teacherSelf.conn_id}
-              myUserId={user.id}
-              actingOrgId={targetOrgId}
-              wsClient={wsClientRef.current}
-              onClose={() => setFocusedStudentId(null)}
-              onPromoteStage={(mode, opts) => handleSetStage(mode, opts)}
-              onEnterSplitMode={() => setWorkspaceMode("split")}
-            />
-          ) : null}
+              {focusedStudent ? (
+                <FocusDrawer
+                  sessionPublicId={activeSession.public_id}
+                  student={focusedStudent}
+                  snapshot={liveState.codeByStudentId[focusedStudent.student_id] ?? null}
+                  annotations={liveState.annotationsByStudentId[focusedStudent.student_id] ?? []}
+                  stage={liveState.stage}
+                  myConnId={liveState.teacherSelf.conn_id}
+                  myUserId={user.id}
+                  actingOrgId={targetOrgId}
+                  wsClient={wsClientRef.current}
+                  onClose={() => setFocusedStudentId(null)}
+                  onPromoteStage={(mode, opts) => handleSetStage(mode, opts)}
+                  onEnterSplitMode={() => setWorkspaceMode("split")}
+                />
+              ) : null}
+            </>
+          )}
         </div>
       )}
 

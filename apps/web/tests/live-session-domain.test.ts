@@ -1009,3 +1009,29 @@ test("stop followed immediately by reshare preserves new shared_file_key across 
   assert.equal(state.studentSelf.shared_file_key, "file-b");
   assert.equal(state.studentSelf.pending_share_file_key, null);
 });
+
+test("manual page selection waits for its target or an authoritative session sync", () => {
+  const selection = { kind: "select", pageId: "page-2" } as const;
+  const pending = reduceLiveSessionState(createInitialLiveSessionState(), {
+    kind: "local.wb_page_sent",
+    command: selection,
+  });
+  const frame = (type: string, payload: Record<string, unknown>) => ({
+    kind: "server.frame" as const,
+    frame: { v: 1, seq: 1, ts: null, type, payload },
+  });
+  const otherPage = reduceLiveSessionState(pending, frame("wb.page_selected", {
+    page_id: "page-3", active_page_id: "page-3",
+  }));
+  assert.deepEqual(otherPage.pendingPageCommand, selection);
+  assert.equal(reduceLiveSessionState(otherPage, frame("wb.page_selected", {
+    page_id: "page-2", active_page_id: "page-2",
+  })).pendingPageCommand, null);
+
+  const reconnecting = reduceLiveSessionState(pending, { kind: "ws.reconnecting" });
+  assert.deepEqual(reconnecting.pendingPageCommand, selection);
+  assert.equal(reduceLiveSessionState(reconnecting, frame("session.state_sync", {
+    role_in_session: "teacher", whiteboard: pending.whiteboard,
+  })).pendingPageCommand, null);
+  assert.equal(reduceLiveSessionState(pending, { kind: "local.reset" }).pendingPageCommand, null);
+});

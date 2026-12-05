@@ -250,3 +250,21 @@ test("LiveSessionWsClient supports empty grid.subscribe (whiteboard/split) and r
 
   client.disconnect();
 });
+
+test("whiteboard frames accept asset URLs and reject nested inline image data", () => {
+  const socket = new FakeSocket();
+  const client = new LiveSessionWsClient({
+    url: "ws://class.test",
+    createSocket: () => socket,
+    onAction: () => {},
+    timers: createFakeTimers().scheduler,
+  });
+  client.connect();
+  socket.open();
+  const before = socket.sent.length;
+  assert.equal(client.sendWbElementsDelta({ elements: [], files: { f: { dataURL: "data:image/png;base64,AA==" } } }), false);
+  assert.equal(socket.sent.length, before);
+  assert.equal(client.sendWbElementsDelta({ elements: [], files: { f: { url: "/api/v1/assets/20ab2b70-9876-451e-a450-123456789abc" } } }), true);
+  assert.equal(socket.sent.length, before + 1);
+  client.disconnect();
+});

@@ -4,13 +4,15 @@
   "private": true,
   "scripts": {
     "prepare:monaco": "node scripts/copy-monaco-assets.mjs",
-    "dev": "npm run prepare:monaco && next dev",
-    "build": "npm run prepare:monaco && next build",
+    "dev": "npm run prepare:monaco && npm run prepare:excalidraw && next dev",
+    "build": "npm run prepare:monaco && npm run prepare:excalidraw && next build",
     "start": "next start",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prepare:excalidraw": "node scripts/copy-excalidraw-assets.mjs"
   },
   "dependencies": {
+    "@excalidraw/excalidraw": "0.18.0",
     "@monaco-editor/react": "^4.7.0",
     "katex": "^0.19.1",
     "monaco-editor": "^0.52.2",
