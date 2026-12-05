@@ -1,5 +1,6 @@
 "use client";
 
+import { WhiteboardCanvas } from "./WhiteboardCanvas";
 import type { LiveSessionMeta, LiveWhiteboardState } from "@/lib/live-session-domain";
 import type { LiveSessionWsClient } from "@/lib/live-ws-client";
 
@@ -9,8 +10,7 @@ export interface WhiteboardStageSlotProps {
   whiteboard: LiveWhiteboardState;
   mode: "whiteboard" | "split";
   isOnAir: boolean;
-  savingSnapshot?: boolean;
-  onSaveSnapshot?: (label?: string) => Promise<void>;
+  onSaveSnapshot?: (label?: string, preview?: string) => Promise<void>;
   onToggleBroadcastWhiteboard?: () => void;
 }
 
@@ -20,7 +20,6 @@ export function WhiteboardStageSlot({
   whiteboard,
   mode,
   isOnAir,
-  savingSnapshot = false,
   onSaveSnapshot,
   onToggleBroadcastWhiteboard,
 }: WhiteboardStageSlotProps) {
@@ -37,7 +36,6 @@ export function WhiteboardStageSlot({
       <div className="tb-wb-toolbar">
         <div className="tb-topbar-group">
           <strong style={{ fontSize: 13 }}>Live Whiteboard</strong>
-          <span className="tb-route-pill">S8.3 Excalidraw Slot</span>
           <div className="tb-segmented" role="tablist" aria-label="Whiteboard pages">
             {whiteboard.pages.map((page, idx) => (
               <button
@@ -75,17 +73,6 @@ export function WhiteboardStageSlot({
               Delete {activePage.title}
             </button>
           ) : null}
-          {onSaveSnapshot ? (
-            <button
-              type="button"
-              className="tb-btn tb-btn-xs"
-              data-testid="wb-save-snapshot-btn"
-              disabled={savingSnapshot}
-              onClick={() => void onSaveSnapshot()}
-            >
-              {savingSnapshot ? "Saving..." : "Save Snapshot"}
-            </button>
-          ) : null}
           {onToggleBroadcastWhiteboard ? (
             <button
               type="button"
@@ -99,22 +86,7 @@ export function WhiteboardStageSlot({
         </div>
       </div>
 
-      <div className="tb-wb-canvas-placeholder">
-        <strong style={{ fontSize: 15, color: "var(--text-primary)" }}>
-          {activePage?.title ?? "Page 1"} · Live Whiteboard Ready
-        </strong>
-        <p style={{ margin: 0, maxWidth: 460, fontSize: 13 }}>
-          Synchronized multi-page whiteboard container ({whiteboard.pages.length}/10 pages,{" "}
-          {whiteboard.elements.length} elements, v{whiteboard.page_version}). Excalidraw canvas
-          mounts directly into this slot in S8.3.
-        </p>
-        <div className="tb-topbar-group">
-          <span className="tb-badge">Mode: {mode}</span>
-          <span className="tb-badge">
-            Stage: {isOnAir ? "Broadcasting Whiteboard" : "Private Local Canvas"}
-          </span>
-        </div>
-      </div>
+      <WhiteboardCanvas key={whiteboard.active_page_id} board={whiteboard} client={wsClient} save={onSaveSnapshot} />
     </section>
   );
 }

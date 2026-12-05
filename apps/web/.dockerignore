@@ -4,3 +4,4 @@ public/monaco/
 .env
 .env.*
 *.log
+public/excalidraw/fonts/

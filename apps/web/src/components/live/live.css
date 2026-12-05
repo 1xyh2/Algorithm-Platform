@@ -720,6 +720,20 @@
   color: var(--text-secondary);
 }
 
+.wb-canvas, .wb-surface {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 240px;
+  min-width: 0;
+}
+
+.wb-surface { position: relative; overflow: hidden; }
+.wb-surface > .excalidraw { position: absolute; inset: 0; }
+.wb-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 4px 12px; background: var(--bg-surface); }
+.wb-actions form { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.wb-laser { position: absolute; width: 10px; height: 10px; border-radius: 50%; background: red; transform: translate(-50%, -50%); pointer-events: none; z-index: 4; }
+
 .tb-launch-wrap {
   flex: 1;
   display: flex;

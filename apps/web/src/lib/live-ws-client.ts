@@ -122,7 +122,9 @@ export class LiveSessionWsClient {
       payload,
     };
     try {
-      this.socket.send(JSON.stringify(envelope));
+      const frame = JSON.stringify(envelope);
+      if (type.startsWith("wb.") && /data:image\//i.test(frame)) return false;
+      this.socket.send(frame);
       return true;
     } catch {
       return false;

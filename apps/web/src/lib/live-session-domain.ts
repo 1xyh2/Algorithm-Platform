@@ -148,6 +148,7 @@ export interface LiveWhiteboardViewport {
 }
 
 export interface LiveWhiteboardState {
+  pointer?: { page_id: string; x: number; y: number; visible: boolean };
   active_page_id: string;
   pages: LiveWhiteboardPageSummary[];
   elements: Record<string, unknown>[];
@@ -463,7 +464,7 @@ function parseStage(raw: unknown): LiveBroadcastStage {
   };
 }
 
-function parseWhiteboardState(raw: unknown): LiveWhiteboardState {
+export function parseWhiteboardState(raw: unknown): LiveWhiteboardState {
   const rec = asRecord(raw);
   if (!rec) {
     return createDefaultWhiteboard();
@@ -1799,7 +1800,12 @@ function reduceServerFrame(
     }
     for (const el of incomingElements) {
       const id = asString(el.id);
-      if (id) {
+      if (!id) continue;
+      const current = byId.get(id);
+      const version = asNumber(el.version) ?? 0;
+      const previousVersion = asNumber(current?.version) ?? -1;
+      if (version > previousVersion || (version === previousVersion &&
+        (asNumber(el.versionNonce) ?? 0) >= (asNumber(current?.versionNonce) ?? 0))) {
         byId.set(id, el);
       }
     }
@@ -1809,10 +1815,19 @@ function reduceServerFrame(
       whiteboard: {
         ...state.whiteboard,
         elements: Array.from(byId.values()),
-        files: { ...state.whiteboard.files, ...incomingFiles },
+        files: Object.keys(incomingFiles).length ? { ...state.whiteboard.files, ...incomingFiles } : state.whiteboard.files,
         page_version: asNumber(payload.page_version) ?? state.whiteboard.page_version,
       },
     };
+  }
+
+  if (type === "wb.pointer") {
+    const x = asNumber(payload.x);
+    const y = asNumber(payload.y);
+    if (x === null || y === null || payload.page_id !== state.whiteboard.active_page_id) return state;
+    return { ...state, whiteboard: { ...state.whiteboard, pointer: {
+      page_id: state.whiteboard.active_page_id, x, y, visible: payload.visible === true,
+    } } };
   }
 
   if (type === "wb.viewport") {

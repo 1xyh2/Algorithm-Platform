@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
@@ -70,7 +71,6 @@ export function TeachingBoardView() {
   const [startAttendanceGrace, setStartAttendanceGrace] = useState("2");
   const [startingSession, setStartingSession] = useState(false);
   const [endingSession, setEndingSession] = useState(false);
-  const [savingSnapshot, setSavingSnapshot] = useState(false);
 
   const [linkedAttendanceOpen, setLinkedAttendanceOpen] = useState(false);
   const [linkedAttendanceDetail, setLinkedAttendanceDetail] =
@@ -414,16 +414,15 @@ export function TeachingBoardView() {
     }
   };
 
-  const handleSaveSnapshot = async (label?: string) => {
+  const handleSaveSnapshot = async (label?: string, preview?: string) => {
     if (!activeSession) {
       return;
     }
-    setSavingSnapshot(true);
     setPageError(null);
     try {
       const snap = await createManualWhiteboardSnapshot(
         activeSession.public_id,
-        { label: label ?? null },
+        { label: label ?? null, preview_asset_id: preview },
         targetOrgId,
       );
       setStatusNotice(`Saved whiteboard snapshot #${snap.id} (${snap.page_count} page(s)).`);
@@ -433,8 +432,7 @@ export function TeachingBoardView() {
           ? err.message
           : "Failed to save whiteboard snapshot",
       );
-    } finally {
-      setSavingSnapshot(false);
+      throw err;
     }
   };
 
@@ -740,6 +738,7 @@ export function TeachingBoardView() {
                     ))}
                   </select>
                 </label>
+                {selectedClassId && snapshots.length > 0 && <Link href={`/classes/${selectedClassId}/whiteboard-snapshots`}>Review whiteboard snapshots</Link>}
 
                 <div
                   style={{
@@ -810,7 +809,7 @@ export function TeachingBoardView() {
         </div>
       ) : workspaceMode === "whiteboard" ? (
         <div className="tb-workspace-body">
-          <WhiteboardStageSlot
+          <WhiteboardStageSlot key={liveState.stateSyncGeneration}
             session={
               liveState.session ?? {
                 id: activeSession.id,
@@ -829,7 +828,6 @@ export function TeachingBoardView() {
             isOnAir={
               liveState.stage.mode === "whiteboard" || liveState.stage.mode === "split"
             }
-            savingSnapshot={savingSnapshot}
             onSaveSnapshot={handleSaveSnapshot}
             onToggleBroadcastWhiteboard={() =>
               handleSetStage(liveState.stage.mode === "whiteboard" ? "idle" : "whiteboard")
@@ -863,7 +861,7 @@ export function TeachingBoardView() {
               </p>
             </div>
           )}
-          <WhiteboardStageSlot
+          <WhiteboardStageSlot key={liveState.stateSyncGeneration}
             session={
               liveState.session ?? {
                 id: activeSession.id,
@@ -882,7 +880,6 @@ export function TeachingBoardView() {
             isOnAir={
               liveState.stage.mode === "whiteboard" || liveState.stage.mode === "split"
             }
-            savingSnapshot={savingSnapshot}
             onSaveSnapshot={handleSaveSnapshot}
             onToggleBroadcastWhiteboard={() =>
               handleSetStage(liveState.stage.mode === "whiteboard" ? "idle" : "whiteboard")
