@@ -33,6 +33,10 @@ async function expectPaint(page: Page, color: "ink" | "red") {
 
 async function pasteRedPng(page: Page) {
   await page.locator(".excalidraw canvas.interactive").click();
+  return dispatchPngPaste(page);
+}
+
+async function dispatchPngPaste(page: Page) {
   return page.evaluate(async () => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 32;
@@ -55,7 +59,12 @@ async function pasteRedPng(page: Page) {
   });
 }
 
-async function pasteDuringPageChange(page: Page, pageButton: string, succeed: boolean) {
+async function pasteDuringPageChange(
+  page: Page,
+  pageButton: string,
+  succeed: boolean,
+  whileUploading?: () => Promise<void>,
+) {
   let releaseUpload!: () => void;
   const hold = new Promise<void>((resolve) => {
     releaseUpload = resolve;
@@ -73,6 +82,7 @@ async function pasteDuringPageChange(page: Page, pageButton: string, succeed: bo
     await uploading;
     await page.getByTestId(pageButton).click();
     await expect(page.getByText("Syncing page changes…")).toBeVisible();
+    await whileUploading?.();
     return png;
   } finally {
     releaseUpload();
@@ -196,7 +206,13 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     const studentImage = student.waitForResponse(
       (r) => r.request().method() === "GET" && /\/api\/v1\/assets\/[a-f0-9-]+$/.test(r.url()),
     );
-    const pastedPng = await pasteDuringPageChange(teacher, "wb-page-tab-1", true);
+    const pastedPng = await pasteDuringPageChange(teacher, "wb-page-tab-1", true, async () => {
+      await teacher.getByTestId("board-mode-grid").click();
+      await expect(teacher.getByTestId("live-grid-panel")).toBeVisible();
+      await teacher.getByTestId("board-mode-split").click();
+      await expect(teacher.getByTestId("wb-page-add-btn")).toBeDisabled();
+      await teacher.getByTestId("board-mode-whiteboard").click();
+    });
     const uploadResponse = await upload;
     expect(uploadResponse.status()).toBe(201);
     const uploaded = await uploadResponse.json();
@@ -330,5 +346,101 @@ test("a teacher can retry a page change when the server has not received the edi
     expect(Object.keys(scene.pages_data[scene.pages[1].id].elements)).toHaveLength(0);
   } finally {
     await page.request.post(`/api/v1/live-sessions/${session}/end`);
+  }
+});
+
+test("a delayed page confirmation survives Grid, Whiteboard and Split", async ({ browser, baseURL }) => {
+  test.setTimeout(60_000);
+  const teacher = await browser.newPage({ baseURL });
+  const student = await browser.newPage({ baseURL });
+  let session: string | undefined;
+  let creates = 0;
+  let edits = 0;
+  let uploads = 0;
+  let release = () => {};
+  teacher.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/api/v1/assets")) uploads++;
+  });
+  await teacher.routeWebSocket(/live-sessions/, (client) => {
+    const server = client.connectToServer();
+    const held: (string | Buffer)[] = [];
+    let paused = false;
+    release = () => {
+      paused = false;
+      for (const message of held.splice(0)) client.send(message);
+    };
+    server.onMessage((message) => {
+      if (paused) held.push(message);
+      else client.send(message);
+    });
+    client.onMessage((message) => {
+      const { type } = JSON.parse(message.toString());
+      if (type === "wb.page_create") {
+        creates++;
+        paused = true;
+      }
+      if (type === "wb.elements_delta") edits++;
+      server.send(message);
+    });
+  });
+
+  try {
+    await Promise.all([
+      login(teacher, process.env.E2E_LIVE_TEACHER1_USERNAME || "e2e_live_teacher1"),
+      login(student, process.env.E2E_LIVE_STU1_USERNAME || "e2e_live_stu1"),
+    ]);
+    await teacher.goto("/teach/board");
+    await teacher.getByTestId("start-live-session-btn").click();
+    await expect(teacher.getByTestId("tb-ws-status")).toHaveText("connected");
+    session = (await teacher.getByTestId("tb-session-public-id").innerText()).trim();
+    await teacher.getByTestId("board-mode-whiteboard").click();
+    await teacher.getByTestId("wb-broadcast-toggle-btn").click();
+    await student.goto(`/live/${session}`);
+    const viewer = student.getByTestId("whiteboard-viewer-slot");
+    await expect(viewer).toContainText("Page 1");
+
+    const add = teacher.getByTestId("wb-page-add-btn");
+    await add.click();
+    await expect(viewer).toContainText("Page 2");
+    await expect(teacher.getByText("Still waiting for the server.", { exact: false })).toBeVisible();
+    for (const mode of ["whiteboard", "split"]) {
+      await teacher.getByTestId("board-mode-grid").click();
+      await expect(add).toHaveCount(0);
+      await teacher.getByTestId(`board-mode-${mode}`).click();
+      await expect(teacher.getByTestId("wb-page-tab-1")).toHaveAttribute("aria-selected", "true");
+      if (await add.isEnabled()) await expect(teacher.locator("canvas.interactive")).toBeVisible();
+      const board = teacher.getByTestId("whiteboard-stage-slot");
+      const bounds = (await board.boundingBox())!;
+      await teacher.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      await dispatchPngPaste(teacher);
+      await add.click({ force: true });
+      await expect(add).toBeDisabled();
+    }
+    expect({ creates, edits, uploads }).toEqual({ creates: 1, edits: 0, uploads: 0 });
+    release();
+    await expect(teacher.getByTestId("wb-page-tab-2")).toHaveAttribute("aria-selected", "true");
+    await expect(add).toBeEnabled();
+    const png = await pasteRedPng(teacher);
+    await expectPaint(teacher, "red");
+    await expectPaint(student, "red");
+    const snapshot = await teacher.request.post(`/api/v1/live-sessions/${session}/whiteboard/snapshots`, {
+      data: { label: "Confirmed page" },
+    });
+    expect(snapshot.status()).toBe(201);
+    const { scene } = await snapshot.json();
+    expect(scene.pages).toHaveLength(2);
+    const [first, second] = scene.pages.map(({ id }: { id: string }) => scene.pages_data[id]);
+    expect(first.elements).toEqual({});
+    expect(first.files).toEqual({});
+    expect(Object.values(second.elements)).toEqual([expect.objectContaining({ type: "image" })]);
+    const [asset] = Object.values(second.files) as { url: string }[];
+    expect(Object.keys(second.files)).toHaveLength(1);
+    expect(await (await student.request.get(asset.url)).body()).toEqual(Buffer.from(png));
+    expect({ creates, uploads }).toEqual({ creates: 1, uploads: 1 });
+  } finally {
+    release();
+    if (session) await teacher.request.post(`/api/v1/live-sessions/${session}/end`);
+    await teacher.close();
+    await student.close();
   }
 });
