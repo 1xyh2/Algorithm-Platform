@@ -61,7 +61,7 @@ function formatLocalDateTimeInput(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-test("Feature flags expose Assignments & Contests while hiding Phase 3 -> Teacher creates Contest with Private problem -> Student unlocks at start_at & submits AC", async ({
+test("a teacher publishes a private contest problem and a student submits an accepted solution", async ({
   browser,
 }) => {
   test.setTimeout(90_000);
@@ -80,15 +80,13 @@ test("Feature flags expose Assignments & Contests while hiding Phase 3 -> Teache
     await loginViaUi(teacherPage, TEACHER_USERNAME, DEFAULT_PASSWORD);
     await expect(teacherPage).toHaveURL(/\/teach$/);
 
-    // Phase 2 nav links MUST appear; Phase 3 links MUST remain absent
-    await expect(teacherPage.locator('a[href="/assignments"]')).toHaveCount(1);
-    await expect(teacherPage.locator('a[href="/contests"]')).toHaveCount(1);
-    await expect(teacherPage.locator('a[href="/teach/assignments"]')).toHaveCount(1);
-    for (const href of ["/teach/board", "/templates", "/discussions"]) {
-      await expect(teacherPage.locator(`nav a[href="${href}"]`)).toBeVisible();
+    const teacherNav = teacherPage.getByRole("navigation", { name: "Primary navigation" });
+    const teachingNav = teacherPage.getByRole("navigation", { name: "Section navigation" });
+    for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
+      await expect(teacherNav.locator(`a[href="${href}"]`)).toBeVisible();
     }
-
-    await teacherPage.goto("/teach/assignments");
+    await expect(teachingNav.locator('a[href="/teach/board"]')).toBeVisible();
+    await teachingNav.locator('a[href="/teach/assignments"]').click();
     await expect(teacherPage.getByTestId("teach-assignments-view")).toBeVisible();
     await teacherPage.getByTestId("teach-tab-contests").click();
     await expect(teacherPage.getByTestId("teach-contests-panel")).toBeVisible();
@@ -120,10 +118,9 @@ test("Feature flags expose Assignments & Contests while hiding Phase 3 -> Teache
     // Student logs in and verifies nav links
     await loginViaUi(studentPage, STUDENT_USERNAME, DEFAULT_PASSWORD);
     await expect(studentPage).toHaveURL(/\/dashboard$/);
-    await expect(studentPage.locator('a[href="/assignments"]')).toHaveCount(1);
-    await expect(studentPage.locator('a[href="/contests"]')).toHaveCount(1);
-    for (const href of ["/templates", "/discussions"]) {
-      await expect(studentPage.locator(`nav a[href="${href}"]`)).toBeVisible();
+    const studentNav = studentPage.getByRole("navigation", { name: "Primary navigation" });
+    for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
+      await expect(studentNav.locator(`a[href="${href}"]`)).toBeVisible();
     }
 
     // Private problem MUST remain 404 on /api/v1/problems/*
@@ -131,7 +128,7 @@ test("Feature flags expose Assignments & Contests while hiding Phase 3 -> Teache
     expect(bankProbeBefore.status()).toBe(404);
 
     // Student opens Contests via nav -> enters contest -> unlocks Private problem A
-    await studentPage.locator('a[href="/contests"]').click();
+    await studentNav.locator('a[href="/contests"]').click();
     await expect(studentPage).toHaveURL(/\/contests$/);
     await expect(studentPage.getByTestId(`student-contest-card-${contestId}`)).toBeVisible({
       timeout: 15000,
