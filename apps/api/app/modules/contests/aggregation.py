@@ -63,6 +63,22 @@ def refresh_contest_participant_score(
     if contest is None:
         return None
 
+    if contest.status == ContestStatus.FINALIZED.value:
+        has_pending_contest_sub = (
+            db.execute(
+                select(Submission.id)
+                .where(
+                    Submission.context_type == "contest",
+                    Submission.context_id == contest.id,
+                    Submission.is_terminal.is_(False),
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+        if has_pending_contest_sub:
+            return int(contest.standings_version)
+
     specs = _load_contest_problem_specs(db, contest.id)
     if not specs:
         return int(contest.standings_version)

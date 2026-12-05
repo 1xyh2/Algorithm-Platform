@@ -924,10 +924,14 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
                         ).one_or_none()
                         if sub_row is not None:
                             r_uid, r_pid = int(sub_row[0]), int(sub_row[1])
-                            refresh_contest_participant_score(
-                                db, contest_id=contest_id, user_id=r_uid, now=now_restore
-                            )
-                            db.commit()
+                            contest_status = db.execute(
+                                select(Contest.status).where(Contest.id == contest_id)
+                            ).scalar_one_or_none()
+                            if contest_status != ContestStatus.FINALIZED.value:
+                                refresh_contest_participant_score(
+                                    db, contest_id=contest_id, user_id=r_uid, now=now_restore
+                                )
+                                db.commit()
                             finalized, aff_uids = finalize_contest_in_db(
                                 db,
                                 contest_id=contest_id,
@@ -955,10 +959,11 @@ def drain_contest_rejudge_queues_once(ctx: WorkerContext) -> int:
                                 now=now_restore,
                             )
                             db.commit()
-                            try:
-                                refresh_contest_standings_cache(db, redis_cache, contest_id)
-                            except Exception:
-                                pass
+                            if finalized or contest_status != ContestStatus.FINALIZED.value:
+                                try:
+                                    refresh_contest_standings_cache(db, redis_cache, contest_id)
+                                except Exception:
+                                    pass
                             for u in aff_uids:
                                 invalidate_profile_analytics_cache(redis_cache, u)
                     else:

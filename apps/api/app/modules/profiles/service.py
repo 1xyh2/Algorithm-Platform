@@ -170,6 +170,7 @@ def _can_viewer_access_contest_proctor_data(
     contest: Contest | None,
     *,
     teacher_class_ids: set[int] | None,
+    target_student_class_ids: set[int] | None = None,
 ) -> bool:
     if contest is None:
         return False
@@ -191,7 +192,13 @@ def _can_viewer_access_contest_proctor_data(
     target_class_ids = {int(tc.class_id) for tc in contest.target_classes}
     is_creator = contest.created_by == ctx.actor_user.id
     if target_class_ids:
-        return bool(target_class_ids & allowed_classes)
+        shared_target_classes = target_class_ids & allowed_classes
+        if not shared_target_classes:
+            return False
+        if target_class_ids.issubset(allowed_classes):
+            return True
+        student_classes = target_student_class_ids or set()
+        return bool(shared_target_classes & student_classes)
     if contest.enrollment_mode == EnrollmentMode.CLASSES.value:
         return is_creator and contest.status == ContestStatus.DRAFT.value
     if is_creator:
@@ -802,6 +809,19 @@ def _project_snapshot_for_viewer(
     viewer_is_student = ctx.actor_user.role == Role.STUDENT
     authorized_contest_ids: set[int] | None = None
     if not viewer_is_student:
+        target_student_class_ids: set[int] = set()
+        if ctx.actor_user.role == Role.TEACHER and snapshot.get("org_id") is not None:
+            target_student_class_ids = {
+                int(cid)
+                for cid in db.execute(
+                    select(ClassStudent.class_id).where(
+                        ClassStudent.org_id == int(snapshot["org_id"]),
+                        ClassStudent.student_id == int(snapshot["user_id"]),
+                    )
+                )
+                .scalars()
+                .all()
+            }
         authorized_contest_ids = {
             cid
             for cid, contest_obj in live_contests.items()
@@ -809,6 +829,7 @@ def _project_snapshot_for_viewer(
                 ctx,
                 contest_obj,
                 teacher_class_ids=access.allowed_class_ids,
+                target_student_class_ids=target_student_class_ids,
             )
         }
 

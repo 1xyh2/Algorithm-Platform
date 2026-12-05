@@ -1298,3 +1298,400 @@ def test_expired_hard_deadline_assignments_do_not_crowd_out_upcoming_dashboard_a
         assert len(dash.upcoming_assignments) == 10
         assert dash.upcoming_assignments[0].assignment_id == tomorrow_asgn.id
         assert dash.upcoming_assignments[0].title == "Tomorrow Due HW"
+
+
+def test_partial_class_teacher_cannot_view_other_class_student_proctor_alerts_in_multiclass_exam() -> None:
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    fake_redis = _FakeVersionedRedis()
+    now = dt.datetime(2026, 12, 5, 12, 0, 0)
+
+    with Session(engine) as db:
+        org = Organization(name="Org MC", slug="org-mc", timezone="Asia/Shanghai", status="active")
+        db.add(org)
+        db.flush()
+
+        t_a = User(org_id=org.id, username="t_mc_a", display_name="Teacher A", password_hash="x", role="teacher", status="active")
+        t_b = User(org_id=org.id, username="t_mc_b", display_name="Teacher B", password_hash="x", role="teacher", status="active")
+        stu_ab = User(org_id=org.id, username="stu_mc_ab", display_name="Student AB", password_hash="x", role="student", status="active")
+        stu_ac = User(org_id=org.id, username="stu_mc_ac", display_name="Student AC", password_hash="x", role="student", status="active")
+        db.add_all([t_a, t_b, stu_ab, stu_ac])
+        db.flush()
+
+        cls_a = Classroom(org_id=org.id, name="Class A", status="active")
+        cls_b = Classroom(org_id=org.id, name="Class B", status="active")
+        cls_c = Classroom(org_id=org.id, name="Class C", status="active")
+        db.add_all([cls_a, cls_b, cls_c])
+        db.flush()
+        db.add_all(
+            [
+                ClassTeacher(class_id=cls_a.id, teacher_id=t_a.id, org_id=org.id, is_lead=True),
+                ClassTeacher(class_id=cls_c.id, teacher_id=t_a.id, org_id=org.id, is_lead=True),
+                ClassTeacher(class_id=cls_b.id, teacher_id=t_b.id, org_id=org.id, is_lead=True),
+                ClassStudent(class_id=cls_a.id, student_id=stu_ab.id, org_id=org.id),
+                ClassStudent(class_id=cls_b.id, student_id=stu_ab.id, org_id=org.id),
+                ClassStudent(class_id=cls_a.id, student_id=stu_ac.id, org_id=org.id),
+                ClassStudent(class_id=cls_c.id, student_id=stu_ac.id, org_id=org.id),
+            ]
+        )
+
+        exam_bc = Contest(
+            org_id=org.id,
+            title="Multi-Class BC Exam",
+            created_by=t_b.id,
+            scoring_mode="oi",
+            enrollment_mode="classes",
+            status="finalized",
+            start_at=now - dt.timedelta(hours=3),
+            end_at=now - dt.timedelta(hours=1),
+            is_exam_mode=True,
+            hide_standings_from_students=True,
+            disclose_exam_rank_to_students=False,
+            lock_workspace_tree=True,
+            single_device_lock=True,
+            finalized_at=now - dt.timedelta(minutes=30),
+        )
+        db.add(exam_bc)
+        db.flush()
+        db.add_all(
+            [
+                ContestTargetClass(contest_id=exam_bc.id, class_id=cls_b.id, org_id=org.id),
+                ContestTargetClass(contest_id=exam_bc.id, class_id=cls_c.id, org_id=org.id),
+                ContestParticipant(
+                    contest_id=exam_bc.id,
+                    org_id=org.id,
+                    user_id=stu_ab.id,
+                    enrolled_via="class",
+                    participation_status="active",
+                    submission_count=1,
+                    score=100,
+                    solved_count=1,
+                    penalty=0,
+                    final_rank=1,
+                    total_participants=2,
+                    final_score=100,
+                    is_finalized=True,
+                    finalized_at=exam_bc.finalized_at,
+                    proctor_alerts_json=[
+                        {
+                            "switched_at": "2026-12-05T10:15:00Z",
+                            "old_ip": "203.0.113.11",
+                            "new_ip": "203.0.113.22",
+                            "acknowledged_by": None,
+                            "acknowledged_at": None,
+                        }
+                    ],
+                ),
+                ContestParticipant(
+                    contest_id=exam_bc.id,
+                    org_id=org.id,
+                    user_id=stu_ac.id,
+                    enrolled_via="class",
+                    participation_status="active",
+                    submission_count=1,
+                    score=80,
+                    solved_count=1,
+                    penalty=0,
+                    final_rank=2,
+                    total_participants=2,
+                    final_score=80,
+                    is_finalized=True,
+                    finalized_at=exam_bc.finalized_at,
+                    proctor_alerts_json=[
+                        {
+                            "switched_at": "2026-12-05T10:20:00Z",
+                            "old_ip": "203.0.113.33",
+                            "new_ip": "203.0.113.44",
+                            "acknowledged_by": None,
+                            "acknowledged_at": None,
+                        }
+                    ],
+                ),
+            ]
+        )
+        db.commit()
+
+        ta_ab, _ = get_profile_analytics(
+            db,
+            ctx=_make_ctx(t_a, org),
+            username=stu_ab.username,
+            redis_cache=fake_redis,  # type: ignore[arg-type]
+            now_utc=now,
+        )
+        assert ta_ab.exam_proctor_alerts == []
+        assert "203.0.113.11" not in ta_ab.model_dump_json()
+        assert "203.0.113.22" not in ta_ab.model_dump_json()
+        assert ta_ab.contest_history[0].proctor_alert_count is None
+        assert ta_ab.contest_history[0].rank_hidden is True
+        assert ta_ab.contest_history[0].final_rank is None
+        assert ta_ab.contest_history[0].percentile is None
+        assert ta_ab.percentile_trend == []
+
+        ta_ac, _ = get_profile_analytics(
+            db,
+            ctx=_make_ctx(t_a, org),
+            username=stu_ac.username,
+            redis_cache=fake_redis,  # type: ignore[arg-type]
+            now_utc=now,
+        )
+        assert ta_ac.exam_proctor_alerts is not None
+        assert len(ta_ac.exam_proctor_alerts) == 1
+        assert ta_ac.exam_proctor_alerts[0].old_ip == "203.0.113.33"
+        assert ta_ac.contest_history[0].proctor_alert_count == 1
+        assert ta_ac.contest_history[0].rank_hidden is False
+        assert ta_ac.contest_history[0].final_rank == 2
+
+
+def test_org_suspend_during_rejudge_dispatch_preserves_finalized_snapshot_while_inflight(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.core.config import Settings
+    from app.models.submission import SubmissionDetail
+    from app.modules.contests.rejudge import (
+        REJUDGE_PENDING_ORGS_KEY,
+        contest_rejudge_pending_key,
+        drain_contest_rejudge_queues_once,
+    )
+
+    class _DispatchFakeRedis(_FakeVersionedRedis):
+        def __init__(self) -> None:
+            super().__init__()
+            self.sets: dict[str, set[str]] = {}
+            self.lists: dict[str, list[str]] = {}
+
+        def smembers(self, key: str) -> set[str]:
+            return set(self.sets.get(key, set()))
+
+        def sadd(self, key: str, *members: str) -> int:
+            s = self.sets.setdefault(key, set())
+            before = len(s)
+            s.update(str(m) for m in members)
+            return len(s) - before
+
+        def srem(self, key: str, *members: str) -> int:
+            s = self.sets.setdefault(key, set())
+            removed = 0
+            for m in members:
+                if str(m) in s:
+                    s.remove(str(m))
+                    removed += 1
+            return removed
+
+        def rpush(self, key: str, *values: str) -> int:
+            lst = self.lists.setdefault(key, [])
+            lst.extend(str(v) for v in values)
+            return len(lst)
+
+        def lpush(self, key: str, *values: str) -> int:
+            lst = self.lists.setdefault(key, [])
+            for v in values:
+                lst.insert(0, str(v))
+            return len(lst)
+
+        def lindex(self, key: str, idx: int) -> str | None:
+            lst = self.lists.get(key, [])
+            return lst[idx] if -len(lst) <= idx < len(lst) else None
+
+        def lpop(self, key: str) -> str | None:
+            lst = self.lists.get(key, [])
+            return lst.pop(0) if lst else None
+
+        def lrange(self, key: str, start: int, end: int) -> list[str]:
+            lst = self.lists.get(key, [])
+            if end == -1:
+                return list(lst[start:])
+            return list(lst[start : end + 1])
+
+        def llen(self, key: str) -> int:
+            return len(self.lists.get(key, []))
+
+        def eval(self, script: str, numkeys: int, *args: object) -> object:
+            keys = [str(a) for a in args[:numkeys]]
+            argv = [str(a) for a in args[numkeys:]]
+            if "ZADD" in script or "ZCARD" in script or "ZREMRANGEBYSCORE" in script:
+                return [1, 1]
+            if "ZREM" in script:
+                return 1
+            if "LLEN" in script and "SREM" in script:
+                if not self.lists.get(keys[0]):
+                    self.srem(keys[1], argv[0])
+                    return 1
+                return 0
+            if "LRANGE" in script and "DEL" in script:
+                items = list(self.lists.pop(keys[0], []))
+                self.srem(keys[1], argv[0])
+                return items
+            return super().eval(script, numkeys, *args)
+
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, future=True)
+    fake_redis = _DispatchFakeRedis()
+    now = dt.datetime(2026, 12, 5, 12, 0, 0)
+
+    with SessionLocal() as db:
+        org = Organization(name="Org Susp", slug="org-susp", timezone="Asia/Shanghai", status="suspended")
+        db.add(org)
+        db.flush()
+
+        teacher = User(org_id=org.id, username="t_susp", display_name="T Susp", password_hash="x", role="teacher", status="active")
+        stu = User(org_id=org.id, username="s_susp", display_name="S Susp", password_hash="x", role="student", status="active")
+        db.add_all([teacher, stu])
+        db.flush()
+
+        p1 = Problem(problem_code="PS1", visibility="org_only", status="published", origin_org_id=org.id, created_by=teacher.id, difficulty="easy")
+        p2 = Problem(problem_code="PS2", visibility="org_only", status="published", origin_org_id=org.id, created_by=teacher.id, difficulty="easy")
+        db.add_all([p1, p2])
+        db.flush()
+
+        contest = Contest(
+            org_id=org.id,
+            title="Suspended Rejudge Contest",
+            created_by=teacher.id,
+            scoring_mode="icpc",
+            enrollment_mode="org_open",
+            status="finalized",
+            start_at=now - dt.timedelta(hours=3),
+            end_at=now - dt.timedelta(hours=1),
+            finalized_at=now - dt.timedelta(minutes=30),
+        )
+        db.add(contest)
+        db.flush()
+        db.add_all(
+            [
+                ContestProblem(contest_id=contest.id, problem_id=p1.id, org_id=org.id, label="A", sort_order=0, max_score=100, wrong_penalty=20),
+                ContestProblem(contest_id=contest.id, problem_id=p2.id, org_id=org.id, label="B", sort_order=1, max_score=100, wrong_penalty=20),
+                ContestParticipant(
+                    contest_id=contest.id,
+                    org_id=org.id,
+                    user_id=stu.id,
+                    enrolled_via="self",
+                    participation_status="active",
+                    submission_count=2,
+                    score=2,
+                    solved_count=2,
+                    penalty=30,
+                    final_rank=1,
+                    total_participants=1,
+                    final_score=2,
+                    is_finalized=True,
+                    finalized_at=contest.finalized_at,
+                ),
+            ]
+        )
+        sub_inflight = Submission(
+            org_id=org.id,
+            user_id=stu.id,
+            problem_id=p1.id,
+            judge_job_id="sub_rj_" + "c" * 32,
+            context_type="contest",
+            context_id=contest.id,
+            language="cpp20",
+            bundle_id="b-1",
+            bundle_version=1,
+            status="judging",
+            verdict=None,
+            is_terminal=False,
+            created_at=now - dt.timedelta(hours=2, minutes=50),
+        )
+        sub_queued = Submission(
+            org_id=org.id,
+            user_id=stu.id,
+            problem_id=p2.id,
+            judge_job_id="sub_rj_" + "d" * 32,
+            context_type="contest",
+            context_id=contest.id,
+            language="cpp20",
+            bundle_id="b-2",
+            bundle_version=1,
+            status="pending",
+            verdict=None,
+            is_terminal=False,
+            created_at=now - dt.timedelta(hours=2, minutes=40),
+        )
+        db.add_all([sub_inflight, sub_queued])
+        db.flush()
+        db.add_all(
+            [
+                SubmissionDetail(submission_id=sub_inflight.id, source_code="int main(){}"),
+                SubmissionDetail(submission_id=sub_queued.id, source_code="int main(){}"),
+            ]
+        )
+        db.commit()
+
+        descriptor = json.dumps(
+            {
+                "submission_id": sub_queued.id,
+                "contest_id": contest.id,
+                "org_id": org.id,
+                "problem_id": p2.id,
+                "judge_job_id": sub_queued.judge_job_id,
+                "previous_snapshot": {
+                    "judge_job_id": "sub_" + "9" * 32,
+                    "bundle_id": "b-2",
+                    "bundle_version": 1,
+                    "status": "finished",
+                    "verdict": "AC",
+                    "time_ms": 10,
+                    "memory_kb": 1024,
+                    "raw_score": 100,
+                    "max_score": 100,
+                    "passed_cases": 1,
+                    "total_cases": 1,
+                    "is_terminal": True,
+                    "finished_at": (now - dt.timedelta(hours=2, minutes=39)).isoformat(),
+                },
+            }
+        )
+        fake_redis.rpush(contest_rejudge_pending_key(org.id), descriptor)
+        fake_redis.sadd(REJUDGE_PENDING_ORGS_KEY, str(org.id))
+        org_id = org.id
+        stu_username = stu.username
+
+    worker_ctx = SimpleNamespace(
+        session_factory=SessionLocal,
+        redis_clients=SimpleNamespace(cache=fake_redis, mq=fake_redis),
+        settings=Settings(
+            mysql_password="x",
+            redis_cache_password="x",
+            redis_mq_password="x",
+            session_secret_salt="x" * 32,
+            fortune_secret_salt="y" * 32,
+        ),
+    )
+    drain_contest_rejudge_queues_once(worker_ctx)  # type: ignore[arg-type]
+
+    with SessionLocal() as db:
+        org_row = db.get(Organization, org_id)
+        stu_row = db.query(User).filter(User.username == stu_username).one()
+        assert org_row is not None
+        prof, _ = get_profile_analytics(
+            db,
+            ctx=_make_ctx(stu_row, org_row),
+            username=stu_username,
+            redis_cache=fake_redis,  # type: ignore[arg-type]
+            now_utc=now,
+        )
+        assert prof.contest_history[0].final_score == 2
+        assert prof.contest_history[0].solved_count == 2
+        assert prof.contest_history[0].penalty == 30
+        assert prof.contest_history[0].final_rank == 1
+
+        built = build_org_export_zip_atomic(
+            db,
+            org=org_row,
+            public_id="exp-susp-rj",
+            exports_dir=tmp_path / "exports",
+            assets_dir=tmp_path / "assets",
+            testcases_dir=tmp_path / "tc",
+        )
+        with zipfile.ZipFile(tmp_path / "exports" / built.file_rel_path, "r") as zf:
+            c_doc = json.loads(zf.read("contests.json").decode("utf-8"))[0]
+            assert c_doc["participants"][0]["final_score"] == 2
+            assert c_doc["participants"][0]["score"] == 2
+            assert c_doc["participants"][0]["solved_count"] == 2
+            assert c_doc["participants"][0]["penalty"] == 30
