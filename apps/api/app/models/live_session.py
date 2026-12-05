@@ -9,9 +9,11 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    Text,
     UniqueConstraint,
     text,
 )
+from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
@@ -26,8 +28,10 @@ from app.models.org_user import (
     UtcNow3,
     utc_now,
 )
-from app.models.problem import CHAR_36, MEDIUM_TEXT, MYSQL_TABLE_OPTIONS, MediaAsset
+from app.models.problem import CHAR_36, MYSQL_TABLE_OPTIONS, MediaAsset
 from app.models.workspace import UNSIGNED_TINYINT
+
+LONG_TEXT = Text().with_variant(mysql.LONGTEXT(), "mysql")
 
 LIVE_SESSION_STATUSES: tuple[str, ...] = ("active", "ended")
 LIVE_SESSION_END_REASONS: tuple[str, ...] = (
@@ -182,7 +186,7 @@ class LiveWhiteboardSnapshot(Base):
         server_default=text("1"),
     )
     active_page_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    scene_json: Mapped[str] = mapped_column(MEDIUM_TEXT, nullable=False)
+    scene_json: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
     preview_asset_id: Mapped[int | None] = mapped_column(
         UNSIGNED_BIGINT,
         ForeignKey("media_assets.id", ondelete="SET NULL"),

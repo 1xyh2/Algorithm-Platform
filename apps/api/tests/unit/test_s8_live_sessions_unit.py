@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import uuid
@@ -10,6 +11,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import create_engine, select
+from sqlalchemy.dialects import mysql as mysql_dialect
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -30,10 +32,19 @@ from app.models import (
     LiveWhiteboardSnapshot,
     MediaAsset,
     Organization,
+    Problem,
     User,
 )
 from app.modules.auth.errors import ApiError
-from app.modules.auth.types import ActorUser, AuthContext, OrgStatus, Role, UserStatus
+from app.modules.auth.types import (
+    ActingOrg,
+    ActorUser,
+    AuthContext,
+    OrgScopedAuthContext,
+    OrgStatus,
+    Role,
+    UserStatus,
+)
 from app.modules.live_sessions.domain import (
     MAX_CODE_SNAPSHOT_BYTES,
     WS_OUTBOUND_QUEUE_CAP,
@@ -42,6 +53,7 @@ from app.modules.live_sessions.domain import (
     FramePriority,
     LiveDomainError,
     OutboundFrame,
+    RoleInSession,
     SlidingWindowRateLimiter,
     StageMode,
     classify_outbound_frame,
@@ -51,8 +63,12 @@ from app.modules.live_sessions.domain import (
     merge_whiteboard_elements,
     payload_contains_data_image,
     sanitize_stage_for_student,
+    sanitize_student_outbound_payload,
     whiteboard_scene_has_elements,
 )
+from app.modules.live_sessions.hub import SessionHub, WsConnection
+from app.modules.live_sessions.schemas import CreateLiveSessionRequest
+from app.modules.live_sessions.service import create_live_session, end_live_session_internal
 from app.modules.live_sessions.watchdog import (
     purge_expired_whiteboard_snapshots,
     sweep_stale_live_sessions,
@@ -66,6 +82,8 @@ from app.modules.live_sessions.ws_protocol import (
     validate_wb_elements_delta_payload,
 )
 from app.modules.ops.domain import (
+    OPS_METRICS_WS_4408_EVENTS_KEY,
+    OPS_METRICS_WS_4408_KEY,
     AlertEvalContext,
     BackupFreshnessData,
     DiskUsageHealthData,
@@ -77,6 +95,7 @@ from app.modules.ops.domain import (
 )
 from app.modules.ops.metrics import (
     record_ws_close_4408_metric,
+    record_ws_close_4408_metric_async,
     render_prometheus_metrics,
 )
 from app.modules.ops.service import evaluate_and_dispatch_alerts
@@ -87,6 +106,7 @@ from app.modules.problems.assets_service import (
     attach_assets_to_target,
     authorize_media_asset_read,
     enforce_asset_upload_allowed,
+    is_asset_attached_to_class_live_resource,
     register_asset_target_authorizer,
 )
 from app.worker import build_default_worker_tasks
@@ -160,10 +180,57 @@ def test_redis_realtime_url_isolation_and_secret_redaction(
         _make_settings(
             base_env,
             monkeypatch,
+            REDIS_REALTIME_URL="redis://redis%2Dmq:6379/0",
+        )
+
+    with pytest.raises(ValidationError, match="redis-mq"):
+        _make_settings(
+            base_env,
+            monkeypatch,
+            REDIS_REALTIME_URL="redis://redis-mq:6379?db=0",
+        )
+
+    with pytest.raises(ValidationError, match="redis-mq"):
+        _make_settings(
+            base_env,
+            monkeypatch,
             REDIS_MQ_HOST="10.0.0.50",
             REDIS_MQ_PORT="6380",
             REDIS_REALTIME_URL="redis://:pw@10.0.0.50:6380/2",
         )
+
+    with pytest.raises(ValidationError, match="redis-mq"):
+        _make_settings(
+            base_env,
+            monkeypatch,
+            REDIS_CACHE_HOST="10.0.0.50",
+            REDIS_CACHE_PORT="6379",
+            REDIS_CACHE_DB="0",
+            REDIS_MQ_HOST="10.0.0.50",
+            REDIS_MQ_PORT="6379",
+            REDIS_MQ_DB="1",
+            REDIS_REALTIME_URL="redis://:pw@10.0.0.50:6379?db=1",
+        )
+
+    s_same_host_other_db = _make_settings(
+        base_env,
+        monkeypatch,
+        REDIS_CACHE_HOST="10.0.0.50",
+        REDIS_CACHE_PORT="6379",
+        REDIS_CACHE_DB="0",
+        REDIS_MQ_HOST="10.0.0.50",
+        REDIS_MQ_PORT="6379",
+        REDIS_MQ_DB="1",
+        REDIS_REALTIME_URL="redis://:pw@10.0.0.50:6379?db=0",
+    )
+    assert s_same_host_other_db.effective_redis_realtime_url() == "redis://:pw@10.0.0.50:6379?db=0"
+
+    s_unix = _make_settings(
+        base_env,
+        monkeypatch,
+        REDIS_REALTIME_URL="unix:///tmp/redis-realtime.sock?db=1",
+    )
+    assert s_unix.effective_redis_realtime_url() == "unix:///tmp/redis-realtime.sock?db=1"
 
     with pytest.raises(ValidationError):
         _make_settings(
@@ -175,11 +242,15 @@ def test_redis_realtime_url_isolation_and_secret_redaction(
     s_dedicated = _make_settings(
         base_env,
         monkeypatch,
-        REDIS_REALTIME_URL="redis://:rt-secret-pw@redis-realtime:6381/1",
+        REDIS_REALTIME_URL="redis://:rt%40secret%2Fpw@redis-realtime:6381/1",
     )
     secrets = s_dedicated.secret_values()
-    assert "rt-secret-pw" in secrets
-    assert "redis://:rt-secret-pw@redis-realtime:6381/1" in secrets
+    assert "rt%40secret%2Fpw" in secrets
+    assert "rt@secret/pw" in secrets
+    assert "redis://:rt%40secret%2Fpw@redis-realtime:6381/1" in secrets
+    redactor = Redactor(secrets)
+    assert "rt@secret/pw" not in redactor.redact_text("failed auth with rt@secret/pw")
+    assert "rt%40secret%2Fpw" not in redactor.redact_text("url redis://:rt%40secret%2Fpw@redis-realtime:6381/1")
     sync_rt = create_sync_redis_realtime(s_dedicated)
     async_rt = create_async_redis_realtime(s_dedicated)
     assert sync_rt.connection_pool.connection_kwargs["host"] == "redis-realtime"
@@ -212,6 +283,24 @@ def test_ws_origin_cswsh_validation(
     expected: bool,
 ) -> None:
     assert is_valid_ws_origin(origin, host, scheme=scheme) is expected
+
+
+def test_ws_origin_allows_configured_public_origin_behind_port_stripping_nginx(
+    base_env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _make_settings(
+        base_env,
+        monkeypatch,
+        APP_BASE_URL="http://127.0.0.1:18580/",
+    )
+    allowed = settings.trusted_ws_origins()
+    assert allowed == ("http://127.0.0.1:18580",)
+    assert is_valid_ws_origin("http://127.0.0.1:18580", "127.0.0.1", scheme="http", allowed_origins=allowed) is True
+    assert is_valid_ws_origin("http://127.0.0.1:9999", "127.0.0.1", scheme="http", allowed_origins=allowed) is False
+    assert is_valid_ws_origin("http://evil.example", "127.0.0.1", scheme="http", allowed_origins=allowed) is False
+    assert is_valid_ws_origin("https://127.0.0.1:18580", "127.0.0.1", scheme="http", allowed_origins=allowed) is False
+    assert is_valid_ws_origin("http://api:8000", "api:8000", scheme="http", allowed_origins=allowed) is True
 
 
 def test_stage_fallback_and_anonymous_pii_masking() -> None:
@@ -331,8 +420,41 @@ def test_bounded_outbound_queue_shedding_and_4408_overflow() -> None:
     assert q2.enqueue(OutboundFrame("code.grid_patch", {"student_id": 7, "rev": 1}, p1, k1)) == EnqueueOutcome.ENQUEUED
     assert q2.enqueue(OutboundFrame("stage.updated", {"mode": "idle"}, FramePriority.CRITICAL)) == EnqueueOutcome.ENQUEUED
     assert q2.enqueue(OutboundFrame("code.grid_patch", {"student_id": 7, "rev": 2}, p1, k1)) == EnqueueOutcome.SHED_SUPERSEDED
-    assert q2.pop_left().msg_type == "stage.updated"
-    assert q2.pop_left().payload["rev"] == 2
+    first = q2.pop_left()
+    second = q2.pop_left()
+    assert first is not None and first.msg_type == "code.grid_patch" and first.payload["rev"] == 2
+    assert second is not None and second.msg_type == "stage.updated"
+
+    q_burst = BoundedOutboundQueue(maxsize=WS_OUTBOUND_QUEUE_CAP)
+    for rev in range(1, 5):
+        for sid in range(1, 13):
+            prio, key = classify_outbound_frame("code.grid_patch", {"student_id": sid})
+            outcome = q_burst.enqueue(
+                OutboundFrame("code.grid_patch", {"student_id": sid, "rev": rev}, prio, key)
+            )
+            assert outcome in (EnqueueOutcome.ENQUEUED, EnqueueOutcome.SHED_SUPERSEDED)
+    assert len(q_burst) == 12
+    for idx in range(20):
+        assert (
+            q_burst.enqueue(OutboundFrame("wb.elements_delta", {"i": idx}, FramePriority.CRITICAL))
+            == EnqueueOutcome.ENQUEUED
+        )
+    assert len(q_burst) == 32
+    assert (
+        q_burst.enqueue(OutboundFrame("stage.updated", {"mode": "showcase_code"}, FramePriority.CRITICAL))
+        == EnqueueOutcome.SHED_VOLATILE
+    )
+    assert len(q_burst) == 32
+
+    q_prio = BoundedOutboundQueue(maxsize=32)
+    for idx in range(29):
+        assert q_prio.enqueue(OutboundFrame("wb.elements_delta", {"i": idx}, FramePriority.CRITICAL)) == EnqueueOutcome.ENQUEUED
+    assert q_prio.enqueue(OutboundFrame("wb.pointer", {"x": 1}, FramePriority.VOLATILE_POINTER)) == EnqueueOutcome.ENQUEUED
+    assert q_prio.enqueue(OutboundFrame("wb.viewport", {"zoom": 1}, FramePriority.SUPERSEDABLE_VIEWPORT, "wb.viewport")) == EnqueueOutcome.ENQUEUED
+    assert q_prio.enqueue(OutboundFrame("code.grid_patch", {"student_id": 1}, FramePriority.SUPERSEDABLE_GRID, "code.grid_patch:1")) == EnqueueOutcome.ENQUEUED
+    for idx in range(3):
+        assert q_prio.enqueue(OutboundFrame("stage.updated", {"v": idx}, FramePriority.CRITICAL)) == EnqueueOutcome.SHED_VOLATILE
+    assert q_prio.enqueue(OutboundFrame("stage.updated", {"v": 99}, FramePriority.CRITICAL)) == EnqueueOutcome.OVERFLOW
 
 
 def test_ws_protocol_validators_and_rate_limiter() -> None:
@@ -711,5 +833,456 @@ def test_watchdog_gc_org_drain_and_polymorphic_asset_policy(
                 assert called == ["ok"]
             finally:
                 ASSET_TARGET_AUTHORIZERS.pop("code_template", None)
+    finally:
+        engine.dispose()
+
+
+def test_async_4408_metric_and_hub_avoids_sync_redis(sample_settings: Settings) -> None:
+    class _AsyncFakeRedis:
+        def __init__(self) -> None:
+            self.counters: dict[str, int] = {}
+            self.zsets: dict[str, dict[str, float]] = {}
+            self.expiries: dict[str, int] = {}
+
+        async def incrby(self, key: str, amount: int) -> int:
+            self.counters[key] = self.counters.get(key, 0) + amount
+            return self.counters[key]
+
+        async def zadd(self, key: str, mapping: dict[str, float]) -> int:
+            z = self.zsets.setdefault(key, {})
+            z.update(mapping)
+            return len(mapping)
+
+        async def zremrangebyscore(self, key: str, _min: Any, max_score: float) -> int:
+            z = self.zsets.get(key, {})
+            stale = [m for m, s in z.items() if s <= max_score]
+            for m in stale:
+                del z[m]
+            return len(stale)
+
+        async def expire(self, key: str, ttl: int) -> bool:
+            self.expiries[key] = ttl
+            return True
+
+    class _BoomSyncRedis:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"sync Redis method {name!r} must not be called on asyncio loop")
+
+    async def _run() -> None:
+        async_cache: Any = _AsyncFakeRedis()
+        boom_sync: Any = _BoomSyncRedis()
+        fake_ws: Any = None
+        await record_ws_close_4408_metric_async(async_cache, 2, now_epoch=1_700_000_000.0)
+        assert async_cache.counters[OPS_METRICS_WS_4408_KEY] == 2
+        assert len(async_cache.zsets[OPS_METRICS_WS_4408_EVENTS_KEY]) == 1
+
+        engine, sf = _make_memory_db()
+        try:
+            hub = SessionHub(
+                async_redis_realtime=async_cache,
+                async_redis_cache=async_cache,
+                sync_redis_cache=boom_sync,
+                session_factory=sf,
+                settings=sample_settings,
+            )
+            conn = WsConnection(
+                conn_id="c1",
+                public_id="pub-1",
+                live_session_id=1,
+                org_id=1,
+                class_id=1,
+                user_id=10,
+                username="s1",
+                display_name="Student One",
+                actor_role=Role.STUDENT,
+                role_in_session=RoleInSession.STUDENT,
+                websocket=fake_ws,
+            )
+            hub._trigger_slow_consumer_close(conn, reason="queue_overflow")
+            assert conn.pending_close == (4408, "SLOW_CONSUMER")
+            await asyncio.gather(*list(hub._background_tasks))
+            assert async_cache.counters[OPS_METRICS_WS_4408_KEY] == 3
+        finally:
+            engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_student_pii_sanitizer_and_stale_stage_version_drop(sample_settings: Settings) -> None:
+    state_sync = sanitize_student_outbound_payload(
+        "session.state_sync",
+        {
+            "stage": {
+                "mode": StageMode.SHOWCASE_CODE.value,
+                "student_id": 42,
+                "student_username": "alice_secret",
+                "student_display_name": "Alice Real",
+                "email": "alice@example.com",
+                "anonymous": True,
+                "anonymous_label": "Student #7",
+                "stage_version": 5,
+                "annotations": [{"id": "a1", "line": 1, "message": "hi", "student_name": "Alice Real", "student_id": 42}],
+                "custom_run": {"job_id": "cr_1", "student_id": 42, "username": "alice_secret", "email": "alice@example.com"},
+            }
+        },
+    )
+    assert state_sync["stage"]["student_id"] is None
+    assert state_sync["stage"]["student_display_label"] == "Student #7"
+    assert state_sync["stage"]["stage_version"] == 5
+    dumped_sync = json.dumps(state_sync)
+    for leaked in ("Alice Real", "alice_secret", "alice@example.com"):
+        assert leaked not in dumped_sync
+
+    custom_run_out = sanitize_student_outbound_payload(
+        "stage.custom_run",
+        {
+            "job_id": "cr_2",
+            "student_id": 42,
+            "student_display_label": "Alice Real",
+            "student_username": "alice_secret",
+            "email": "alice@example.com",
+        },
+        stage_anonymous=True,
+        anonymous_label="Student #7",
+    )
+    assert custom_run_out["student_id"] is None
+    assert custom_run_out["student_display_label"] == "Student #7"
+    for leaked in ("Alice Real", "alice_secret", "alice@example.com"):
+        assert leaked not in json.dumps(custom_run_out)
+
+    ann_out = sanitize_student_outbound_payload(
+        "annotation.upserted",
+        {
+            "student_id": 42,
+            "student_username": "alice_secret",
+            "annotation": {"id": "a1", "line": 1, "message": "fix", "student_email": "alice@example.com"},
+            "annotations": [{"id": "a1", "line": 1, "message": "fix", "display_name": "Alice Real"}],
+        },
+        stage_anonymous=True,
+        anonymous_label="Student #7",
+    )
+    assert ann_out["student_id"] is None
+    assert ann_out["student_display_label"] == "Student #7"
+    for leaked in ("Alice Real", "alice_secret", "alice@example.com"):
+        assert leaked not in json.dumps(ann_out)
+
+    engine, sf = _make_memory_db()
+    try:
+        null_redis: Any = None
+        fake_ws: Any = None
+        hub = SessionHub(
+            async_redis_realtime=null_redis,
+            async_redis_cache=null_redis,
+            sync_redis_cache=None,
+            session_factory=sf,
+            settings=sample_settings,
+        )
+        conn = WsConnection(
+            conn_id="st-1",
+            public_id="pub-anon",
+            live_session_id=1,
+            org_id=1,
+            class_id=1,
+            user_id=99,
+            username="bob",
+            display_name="Bob",
+            actor_role=Role.STUDENT,
+            role_in_session=RoleInSession.STUDENT,
+            websocket=fake_ws,
+        )
+        hub._connections_by_id[conn.conn_id] = conn
+        hub._connections_by_session["pub-anon"] = {conn.conn_id}
+
+        hub._fanout_broadcast(
+            "pub-anon",
+            "stage.updated",
+            {
+                "mode": "showcase_code",
+                "student_id": None,
+                "anonymous": True,
+                "student_display_label": "Student #2",
+                "stage_version": 2,
+            },
+        )
+        hub._fanout_broadcast(
+            "pub-anon",
+            "stage.updated",
+            {
+                "mode": "showcase_code",
+                "student_id": 42,
+                "anonymous": False,
+                "student_display_label": "Alice RealName",
+                "stage_version": 1,
+            },
+        )
+        hub._fanout_broadcast(
+            "pub-anon",
+            "stage.code_update",
+            {
+                "student_id": 42,
+                "anonymous": False,
+                "student_display_label": "Alice RealName",
+                "code": "stale",
+                "stage_version": 1,
+            },
+        )
+        assert len(conn.queue) == 1
+        delivered = conn.queue.pop_left()
+        assert delivered is not None
+        assert delivered.payload["stage_version"] == 2
+        assert delivered.payload["anonymous"] is True
+        assert "Alice RealName" not in json.dumps(delivered.payload)
+    finally:
+        engine.dispose()
+
+
+def test_auto_end_savepoint_rollback_and_create_live_session_org_share_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, sf = _make_memory_db()
+    now = dt.datetime(2026, 12, 6, 12, 0, 0)
+    try:
+        with sf() as db:
+            org = Organization(name="Org SP", slug="org-sp", timezone="UTC", status="active")
+            db.add(org)
+            db.flush()
+            teacher = User(
+                org_id=org.id, username="t_sp", display_name="Teacher SP", password_hash="x",
+                role="teacher", status="active", must_change_password=False,
+            )
+            db.add(teacher)
+            db.flush()
+            cls = Classroom(org_id=org.id, name="Class SP", status="active")
+            db.add(cls)
+            db.flush()
+            db.add(ClassTeacher(class_id=cls.id, teacher_id=teacher.id, org_id=org.id, is_lead=True))
+            live_sess = LiveSession(
+                public_id=str(uuid.uuid4()),
+                org_id=org.id,
+                class_id=cls.id,
+                started_by=teacher.id,
+                status="active",
+                started_at=now,
+                last_teacher_seen_at=now,
+            )
+            db.add(live_sess)
+            db.commit()
+
+            fake_redis: Any = FakeRedis()
+            fake_redis.set(
+                f"live:{live_sess.public_id}:wb:pages",
+                json.dumps({"active_page_id": "page-1", "pages": [{"id": "page-1", "title": "P1", "order": 0}]}),
+            )
+            fake_redis.set(
+                f"live:{live_sess.public_id}:wb:page:page-1",
+                json.dumps({"elements": {"e1": {"id": "e1", "version": 1}}, "files": {}}),
+            )
+            fake_redis.publish = lambda _ch, _msg: 1
+            fake_redis.scan_iter = lambda match=None, count=None: []
+
+            orig_flush = db.flush
+            failed_once = {"flag": False}
+
+            def _failing_flush(*args: Any, **kwargs: Any) -> None:
+                if not failed_once["flag"] and any(
+                    isinstance(obj, LiveWhiteboardSnapshot) for obj in db.new
+                ):
+                    failed_once["flag"] = True
+                    raise RuntimeError("simulated DB snapshot failure")
+                orig_flush(*args, **kwargs)
+
+            monkeypatch.setattr(db, "flush", _failing_flush)
+            already_ended, auto_snap_id = end_live_session_internal(
+                db,
+                session=live_sess,
+                end_reason="manual",
+                ended_by_user_id=teacher.id,
+                redis_realtime=fake_redis,
+                now_utc=now,
+                commit=True,
+            )
+            assert failed_once["flag"] is True
+            assert already_ended is False
+            assert auto_snap_id is None
+            db.refresh(live_sess)
+            assert live_sess.status == "ended"
+            assert live_sess.end_reason == "manual"
+
+            captured_lock_share: list[bool] = []
+            from app.modules.live_sessions import service as live_svc
+
+            orig_assert = live_svc.assert_org_active_for_execution
+
+            def _spy_assert(session_db: Any, org_id: int | None, *, lock_share: bool = False) -> Any:
+                captured_lock_share.append(lock_share)
+                return orig_assert(session_db, org_id, lock_share=lock_share)
+
+            monkeypatch.setattr(live_svc, "assert_org_active_for_execution", _spy_assert)
+            class _NoopPipe:
+                def set(self, *_a: Any, **_kw: Any) -> "_NoopPipe":
+                    return self
+                def execute(self) -> list[Any]:
+                    return []
+            fake_redis.pipeline = lambda transaction=True: _NoopPipe()
+            fake_redis.smembers = lambda _k: set()
+            scoped = OrgScopedAuthContext(
+                auth=_ctx_for(teacher),
+                org=ActingOrg(
+                    id=org.id,
+                    name=org.name,
+                    slug=org.slug,
+                    timezone=org.timezone,
+                    status=OrgStatus.ACTIVE,
+                ),
+            )
+            created = create_live_session(
+                db,
+                scoped=scoped,
+                payload=CreateLiveSessionRequest(class_id=cls.id, title="Lock Share Check"),
+                redis_cache=fake_redis,
+                redis_realtime=fake_redis,
+                now_utc=now,
+            )
+            assert created.status == "active"
+            assert captured_lock_share == [True]
+
+            stmt = select(Organization).where(Organization.id == org.id).with_for_update(read=True)
+            compiled_sql = str(stmt.compile(dialect=mysql_dialect.dialect())).upper()
+            assert "FOR SHARE" in compiled_sql or "LOCK IN SHARE MODE" in compiled_sql
+    finally:
+        engine.dispose()
+
+
+def test_resumed_whiteboard_asset_attachment_policy() -> None:
+    engine, sf = _make_memory_db()
+    now = dt.datetime(2026, 12, 6, 12, 0, 0)
+    try:
+        with sf() as db:
+            org1 = Organization(name="Org A", slug="org-a", timezone="UTC", status="active")
+            org2 = Organization(name="Org B", slug="org-b", timezone="UTC", status="active")
+            db.add_all([org1, org2])
+            db.flush()
+            teacher = User(
+                org_id=org1.id, username="t_asset", display_name="T Asset", password_hash="x",
+                role="teacher", status="active", must_change_password=False,
+            )
+            db.add(teacher)
+            db.flush()
+            cls1 = Classroom(org_id=org1.id, name="Cls 1", status="active")
+            cls2 = Classroom(org_id=org1.id, name="Cls 2", status="active")
+            db.add_all([cls1, cls2])
+            db.flush()
+            s1 = LiveSession(
+                public_id=str(uuid.uuid4()), org_id=org1.id, class_id=cls1.id, started_by=teacher.id,
+                status="ended", started_at=now, last_teacher_seen_at=now,
+            )
+            s2 = LiveSession(
+                public_id=str(uuid.uuid4()), org_id=org1.id, class_id=cls1.id, started_by=teacher.id,
+                status="active", started_at=now, last_teacher_seen_at=now,
+            )
+            s_other_cls = LiveSession(
+                public_id=str(uuid.uuid4()), org_id=org1.id, class_id=cls2.id, started_by=teacher.id,
+                status="active", started_at=now, last_teacher_seen_at=now,
+            )
+            db.add_all([s1, s2, s_other_cls])
+            db.flush()
+            snap1 = LiveWhiteboardSnapshot(
+                org_id=org1.id, live_session_id=s1.id, class_id=cls1.id, created_by=teacher.id,
+                snapshot_type="manual", page_count=1, active_page_id="page-1",
+                scene_json="{}", expires_at=now + dt.timedelta(days=30), created_at=now,
+            )
+            snap2 = LiveWhiteboardSnapshot(
+                org_id=org1.id, live_session_id=s2.id, class_id=cls1.id, created_by=teacher.id,
+                snapshot_type="manual", page_count=1, active_page_id="page-1",
+                scene_json="{}", expires_at=now + dt.timedelta(days=30), created_at=now,
+            )
+            prob = Problem(
+                problem_code="P_AST_1", visibility="org_only", status="published", difficulty="easy",
+                origin_org_id=org1.id, created_by=teacher.id,
+            )
+            db.add_all([snap1, snap2, prob])
+            db.flush()
+
+            def _mk_asset(**kw: Any) -> MediaAsset:
+                a = MediaAsset(
+                    public_id=str(uuid.uuid4()),
+                    org_id=kw.pop("org_id", org1.id),
+                    uploaded_by=teacher.id,
+                    mime_type="image/png",
+                    size_bytes=16,
+                    sha256="a" * 64,
+                    storage_rel_path="aa/test.png",
+                    **kw,
+                )
+                db.add(a)
+                db.flush()
+                return a
+
+            a_s1 = _mk_asset(status="attached", attached_target_type="live_session", attached_target_id=s1.id)
+            a_snap1 = _mk_asset(status="attached", attached_target_type="live_whiteboard_snapshot", attached_target_id=snap1.id)
+            a_other_cls = _mk_asset(status="attached", attached_target_type="live_session", attached_target_id=s_other_cls.id)
+            a_prob = _mk_asset(status="attached", problem_id=prob.id, attached_target_type="problem", attached_target_id=prob.id)
+            a_org2 = _mk_asset(org_id=org2.id, status="pending")
+            db.commit()
+
+            allow_fn = lambda _db, asset: is_asset_attached_to_class_live_resource(
+                _db, asset, org_id=org1.id, class_id=cls1.id
+            )
+            resolved = attach_assets_to_target(
+                db,
+                public_ids=[a_s1.public_id, a_snap1.public_id],
+                target_type="live_whiteboard_snapshot",
+                target_id=snap2.id,
+                org_id=org1.id,
+                actor_user_id=teacher.id,
+                actor_role=Role.TEACHER,
+                allow_existing_asset=allow_fn,
+                now_utc=now,
+            )
+            assert [a.public_id for a in resolved] == [a_s1.public_id, a_snap1.public_id]
+            assert a_s1.attached_target_type == "live_session" and a_s1.attached_target_id == s1.id
+            assert a_snap1.attached_target_type == "live_whiteboard_snapshot" and a_snap1.attached_target_id == snap1.id
+
+            with pytest.raises(ApiError) as exc_cls:
+                attach_assets_to_target(
+                    db,
+                    public_ids=[a_other_cls.public_id],
+                    target_type="live_whiteboard_snapshot",
+                    target_id=snap2.id,
+                    org_id=org1.id,
+                    actor_user_id=teacher.id,
+                    actor_role=Role.TEACHER,
+                    allow_existing_asset=allow_fn,
+                    now_utc=now,
+                )
+            assert exc_cls.value.status_code == 409
+
+            with pytest.raises(ApiError) as exc_prob:
+                attach_assets_to_target(
+                    db,
+                    public_ids=[a_prob.public_id],
+                    target_type="live_whiteboard_snapshot",
+                    target_id=snap2.id,
+                    org_id=org1.id,
+                    actor_user_id=teacher.id,
+                    actor_role=Role.TEACHER,
+                    allow_existing_asset=allow_fn,
+                    now_utc=now,
+                )
+            assert exc_prob.value.status_code == 409
+
+            with pytest.raises(ApiError) as exc_org:
+                attach_assets_to_target(
+                    db,
+                    public_ids=[a_org2.public_id],
+                    target_type="live_whiteboard_snapshot",
+                    target_id=snap2.id,
+                    org_id=org1.id,
+                    actor_user_id=teacher.id,
+                    actor_role=Role.TEACHER,
+                    allow_existing_asset=allow_fn,
+                    now_utc=now,
+                )
+            assert exc_org.value.status_code == 404
     finally:
         engine.dispose()

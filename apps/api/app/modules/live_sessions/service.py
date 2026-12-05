@@ -33,6 +33,7 @@ from app.modules.live_sessions.domain import (
     WS_CLOSE_FORBIDDEN,
     extract_whiteboard_asset_uuids,
     sanitize_stage_for_student,
+    sanitize_student_outbound_payload,
     utc_iso_ms,
     whiteboard_scene_has_elements,
 )
@@ -52,7 +53,10 @@ from app.modules.live_sessions.schemas import (
 from app.modules.orgs.quotas import assert_org_active_for_execution, is_mysql_session
 from app.modules.orgs.schemas import ClassStatus
 from app.modules.orgs.service import get_authorized_teach_class, get_org_class_or_404
-from app.modules.problems.assets_service import attach_assets_to_target
+from app.modules.problems.assets_service import (
+    attach_assets_to_target,
+    is_asset_attached_to_class_live_resource,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +248,7 @@ def create_live_session(
     now_utc: dt.datetime | None = None,
 ) -> LiveSessionDetailResponse:
     now = _effective_now(now_utc)
-    assert_org_active_for_execution(db, scoped.org_id)
+    assert_org_active_for_execution(db, scoped.org_id, lock_share=True)
     cls = get_authorized_teach_class(db, scoped, payload.class_id)
     if cls.status != ClassStatus.ACTIVE.value:
         raise ApiError(400, "CLASS_ARCHIVED", "Cannot start a live session in an archived class")
@@ -467,27 +471,57 @@ def end_live_session_internal(
                 page_count = max(WB_MIN_PAGES, min(WB_MAX_PAGES, len(pages)))
                 active_page_id = str(scene.get("active_page_id") or pages[0]["id"])[:64]
                 scene_json = json.dumps(scene, separators=(",", ":"), ensure_ascii=False)
-                snap = LiveWhiteboardSnapshot(
-                    org_id=session.org_id,
-                    live_session_id=session.id,
-                    class_id=session.class_id,
-                    created_by=ended_by_user_id or session.started_by,
-                    snapshot_type="auto_end",
-                    label=None,
-                    page_count=page_count,
-                    active_page_id=active_page_id,
-                    scene_json=scene_json,
-                    preview_asset_id=None,
-                    expires_at=now + dt.timedelta(days=retention_days),
-                    created_at=now,
-                )
-                db.add(snap)
-                db.flush()
-                auto_snapshot_id = snap.id
+                asset_public_ids: list[str] = []
+                for page_content in pages_data.values():
+                    if isinstance(page_content, Mapping):
+                        elems = list((page_content.get("elements") or {}).values())
+                        files = (
+                            page_content.get("files")
+                            if isinstance(page_content.get("files"), Mapping)
+                            else None
+                        )
+                        asset_public_ids.extend(extract_whiteboard_asset_uuids(elems, files))
+                with db.begin_nested():
+                    snap = LiveWhiteboardSnapshot(
+                        org_id=session.org_id,
+                        live_session_id=session.id,
+                        class_id=session.class_id,
+                        created_by=ended_by_user_id or session.started_by,
+                        snapshot_type="auto_end",
+                        label=None,
+                        page_count=page_count,
+                        active_page_id=active_page_id,
+                        scene_json=scene_json,
+                        preview_asset_id=None,
+                        expires_at=now + dt.timedelta(days=retention_days),
+                        created_at=now,
+                    )
+                    db.add(snap)
+                    db.flush()
+                    if asset_public_ids:
+                        attach_assets_to_target(
+                            db,
+                            public_ids=asset_public_ids,
+                            target_type="live_whiteboard_snapshot",
+                            target_id=snap.id,
+                            org_id=session.org_id,
+                            actor_user_id=ended_by_user_id or session.started_by,
+                            actor_role=Role.ORG_ADMIN,
+                            allow_already_attached_to_targets=[("live_session", session.id)],
+                            allow_existing_asset=lambda _db, asset: is_asset_attached_to_class_live_resource(
+                                _db,
+                                asset,
+                                org_id=session.org_id,
+                                class_id=session.class_id,
+                            ),
+                            now_utc=now,
+                        )
+                    auto_snapshot_id = snap.id
         except Exception:
+            auto_snapshot_id = None
             logger.exception(
                 "failed to persist auto_end whiteboard snapshot",
-                extra={"public_id": session.public_id},
+                extra={"public_id": session.public_id, "live_session_id": session.id},
             )
 
     session.status = "ended"
@@ -672,16 +706,24 @@ def trigger_teacher_live_custom_run(
     if payload.broadcast_to_stage:
         try:
             stage = store.read_stage(session.public_id)
-            run_event = {
-                "job_id": run_resp.job_id,
-                "status": run_resp.status,
-                "language": language,
-                "student_id": None if stage.get("anonymous") else payload.student_id,
-                "student_display_label": (
-                    stage.get("anonymous_label") if stage.get("anonymous") else None
-                ),
-                "updated_at": utc_iso_ms(),
-            }
+            is_anon = bool(stage.get("anonymous", False))
+            run_event = sanitize_student_outbound_payload(
+                "stage.custom_run",
+                {
+                    "job_id": run_resp.job_id,
+                    "status": run_resp.status,
+                    "language": language,
+                    "student_id": None if is_anon else payload.student_id,
+                    "anonymous": is_anon,
+                    "student_display_label": (
+                        stage.get("anonymous_label") if is_anon else None
+                    ),
+                    "stage_version": int(stage.get("stage_version") or 0),
+                    "updated_at": utc_iso_ms(),
+                },
+                stage_anonymous=is_anon,
+                anonymous_label=stage.get("anonymous_label") if is_anon else None,
+            )
             store.publish_broadcast(session.public_id, "stage.custom_run", run_event)
         except Exception:
             logger.warning(
@@ -806,6 +848,12 @@ def create_manual_whiteboard_snapshot(
                 actor_user_id=scoped.actor_user.id,
                 actor_role=scoped.actor_user.role,
                 allow_already_attached_to_targets=[("live_session", session.id)],
+                allow_existing_asset=lambda _db, asset: is_asset_attached_to_class_live_resource(
+                    _db,
+                    asset,
+                    org_id=scoped.org_id,
+                    class_id=session.class_id,
+                ),
                 now_utc=now,
             )
             if preview_asset_public_id is not None:
@@ -953,17 +1001,27 @@ def attach_assets_to_live_session_endpoint_service(
     if session.status != "active":
         raise ApiError(409, "LIVE_SESSION_ENDED", "Live session has ended")
 
-    attached = attach_assets_to_target(
-        db,
-        public_ids=asset_public_ids,
-        target_type="live_session",
-        target_id=session.id,
-        org_id=scoped.org_id,
-        actor_user_id=scoped.actor_user.id,
-        actor_role=scoped.actor_user.role,
-        now_utc=now,
-    )
-    db.commit()
+    try:
+        attached = attach_assets_to_target(
+            db,
+            public_ids=asset_public_ids,
+            target_type="live_session",
+            target_id=session.id,
+            org_id=scoped.org_id,
+            actor_user_id=scoped.actor_user.id,
+            actor_role=scoped.actor_user.role,
+            allow_existing_asset=lambda _db, asset: is_asset_attached_to_class_live_resource(
+                _db,
+                asset,
+                org_id=scoped.org_id,
+                class_id=session.class_id,
+            ),
+            now_utc=now,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return [a.public_id for a in attached]
 
 

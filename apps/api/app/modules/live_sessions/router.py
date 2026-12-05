@@ -574,19 +574,24 @@ async def live_session_websocket(
     websocket: WebSocket,
     public_id: str,
 ) -> None:
+    settings: Settings = websocket.app.state.settings
     origin = websocket.headers.get("origin")
     host = websocket.headers.get("host")
     forwarded_proto = (
         websocket.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
     )
     scheme = forwarded_proto or websocket.url.scheme
-    if not is_valid_ws_origin(origin, host, scheme=scheme):
+    if not is_valid_ws_origin(
+        origin,
+        host,
+        scheme=scheme,
+        allowed_origins=settings.trusted_ws_origins(),
+    ):
         await websocket.close(code=1008)
         return
 
     await websocket.accept()
 
-    settings: Settings = websocket.app.state.settings
     redis_cache = websocket.app.state.redis_clients.cache
     session_factory = websocket.app.state.session_factory
     hub: SessionHub | None = getattr(websocket.app.state, "live_session_hub", None)

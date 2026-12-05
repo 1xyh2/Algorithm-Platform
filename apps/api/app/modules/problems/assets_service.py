@@ -93,8 +93,42 @@ def _authorize_whiteboard_snapshot_asset(
     if snapshot is None or snapshot.org_id != asset.org_id:
         return False
     if snapshot.expires_at <= normalize_utc_naive(now_utc):
-        return False
+        resumed_active = db.execute(
+            select(LiveSession.id)
+            .where(
+                LiveSession.org_id == snapshot.org_id,
+                LiveSession.class_id == snapshot.class_id,
+                LiveSession.resumed_from_snapshot_id == snapshot.id,
+                LiveSession.status == "active",
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if resumed_active is None:
+            return False
     return _can_actor_view_class(db, ctx, org_id=snapshot.org_id, class_id=snapshot.class_id)
+
+
+def is_asset_attached_to_class_live_resource(
+    db: Session,
+    asset: MediaAsset,
+    *,
+    org_id: int,
+    class_id: int,
+) -> bool:
+    if (
+        asset.status != "attached"
+        or asset.org_id != org_id
+        or asset.problem_id is not None
+        or asset.attached_target_id is None
+    ):
+        return False
+    if asset.attached_target_type == "live_session":
+        session = db.get(LiveSession, asset.attached_target_id)
+        return session is not None and session.org_id == org_id and session.class_id == class_id
+    if asset.attached_target_type == "live_whiteboard_snapshot":
+        snapshot = db.get(LiveWhiteboardSnapshot, asset.attached_target_id)
+        return snapshot is not None and snapshot.org_id == org_id and snapshot.class_id == class_id
+    return False
 
 
 def _deny_unregistered_target(
@@ -222,6 +256,7 @@ def attach_assets_to_target(
     actor_user_id: int,
     actor_role: Role,
     allow_already_attached_to_targets: Iterable[tuple[str, int]] = (),
+    allow_existing_asset: Callable[[Session, MediaAsset], bool] | None = None,
     now_utc: dt.datetime | None = None,
 ) -> list[MediaAsset]:
     if target_type not in PHASE3_ATTACHED_TARGET_TYPES:
@@ -261,6 +296,12 @@ def attach_assets_to_target(
             raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
 
         if asset.status == "attached":
+            if asset.problem_id is not None or asset.attached_target_type == "problem":
+                raise ApiError(
+                    409,
+                    "ASSET_ALREADY_ATTACHED",
+                    "Media asset is already attached to another resource",
+                )
             if asset.attached_target_type == target_type and asset.attached_target_id == target_id:
                 resolved_assets.append(asset)
                 continue
@@ -270,6 +311,9 @@ def attach_assets_to_target(
                 and (asset.attached_target_type, int(asset.attached_target_id))
                 in allowed_existing_targets
             ):
+                resolved_assets.append(asset)
+                continue
+            if allow_existing_asset is not None and allow_existing_asset(db, asset):
                 resolved_assets.append(asset)
                 continue
             raise ApiError(

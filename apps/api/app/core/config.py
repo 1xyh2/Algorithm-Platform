@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from redis.connection import parse_url as parse_redis_url
 from sqlalchemy.engine import URL, make_url
 
 
@@ -17,6 +18,7 @@ class Settings(BaseSettings):
     )
 
     app_env: Literal["development", "test", "production"] = "production"
+    app_base_url: str | None = None
     service_name: str = "api"
     api_log_level: Literal["debug", "info", "warn", "warning", "error"] = "info"
     uvicorn_workers: int = Field(default=4, ge=1, le=32)
@@ -178,6 +180,35 @@ class Settings(BaseSettings):
             raise ValueError("secret setting must not be blank")
         return value
 
+    @field_validator("app_base_url", mode="before")
+    @classmethod
+    def _normalize_optional_app_base_url(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+    @field_validator("app_base_url", mode="after")
+    @classmethod
+    def _validate_app_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlparse(value)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("APP_BASE_URL must be a valid http:// or https:// URL with a hostname")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("APP_BASE_URL must not contain credentials")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("APP_BASE_URL has an invalid port") from exc
+        if port is not None and not (1 <= port <= 65535):
+            raise ValueError("APP_BASE_URL port out of range")
+        return value
+
     @field_validator("redis_realtime_url", mode="before")
     @classmethod
     def _normalize_optional_redis_realtime_url(cls, value: object) -> object:
@@ -196,39 +227,82 @@ class Settings(BaseSettings):
         raw_url = self.effective_redis_realtime_url()
         if not raw_url:
             return self
-        parsed = urlparse(raw_url)
-        if parsed.scheme not in ("redis", "rediss") or not parsed.hostname:
+        url_parts = urlparse(raw_url)
+        scheme = url_parts.scheme.lower()
+        if scheme not in ("redis", "rediss", "unix"):
             raise ValueError(
-                "REDIS_REALTIME_URL must be a valid redis:// or rediss:// URL with a hostname"
+                "REDIS_REALTIME_URL must be a valid redis://, rediss://, or unix:// URL"
             )
         try:
-            rt_port = parsed.port or 6379
+            parsed_kwargs = parse_redis_url(raw_url)
         except ValueError as exc:
-            raise ValueError("REDIS_REALTIME_URL has an invalid port") from exc
-        if not (1 <= rt_port <= 65535):
-            raise ValueError("REDIS_REALTIME_URL port out of range")
-        raw_path = (parsed.path or "").lstrip("/")
-        if raw_path:
-            if not raw_path.isdigit():
-                raise ValueError("REDIS_REALTIME_URL database index must be an integer")
-            rt_db = int(raw_path)
-            if not (0 <= rt_db <= 15):
-                raise ValueError("REDIS_REALTIME_URL database index out of range")
-        else:
-            rt_db = 0
+            raise ValueError(f"REDIS_REALTIME_URL is invalid: {exc}") from exc
 
-        rt_host = parsed.hostname.strip().lower()
-        mq_host = self.redis_mq_host.strip().lower()
-        cache_host = self.redis_cache_host.strip().lower()
-        same_host_port_as_mq = rt_host == mq_host and rt_port == self.redis_mq_port
+        raw_db = parsed_kwargs.get("db", 0)
+        try:
+            rt_db = int(raw_db) if raw_db is not None else 0
+        except (TypeError, ValueError) as exc:
+            raise ValueError("REDIS_REALTIME_URL database index must be an integer") from exc
+        if not (0 <= rt_db <= 15):
+            raise ValueError("REDIS_REALTIME_URL database index out of range")
+
+        rt_path: str | None = None
+        rt_host = ""
+        rt_port: int | None = None
+        if scheme == "unix":
+            raw_path = parsed_kwargs.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                raise ValueError("REDIS_REALTIME_URL unix:// URL must specify a socket path")
+            rt_path = raw_path.strip()
+        else:
+            raw_host = parsed_kwargs.get("host")
+            if not isinstance(raw_host, str) or not raw_host.strip():
+                raise ValueError(
+                    "REDIS_REALTIME_URL must be a valid redis:// or rediss:// URL with a hostname"
+                )
+            raw_path_db = unquote(url_parts.path or "").replace("/", "").strip()
+            if raw_path_db and not raw_path_db.isdigit():
+                raise ValueError("REDIS_REALTIME_URL database index must be an integer")
+            rt_host = raw_host.strip().lower()
+            raw_port = parsed_kwargs.get("port", 6379)
+            try:
+                rt_port = int(raw_port) if raw_port is not None else 6379
+            except (TypeError, ValueError) as exc:
+                raise ValueError("REDIS_REALTIME_URL has an invalid port") from exc
+            if not (1 <= rt_port <= 65535):
+                raise ValueError("REDIS_REALTIME_URL port out of range")
+
+        mq_host = unquote(self.redis_mq_host).strip().lower()
+        cache_host = unquote(self.redis_cache_host).strip().lower()
+        mq_path = mq_host if mq_host.startswith("/") else None
+        same_unix_as_mq = rt_path is not None and mq_path is not None and rt_path == mq_path
+        same_host_port_as_mq = (
+            rt_path is None and rt_host == mq_host and rt_port == self.redis_mq_port
+        )
         mq_distinct_from_cache = mq_host != cache_host or self.redis_mq_port != self.redis_cache_port
-        if rt_host == "redis-mq" or (
-            same_host_port_as_mq and (mq_distinct_from_cache or rt_db == self.redis_mq_db)
+        if (
+            rt_host == "redis-mq"
+            or (same_host_port_as_mq and (mq_distinct_from_cache or rt_db == self.redis_mq_db))
+            or (same_unix_as_mq and (mq_distinct_from_cache or rt_db == self.redis_mq_db))
         ):
             raise ValueError(
                 "REDIS_REALTIME_URL must not target redis-mq (ADR-0004 isolation boundary)"
             )
         return self
+
+    def trusted_ws_origins(self) -> tuple[str, ...]:
+        raw = (self.app_base_url or "").strip()
+        if not raw:
+            return ()
+        parsed = urlparse(raw)
+        if not parsed.scheme or not parsed.hostname:
+            return ()
+        host = parsed.hostname.lower()
+        host_part = f"[{host}]" if ":" in host else host
+        origin = f"{parsed.scheme.lower()}://{host_part}"
+        if parsed.port is not None:
+            origin = f"{origin}:{parsed.port}"
+        return (origin,)
 
     def effective_redis_realtime_url(self) -> str | None:
         if self.redis_realtime_url is None:
@@ -293,6 +367,12 @@ class Settings(BaseSettings):
             parsed_rt = urlparse(raw_rt_url)
             if parsed_rt.password:
                 values.append(parsed_rt.password)
+            try:
+                decoded_pw = parse_redis_url(raw_rt_url).get("password")
+            except ValueError:
+                decoded_pw = None
+            if isinstance(decoded_pw, str) and decoded_pw:
+                values.append(decoded_pw)
         return tuple(dict.fromkeys(values))
 
     def worker_bind_address(self) -> tuple[str, int]:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 
 from sqlalchemy import CheckConstraint, Column, ForeignKey, Index, Integer, MetaData, String, Table, UniqueConstraint
+from sqlalchemy.dialects import mysql as mysql_dialect
 
 from app.core.config import Settings
 from app.core.db import NAMING_CONVENTION, Base
@@ -408,6 +409,7 @@ def test_s8_phase3_36_table_schema() -> None:
 
     wb_tbl = LiveWhiteboardSnapshot.__table__
     assert wb_tbl.primary_key.name == "pk_live_whiteboard_snapshots"
+    assert wb_tbl.columns["scene_json"].type.compile(dialect=mysql_dialect.dialect()) == "LONGTEXT"
     assert {c.name for c in wb_tbl.constraints if isinstance(c, CheckConstraint)} == {
         "ck_live_whiteboard_snapshots_type_valid",
         "ck_live_whiteboard_snapshots_page_count",

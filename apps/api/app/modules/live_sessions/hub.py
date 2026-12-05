@@ -25,7 +25,8 @@ from app.models.org_user import utc_now
 from app.models.problem import Problem
 from app.models.submission import Submission
 from app.modules.auth.errors import ApiError
-from app.modules.auth.types import Role
+from app.modules.auth.types import ActorUser, AuthContext, Role, UserStatus
+from app.modules.contests.service import get_active_exam_lock_status
 from app.modules.live_sessions.domain import (
     DEFAULT_SHARE_CADENCE_MS,
     FOCUSED_SHARE_CADENCE_MS,
@@ -50,11 +51,10 @@ from app.modules.live_sessions.domain import (
     build_stage_for_teacher,
     classify_outbound_frame,
     compute_code_snapshot_sha256,
-    compute_stage_fallback,
     default_whiteboard_page_content,
     extract_whiteboard_asset_uuids,
-    merge_whiteboard_elements,
     sanitize_stage_for_student,
+    sanitize_student_outbound_payload,
     utc_iso_ms,
 )
 from app.modules.live_sessions.redis_store import (
@@ -79,9 +79,12 @@ from app.modules.ops.domain import (
     OPS_METRICS_WS_WORKER_CONNS_PREFIX,
     OPS_METRICS_WS_WORKERS_SET_KEY,
 )
-from app.modules.ops.metrics import record_ws_close_4408_metric
+from app.modules.ops.metrics import record_ws_close_4408_metric_async
 from app.modules.orgs.quotas import ORG_LIFECYCLE_EVENTS_CHANNEL
-from app.modules.problems.assets_service import attach_assets_to_target
+from app.modules.problems.assets_service import (
+    attach_assets_to_target,
+    is_asset_attached_to_class_live_resource,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +92,15 @@ _SUBSCRIBE_ACK_TIMEOUT_SECONDS = 5.0
 _TEACHER_DB_TOUCH_INTERVAL_SECONDS = 60.0
 _WORKER_GAUGE_HEARTBEAT_SECONDS = 20.0
 _WORKER_GAUGE_TTL_SECONDS = 60
+_EXAM_MODE_ACTION_CHECK_INTERVAL_SECONDS = 1.0
+_STAGE_VERSIONED_TYPES: frozenset[str] = frozenset(
+    {
+        "stage.updated",
+        "stage.code_update",
+        "stage.custom_run",
+        "stage.annotations_updated",
+    }
+)
 
 
 @dataclass
@@ -116,6 +128,9 @@ class WsConnection:
     seq: int = 0
     last_received_at: float = field(default_factory=time.monotonic)
     last_db_teacher_touch_at: float = field(default_factory=time.monotonic)
+    last_exam_check_at: float = 0.0
+    exam_locked: bool = False
+    last_stage_version: int = 0
     pending_close: tuple[int, str] | None = None
     recorded_4408: bool = False
     reader_task: asyncio.Task[None] | None = None
@@ -212,22 +227,66 @@ def _attach_wb_assets_sync(
     public_ids: list[str],
     live_session_id: int,
     org_id: int,
+    class_id: int,
     actor_user_id: int,
     actor_role: Role,
     now_utc: dt.datetime,
 ) -> None:
     with session_factory() as db:
-        attach_assets_to_target(
-            db,
-            public_ids=public_ids,
-            target_type="live_session",
-            target_id=live_session_id,
-            org_id=org_id,
-            actor_user_id=actor_user_id,
-            actor_role=actor_role,
-            now_utc=now_utc,
-        )
-        db.commit()
+        try:
+            attach_assets_to_target(
+                db,
+                public_ids=public_ids,
+                target_type="live_session",
+                target_id=live_session_id,
+                org_id=org_id,
+                actor_user_id=actor_user_id,
+                actor_role=actor_role,
+                allow_existing_asset=lambda _db, asset: is_asset_attached_to_class_live_resource(
+                    _db,
+                    asset,
+                    org_id=org_id,
+                    class_id=class_id,
+                ),
+                now_utc=now_utc,
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+
+def _is_student_exam_locked_sync(
+    session_factory: sessionmaker[Session],
+    *,
+    org_id: int,
+    user_id: int,
+    username: str,
+    display_name: str,
+    now_utc: dt.datetime,
+) -> tuple[bool, int | None]:
+    actor = ActorUser(
+        id=user_id,
+        org_id=org_id,
+        org_name=None,
+        username=username,
+        display_name=display_name,
+        role=Role.STUDENT,
+        status=UserStatus.ACTIVE,
+        must_change_password=False,
+        avatar_url=None,
+        preferred_language="cpp20",
+        bio=None,
+    )
+    ctx = AuthContext(
+        actor_user=actor,
+        effective_org_id=org_id,
+        is_acting_org=False,
+        session_id="ws-exam-check",
+    )
+    with session_factory() as db:
+        lock = get_active_exam_lock_status(db, ctx=ctx, now_utc=now_utc)
+        return bool(lock.in_active_exam), lock.contest_id
 
 
 class SessionHub:
@@ -255,6 +314,9 @@ class SessionHub:
         self._subscriptions: dict[str, _SessionSubscription] = {}
         self._subscription_locks: dict[str, asyncio.Lock] = {}
         self._grace_timers: dict[tuple[str, int], asyncio.Task[None]] = {}
+        self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._last_stage_version_by_session: dict[str, int] = {}
+        self._last_stage_meta_by_session: dict[str, dict[str, Any]] = {}
 
         self._org_lifecycle_pubsub: Any | None = None
         self._org_lifecycle_task: asyncio.Task[None] | None = None
@@ -310,6 +372,19 @@ class SessionHub:
         for timer in list(self._grace_timers.values()):
             timer.cancel()
         self._grace_timers.clear()
+
+        if self._background_tasks:
+            pending = list(self._background_tasks)
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*pending, return_exceptions=True),
+                    timeout=2.0,
+                )
+            except asyncio.TimeoutError:
+                for task in pending:
+                    if not task.done():
+                        task.cancel()
+            self._background_tasks.clear()
 
         for pub_id in list(self._subscriptions.keys()):
             await self._teardown_session_subscription(pub_id)
@@ -441,6 +516,41 @@ class SessionHub:
             self._schedule_close(conn, code=close_code, reason=end_reason.upper()[:64])
         return len(conn_ids)
 
+    def _spawn_bg_task(self, coro: Any) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
+
+    def _observe_stage_meta(
+        self,
+        public_id: str,
+        payload: Mapping[str, Any],
+        *,
+        is_full_stage: bool,
+    ) -> bool:
+        raw_ver = payload.get("stage_version")
+        has_ver = isinstance(raw_ver, int) and not isinstance(raw_ver, bool)
+        ver = int(raw_ver) if has_ver else 0
+        cur_ver = self._last_stage_version_by_session.get(public_id, -1)
+        if has_ver and cur_ver >= 0 and ver < cur_ver:
+            return False
+        if has_ver and ver >= cur_ver:
+            self._last_stage_version_by_session[public_id] = ver
+        if is_full_stage and (not has_ver or ver >= cur_ver):
+            is_anon = bool(payload.get("anonymous", False))
+            self._last_stage_meta_by_session[public_id] = {
+                "stage_version": ver,
+                "mode": payload.get("mode"),
+                "anonymous": is_anon,
+                "anonymous_label": (
+                    payload.get("anonymous_label") or payload.get("student_display_label")
+                    if is_anon
+                    else None
+                ),
+            }
+        return True
+
     def _enqueue_on_conn(
         self,
         conn: WsConnection,
@@ -449,11 +559,35 @@ class SessionHub:
     ) -> EnqueueOutcome:
         if conn.closed_event.is_set() or conn.pending_close is not None:
             return EnqueueOutcome.ENQUEUED
-        priority, supersede_key = classify_outbound_frame(msg_type, payload)
+        if msg_type in _STAGE_VERSIONED_TYPES:
+            raw_ver = payload.get("stage_version")
+            if isinstance(raw_ver, int) and not isinstance(raw_ver, bool):
+                if raw_ver < conn.last_stage_version:
+                    return EnqueueOutcome.ENQUEUED
+                if raw_ver > conn.last_stage_version:
+                    conn.last_stage_version = raw_ver
+        outbound_payload: dict[str, Any]
+        if conn.role_in_session == RoleInSession.STUDENT:
+            stage_meta = self._last_stage_meta_by_session.get(conn.public_id) or {}
+            if msg_type in ("session.state_sync", "stage.updated"):
+                outbound_payload = sanitize_student_outbound_payload(msg_type, payload)
+            else:
+                stage_anon = bool(stage_meta.get("anonymous", False))
+                anon_label = stage_meta.get("anonymous_label") if stage_anon else None
+                outbound_payload = sanitize_student_outbound_payload(
+                    msg_type,
+                    payload,
+                    stage_anonymous=stage_anon,
+                    anonymous_label=anon_label,
+                )
+        else:
+            outbound_payload = dict(payload)
+
+        priority, supersede_key = classify_outbound_frame(msg_type, outbound_payload)
         outcome = conn.queue.enqueue(
             OutboundFrame(
                 msg_type=msg_type,
-                payload=dict(payload),
+                payload=outbound_payload,
                 priority=priority,
                 supersede_key=supersede_key,
             )
@@ -468,7 +602,7 @@ class SessionHub:
         if conn.recorded_4408:
             return
         conn.recorded_4408 = True
-        record_ws_close_4408_metric(self._sync_redis_cache)
+        self._spawn_bg_task(record_ws_close_4408_metric_async(self._async_redis_cache))
         logger.warning(
             "closing slow live-session websocket with 4408",
             extra={
@@ -521,6 +655,8 @@ class SessionHub:
                 return
             sub = self._subscriptions.pop(public_id, None)
             self._subscription_locks.pop(public_id, None)
+            self._last_stage_version_by_session.pop(public_id, None)
+            self._last_stage_meta_by_session.pop(public_id, None)
         if sub is None:
             return
         sub.task.cancel()
@@ -591,6 +727,13 @@ class SessionHub:
         *,
         close_code: int | None = None,
     ) -> None:
+        if msg_type in _STAGE_VERSIONED_TYPES:
+            if not self._observe_stage_meta(
+                public_id,
+                payload,
+                is_full_stage=(msg_type == "stage.updated"),
+            ):
+                return
         conn_ids = list(self._connections_by_session.get(public_id, ()))
         for cid in conn_ids:
             conn = self._connections_by_id.get(cid)
@@ -613,6 +756,13 @@ class SessionHub:
         msg_type: str,
         payload: dict[str, Any],
     ) -> None:
+        if msg_type in _STAGE_VERSIONED_TYPES:
+            if not self._observe_stage_meta(
+                public_id,
+                payload,
+                is_full_stage=(msg_type == "stage.updated"),
+            ):
+                return
         conn_ids = list(self._connections_by_session.get(public_id, ()))
         for cid in conn_ids:
             conn = self._connections_by_id.get(cid)
@@ -694,6 +844,65 @@ class SessionHub:
         except asyncio.CancelledError:
             return
 
+    async def _enforce_student_exam_mode(
+        self,
+        conn: WsConnection,
+        *,
+        force: bool = False,
+    ) -> bool:
+        if (
+            conn.role_in_session != RoleInSession.STUDENT
+            or conn.actor_role != Role.STUDENT
+            or conn.closed_event.is_set()
+        ):
+            return False
+        if conn.exam_locked:
+            return True
+        now_mono = time.monotonic()
+        if (
+            not force
+            and conn.last_exam_check_at > 0.0
+            and (now_mono - conn.last_exam_check_at) < _EXAM_MODE_ACTION_CHECK_INTERVAL_SECONDS
+        ):
+            return False
+        conn.last_exam_check_at = now_mono
+        try:
+            in_exam, _contest_id = await anyio.to_thread.run_sync(
+                lambda: _is_student_exam_locked_sync(
+                    self._session_factory,
+                    org_id=conn.org_id,
+                    user_id=conn.user_id,
+                    username=conn.username,
+                    display_name=conn.display_name,
+                    now_utc=self._now_utc(),
+                )
+            )
+        except Exception:
+            logger.debug(
+                "failed mid-session exam mode check",
+                extra={"public_id": conn.public_id, "user_id": conn.user_id},
+            )
+            return False
+        if not in_exam:
+            return False
+
+        conn.exam_locked = True
+        self._cancel_student_grace_timer(conn.public_id, conn.user_id)
+        try:
+            if await self._store.get_share(conn.public_id, conn.user_id) is not None:
+                await self._remove_student_share_and_fallback(
+                    conn.public_id,
+                    conn.user_id,
+                    reason="exam_mode_active",
+                )
+        except Exception:
+            logger.warning(
+                "failed to clean student share on mid-session exam lock",
+                extra={"public_id": conn.public_id, "user_id": conn.user_id},
+            )
+        self._schedule_close(conn, code=WS_CLOSE_FORBIDDEN, reason="EXAM_MODE_ACTIVE")
+        return True
+
     async def _heartbeat_loop(self, conn: WsConnection) -> None:
         ping_interval = self._settings.live_session_ws_ping_interval_seconds
         idle_timeout = self._settings.live_session_ws_idle_timeout_seconds
@@ -707,6 +916,9 @@ class SessionHub:
                 if now_mono - conn.last_received_at >= idle_timeout:
                     self._schedule_close(conn, code=1001, reason="IDLE_TIMEOUT")
                     return
+                if conn.role_in_session == RoleInSession.STUDENT:
+                    if await self._enforce_student_exam_mode(conn, force=True):
+                        return
                 self._enqueue_on_conn(conn, "ping", {})
                 if conn.role_in_session == RoleInSession.TEACHER:
                     try:
@@ -732,6 +944,11 @@ class SessionHub:
     ) -> dict[str, Any]:
         pub = conn.public_id
         stage = await self._store.get_stage(pub)
+        self._observe_stage_meta(pub, stage, is_full_stage=True)
+        conn.last_stage_version = max(
+            conn.last_stage_version,
+            int(stage.get("stage_version") or 0),
+        )
         shares = await self._store.get_shares(pub)
         wb_pages = await self._store.get_wb_pages(pub)
         active_page_id = str(wb_pages.get("active_page_id") or "page-1")
@@ -754,6 +971,7 @@ class SessionHub:
             "pages": list(wb_pages.get("pages") or []),
             "elements": list((active_page_content.get("elements") or {}).values()),
             "files": dict(active_page_content.get("files") or {}),
+            "page_version": int(active_page_content.get("page_version") or 0),
             "viewport": viewport,
         }
 
@@ -977,7 +1195,7 @@ class SessionHub:
         pub = conn.public_id
         sid = conn.user_id
         remaining = await self._store.unregister_student_conn(pub, sid, conn.conn_id)
-        if remaining > 0:
+        if remaining > 0 or conn.exam_locked:
             return
         share = await self._store.get_share(pub, sid)
         if share is None:
@@ -1070,10 +1288,12 @@ class SessionHub:
                 },
             )
 
-        stage = await self._store.get_stage(public_id)
-        changed, next_stage = compute_stage_fallback(stage, student_id)
+        changed, next_stage = await self._store.fallback_stage_if_student_atomic(
+            public_id,
+            student_id,
+            updated_at=self._now_iso(),
+        )
         if changed:
-            await self._store.set_stage(public_id, next_stage)
             await self._publish_stage_updated(public_id, next_stage)
 
     async def _publish_stage_updated(
@@ -1081,6 +1301,7 @@ class SessionHub:
         public_id: str,
         stage: dict[str, Any],
     ) -> None:
+        stage_version = int(stage.get("stage_version") or 0)
         stage_sid = stage.get("student_id")
         code_snapshot: dict[str, Any] | None = None
         annotations: list[dict[str, Any]] = []
@@ -1092,6 +1313,10 @@ class SessionHub:
             share_meta = await self._store.get_share(public_id, stage_sid)
             code_snapshot = await self._store.get_code_snapshot(public_id, stage_sid)
             annotations = await self._store.get_annotations(public_id, stage_sid)
+
+        latest_stage = await self._store.get_stage(public_id)
+        if int(latest_stage.get("stage_version") or 0) > stage_version:
+            return
 
         student_payload = sanitize_stage_for_student(
             stage,
@@ -1185,6 +1410,10 @@ class SessionHub:
         if handler is None:
             self._send_error(conn, "UNKNOWN_MESSAGE_TYPE", f"Unsupported message type: {env.msg_type}")
             return
+        if conn.role_in_session == RoleInSession.STUDENT and env.msg_type != "pong":
+            force_exam_check = env.msg_type in ("share.start", "share.raise_hand", "takeover.reclaim")
+            if await self._enforce_student_exam_mode(conn, force=force_exam_check):
+                return
         try:
             await handler(conn, env)
         except LiveDomainError as exc:
@@ -1376,22 +1605,29 @@ class SessionHub:
             stage.get("mode") in (StageMode.SHOWCASE_CODE.value, StageMode.SPLIT.value)
             and stage.get("student_id") == sid
         ):
-            stage_patch = {
-                "student_id": None if stage.get("anonymous") else sid,
-                "anonymous": bool(stage.get("anonymous")),
-                "student_display_label": (
-                    str(stage.get("anonymous_label") or "Student #1")
-                    if stage.get("anonymous")
-                    else conn.display_name
-                ),
-                "code": code,
-                "language": language,
-                "file_name": file_name,
-                "problem_code": problem_code,
-                "cursor": cursor,
-                "revision": revision,
-                "updated_at": now_iso,
-            }
+            is_anon = bool(stage.get("anonymous", False))
+            stage_patch = sanitize_student_outbound_payload(
+                "stage.code_update",
+                {
+                    "student_id": None if is_anon else sid,
+                    "anonymous": is_anon,
+                    "student_display_label": (
+                        str(stage.get("anonymous_label") or "Student #1")
+                        if is_anon
+                        else conn.display_name
+                    ),
+                    "code": code,
+                    "language": language,
+                    "file_name": file_name,
+                    "problem_code": problem_code,
+                    "cursor": cursor,
+                    "revision": revision,
+                    "stage_version": int(stage.get("stage_version") or 0),
+                    "updated_at": now_iso,
+                },
+                stage_anonymous=is_anon,
+                anonymous_label=stage.get("anonymous_label") if is_anon else None,
+            )
             await self._store.publish_broadcast(pub, "stage.code_update", stage_patch)
 
     async def _handle_share_raise_hand(self, conn: WsConnection, env: ParsedClientEnvelope) -> None:
@@ -1537,14 +1773,27 @@ class SessionHub:
             stage.get("mode") in (StageMode.SHOWCASE_CODE.value, StageMode.SPLIT.value)
             and stage.get("student_id") == student_id
         ):
+            is_anon = bool(stage.get("anonymous", False))
+            stage_ann_payload = sanitize_student_outbound_payload(
+                "stage.annotations_updated",
+                {
+                    "student_id": None if is_anon else student_id,
+                    "anonymous": is_anon,
+                    "student_display_label": (
+                        str(stage.get("anonymous_label") or "Student #1")
+                        if is_anon
+                        else None
+                    ),
+                    "annotations": annotations,
+                    "stage_version": int(stage.get("stage_version") or 0),
+                },
+                stage_anonymous=is_anon,
+                anonymous_label=stage.get("anonymous_label") if is_anon else None,
+            )
             await self._store.publish_broadcast(
                 public_id,
                 "stage.annotations_updated",
-                {
-                    "student_id": None if stage.get("anonymous") else student_id,
-                    "anonymous": bool(stage.get("anonymous")),
-                    "annotations": annotations,
-                },
+                stage_ann_payload,
             )
 
     async def _handle_annotation_upsert(
@@ -1732,14 +1981,6 @@ class SessionHub:
         code = validate_code_bytes(env.payload.get("code"))
         pub = conn.public_id
 
-        lease = await self._store.get_takeover(pub, student_id)
-        if lease is None or lease.get("teacher_conn_id") != conn.conn_id:
-            conn.held_takeovers.discard(student_id)
-            raise LiveDomainError(
-                "TAKEOVER_NOT_HELD",
-                "Takeover lease is not held by this connection",
-            )
-
         share = await self._store.get_share(pub, student_id)
         prev_snapshot = await self._store.get_code_snapshot(pub, student_id)
         language = str(
@@ -1751,13 +1992,8 @@ class SessionHub:
         file_name = (prev_snapshot or {}).get("file_name")
         problem_code = (prev_snapshot or {}).get("problem_code")
         cursor = env.payload.get("cursor") if isinstance(env.payload.get("cursor"), dict) else None
-
-        next_rev = max(
-            int(lease.get("revision") or 0),
-            int((prev_snapshot or {}).get("revision") or 0),
-        ) + 1
         now_iso = self._now_iso()
-        snapshot = {
+        snapshot_template = {
             "student_id": student_id,
             "code": code,
             "language": language,
@@ -1771,15 +2007,25 @@ class SessionHub:
                 problem_code=problem_code,
                 cursor=cursor,
             ),
-            "revision": next_rev,
+            "revision": 0,
             "updated_at": now_iso,
         }
-        await self._store.set_code_snapshot(pub, student_id, snapshot)
-        if share is not None:
-            share["revision"] = next_rev
-            share["updated_at"] = now_iso
-            await self._store.set_share(pub, student_id, share)
+        ok, next_rev, written_snapshot, written_share = await self._store.apply_takeover_edit_atomic(
+            pub,
+            student_id,
+            teacher_conn_id=conn.conn_id,
+            teacher_id=conn.user_id,
+            snapshot_template=snapshot_template,
+            updated_at=now_iso,
+        )
+        if not ok or written_snapshot is None:
+            conn.held_takeovers.discard(student_id)
+            raise LiveDomainError(
+                "TAKEOVER_NOT_HELD",
+                "Takeover lease is not held by this connection",
+            )
 
+        effective_share = written_share or share
         edit_payload = {
             "student_id": student_id,
             "teacher_id": conn.user_id,
@@ -1796,23 +2042,23 @@ class SessionHub:
             msg_type="takeover.edit",
             payload=edit_payload,
         )
-        await self._store.publish_teachers(pub, "code.grid_patch", snapshot)
+        await self._store.publish_teachers(pub, "code.grid_patch", written_snapshot)
 
         stage = await self._store.get_stage(pub)
         if (
             stage.get("mode") in (StageMode.SHOWCASE_CODE.value, StageMode.SPLIT.value)
             and stage.get("student_id") == student_id
         ):
-            await self._store.publish_broadcast(
-                pub,
+            is_anon = bool(stage.get("anonymous", False))
+            stage_code_payload = sanitize_student_outbound_payload(
                 "stage.code_update",
                 {
-                    "student_id": None if stage.get("anonymous") else student_id,
-                    "anonymous": bool(stage.get("anonymous")),
+                    "student_id": None if is_anon else student_id,
+                    "anonymous": is_anon,
                     "student_display_label": (
                         str(stage.get("anonymous_label") or "Student #1")
-                        if stage.get("anonymous")
-                        else str((share or {}).get("display_name") or f"Student #{student_id}")
+                        if is_anon
+                        else str((effective_share or {}).get("display_name") or f"Student #{student_id}")
                     ),
                     "code": code,
                     "language": language,
@@ -1820,8 +2066,16 @@ class SessionHub:
                     "problem_code": problem_code,
                     "cursor": cursor,
                     "revision": next_rev,
+                    "stage_version": int(stage.get("stage_version") or 0),
                     "updated_at": now_iso,
                 },
+                stage_anonymous=is_anon,
+                anonymous_label=stage.get("anonymous_label") if is_anon else None,
+            )
+            await self._store.publish_broadcast(
+                pub,
+                "stage.code_update",
+                stage_code_payload,
             )
 
     async def _handle_takeover_release(
@@ -1901,9 +2155,6 @@ class SessionHub:
         mode, student_id, anonymous = validate_stage_set_payload(env.payload)
         pub = conn.public_id
 
-        prev_stage = await self._store.get_stage(pub)
-        prev_sid = prev_stage.get("student_id")
-
         anonymous_label: str | None = None
         if mode in (StageMode.SHOWCASE_CODE, StageMode.SPLIT):
             assert student_id is not None
@@ -1913,20 +2164,16 @@ class SessionHub:
             if anonymous:
                 anonymous_label = await self._store.get_or_assign_anonymous_label(pub, student_id)
 
-        next_stage = {
-            "mode": mode.value,
-            "student_id": student_id,
-            "anonymous": anonymous,
-            "anonymous_label": anonymous_label,
-            "custom_run": (
-                prev_stage.get("custom_run")
-                if prev_sid == student_id and mode in (StageMode.SHOWCASE_CODE, StageMode.SPLIT)
-                else None
-            ),
-            "updated_at": self._now_iso(),
-            "updated_by": conn.user_id,
-        }
-        await self._store.set_stage(pub, next_stage)
+        prev_stage, next_stage = await self._store.update_stage_atomic(
+            pub,
+            mode=mode,
+            student_id=student_id,
+            anonymous=anonymous,
+            anonymous_label=anonymous_label,
+            updated_by=conn.user_id,
+            updated_at=self._now_iso(),
+        )
+        prev_sid = prev_stage.get("student_id")
         await self._publish_stage_updated(pub, next_stage)
 
         if isinstance(prev_sid, int) and prev_sid != student_id:
@@ -1941,8 +2188,7 @@ class SessionHub:
     ) -> None:
         self._require_role(conn, RoleInSession.TEACHER)
         pub = conn.public_id
-        stage = await self._store.get_stage(pub)
-        run_payload = {
+        base_run_payload = {
             "job_id": str(env.payload.get("job_id") or "")[:64],
             "status": str(env.payload.get("status") or "completed")[:32],
             "language": str(env.payload.get("language") or "")[:32],
@@ -1952,15 +2198,19 @@ class SessionHub:
             "time_ms": env.payload.get("time_ms"),
             "memory_kb": env.payload.get("memory_kb"),
             "exit_code": env.payload.get("exit_code"),
-            "student_id": None if stage.get("anonymous") else stage.get("student_id"),
-            "student_display_label": (
-                stage.get("anonymous_label") if stage.get("anonymous") else None
-            ),
-            "updated_at": self._now_iso(),
         }
-        stage["custom_run"] = run_payload
-        await self._store.set_stage(pub, stage)
-        await self._store.publish_broadcast(pub, "stage.custom_run", run_payload)
+        stage, run_payload = await self._store.set_stage_custom_run_atomic(
+            pub,
+            base_run_payload=base_run_payload,
+            updated_at=self._now_iso(),
+        )
+        sanitized_run = sanitize_student_outbound_payload(
+            "stage.custom_run",
+            run_payload,
+            stage_anonymous=bool(stage.get("anonymous", False)),
+            anonymous_label=stage.get("anonymous_label") if stage.get("anonymous") else None,
+        )
+        await self._store.publish_broadcast(pub, "stage.custom_run", sanitized_run)
 
     async def _handle_wb_page_create(self, conn: WsConnection, env: ParsedClientEnvelope) -> None:
         self._require_role(conn, RoleInSession.TEACHER)
@@ -2023,6 +2273,7 @@ class SessionHub:
                 "pages": pages,
                 "elements": list((content.get("elements") or {}).values()),
                 "files": dict(content.get("files") or {}),
+                "page_version": int(content.get("page_version") or 0),
             },
         )
 
@@ -2063,6 +2314,7 @@ class SessionHub:
                 "pages": remaining,
                 "elements": list((active_content.get("elements") or {}).values()),
                 "files": dict(active_content.get("files") or {}),
+                "page_version": int(active_content.get("page_version") or 0),
             },
         )
 
@@ -2099,23 +2351,20 @@ class SessionHub:
                     public_ids=referenced_uuids,
                     live_session_id=conn.live_session_id,
                     org_id=conn.org_id,
+                    class_id=conn.class_id,
                     actor_user_id=conn.user_id,
                     actor_role=conn.actor_role,
                     now_utc=self._now_utc(),
                 )
             )
 
-        current_content = await self._store.get_wb_page_content(pub, target_page_id)
-        merged_elements, merged_files, accepted_delta = merge_whiteboard_elements(
-            current_content.get("elements") or {},
-            incoming_elements,
-            existing_files=current_content.get("files") or {},
-            incoming_files=incoming_files,
-        )
-        await self._store.set_wb_page_content(
-            pub,
-            target_page_id,
-            {"elements": merged_elements, "files": merged_files},
+        _merged_elements, _merged_files, accepted_delta, page_version = (
+            await self._store.merge_wb_page_content_atomic(
+                pub,
+                target_page_id,
+                incoming_elements,
+                incoming_files=incoming_files,
+            )
         )
         if accepted_delta or incoming_files:
             await self._store.publish_broadcast(
@@ -2123,6 +2372,7 @@ class SessionHub:
                 "wb.elements_delta",
                 {
                     "page_id": target_page_id,
+                    "page_version": page_version,
                     "elements": accepted_delta,
                     "files": dict(incoming_files or {}),
                     "actor_user_id": conn.user_id,

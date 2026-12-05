@@ -139,7 +139,7 @@ def upgrade() -> None:
             server_default=sa.text("1"),
         ),
         sa.Column("active_page_id", sa.String(length=64), nullable=False),
-        sa.Column("scene_json", mysql.MEDIUMTEXT(), nullable=False),
+        sa.Column("scene_json", mysql.LONGTEXT(), nullable=False),
         sa.Column("preview_asset_id", mysql.BIGINT(unsigned=True), nullable=True),
         sa.Column("expires_at", mysql.DATETIME(fsp=3), nullable=False),
         sa.Column(
@@ -235,6 +235,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_constraint(
+        op.f("fk_attendance_sessions_live_session_id_live_sessions"),
+        "attendance_sessions",
+        type_="foreignkey",
+    )
+
     op.drop_index("ix_media_assets_attached_target", table_name="media_assets")
     op.drop_constraint(
         op.f("ck_media_assets_attached_target_type_valid"),
@@ -244,16 +250,5 @@ def downgrade() -> None:
     op.drop_column("media_assets", "attached_target_id")
     op.drop_column("media_assets", "attached_target_type")
 
-    op.drop_constraint(
-        op.f("fk_attendance_sessions_live_session_id_live_sessions"),
-        "attendance_sessions",
-        type_="foreignkey",
-    )
-
-    op.drop_index("ix_live_wb_snapshots_expires_at", table_name="live_whiteboard_snapshots")
-    op.drop_index("ix_live_wb_snapshots_org_class_created", table_name="live_whiteboard_snapshots")
     op.drop_table("live_whiteboard_snapshots")
-
-    op.drop_index("ix_live_sessions_status_started", table_name="live_sessions")
-    op.drop_index("ix_live_sessions_org_status_started", table_name="live_sessions")
     op.drop_table("live_sessions")

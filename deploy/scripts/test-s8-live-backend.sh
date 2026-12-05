@@ -171,6 +171,7 @@ import pathlib, sys
 env_path = pathlib.Path(sys.argv[1])
 overrides = {
     "APP_ENV": "test",
+    "APP_BASE_URL": f"http://127.0.0.1:{sys.argv[4]}",
     "API_HOST_PORT": sys.argv[2],
     "WEB_HOST_PORT": sys.argv[3],
     "NGINX_LISTEN_ADDR": "127.0.0.1",
@@ -204,13 +205,16 @@ cat >"$COMPOSE_OVERRIDE" <<EOF
 services:
   api:
     environment:
+      APP_BASE_URL: \${APP_BASE_URL:-}
       LIVE_SESSION_STUDENT_GRACE_SECONDS: "2"
+      LIVE_SESSION_WS_PING_INTERVAL_SECONDS: "2"
       LIVE_SESSION_WS_SEND_TIMEOUT_SECONDS: "1.5"
   api-2:
     image: ${API_RUNTIME_IMAGE}
     restart: unless-stopped
     environment:
       APP_ENV: test
+      APP_BASE_URL: \${APP_BASE_URL:-}
       SERVICE_NAME: api
       API_LOG_LEVEL: info
       UVICORN_WORKERS: "1"
@@ -235,6 +239,7 @@ services:
       EXPORTS_DIR: /data/exports
       BACKUPS_DIR: /backups
       LIVE_SESSION_STUDENT_GRACE_SECONDS: "2"
+      LIVE_SESSION_WS_PING_INTERVAL_SECONDS: "2"
       LIVE_SESSION_WS_SEND_TIMEOUT_SECONDS: "1.5"
     volumes:
       - judge_testcases_data:/data/testcases:rw
@@ -370,10 +375,57 @@ with eng.connect() as conn:
     assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "20261206_0015"
     triggers = conn.execute(text("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE()")).scalar_one()
     assert triggers == 0, f"expected 0 SQL triggers, got {triggers}"
+    scene_type = conn.execute(
+        text(
+            "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '\''live_whiteboard_snapshots'\'' AND COLUMN_NAME = '\''scene_json'\''"
+        )
+    ).scalar_one()
+    assert str(scene_type).lower() == "longtext", f"expected longtext, got {scene_type}"
     ddl_after = conn.execute(text("SHOW CREATE TABLE submissions")).one()[1]
 with open("/tmp/submissions_ddl_before.txt", encoding="utf-8") as fh:
     ddl_before = fh.read()
 assert ddl_after == ddl_before, "submissions table DDL changed during 20261206_0015 upgrade!"
+eng.dispose()
+PY
+    alembic downgrade 20261205_0014
+    python - <<'"'"'PY'"'"'
+from sqlalchemy import inspect, text
+from app.core.config import Settings
+from app.core.db import create_db_engine
+
+eng = create_db_engine(Settings())
+insp = inspect(eng)
+tables = set(insp.get_table_names()) - {"alembic_version"}
+assert len(tables) == 34, f"expected 34 tables after downgrade to 0014, got {len(tables)}: {sorted(tables)}"
+assert "live_sessions" not in tables and "live_whiteboard_snapshots" not in tables
+media_cols = {c["name"] for c in insp.get_columns("media_assets")}
+assert "attached_target_type" not in media_cols and "attached_target_id" not in media_cols
+att_fks = {fk["name"] for fk in insp.get_foreign_keys("attendance_sessions")}
+assert "fk_attendance_sessions_live_session_id_live_sessions" not in att_fks
+with eng.connect() as conn:
+    assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "20261205_0014"
+eng.dispose()
+PY
+    alembic upgrade head
+    python - <<'"'"'PY'"'"'
+from sqlalchemy import inspect, text
+from app.core.config import Settings
+from app.core.db import create_db_engine
+
+eng = create_db_engine(Settings())
+insp = inspect(eng)
+tables = set(insp.get_table_names()) - {"alembic_version"}
+assert len(tables) == 36, f"expected 36 tables after re-upgrade to head, got {len(tables)}"
+with eng.connect() as conn:
+    assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "20261206_0015"
+    scene_type = conn.execute(
+        text(
+            "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '\''live_whiteboard_snapshots'\'' AND COLUMN_NAME = '\''scene_json'\''"
+        )
+    ).scalar_one()
+    assert str(scene_type).lower() == "longtext", f"expected longtext after re-upgrade, got {scene_type}"
 eng.dispose()
 PY
   '
@@ -381,7 +433,7 @@ PY
 docker exec "$mysql_cid" sh -ec '
   MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -u root -e "DROP DATABASE alembic_prior_0014;"
 '
-pass "Alembic upgraded cleanly from 20261205_0014 to 20261206_0015 (36 tables, 0 triggers, submissions untouched)"
+pass "Alembic 0014 -> 0015 -> downgrade 0014 -> re-upgrade 0015 verified (36 tables, LONGTEXT, 0 triggers, submissions untouched)"
 
 docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/docker-compose.yml" -f "$COMPOSE_OVERRIDE" \
   run --rm --no-deps api sh -ec '
@@ -420,6 +472,7 @@ docker create --name "${COMPOSE_PROJECT}-pytest" \
   -e INTEGRATION_API2_URL=http://api-2:8000 \
   -e INTEGRATION_WORKER_URL=http://api-worker:8001 \
   -e INTEGRATION_NGINX_URL=http://nginx:80 \
+  -e INTEGRATION_NGINX_PUBLIC_PORT="${NGINX_PORT}" \
   -e MOCK_WEBHOOK_ADMIN_URL=http://mock-webhook:9099 \
   -v "${COMPOSE_PROJECT}_judge_testcases_data:/data/testcases:rw" \
   -v "${COMPOSE_PROJECT}_platform_assets_data:/data/assets:rw" \

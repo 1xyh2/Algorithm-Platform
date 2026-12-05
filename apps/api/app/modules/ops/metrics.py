@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Mapping
 
 from redis import Redis
+from redis.asyncio import Redis as AsyncRedis
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError, ProgrammingError
@@ -566,6 +567,54 @@ def record_ws_close_4408_metric(
                     events = []
             events.append([ts, float(amount)])
             redis_cache.set(
+                OPS_METRICS_WS_4408_EVENTS_KEY,
+                json.dumps(events, separators=(",", ":")),
+                ex=1200,
+            )
+    except Exception:
+        return
+
+
+async def record_ws_close_4408_metric_async(
+    redis_cache: AsyncRedis | None,
+    amount: int = 1,
+    *,
+    now_epoch: float | None = None,
+) -> None:
+    if redis_cache is None or amount <= 0:
+        return
+    ts = time.time() if now_epoch is None else float(now_epoch)
+    try:
+        await redis_cache.incrby(OPS_METRICS_WS_4408_KEY, amount)
+    except Exception:
+        return
+    try:
+        zadd = getattr(redis_cache, "zadd", None)
+        if callable(zadd):
+            member = f"{int(ts * 1000)}:{uuid.uuid4().hex}:{int(amount)}"
+            await zadd(OPS_METRICS_WS_4408_EVENTS_KEY, {member: ts})
+            zrem = getattr(redis_cache, "zremrangebyscore", None)
+            if callable(zrem):
+                await zrem(OPS_METRICS_WS_4408_EVENTS_KEY, "-inf", ts - 900.0)
+            expire = getattr(redis_cache, "expire", None)
+            if callable(expire):
+                await expire(OPS_METRICS_WS_4408_EVENTS_KEY, 1200)
+        else:
+            raw = await redis_cache.get(OPS_METRICS_WS_4408_EVENTS_KEY)
+            events: list[list[float]] = []
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        events = [
+                            [float(item[0]), float(item[1])]
+                            for item in parsed
+                            if isinstance(item, list) and len(item) == 2 and float(item[0]) >= ts - 900.0
+                        ]
+                except (ValueError, TypeError):
+                    events = []
+            events.append([ts, float(amount)])
+            await redis_cache.set(
                 OPS_METRICS_WS_4408_EVENTS_KEY,
                 json.dumps(events, separators=(",", ":")),
                 ex=1200,

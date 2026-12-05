@@ -7,14 +7,19 @@ from typing import Any
 
 from redis import Redis
 from redis.asyncio import Redis as AsyncRedis
+from redis.exceptions import WatchError
 
 from app.modules.live_sessions.domain import (
     LIVE_SESSION_REDIS_TTL_SECONDS,
     TAKEOVER_LEASE_TTL_SECONDS,
+    WB_MAX_PAGE_BYTES,
+    LiveDomainError,
+    StageMode,
     default_stage_state,
     default_whiteboard_page_content,
     default_whiteboard_pages_state,
     default_whiteboard_viewport,
+    merge_whiteboard_elements,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,6 +86,106 @@ if not decoded or decoded['teacher_conn_id'] ~= conn_id then
 end
 redis.call('DEL', key)
 return {1, existing}
+"""
+
+_APPLY_TAKEOVER_EDIT_LUA = """
+local takeover_key = KEYS[1]
+local code_key = KEYS[2]
+local shares_key = KEYS[3]
+local conn_id = ARGV[1]
+local teacher_id = tonumber(ARGV[2])
+local student_field = ARGV[3]
+local snapshot_json = ARGV[4]
+local now_iso = ARGV[5]
+local session_ttl = tonumber(ARGV[6])
+
+local raw_lease = redis.call('GET', takeover_key)
+if not raw_lease then
+    return {0, 0, '', ''}
+end
+local lease = cjson.decode(raw_lease)
+if not lease or lease['teacher_conn_id'] ~= conn_id or tonumber(lease['teacher_id']) ~= teacher_id then
+    return {0, 0, '', ''}
+end
+
+local lease_rev = tonumber(lease['revision'] or 0) or 0
+local prev_rev = 0
+local raw_prev = redis.call('GET', code_key)
+if raw_prev then
+    local prev = cjson.decode(raw_prev)
+    if prev and prev['revision'] then
+        prev_rev = tonumber(prev['revision']) or 0
+    end
+end
+local next_rev = math.max(lease_rev, prev_rev) + 1
+
+local snap = cjson.decode(snapshot_json)
+snap['revision'] = next_rev
+snap['updated_at'] = now_iso
+local encoded_snap = cjson.encode(snap)
+redis.call('SET', code_key, encoded_snap, 'EX', session_ttl)
+
+lease['revision'] = next_rev
+local pttl = redis.call('PTTL', takeover_key)
+if pttl and pttl > 0 then
+    redis.call('SET', takeover_key, cjson.encode(lease), 'PX', pttl)
+else
+    redis.call('SET', takeover_key, cjson.encode(lease), 'KEEPTTL')
+end
+
+local encoded_share = ''
+local raw_share = redis.call('HGET', shares_key, student_field)
+if raw_share then
+    local share = cjson.decode(raw_share)
+    if share then
+        share['revision'] = next_rev
+        share['updated_at'] = now_iso
+        encoded_share = cjson.encode(share)
+        redis.call('HSET', shares_key, student_field, encoded_share)
+        redis.call('EXPIRE', shares_key, session_ttl)
+    end
+end
+
+return {1, next_rev, encoded_snap, encoded_share}
+"""
+
+_STAGE_FALLBACK_LUA = """
+local key = KEYS[1]
+local target_sid = tonumber(ARGV[1])
+local now_iso = ARGV[2]
+local ttl = tonumber(ARGV[3])
+
+local raw = redis.call('GET', key)
+if not raw then
+    return {0, ''}
+end
+local stage = cjson.decode(raw)
+if not stage then
+    return {0, raw}
+end
+local mode = stage['mode']
+local sid = tonumber(stage['student_id'])
+if sid ~= target_sid or (mode ~= 'showcase_code' and mode ~= 'split') then
+    return {0, raw}
+end
+local next_mode = 'whiteboard'
+if mode == 'showcase_code' then
+    next_mode = 'idle'
+end
+local next_ver = (tonumber(stage['stage_version'] or 0) or 0) + 1
+local updated = {
+    mode = next_mode,
+    student_id = cjson.null,
+    anonymous = false,
+    anonymous_label = cjson.null,
+    custom_run = cjson.null,
+    stage_version = next_ver,
+    updated_at = now_iso,
+    updated_by = cjson.null,
+}
+local encoded = cjson.encode(updated)
+redis.call('SET', key, encoded, 'EX', ttl)
+return {1, encoded}
 """
 
 
@@ -237,6 +342,7 @@ class SyncLiveSessionStore:
                             pages_content[pid] = {
                                 "elements": dict(elements) if isinstance(elements, Mapping) else {},
                                 "files": dict(files) if isinstance(files, Mapping) else {},
+                                "page_version": int(raw_content.get("page_version") or 0),
                             }
                         else:
                             pages_content[pid] = default_whiteboard_page_content()
@@ -418,6 +524,115 @@ class AsyncLiveSessionStore:
             ex=LIVE_SESSION_REDIS_TTL_SECONDS,
         )
 
+    async def update_stage_atomic(
+        self,
+        public_id: str,
+        *,
+        mode: StageMode,
+        student_id: int | None,
+        anonymous: bool,
+        anonymous_label: str | None,
+        updated_by: int | None,
+        updated_at: str,
+        max_retries: int = 16,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        key = live_stage_key(public_id)
+        for _ in range(max_retries):
+            async with self._redis.pipeline(transaction=True) as pipe:
+                try:
+                    await pipe.watch(key)
+                    prev_stage = _decode_json_dict(await pipe.get(key), default_stage_state())
+                    prev_sid = prev_stage.get("student_id")
+                    prev_version = int(prev_stage.get("stage_version") or 0)
+                    preserved_custom_run: dict[str, Any] | None = None
+                    if (
+                        prev_sid == student_id
+                        and mode in (StageMode.SHOWCASE_CODE, StageMode.SPLIT)
+                        and isinstance(prev_stage.get("custom_run"), Mapping)
+                    ):
+                        preserved_custom_run = dict(prev_stage["custom_run"])
+                        if anonymous:
+                            preserved_custom_run["student_id"] = None
+                            preserved_custom_run["anonymous"] = True
+                            preserved_custom_run["student_display_label"] = (
+                                anonymous_label or "Student #1"
+                            )
+                    next_stage = {
+                        "mode": mode.value,
+                        "student_id": student_id,
+                        "anonymous": anonymous,
+                        "anonymous_label": anonymous_label,
+                        "custom_run": preserved_custom_run,
+                        "stage_version": prev_version + 1,
+                        "updated_at": updated_at,
+                        "updated_by": updated_by,
+                    }
+                    pipe.multi()
+                    pipe.set(key, _encode_json(next_stage), ex=LIVE_SESSION_REDIS_TTL_SECONDS)
+                    await pipe.execute()
+                    return prev_stage, next_stage
+                except WatchError:
+                    continue
+        raise LiveDomainError("STAGE_CONFLICT_RETRY_EXCEEDED", "Concurrent stage update conflict; retry")
+
+    async def set_stage_custom_run_atomic(
+        self,
+        public_id: str,
+        *,
+        base_run_payload: Mapping[str, Any],
+        updated_at: str,
+        max_retries: int = 16,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        key = live_stage_key(public_id)
+        for _ in range(max_retries):
+            async with self._redis.pipeline(transaction=True) as pipe:
+                try:
+                    await pipe.watch(key)
+                    stage = _decode_json_dict(await pipe.get(key), default_stage_state())
+                    next_version = int(stage.get("stage_version") or 0) + 1
+                    is_anon = bool(stage.get("anonymous", False))
+                    run_payload = {
+                        **dict(base_run_payload),
+                        "student_id": None if is_anon else stage.get("student_id"),
+                        "anonymous": is_anon,
+                        "student_display_label": (
+                            str(stage.get("anonymous_label") or "Student #1")
+                            if is_anon
+                            else None
+                        ),
+                        "stage_version": next_version,
+                        "updated_at": updated_at,
+                    }
+                    stage["custom_run"] = run_payload
+                    stage["stage_version"] = next_version
+                    stage["updated_at"] = updated_at
+                    pipe.multi()
+                    pipe.set(key, _encode_json(stage), ex=LIVE_SESSION_REDIS_TTL_SECONDS)
+                    await pipe.execute()
+                    return stage, run_payload
+                except WatchError:
+                    continue
+        raise LiveDomainError("STAGE_CONFLICT_RETRY_EXCEEDED", "Concurrent stage update conflict; retry")
+
+    async def fallback_stage_if_student_atomic(
+        self,
+        public_id: str,
+        departed_student_id: int,
+        *,
+        updated_at: str,
+    ) -> tuple[bool, dict[str, Any]]:
+        res = await self._redis.eval(
+            _STAGE_FALLBACK_LUA,
+            1,
+            live_stage_key(public_id),
+            str(departed_student_id),
+            updated_at,
+            str(LIVE_SESSION_REDIS_TTL_SECONDS),
+        )
+        changed = int(res[0]) == 1
+        stage = _decode_json_dict(res[1], default_stage_state())
+        return changed, stage
+
     async def get_or_assign_anonymous_label(self, public_id: str, student_id: int) -> str:
         map_key = live_anon_map_key(public_id)
         seq_key = live_anon_seq_key(public_id)
@@ -553,6 +768,37 @@ class AsyncLiveSessionStore:
         record = _decode_json_dict(res[1], {}) if res[1] else None
         return ok, record
 
+    async def apply_takeover_edit_atomic(
+        self,
+        public_id: str,
+        student_id: int,
+        *,
+        teacher_conn_id: str,
+        teacher_id: int,
+        snapshot_template: Mapping[str, Any],
+        updated_at: str,
+    ) -> tuple[bool, int, dict[str, Any] | None, dict[str, Any] | None]:
+        res = await self._redis.eval(
+            _APPLY_TAKEOVER_EDIT_LUA,
+            3,
+            live_takeover_key(public_id, student_id),
+            live_code_key(public_id, student_id),
+            live_shares_key(public_id),
+            teacher_conn_id,
+            str(teacher_id),
+            str(student_id),
+            _encode_json(dict(snapshot_template)),
+            updated_at,
+            str(LIVE_SESSION_REDIS_TTL_SECONDS),
+        )
+        ok = int(res[0]) == 1
+        if not ok:
+            return False, 0, None, None
+        revision = int(res[1])
+        snapshot = _decode_json_dict(res[2], {}) if res[2] else None
+        share = _decode_json_dict(res[3], {}) if res[3] else None
+        return True, revision, snapshot, share
+
     async def release_takeover_if_owner(
         self,
         public_id: str,
@@ -639,6 +885,73 @@ class AsyncLiveSessionStore:
             live_wb_page_key(public_id, page_id),
             _encode_json(dict(content)),
             ex=LIVE_SESSION_REDIS_TTL_SECONDS,
+        )
+
+    async def merge_wb_page_content_atomic(
+        self,
+        public_id: str,
+        page_id: str,
+        incoming_elements: list[dict[str, Any]],
+        *,
+        incoming_files: Mapping[str, Any] | None = None,
+        max_page_bytes: int = WB_MAX_PAGE_BYTES,
+        max_retries: int = 16,
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, Any], list[dict[str, Any]], int]:
+        pages_key = live_wb_pages_key(public_id)
+        page_key = live_wb_page_key(public_id, page_id)
+        for _ in range(max_retries):
+            async with self._redis.pipeline(transaction=True) as pipe:
+                try:
+                    await pipe.watch(pages_key, page_key)
+                    pages_state = _decode_json_dict(
+                        await pipe.get(pages_key),
+                        default_whiteboard_pages_state(),
+                    )
+                    pages = list(pages_state.get("pages") or [])
+                    if not any(p.get("id") == page_id for p in pages):
+                        await pipe.unwatch()
+                        raise LiveDomainError(
+                            "WB_PAGE_NOT_FOUND",
+                            f"Whiteboard page '{page_id}' not found",
+                        )
+                    current = _decode_json_dict(
+                        await pipe.get(page_key),
+                        default_whiteboard_page_content(),
+                    )
+                    cur_version = int(current.get("page_version") or 0)
+                    merged_elements, merged_files, accepted_delta = merge_whiteboard_elements(
+                        current.get("elements") or {},
+                        incoming_elements,
+                        existing_files=current.get("files") or {},
+                        incoming_files=incoming_files,
+                        max_page_bytes=max_page_bytes,
+                    )
+                    if not accepted_delta and not incoming_files:
+                        await pipe.unwatch()
+                        return merged_elements, merged_files, [], cur_version
+
+                    next_version = cur_version + 1
+                    updated_content = {
+                        "elements": merged_elements,
+                        "files": merged_files,
+                        "page_version": next_version,
+                    }
+                    encoded = _encode_json(updated_content)
+                    if len(encoded.encode("utf-8")) > max_page_bytes:
+                        await pipe.unwatch()
+                        raise LiveDomainError(
+                            "WB_PAGE_SIZE_LIMIT_EXCEEDED",
+                            f"Whiteboard page exceeds maximum allowed size of {max_page_bytes} bytes",
+                        )
+                    pipe.multi()
+                    pipe.set(page_key, encoded, ex=LIVE_SESSION_REDIS_TTL_SECONDS)
+                    await pipe.execute()
+                    return merged_elements, merged_files, accepted_delta, next_version
+                except WatchError:
+                    continue
+        raise LiveDomainError(
+            "WB_CONFLICT_RETRY_EXCEEDED",
+            "Concurrent whiteboard update conflict; please retry",
         )
 
     async def delete_wb_page_content(self, public_id: str, page_id: str) -> None:

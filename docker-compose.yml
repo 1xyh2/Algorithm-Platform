@@ -82,6 +82,7 @@ services:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
     environment:
       APP_ENV: ${APP_ENV:-production}
+      APP_BASE_URL: ${APP_BASE_URL:-}
       SERVICE_NAME: api
       API_LOG_LEVEL: ${API_LOG_LEVEL:-info}
       UVICORN_WORKERS: ${UVICORN_WORKERS:-4}
@@ -175,6 +176,7 @@ services:
       - app.worker
     environment:
       APP_ENV: ${APP_ENV:-production}
+      APP_BASE_URL: ${APP_BASE_URL:-}
       SERVICE_NAME: api-worker
       API_LOG_LEVEL: ${API_LOG_LEVEL:-info}
       MYSQL_HOST: mysql

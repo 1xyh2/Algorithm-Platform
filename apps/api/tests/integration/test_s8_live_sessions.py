@@ -20,7 +20,8 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from app.core.clock import TEST_CLOCK_REDIS_KEY
 from app.core.config import Settings
 from app.core.db import create_db_engine, create_session_factory
-from app.core.redis_clients import create_redis_clients
+from app.core.redis_clients import create_async_redis_realtime, create_redis_clients
+from app.modules.live_sessions.redis_store import AsyncLiveSessionStore, SyncLiveSessionStore
 from app.models import (
     Classroom,
     ClassStudent,
@@ -44,6 +45,7 @@ pytestmark = pytest.mark.integration
 API_URL = os.environ.get("INTEGRATION_API_URL", "http://api:8000").rstrip("/")
 API2_URL = os.environ.get("INTEGRATION_API2_URL", "http://api-2:8000").rstrip("/")
 NGINX_URL = os.environ.get("INTEGRATION_NGINX_URL", "http://nginx:80").rstrip("/")
+NGINX_PUBLIC_PORT = int(os.environ.get("INTEGRATION_NGINX_PUBLIC_PORT", "18580"))
 MOCK_WEBHOOK_ADMIN_URL = os.environ.get("MOCK_WEBHOOK_ADMIN_URL", "http://mock-webhook:9099").rstrip("/")
 SUPER_ADMIN_USERNAME = os.environ.get("BOOTSTRAP_SUPER_ADMIN_USERNAME", "admin")
 SUPER_ADMIN_PASSWORD = os.environ.get("BOOTSTRAP_SUPER_ADMIN_PASSWORD", "")
@@ -395,6 +397,51 @@ def test_ws_handshake_cswsh_auth_cross_org_non_enrolled_nginx_and_exam_mode() ->
                 assert sync_msg["v"] == 1
                 assert sync_msg["payload"]["session"]["public_id"] == pub
                 assert sync_msg["payload"]["role_in_session"] == "student"
+
+            parsed_nginx = urlparse(NGINX_URL)
+            nginx_host = parsed_nginx.hostname or "nginx"
+            nginx_port = parsed_nginx.port or 80
+
+            def _open_nginx_sock() -> socket.socket:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.connect((nginx_host, nginx_port))
+                sock.setblocking(False)
+                return sock
+
+            public_origin = f"http://127.0.0.1:{NGINX_PUBLIC_PORT}"
+            public_ws_url = f"ws://127.0.0.1:{NGINX_PUBLIC_PORT}/api/v1/live-sessions/{pub}/ws"
+
+            sock_ok = _open_nginx_sock()
+            async with websockets.connect(
+                public_ws_url,
+                origin=public_origin,
+                additional_headers=_ws_headers(s1_cookie),
+                sock=sock_ok,
+            ) as ws_nginx_pub:
+                sync_pub = await _recv_type(ws_nginx_pub, "session.state_sync")
+                assert sync_pub["payload"]["session"]["public_id"] == pub
+
+            sock_bad_port = _open_nginx_sock()
+            with pytest.raises(InvalidStatus) as exc_bad_port:
+                async with websockets.connect(
+                    public_ws_url,
+                    origin="http://127.0.0.1:9999",
+                    additional_headers=_ws_headers(s1_cookie),
+                    sock=sock_bad_port,
+                ):
+                    pass
+            assert exc_bad_port.value.response.status_code == 403
+
+            sock_evil = _open_nginx_sock()
+            with pytest.raises(InvalidStatus) as exc_evil_nginx:
+                async with websockets.connect(
+                    public_ws_url,
+                    origin="http://evil.example",
+                    additional_headers=_ws_headers(s1_cookie),
+                    sock=sock_evil,
+                ):
+                    pass
+            assert exc_evil_nginx.value.response.status_code == 403
 
         asyncio.run(_run_security_checks())
 
@@ -1247,3 +1294,529 @@ def test_watchdog_4h_30m_and_whiteboard_snapshot_30d_gc_with_injected_clock() ->
         redis_clients.close()
         engine.dispose()
         t1_c.close()
+
+
+def test_large_10_page_whiteboard_snapshot_longtext_and_resumed_asset_resave() -> None:
+    fx = _seed_two_orgs(f"s8lg_{uuid.uuid4().hex[:6]}")
+    t1_c, t1_cookie = _login_session(API_URL, fx["t1"][1], fx["password"])
+    s1_c, _ = _login_session(API_URL, fx["s1"][1], fx["password"])
+    t_org2_c, _ = _login_session(API_URL, fx["t_org2"][1], fx["password"])
+    settings = Settings()
+    engine = create_db_engine(settings)
+    redis_clients = create_redis_clients(settings)
+    redis_rt = redis_clients.effective_realtime
+
+    try:
+        with engine.connect() as conn:
+            col_type = conn.execute(
+                text(
+                    "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'live_whiteboard_snapshots' "
+                    "AND COLUMN_NAME = 'scene_json'"
+                )
+            ).scalar_one()
+            assert str(col_type).lower() == "longtext"
+
+        created = t1_c.post("/api/v1/live-sessions", json={"class_id": fx["cls1_id"], "title": "Large 10p WB"})
+        assert created.status_code == 201
+        pub_large = created.json()["public_id"]
+
+        pages_meta = [{"id": f"page-{idx + 1}", "title": f"Slide {idx + 1}", "order": idx} for idx in range(10)]
+        blob_1_85mb = "A" * (1_850_000)
+        pages_data = {
+            f"page-{idx + 1}": {
+                "elements": {
+                    f"el-{idx + 1}": {
+                        "id": f"el-{idx + 1}",
+                        "type": "text",
+                        "version": 1,
+                        "versionNonce": 1,
+                        "text": blob_1_85mb,
+                    }
+                },
+                "files": {},
+                "page_version": 1,
+            }
+            for idx in range(10)
+        }
+        for page_content in pages_data.values():
+            assert len(json.dumps(page_content, separators=(",", ":")).encode("utf-8")) <= 2 * 1024 * 1024
+
+        SyncLiveSessionStore(redis_rt).seed_session_state(
+            pub_large,
+            resumed_scene={
+                "active_page_id": "page-1",
+                "pages": pages_meta,
+                "pages_data": pages_data,
+                "viewport": {"page_id": "page-1", "scrollX": 0.0, "scrollY": 0.0, "zoom": 1.0},
+            },
+        )
+
+        big_snap_resp = t1_c.post(
+            f"/api/v1/live-sessions/{pub_large}/whiteboard/snapshots",
+            json={"label": "18.5 MiB 10-page board"},
+        )
+        assert big_snap_resp.status_code == 201, big_snap_resp.text
+        big_snap = big_snap_resp.json()
+        assert big_snap["page_count"] == 10
+        assert len(big_snap["scene_json"]) > 17 * 1024 * 1024
+
+        fetched_big = t1_c.get(f"/api/v1/whiteboard-snapshots/{big_snap['id']}")
+        assert fetched_big.status_code == 200
+        assert len(fetched_big.json()["scene_json"]) > 17 * 1024 * 1024
+
+        end_big = t1_c.post(f"/api/v1/live-sessions/{pub_large}/end")
+        assert end_big.status_code == 200
+        auto_id = end_big.json()["auto_snapshot_id"]
+        assert auto_id is not None
+        fetched_auto = t1_c.get(f"/api/v1/whiteboard-snapshots/{auto_id}")
+        assert fetched_auto.status_code == 200
+        assert len(fetched_auto.json()["scene_json"]) > 17 * 1024 * 1024
+
+        img_live = t1_c.post("/api/v1/assets", files={"file": ("live.png", MINIMAL_PNG, "image/png")}).json()["public_id"]
+        img_snap = t1_c.post("/api/v1/assets", files={"file": ("snap.png", MINIMAL_PNG, "image/png")}).json()["public_id"]
+        img_cls2 = t1_c.post("/api/v1/assets", files={"file": ("cls2.png", MINIMAL_PNG, "image/png")}).json()["public_id"]
+        img_org2 = t_org2_c.post("/api/v1/assets", files={"file": ("org2.png", MINIMAL_PNG, "image/png")}).json()["public_id"]
+
+        sess_cls2 = t1_c.post("/api/v1/live-sessions", json={"class_id": fx["cls2_id"], "title": "Other Class"})
+        assert sess_cls2.status_code == 201
+        pub_cls2 = sess_cls2.json()["public_id"]
+        attach_cls2 = t1_c.post(
+            f"/api/v1/live-sessions/{pub_cls2}/whiteboard/assets",
+            json={"public_ids": [img_cls2]},
+        )
+        assert attach_cls2.status_code == 200
+
+        sess_a = t1_c.post("/api/v1/live-sessions", json={"class_id": fx["cls1_id"], "title": "Resume Origin"})
+        assert sess_a.status_code == 201
+        pub_a = sess_a.json()["public_id"]
+
+        ws_base, origin = _http_to_ws(API_URL)
+
+        async def _draw_img(pub_id: str, elem_id: str, asset_uuid: str, version: int = 1) -> dict[str, Any]:
+            async with websockets.connect(
+                f"{ws_base}/api/v1/live-sessions/{pub_id}/ws",
+                origin=origin,
+                additional_headers=_ws_headers(t1_cookie),
+            ) as ws_t:
+                await _recv_type(ws_t, "session.state_sync")
+                await ws_t.send(
+                    _frame(
+                        "wb.elements_delta",
+                        {
+                            "page_id": "page-1",
+                            "elements": [
+                                {"id": elem_id, "type": "image", "fileId": "f1", "version": version, "versionNonce": version}
+                            ],
+                            "files": {
+                                "f1": {
+                                    "asset_public_id": asset_uuid,
+                                    "url": f"/api/v1/assets/{asset_uuid}",
+                                    "mimeType": "image/png",
+                                }
+                            },
+                        },
+                    )
+                )
+                return await _recv_type(ws_t, "wb.elements_delta")
+
+        asyncio.run(_draw_img(pub_a, "img-a", img_live, version=1))
+        snap_a = t1_c.post(
+            f"/api/v1/live-sessions/{pub_a}/whiteboard/snapshots",
+            json={"label": "Snap A with images", "preview_asset_id": img_snap},
+        )
+        assert snap_a.status_code == 201, snap_a.text
+        snap_a_id = snap_a.json()["id"]
+        assert t1_c.post(f"/api/v1/live-sessions/{pub_a}/end").status_code == 200
+
+        sess_b = t1_c.post(
+            "/api/v1/live-sessions",
+            json={"class_id": fx["cls1_id"], "title": "Resumed B", "resume_snapshot_id": snap_a_id},
+        )
+        assert sess_b.status_code == 201, sess_b.text
+        pub_b = sess_b.json()["public_id"]
+
+        assert s1_c.get(f"/api/v1/assets/{img_live}").status_code == 200
+        assert s1_c.get(f"/api/v1/assets/{img_snap}").status_code == 200
+
+        asyncio.run(_draw_img(pub_b, "img-a", img_live, version=2))
+        snap_b = t1_c.post(
+            f"/api/v1/live-sessions/{pub_b}/whiteboard/snapshots",
+            json={"label": "Re-saved Resumed Snap B", "preview_asset_id": img_snap},
+        )
+        assert snap_b.status_code == 201, f"Resumed snapshot re-save failed: {snap_b.status_code} {snap_b.text}"
+
+        cross_cls = t1_c.post(
+            f"/api/v1/live-sessions/{pub_b}/whiteboard/snapshots",
+            json={"label": "Cross Class Should Fail", "preview_asset_id": img_cls2},
+        )
+        assert cross_cls.status_code == 409, cross_cls.text
+
+        cross_org = t1_c.post(
+            f"/api/v1/live-sessions/{pub_b}/whiteboard/snapshots",
+            json={"label": "Cross Org Should Fail", "preview_asset_id": img_org2},
+        )
+        assert cross_org.status_code == 404, cross_org.text
+
+        t1_c.post(f"/api/v1/live-sessions/{pub_b}/end")
+        t1_c.post(f"/api/v1/live-sessions/{pub_cls2}/end")
+    finally:
+        redis_clients.close()
+        engine.dispose()
+        for c in (t1_c, s1_c, t_org2_c):
+            c.close()
+
+
+def test_atomic_takeover_wb_merge_stage_fallback_and_stale_anonymous_ordering() -> None:
+    fx = _seed_two_orgs(f"s8atom_{uuid.uuid4().hex[:6]}")
+    t1_c, t1_cookie = _login_session(API_URL, fx["t1"][1], fx["password"])
+    t2_c, t2_cookie = _login_session(API2_URL, fx["t2"][1], fx["password"])
+    s1_c, s1_cookie = _login_session(API_URL, fx["s1"][1], fx["password"])
+    s2_c, s2_cookie = _login_session(API2_URL, fx["s2"][1], fx["password"])
+    settings = Settings()
+    redis_clients = create_redis_clients(settings)
+    redis_rt = redis_clients.effective_realtime
+
+    try:
+        created = t1_c.post("/api/v1/live-sessions", json={"class_id": fx["cls1_id"], "title": "Atomicity Lab"})
+        assert created.status_code == 201
+        pub = created.json()["public_id"]
+
+        ws1_base, origin1 = _http_to_ws(API_URL)
+        ws2_base, origin2 = _http_to_ws(API2_URL)
+        s1_id, s1_username, s1_display = fx["s1"]
+        s2_id, _s2_username, _s2_display = fx["s2"]
+
+        async def _scenario() -> None:
+            async_rt = create_async_redis_realtime(settings)
+            store = AsyncLiveSessionStore(async_rt)
+            try:
+                async with (
+                    websockets.connect(
+                        f"{ws1_base}/api/v1/live-sessions/{pub}/ws",
+                        origin=origin1,
+                        additional_headers=_ws_headers(t1_cookie),
+                    ) as ws_t1,
+                    websockets.connect(
+                        f"{ws2_base}/api/v1/live-sessions/{pub}/ws",
+                        origin=origin2,
+                        additional_headers=_ws_headers(t2_cookie),
+                    ) as ws_t2,
+                    websockets.connect(
+                        f"{ws1_base}/api/v1/live-sessions/{pub}/ws",
+                        origin=origin1,
+                        additional_headers=_ws_headers(s1_cookie),
+                    ) as ws_s1,
+                    websockets.connect(
+                        f"{ws2_base}/api/v1/live-sessions/{pub}/ws",
+                        origin=origin2,
+                        additional_headers=_ws_headers(s2_cookie),
+                    ) as ws_s2,
+                ):
+                    for ws in (ws_t1, ws_t2, ws_s1, ws_s2):
+                        await _recv_type(ws, "session.state_sync")
+
+                    await ws_s1.send(_frame("share.start", {"language": "cpp20", "code": "int s1 = 1;"}))
+                    await _recv_type(ws_s1, "share.started")
+                    await ws_s2.send(_frame("share.start", {"language": "cpp20", "code": "int s2 = 2;"}))
+                    await _recv_type(ws_s2, "share.started")
+
+                    await ws_t1.send(_frame("takeover.acquire", {"student_id": s1_id}))
+                    tk_acq = await _recv_type(ws_s1, "takeover.acquired")
+                    t1_conn_id = tk_acq["payload"]["teacher_conn_id"]
+                    await ws_s1.send(_frame("takeover.reclaim", {}))
+                    await _recv_type(ws_s1, "takeover.reclaimed")
+
+                    ok_after_reclaim, rev_after, _, _ = await store.apply_takeover_edit_atomic(
+                        pub,
+                        s1_id,
+                        teacher_conn_id=t1_conn_id,
+                        teacher_id=fx["t1"][0],
+                        snapshot_template={"student_id": s1_id, "code": "// stale overwrite", "language": "cpp20"},
+                        updated_at="2026-12-06T00:00:00.000Z",
+                    )
+                    assert ok_after_reclaim is False
+                    assert rev_after == 0
+                    snap_now = await store.get_code_snapshot(pub, s1_id)
+                    assert snap_now is not None and snap_now["code"] == "int s1 = 1;"
+
+                    await ws_t1.send(_frame("takeover.acquire", {"student_id": s1_id}))
+                    tk_acq2 = await _recv_type(ws_s1, "takeover.acquired")
+                    t1_conn_id2 = tk_acq2["payload"]["teacher_conn_id"]
+                    edit_results = await asyncio.gather(
+                        *[
+                            store.apply_takeover_edit_atomic(
+                                pub,
+                                s1_id,
+                                teacher_conn_id=t1_conn_id2,
+                                teacher_id=fx["t1"][0],
+                                snapshot_template={"student_id": s1_id, "code": f"// edit {i}", "language": "cpp20"},
+                                updated_at="2026-12-06T00:00:01.000Z",
+                            )
+                            for i in range(5)
+                        ]
+                    )
+                    revs = sorted(r[1] for r in edit_results)
+                    assert all(r[0] for r in edit_results)
+                    assert len(set(revs)) == 5
+                    assert revs[-1] - revs[0] == 4
+                    await ws_s1.send(_frame("takeover.reclaim", {}))
+                    await _recv_type(ws_s1, "takeover.reclaimed")
+
+                    async def _send_wb_batch(ws_teacher: Any, prefix: str) -> None:
+                        for i in range(6):
+                            await ws_teacher.send(
+                                _frame(
+                                    "wb.elements_delta",
+                                    {
+                                        "page_id": "page-1",
+                                        "elements": [
+                                            {"id": f"{prefix}-{i}", "type": "rectangle", "version": 1, "versionNonce": i}
+                                        ],
+                                    },
+                                    seq=100 + i,
+                                )
+                            )
+
+                    await asyncio.gather(_send_wb_batch(ws_t1, "t1e"), _send_wb_batch(ws_t2, "t2e"))
+                    deadline = time.monotonic() + 8.0
+                    wb_content: dict[str, Any] = {}
+                    while time.monotonic() < deadline:
+                        wb_content = await store.get_wb_page_content(pub, "page-1")
+                        if len(wb_content.get("elements") or {}) >= 12:
+                            break
+                        await asyncio.sleep(0.1)
+                    elem_keys = set((wb_content.get("elements") or {}).keys())
+                    expected_keys = {f"t1e-{i}" for i in range(6)} | {f"t2e-{i}" for i in range(6)}
+                    assert expected_keys <= elem_keys, f"Lost concurrent whiteboard elements: missing {expected_keys - elem_keys}"
+                    assert int(wb_content.get("page_version") or 0) >= 12
+
+                    await ws_t1.send(_frame("stage.set", {"mode": "showcase_code", "student_id": s1_id, "anonymous": False}))
+                    st1 = await _recv_type(ws_s2, "stage.updated")
+                    v1 = st1["payload"]["stage_version"]
+                    assert v1 >= 1
+
+                    await ws_t2.send(_frame("stage.set", {"mode": "showcase_code", "student_id": s2_id, "anonymous": False}))
+                    st2 = await _recv_type(ws_s2, "stage.updated")
+                    v2 = st2["payload"]["stage_version"]
+                    assert v2 > v1
+
+                    changed_stale, stage_after_stale = await store.fallback_stage_if_student_atomic(
+                        pub, s1_id, updated_at="2026-12-06T00:00:02.000Z"
+                    )
+                    assert changed_stale is False
+                    assert stage_after_stale["student_id"] == s2_id
+                    assert stage_after_stale["mode"] == "showcase_code"
+
+                    changed_cur, stage_after_cur = await store.fallback_stage_if_student_atomic(
+                        pub, s2_id, updated_at="2026-12-06T00:00:03.000Z"
+                    )
+                    assert changed_cur is True
+                    assert stage_after_cur["mode"] == "idle"
+                    assert stage_after_cur["stage_version"] == v2 + 1
+
+                    await ws_t1.send(_frame("stage.set", {"mode": "showcase_code", "student_id": s1_id, "anonymous": False}))
+                    st_named = await _recv_type(ws_s2, "stage.updated")
+                    named_ver = st_named["payload"]["stage_version"]
+
+                    await ws_t2.send(_frame("stage.set", {"mode": "showcase_code", "student_id": s1_id, "anonymous": True}))
+                    st_anon = await _recv_type(ws_s2, "stage.updated")
+                    anon_ver = st_anon["payload"]["stage_version"]
+                    assert anon_ver > named_ver
+                    assert st_anon["payload"]["anonymous"] is True
+                    assert st_anon["payload"]["student_id"] is None
+                    assert s1_display not in json.dumps(st_anon)
+                    assert s1_username not in json.dumps(st_anon)
+
+                    await store.publish_broadcast(
+                        pub,
+                        "stage.updated",
+                        {
+                            "mode": "showcase_code",
+                            "student_id": s1_id,
+                            "student_username": s1_username,
+                            "student_display_label": s1_display,
+                            "anonymous": False,
+                            "stage_version": named_ver,
+                        },
+                    )
+                    drained = await _drain_expect_none(ws_s2, {"stage.updated"}, window_seconds=0.5)
+                    for msg in drained:
+                        assert s1_display not in json.dumps(msg)
+                        assert s1_username not in json.dumps(msg)
+
+                    await ws_t1.send(
+                        _frame(
+                            "stage.custom_run",
+                            {"job_id": "cr_anon_1", "status": "OK", "language": "cpp20", "stdout": "42\n"},
+                        )
+                    )
+                    cr_msg = await _recv_type(ws_s2, "stage.custom_run")
+                    assert cr_msg["payload"]["student_id"] is None
+                    assert cr_msg["payload"]["anonymous"] is True
+                    assert s1_display not in json.dumps(cr_msg)
+                    assert s1_username not in json.dumps(cr_msg)
+
+                    await ws_t1.send(
+                        _frame(
+                            "annotation.upsert",
+                            {
+                                "student_id": s1_id,
+                                "annotation": {"line": 1, "message": "Nice DP", "color": "blue"},
+                            },
+                        )
+                    )
+                    ann_msg = await _recv_type(ws_s2, "stage.annotations_updated")
+                    assert ann_msg["payload"]["student_id"] is None
+                    assert ann_msg["payload"]["anonymous"] is True
+                    assert s1_display not in json.dumps(ann_msg)
+                    assert s1_username not in json.dumps(ann_msg)
+
+                    async with websockets.connect(
+                        f"{ws2_base}/api/v1/live-sessions/{pub}/ws",
+                        origin=origin2,
+                        additional_headers=_ws_headers(s2_cookie),
+                    ) as ws_s2_late:
+                        late_sync = await _recv_type(ws_s2_late, "session.state_sync")
+                        assert late_sync["payload"]["stage"]["anonymous"] is True
+                        assert late_sync["payload"]["stage"]["student_id"] is None
+                        assert s1_display not in json.dumps(late_sync["payload"]["stage"])
+                        assert s1_username not in json.dumps(late_sync["payload"]["stage"])
+            finally:
+                await async_rt.aclose()
+
+        asyncio.run(_scenario())
+        t1_c.post(f"/api/v1/live-sessions/{pub}/end")
+    finally:
+        redis_clients.close()
+        for c in (t1_c, t2_c, s1_c, s2_c):
+            c.close()
+
+
+def test_mid_session_exam_mode_disconnects_student_and_org_suspend_start_serialization() -> None:
+    fx = _seed_two_orgs(f"s8exm_{uuid.uuid4().hex[:6]}")
+    t1_c, t1_cookie = _login_session(API_URL, fx["t1"][1], fx["password"])
+    s1_c, s1_cookie = _login_session(API_URL, fx["s1"][1], fx["password"])
+    s2_c, s2_cookie = _login_session(API2_URL, fx["s2"][1], fx["password"])
+    settings = Settings()
+    engine = create_db_engine(settings)
+    sf = create_session_factory(engine)
+
+    try:
+        created = t1_c.post("/api/v1/live-sessions", json={"class_id": fx["cls1_id"], "title": "Mid-Session Exam"})
+        assert created.status_code == 201
+        pub = created.json()["public_id"]
+        ws1_base, origin1 = _http_to_ws(API_URL)
+        ws2_base, origin2 = _http_to_ws(API2_URL)
+        s1_id = fx["s1"][0]
+
+        async def _mid_session_exam() -> None:
+            async with (
+                websockets.connect(
+                    f"{ws1_base}/api/v1/live-sessions/{pub}/ws",
+                    origin=origin1,
+                    additional_headers=_ws_headers(t1_cookie),
+                ) as ws_t1,
+                websockets.connect(
+                    f"{ws1_base}/api/v1/live-sessions/{pub}/ws",
+                    origin=origin1,
+                    additional_headers=_ws_headers(s1_cookie),
+                ) as ws_s1,
+                websockets.connect(
+                    f"{ws2_base}/api/v1/live-sessions/{pub}/ws",
+                    origin=origin2,
+                    additional_headers=_ws_headers(s2_cookie),
+                ) as ws_s2,
+            ):
+                for ws in (ws_t1, ws_s1, ws_s2):
+                    await _recv_type(ws, "session.state_sync")
+
+                await ws_s1.send(_frame("share.start", {"language": "cpp20", "code": "int exam = 0;"}))
+                await _recv_type(ws_s1, "share.started")
+                await ws_t1.send(_frame("stage.set", {"mode": "showcase_code", "student_id": s1_id, "anonymous": False}))
+                await _recv_type(ws_t1, "stage.updated")
+
+                now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+                with sf() as db:
+                    exam = Contest(
+                        org_id=fx["org1_id"],
+                        title="Mid-Session Exam Lock",
+                        created_by=fx["t1"][0],
+                        scoring_mode="oi",
+                        enrollment_mode="classes",
+                        status="running",
+                        start_at=now - dt.timedelta(minutes=1),
+                        end_at=now + dt.timedelta(hours=1),
+                        is_exam_mode=True,
+                        lock_workspace_tree=True,
+                    )
+                    db.add(exam)
+                    db.flush()
+                    db.add(ContestTargetClass(contest_id=exam.id, class_id=fx["cls1_id"], org_id=fx["org1_id"]))
+                    db.commit()
+
+                await ws_s1.send(_frame("share.code_update", {"code": "int exam = 1;"}))
+
+                async def _await_4403(ws: Any) -> int | None:
+                    deadline = time.monotonic() + 10.0
+                    while time.monotonic() < deadline:
+                        try:
+                            await asyncio.wait_for(ws.recv(), timeout=1.0)
+                        except ConnectionClosed as exc:
+                            return exc.rcvd.code if exc.rcvd else None
+                        except asyncio.TimeoutError:
+                            continue
+                    return None
+
+                c1, c2 = await asyncio.gather(_await_4403(ws_s1), _await_4403(ws_s2))
+                assert c1 == 4403, f"Expected active student closed with 4403, got {c1}"
+                assert c2 == 4403, f"Expected silent student closed with 4403 on heartbeat, got {c2}"
+
+                fallback = await _recv_type(ws_t1, "stage.updated", timeout=6.0)
+                assert fallback["payload"]["mode"] == "idle"
+                assert fallback["payload"]["student_id"] is None
+
+        asyncio.run(_mid_session_exam())
+        assert t1_c.post(f"/api/v1/live-sessions/{pub}/end").status_code == 200
+
+        with engine.connect() as lock_conn:
+            trans = lock_conn.begin()
+            try:
+                lock_conn.execute(
+                    text("SELECT id FROM organizations WHERE id = :oid FOR UPDATE"),
+                    {"oid": fx["org1_id"]},
+                ).one()
+                lock_conn.execute(
+                    text("UPDATE organizations SET status = 'suspended' WHERE id = :oid"),
+                    {"oid": fx["org1_id"]},
+                )
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    fut = pool.submit(
+                        lambda: t1_c.post(
+                            "/api/v1/live-sessions",
+                            json={"class_id": fx["cls1_id"], "title": "Should Block Then 403"},
+                        )
+                    )
+                    time.sleep(0.5)
+                    assert not fut.done(), "create_live_session did not block on organizations FOR SHARE lock"
+                    trans.commit()
+                    resp = fut.result(timeout=15.0)
+                    assert resp.status_code == 403, f"Expected 403 ORG_INACTIVE, got {resp.status_code} {resp.text}"
+            except Exception:
+                if trans.is_active:
+                    trans.rollback()
+                raise
+
+        with sf() as db:
+            active_in_suspended = db.execute(
+                select(func.count(LiveSession.id)).where(
+                    LiveSession.org_id == fx["org1_id"],
+                    LiveSession.status == "active",
+                )
+            ).scalar_one()
+            assert active_in_suspended == 0
+    finally:
+        engine.dispose()
+        for c in (t1_c, s1_c, s2_c):
+            c.close()
