@@ -3,7 +3,6 @@
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { isFeatureEnabled } from "@/lib/feature-flags";
 import { WORKSPACE_LANGUAGES, type WorkspaceLanguage } from "@/lib/workspace-domain";
 import {
   DEFAULT_WORKSPACE_POLICY_HOOKS,
@@ -54,15 +53,21 @@ export function MonacoCodeEditor({
   ensureOfflineMonacoLoader();
 
   const [ready, setReady] = useState(false);
-  const [remoteLockBanner, setRemoteLockBanner] = useState<string | null>(null);
+  const [remoteLock, setRemoteLock] = useState<{ banner: string; frozenValue: string } | null>(
+    null,
+  );
 
   const onSaveShortcutRef = useRef(onSaveShortcut);
   const onLiveShareReadyRef = useRef(onLiveShareReady);
+  const latestValueRef = useRef(value);
+  const editorRef = useRef<MonacoEditorLike | null>(null);
   const resolvedAdapter = useMemo(
     () => liveShareAdapter ?? createNoOpLiveShareAdapter(),
     [liveShareAdapter],
   );
   const adapterCleanupRef = useRef<Array<() => void>>([]);
+
+  latestValueRef.current = value;
 
   useEffect(() => {
     onSaveShortcutRef.current = onSaveShortcut;
@@ -74,6 +79,7 @@ export function MonacoCodeEditor({
 
   useEffect(() => {
     return () => {
+      editorRef.current = null;
       for (const dispose of adapterCleanupRef.current) {
         dispose();
       }
@@ -82,10 +88,15 @@ export function MonacoCodeEditor({
   }, []);
 
   const monacoLanguage = WORKSPACE_LANGUAGES[language].monacoLanguage;
-  const effectiveReadOnly = readOnly || remoteLockBanner !== null;
-  const showLiveSessionChrome = isFeatureEnabled("teachingBoardLive") && remoteLockBanner !== null;
+  const effectiveReadOnly = readOnly || remoteLock !== null;
+  const editorPropValue = remoteLock !== null ? remoteLock.frozenValue : value;
+
+  useEffect(() => {
+    editorRef.current?.updateOptions({ readOnly: effectiveReadOnly });
+  }, [effectiveReadOnly]);
 
   const handleMount: OnMount = (editor, monaco) => {
+    editorRef.current = editor as unknown as MonacoEditorLike;
     monaco.editor.defineTheme("algo-dark", {
       base: "vs-dark",
       inherit: true,
@@ -112,8 +123,15 @@ export function MonacoCodeEditor({
 
     const bridge = createMonacoLiveShareBridge(editor as unknown as MonacoEditorLike, {
       baseReadOnly: readOnly,
-      onRemoteLockChange: (_locked, text) => {
-        setRemoteLockBanner(text);
+      onRemoteLockChange: (locked, text) => {
+        if (locked && text !== null) {
+          setRemoteLock((prev) => ({
+            banner: text,
+            frozenValue: prev ? prev.frozenValue : latestValueRef.current,
+          }));
+        } else {
+          setRemoteLock(null);
+        }
       },
     });
 
@@ -133,9 +151,13 @@ export function MonacoCodeEditor({
       data-monaco-language={monacoLanguage}
       data-tree-locked={policyHooks.isWorkspaceTreeLocked ? "true" : "false"}
     >
-      {showLiveSessionChrome ? (
-        <div className="ws-remote-lock-banner" role="status">
-          {remoteLockBanner}
+      {remoteLock !== null ? (
+        <div
+          className="ws-remote-lock-banner"
+          role="status"
+          data-testid="monaco-remote-lock-banner"
+        >
+          {remoteLock.banner}
         </div>
       ) : null}
       <Editor
@@ -143,7 +165,7 @@ export function MonacoCodeEditor({
         path={modelPath}
         language={monacoLanguage}
         theme="algo-dark"
-        value={value}
+        value={editorPropValue}
         onChange={(nextValue) => onChange(nextValue ?? "")}
         onMount={handleMount}
         loading={
@@ -153,6 +175,7 @@ export function MonacoCodeEditor({
         }
         options={{
           readOnly: effectiveReadOnly,
+          glyphMargin: true,
           fontSize: 14,
           lineHeight: 22,
           fontFamily:

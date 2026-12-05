@@ -13,8 +13,10 @@ import {
 } from "../src/lib/workspace-domain.ts";
 import {
   DEFAULT_WORKSPACE_POLICY_HOOKS,
+  computeFullTextRange,
   createMonacoLiveShareBridge,
   createNoOpLiveShareAdapter,
+  normalizeAnnotationColor,
   type MonacoEditorLike,
 } from "../src/lib/workspace-seams.ts";
 
@@ -161,4 +163,137 @@ test("createMonacoLiveShareBridge wires decorations, remote lock, events, and un
     },
   ]);
   assert.deepEqual(calls, ["pushUndoStop", "executeEdits:live-share-remote:1", "pushUndoStop"]);
+});
+
+test("createMonacoLiveShareBridge renders multi-color annotations, cursor markers, and undo-safe full-document edits", () => {
+  const decorationSets: Array<ReadonlyArray<Record<string, unknown>>> = [];
+  const executedEdits: Array<{ source: string | null | undefined; range: unknown; text: string | null }> = [];
+  let modelText = "int a = 1;\nint b = 2;";
+
+  const fakeEditor: MonacoEditorLike = {
+    getModel: () => ({
+      getValue: () => modelText,
+      getAlternativeVersionId: () => 2,
+    }),
+    onDidChangeModelContent: () => ({ dispose: () => {} }),
+    onDidChangeCursorPosition: () => ({ dispose: () => {} }),
+    createDecorationsCollection: () => ({
+      set: (decorations) => {
+        decorationSets.push(decorations);
+        return decorations.map((_, i) => `dec-${i}`);
+      },
+      clear: () => {},
+    }),
+    updateOptions: () => {},
+    pushUndoStop: () => true,
+    executeEdits: (source, edits) => {
+      for (const edit of edits) {
+        executedEdits.push({ source, range: edit.range, text: edit.text });
+        if (typeof edit.text === "string") {
+          modelText = edit.text;
+        }
+      }
+      return true;
+    },
+  };
+
+  assert.equal(normalizeAnnotationColor("RED"), "red");
+  assert.equal(normalizeAnnotationColor("unknown"), "amber");
+  assert.deepEqual(computeFullTextRange("a\nbc"), {
+    startLineNumber: 1,
+    startColumn: 1,
+    endLineNumber: 2,
+    endColumn: 3,
+  });
+
+  const bridge = createMonacoLiveShareBridge(fakeEditor);
+  bridge.applyRemoteAnnotations([
+    {
+      id: "ann-1",
+      startLineNumber: 2,
+      endLineNumber: 3,
+      message: "Check overflow",
+      color: "red",
+      cursorLine: 2,
+      cursorColumn: 5,
+    },
+  ]);
+
+  assert.equal(decorationSets.length, 1);
+  assert.equal(decorationSets[0].length, 2);
+  const lineDec = decorationSets[0][0] as { options: { className: string; glyphMarginClassName: string; hoverMessage: { value: string } } };
+  assert.match(lineDec.options.className, /ws-remote-annotation-line-red/);
+  assert.match(lineDec.options.glyphMarginClassName, /ws-remote-annotation-glyph-red/);
+  assert.match(lineDec.options.hoverMessage.value, /Teacher/);
+
+  const cursorDec = decorationSets[0][1] as { range: { startLineNumber: number; startColumn: number }; options: { className: string } };
+  assert.equal(cursorDec.range.startLineNumber, 2);
+  assert.equal(cursorDec.range.startColumn, 5);
+  assert.match(cursorDec.options.className, /ws-remote-cursor-marker-red/);
+
+  assert.equal(bridge.applyFullDocumentRemoteEdit?.(modelText), false);
+  assert.equal(executedEdits.length, 0);
+
+  assert.equal(bridge.applyFullDocumentRemoteEdit?.("long long a = 1;\nlong long b = 2;"), true);
+  assert.equal(executedEdits.length, 1);
+  assert.equal(executedEdits[0].source, "live-share-remote");
+  assert.deepEqual(executedEdits[0].range, {
+    startLineNumber: 1,
+    startColumn: 1,
+    endLineNumber: 2,
+    endColumn: 11,
+  });
+  assert.equal(bridge.getValue?.(), "long long a = 1;\nlong long b = 2;");
+});
+
+test("createMonacoLiveShareBridge applies undo-safe remote edits while remote readOnly lock is active", () => {
+  let readOnly = false;
+  let modelText = "int x = 1;";
+  let undoStops = 0;
+
+  const strictReadOnlyEditor: MonacoEditorLike = {
+    getModel: () => ({
+      getValue: () => modelText,
+      getAlternativeVersionId: () => 3,
+    }),
+    onDidChangeModelContent: () => ({ dispose: () => {} }),
+    onDidChangeCursorPosition: () => ({ dispose: () => {} }),
+    createDecorationsCollection: () => ({ set: () => [], clear: () => {} }),
+    updateOptions: (opts) => {
+      if (typeof opts.readOnly === "boolean") {
+        readOnly = opts.readOnly;
+      }
+    },
+    pushUndoStop: () => {
+      if (readOnly) {
+        return false;
+      }
+      undoStops += 1;
+      return true;
+    },
+    executeEdits: (_source, edits) => {
+      if (readOnly) {
+        return false;
+      }
+      for (const edit of edits) {
+        if (typeof edit.text === "string") {
+          modelText = edit.text;
+        }
+      }
+      return true;
+    },
+  };
+
+  const bridge = createMonacoLiveShareBridge(strictReadOnlyEditor);
+  bridge.setRemoteEditLock(true, "Teacher editing");
+  assert.equal(readOnly, true);
+
+  const ok = bridge.applyFullDocumentRemoteEdit?.("long long x = 1;");
+  assert.equal(ok, true);
+  assert.equal(modelText, "long long x = 1;");
+  assert.equal(undoStops, 2);
+  assert.equal(readOnly, true, "lock must be restored immediately after remote edit");
+
+  bridge.setRemoteEditLock(false);
+  assert.equal(readOnly, false);
 });
