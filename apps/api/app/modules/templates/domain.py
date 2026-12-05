@@ -95,15 +95,15 @@ def normalize_template_notes(raw: str | None) -> str | None:
 
 
 def normalize_comment_content(raw: str) -> str:
-    trimmed = raw.strip()
-    if not trimmed:
+    if not raw.strip():
         raise TemplateValidationError("INVALID_COMMENT", "Comment content must not be empty")
-    if len(trimmed.encode("utf-8")) > MAX_TEMPLATE_COMMENT_BYTES:
+    normalized = raw.rstrip("\r\n")
+    if len(normalized.encode("utf-8")) > MAX_TEMPLATE_COMMENT_BYTES:
         raise TemplateValidationError(
             "COMMENT_TOO_LARGE",
             f"Comment content exceeds the {MAX_TEMPLATE_COMMENT_BYTES}-byte limit",
         )
-    return trimmed
+    return normalized
 
 
 def normalize_topic_tag_ids(raw_ids: Sequence[int]) -> list[int]:

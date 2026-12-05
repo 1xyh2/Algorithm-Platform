@@ -605,6 +605,15 @@ def test_ugc_markdown_prose_comparison_indented_code_and_list_ref_defs() -> None
     res_indented = validate_ugc_markdown("Example:\n\n    std::vector<int> values;\n")
     assert res_indented.image_count == 0
 
+    res_after_heading = validate_ugc_markdown("# Example\n    std::vector<int> values;\n")
+    assert res_after_heading.image_count == 0
+
+    from app.modules.templates.domain import normalize_comment_content
+
+    comment_indented = normalize_comment_content("    std::vector<int> values;\n")
+    assert comment_indented == "    std::vector<int> values;"
+    assert validate_ugc_markdown(comment_indented).image_count == 0
+
     res_quoted_fence = validate_ugc_markdown("> ```cpp\n> std::vector<int> values;\n> ```\n")
     assert res_quoted_fence.image_count == 0
 

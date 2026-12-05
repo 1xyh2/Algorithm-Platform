@@ -81,6 +81,9 @@ _LINE_PREFIX_RE = re.compile(
 )
 _BLOCKQUOTE_PREFIX_RE = re.compile(r"^(?:[ ]{0,3}>[ ]?)*")
 _LIST_MARKER_RE = re.compile(r"^(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)")
+_NON_PARAGRAPH_LEAF_RE = re.compile(
+    r"^(?:#{1,6}(?:[ \t]|$)|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:\*[ \t]*){3,}$)"
+)
 _WHITESPACE_RUN_RE = re.compile(r"[ \t\r\n]+")
 _MATH_UNSAFE_CMD_RE = re.compile(
     r"\\(?:href|url|htmlData|htmlClass|htmlId|htmlStyle)\s*\{[^}]*(?:javascript|vbscript|data)\s*:",
@@ -208,7 +211,9 @@ def _strip_fenced_and_inline_code(raw: str) -> str:
                 outside_fence_lines.append(nl)
                 continue
 
-        prev_blank_or_start = False
+        prev_blank_or_start = effective_indent <= 3 and bool(
+            _NON_PARAGRAPH_LEAF_RE.match(rest.rstrip("\r\n"))
+        )
         outside_fence_lines.append(line)
 
     without_fences = "".join(outside_fence_lines)
