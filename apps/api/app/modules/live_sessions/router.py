@@ -324,6 +324,12 @@ def _resolve_ws_handshake_sync(
 
 
 @router.post("/live-sessions", response_model=LiveSessionDetailResponse, status_code=201)
+@router.post(
+    "/live-sessions/",
+    response_model=LiveSessionDetailResponse,
+    status_code=201,
+    include_in_schema=False,
+)
 def post_live_session(
     payload: CreateLiveSessionRequest,
     request: Request,

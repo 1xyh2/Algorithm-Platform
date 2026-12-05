@@ -1,9 +1,32 @@
+export const ANNOTATION_COLORS = [
+  "amber",
+  "red",
+  "blue",
+  "green",
+  "purple",
+  "rose",
+  "sky",
+  "emerald",
+] as const;
+
+export type AnnotationColor = (typeof ANNOTATION_COLORS)[number];
+
+const ANNOTATION_COLOR_SET = new Set<string>(ANNOTATION_COLORS);
+
+export function normalizeAnnotationColor(value?: string | null): AnnotationColor {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return ANNOTATION_COLOR_SET.has(normalized) ? (normalized as AnnotationColor) : "amber";
+}
+
 export interface RemoteAnnotation {
   id: string;
   startLineNumber: number;
   endLineNumber: number;
   message: string;
-  authorName: string;
+  authorName?: string;
+  color?: AnnotationColor | string;
+  cursorLine?: number;
+  cursorColumn?: number;
 }
 
 export interface RemoteEditRange {
@@ -24,6 +47,9 @@ export interface LiveShareAdapter {
   applyRemoteAnnotations(annotations: RemoteAnnotation[]): void;
   setRemoteEditLock(locked: boolean, bannerText?: string): void;
   applyRemoteEdits(edits: RemoteTextEdit[]): void;
+  getValue?: () => string;
+  applyFullDocumentRemoteEdit?: (nextText: string) => boolean;
+  focus?: () => void;
 }
 
 export interface WorkspacePolicyHooks {
@@ -36,6 +62,18 @@ export const DEFAULT_WORKSPACE_POLICY_HOOKS: Readonly<WorkspacePolicyHooks> = Ob
   isWorkspaceTreeLocked: false,
   isInActiveExam: false,
 });
+
+export function computeFullTextRange(text: string): RemoteEditRange {
+  const lines = text.split(/\r?\n/);
+  const endLineNumber = Math.max(1, lines.length);
+  const lastLine = lines[endLineNumber - 1] ?? "";
+  return {
+    startLineNumber: 1,
+    startColumn: 1,
+    endLineNumber,
+    endColumn: lastLine.length + 1,
+  };
+}
 
 export interface WorkspaceExamTemplateStatus {
   in_active_exam: boolean;
@@ -151,6 +189,9 @@ export function createNoOpLiveShareAdapter(): LiveShareAdapter {
     applyRemoteAnnotations: () => {},
     setRemoteEditLock: () => {},
     applyRemoteEdits: () => {},
+    getValue: () => "",
+    applyFullDocumentRemoteEdit: () => false,
+    focus: () => {},
   };
 }
 
@@ -163,6 +204,7 @@ export interface MonacoEditorLike {
   getModel(): {
     getValue(): string;
     getAlternativeVersionId(): number;
+    getFullModelRange?: () => RemoteEditRange;
   } | null;
   onDidChangeModelContent(listener: () => void): { dispose(): void };
   onDidChangeCursorPosition(listener: (event: { position: { lineNumber: number; column: number } }) => void): {
@@ -177,6 +219,7 @@ export interface MonacoEditorLike {
     source: string | null | undefined,
     edits: ReadonlyArray<{ range: unknown; text: string | null; forceMoveMarkers?: boolean }>,
   ): boolean;
+  focus?: () => void;
 }
 
 export interface MonacoBridgeOptions {
@@ -190,6 +233,21 @@ export function createMonacoLiveShareBridge(
 ): LiveShareAdapter {
   let decorationsCollection: MonacoDecorationsCollectionLike | null = null;
   const baseReadOnly = Boolean(options.baseReadOnly);
+  let remoteLocked = false;
+
+  const withRemoteWriteUnlocked = <T,>(fn: () => T): T => {
+    const needsTemporaryUnlock = remoteLocked && !baseReadOnly;
+    if (needsTemporaryUnlock) {
+      editor.updateOptions({ readOnly: false });
+    }
+    try {
+      return fn();
+    } finally {
+      if (needsTemporaryUnlock) {
+        editor.updateOptions({ readOnly: true });
+      }
+    }
+  };
 
   return {
     onContentChange(cb) {
@@ -218,27 +276,69 @@ export function createMonacoLiveShareBridge(
         decorationsCollection.clear();
         return;
       }
-      decorationsCollection.set(
-        annotations.map((ann) => ({
+      const nextDecorations: Array<Record<string, unknown>> = [];
+      for (const ann of annotations) {
+        const color = ann.color ? normalizeAnnotationColor(ann.color) : null;
+        const author = ann.authorName?.trim() || "Teacher";
+        const startLine = Math.max(1, ann.startLineNumber);
+        const endLine = Math.max(startLine, ann.endLineNumber);
+        nextDecorations.push({
           range: {
-            startLineNumber: ann.startLineNumber,
+            startLineNumber: startLine,
             startColumn: 1,
-            endLineNumber: ann.endLineNumber,
+            endLineNumber: endLine,
             endColumn: 1,
           },
           options: {
             isWholeLine: true,
-            className: "ws-remote-annotation-line",
-            glyphMarginClassName: "ws-remote-annotation-glyph",
+            className: color
+              ? `ws-remote-annotation-line ws-remote-annotation-line-${color}`
+              : "ws-remote-annotation-line",
+            glyphMarginClassName: color
+              ? `ws-remote-annotation-glyph ws-remote-annotation-glyph-${color}`
+              : "ws-remote-annotation-glyph",
             hoverMessage: {
-              value: `**${ann.authorName}**: ${ann.message}`,
+              value: `**${author}**: ${ann.message}`,
+            },
+            glyphMarginHoverMessage: {
+              value: `**${author}**: ${ann.message}`,
             },
           },
-        })),
-      );
+        });
+        if (
+          typeof ann.cursorLine === "number" &&
+          Number.isInteger(ann.cursorLine) &&
+          ann.cursorLine >= 1
+        ) {
+          const cursorColumn =
+            typeof ann.cursorColumn === "number" &&
+            Number.isInteger(ann.cursorColumn) &&
+            ann.cursorColumn >= 1
+              ? ann.cursorColumn
+              : 1;
+          nextDecorations.push({
+            range: {
+              startLineNumber: ann.cursorLine,
+              startColumn: cursorColumn,
+              endLineNumber: ann.cursorLine,
+              endColumn: cursorColumn + 1,
+            },
+            options: {
+              className: color
+                ? `ws-remote-cursor-marker ws-remote-cursor-marker-${color}`
+                : "ws-remote-cursor-marker",
+              hoverMessage: {
+                value: `${author} cursor`,
+              },
+            },
+          });
+        }
+      }
+      decorationsCollection.set(nextDecorations);
     },
 
     setRemoteEditLock(locked, bannerText) {
+      remoteLocked = locked;
       editor.updateOptions({ readOnly: baseReadOnly || locked });
       options.onRemoteLockChange?.(locked, locked ? (bannerText ?? "Remote edit lock active") : null);
     },
@@ -247,16 +347,50 @@ export function createMonacoLiveShareBridge(
       if (edits.length === 0) {
         return;
       }
-      editor.pushUndoStop();
-      editor.executeEdits(
-        "live-share-remote",
-        edits.map((edit) => ({
-          range: edit.range,
-          text: edit.text,
-          forceMoveMarkers: true,
-        })),
-      );
-      editor.pushUndoStop();
+      withRemoteWriteUnlocked(() => {
+        editor.pushUndoStop();
+        editor.executeEdits(
+          "live-share-remote",
+          edits.map((edit) => ({
+            range: edit.range,
+            text: edit.text,
+            forceMoveMarkers: true,
+          })),
+        );
+        editor.pushUndoStop();
+      });
+    },
+
+    getValue() {
+      return editor.getModel()?.getValue() ?? "";
+    },
+
+    applyFullDocumentRemoteEdit(nextText) {
+      const model = editor.getModel();
+      if (!model) {
+        return false;
+      }
+      const currentText = model.getValue();
+      if (currentText === nextText) {
+        return false;
+      }
+      const range = model.getFullModelRange?.() ?? computeFullTextRange(currentText);
+      return withRemoteWriteUnlocked(() => {
+        editor.pushUndoStop();
+        const applied = editor.executeEdits("live-share-remote", [
+          {
+            range,
+            text: nextText,
+            forceMoveMarkers: true,
+          },
+        ]);
+        editor.pushUndoStop();
+        return applied;
+      });
+    },
+
+    focus() {
+      editor.focus?.();
     },
   };
 }

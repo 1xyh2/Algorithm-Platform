@@ -255,10 +255,19 @@ export function TemplateInsertModal({
     setError(null);
     try {
       const applied = await onInsertIntoActiveFile(detail);
-      clearTemplateState();
-      if (applied !== false) {
-        onClose();
+      if (applied === false) {
+        if (inActiveExam) {
+          clearTemplateState();
+          onClose();
+        } else {
+          setError(
+            "Unable to insert template while the editor is read-only or under teacher takeover. Reclaim control or create a new file instead.",
+          );
+        }
+        return;
       }
+      clearTemplateState();
+      onClose();
     } catch (err: unknown) {
       setError(
         err instanceof ApiClientError || err instanceof Error

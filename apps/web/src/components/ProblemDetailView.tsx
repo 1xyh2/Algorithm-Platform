@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useActingOrg } from "@/components/AppShell";
 import { DataIssueReportModal } from "@/components/DataIssueReportModal";
 import { EditProposalModal } from "@/components/EditProposalModal";
+import { WorkspaceLiveBar } from "@/components/live/WorkspaceLiveBar";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { WorkspaceEditorPane } from "@/components/WorkspaceEditorPane";
@@ -26,10 +27,12 @@ import {
   fetchWorkspaceTree,
 } from "@/lib/workspace-api";
 import {
+  WORKSPACE_LANGUAGES,
   normalizeWorkspaceLanguage,
   type WorkspaceFileDetail,
   type WorkspaceNodeSummary,
 } from "@/lib/workspace-domain";
+import type { LiveShareAdapter } from "@/lib/workspace-seams";
 
 import "./workspace.css";
 
@@ -56,6 +59,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [creatingFile, setCreatingFile] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [liveShareBridge, setLiveShareBridge] = useState<LiveShareAdapter | null>(null);
   const flushSaveRef = useRef<(() => Promise<WorkspaceFileDetail | null>) | null>(null);
 
   const [leftTab, setLeftTab] = useState<"statement" | "submissions">("statement");
@@ -650,6 +654,24 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
       </section>
 
       <section className="problem-split-right" aria-label="Problem coding editor">
+        <WorkspaceLiveBar
+          userRole={user.role}
+          liveShareBridge={liveShareBridge}
+          activeFileKey={
+            activeFile
+              ? `file:${activeFile.node.id}`
+              : lazyProblemTarget
+                ? `lazy:${lazyProblemTarget.id}`
+                : null
+          }
+          activeFileName={activeFile?.node.name ?? `${problem.problem_code}_solution`}
+          activeLanguage={
+            activeFile ? normalizeWorkspaceLanguage(activeFile.node.language) : preferredLanguage
+          }
+          activeProblemCode={problem.problem_code}
+          fallbackCode={activeFile?.content ?? WORKSPACE_LANGUAGES[preferredLanguage].starterCode}
+        />
+
         {workspaceError ? (
           <div className="ws-error-bar" role="alert">
             {workspaceError}
@@ -667,6 +689,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
             problemSamples={problemSamples}
             preferredLanguage={preferredLanguage}
             actingOrgId={isSuperAdmin ? actingOrgId : undefined}
+            onLiveShareReady={setLiveShareBridge}
             flushSaveRef={flushSaveRef}
             onFileMaterialized={handleFileMaterialized}
             onFileUpdated={handleFileUpdated}

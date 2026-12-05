@@ -3,7 +3,6 @@
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 
-import { isFeatureEnabled } from "@/lib/feature-flags";
 import { WORKSPACE_LANGUAGES, type WorkspaceLanguage } from "@/lib/workspace-domain";
 import {
   DEFAULT_WORKSPACE_POLICY_HOOKS,
@@ -37,7 +36,7 @@ export interface MonacoCodeEditorProps {
   onSaveShortcut?: () => void;
   liveShareAdapter?: LiveShareAdapter;
   onLiveShareReady?: (bridge: LiveShareAdapter) => void;
-  insertSnippetRef?: MutableRefObject<((snippet: string) => void) | null>;
+  insertSnippetRef?: MutableRefObject<((snippet: string) => boolean) | null>;
   policyHooks?: WorkspacePolicyHooks;
 }
 
@@ -56,10 +55,14 @@ export function MonacoCodeEditor({
   ensureOfflineMonacoLoader();
 
   const [ready, setReady] = useState(false);
-  const [remoteLockBanner, setRemoteLockBanner] = useState<string | null>(null);
+  const [remoteLock, setRemoteLock] = useState<{ banner: string; frozenValue: string } | null>(
+    null,
+  );
 
   const onSaveShortcutRef = useRef(onSaveShortcut);
   const onLiveShareReadyRef = useRef(onLiveShareReady);
+  const latestValueRef = useRef(value);
+  const editorRef = useRef<MonacoEditorLike | null>(null);
   const insertSnippetPropRef = useRef(insertSnippetRef);
   const editorInstanceRef = useRef<Parameters<OnMount>[0] | null>(null);
   const resolvedAdapter = useMemo(
@@ -67,6 +70,8 @@ export function MonacoCodeEditor({
     [liveShareAdapter],
   );
   const adapterCleanupRef = useRef<Array<() => void>>([]);
+
+  latestValueRef.current = value;
 
   useEffect(() => {
     onSaveShortcutRef.current = onSaveShortcut;
@@ -80,19 +85,26 @@ export function MonacoCodeEditor({
     insertSnippetPropRef.current = insertSnippetRef;
     const editor = editorInstanceRef.current;
     if (insertSnippetRef && editor) {
-      insertSnippetRef.current = (snippet: string) => {
+      insertSnippetRef.current = (snippet: string): boolean => {
+        if (effectiveReadOnlyRef.current) {
+          return false;
+        }
         const selection = editor.getSelection();
         const model = editor.getModel();
         if (!model) {
-          return;
+          return false;
         }
         const range = selection ?? model.getFullModelRange();
         editor.pushUndoStop();
-        editor.executeEdits("template-insert", [
+        const applied = editor.executeEdits("template-insert", [
           { range, text: snippet, forceMoveMarkers: true },
         ]);
         editor.pushUndoStop();
+        if (!applied) {
+          return false;
+        }
         editor.focus();
+        return true;
       };
     }
     return () => {
@@ -104,6 +116,7 @@ export function MonacoCodeEditor({
 
   useEffect(() => {
     return () => {
+      editorRef.current = null;
       for (const dispose of adapterCleanupRef.current) {
         dispose();
       }
@@ -112,10 +125,17 @@ export function MonacoCodeEditor({
   }, []);
 
   const monacoLanguage = WORKSPACE_LANGUAGES[language].monacoLanguage;
-  const effectiveReadOnly = readOnly || remoteLockBanner !== null;
-  const showLiveSessionChrome = isFeatureEnabled("teachingBoardLive") && remoteLockBanner !== null;
+  const effectiveReadOnly = readOnly || remoteLock !== null;
+  const effectiveReadOnlyRef = useRef(effectiveReadOnly);
+  effectiveReadOnlyRef.current = effectiveReadOnly;
+  const editorPropValue = remoteLock !== null ? remoteLock.frozenValue : value;
+
+  useEffect(() => {
+    editorRef.current?.updateOptions({ readOnly: effectiveReadOnly });
+  }, [effectiveReadOnly]);
 
   const handleMount: OnMount = (editor, monaco) => {
+    editorRef.current = editor as unknown as MonacoEditorLike;
     monaco.editor.defineTheme("algo-dark", {
       base: "vs-dark",
       inherit: true,
@@ -137,19 +157,26 @@ export function MonacoCodeEditor({
 
     editorInstanceRef.current = editor;
     if (insertSnippetPropRef.current) {
-      insertSnippetPropRef.current.current = (snippet: string) => {
+      insertSnippetPropRef.current.current = (snippet: string): boolean => {
+        if (effectiveReadOnlyRef.current) {
+          return false;
+        }
         const selection = editor.getSelection();
         const model = editor.getModel();
         if (!model) {
-          return;
+          return false;
         }
         const range = selection ?? model.getFullModelRange();
         editor.pushUndoStop();
-        editor.executeEdits("template-insert", [
+        const applied = editor.executeEdits("template-insert", [
           { range, text: snippet, forceMoveMarkers: true },
         ]);
         editor.pushUndoStop();
+        if (!applied) {
+          return false;
+        }
         editor.focus();
+        return true;
       };
     }
 
@@ -160,8 +187,15 @@ export function MonacoCodeEditor({
 
     const bridge = createMonacoLiveShareBridge(editor as unknown as MonacoEditorLike, {
       baseReadOnly: readOnly,
-      onRemoteLockChange: (_locked, text) => {
-        setRemoteLockBanner(text);
+      onRemoteLockChange: (locked, text) => {
+        if (locked && text !== null) {
+          setRemoteLock((prev) => ({
+            banner: text,
+            frozenValue: prev ? prev.frozenValue : latestValueRef.current,
+          }));
+        } else {
+          setRemoteLock(null);
+        }
       },
     });
 
@@ -181,9 +215,13 @@ export function MonacoCodeEditor({
       data-monaco-language={monacoLanguage}
       data-tree-locked={policyHooks.isWorkspaceTreeLocked ? "true" : "false"}
     >
-      {showLiveSessionChrome ? (
-        <div className="ws-remote-lock-banner" role="status">
-          {remoteLockBanner}
+      {remoteLock !== null ? (
+        <div
+          className="ws-remote-lock-banner"
+          role="status"
+          data-testid="monaco-remote-lock-banner"
+        >
+          {remoteLock.banner}
         </div>
       ) : null}
       <Editor
@@ -191,7 +229,7 @@ export function MonacoCodeEditor({
         path={modelPath}
         language={monacoLanguage}
         theme="algo-dark"
-        value={value}
+        value={editorPropValue}
         onChange={(nextValue) => onChange(nextValue ?? "")}
         onMount={handleMount}
         loading={
@@ -201,6 +239,7 @@ export function MonacoCodeEditor({
         }
         options={{
           readOnly: effectiveReadOnly,
+          glyphMargin: true,
           fontSize: 14,
           lineHeight: 22,
           fontFamily:

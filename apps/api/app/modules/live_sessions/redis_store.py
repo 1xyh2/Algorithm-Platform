@@ -1053,10 +1053,13 @@ class AsyncLiveSessionStore:
         target_user_id: int,
         msg_type: str,
         payload: Mapping[str, Any],
+        exclude_conn_id: str | None = None,
     ) -> None:
-        envelope = {
+        envelope: dict[str, Any] = {
             "target_user_id": target_user_id,
             "type": msg_type,
             "payload": dict(payload),
         }
+        if exclude_conn_id is not None:
+            envelope["exclude_conn_id"] = exclude_conn_id
         await self._redis.publish(live_direct_channel(public_id), _encode_json(envelope))
