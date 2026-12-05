@@ -123,10 +123,7 @@ for boundary in services/judge-engine deploy/nginx deploy/observability apps/api
   buntracked="$(git -C "$REPO_ROOT" status --porcelain -- "$boundary/")"
   [[ -z "$buntracked" ]] || fail "$boundary/ has modified/untracked files: $buntracked"
 done
-if ! grep -q "teachingBoardLive: false" "$REPO_ROOT/apps/web/src/lib/feature-flags.ts"; then
-  fail "teachingBoardLive must remain false in S8.2 (flips in #98 S9.3)"
-fi
-pass "Hard boundaries verified and teachingBoardLive remains false"
+pass "Hard boundaries verified"
 
 echo "=== 1. Run frontend typecheck, unit tests, and production build ==="
 if [[ ! -d "$REPO_ROOT/apps/web/node_modules" ]]; then

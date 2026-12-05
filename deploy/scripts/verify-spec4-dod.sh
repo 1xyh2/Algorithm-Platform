@@ -434,8 +434,8 @@ expected_flags = {
     "orgLifecycleExports": "true",
     "systemAlertingOps": "true",
     "assignmentsAndContests": "true",
-    "teachingBoardLive": "false",
-    "communityAndTemplates": "false",
+    "teachingBoardLive": "true",
+    "communityAndTemplates": "true",
 }
 for key, val in expected_flags.items():
     if not re.search(rf"\b{key}\s*:\s*{val}\b", ff_text):

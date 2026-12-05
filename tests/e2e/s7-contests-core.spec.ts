@@ -84,8 +84,8 @@ test("Feature flags expose Assignments & Contests while hiding Phase 3 -> Teache
     await expect(teacherPage.locator('a[href="/assignments"]')).toHaveCount(1);
     await expect(teacherPage.locator('a[href="/contests"]')).toHaveCount(1);
     await expect(teacherPage.locator('a[href="/teach/assignments"]')).toHaveCount(1);
-    for (const hiddenHref of ["/teach/board", "/templates", "/discussions"]) {
-      await expect(teacherPage.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
+    for (const href of ["/teach/board", "/templates", "/discussions"]) {
+      await expect(teacherPage.locator(`nav a[href="${href}"]`)).toBeVisible();
     }
 
     await teacherPage.goto("/teach/assignments");
@@ -122,8 +122,8 @@ test("Feature flags expose Assignments & Contests while hiding Phase 3 -> Teache
     await expect(studentPage).toHaveURL(/\/dashboard$/);
     await expect(studentPage.locator('a[href="/assignments"]')).toHaveCount(1);
     await expect(studentPage.locator('a[href="/contests"]')).toHaveCount(1);
-    for (const hiddenHref of ["/templates", "/discussions"]) {
-      await expect(studentPage.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
+    for (const href of ["/templates", "/discussions"]) {
+      await expect(studentPage.locator(`nav a[href="${href}"]`)).toBeVisible();
     }
 
     // Private problem MUST remain 404 on /api/v1/problems/*

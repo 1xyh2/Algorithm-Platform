@@ -98,13 +98,13 @@ test("Org Admin issues Import API Token, pushes problem via Bearer endpoint, ver
   await loginViaUi(page, ORG_ADMIN_USERNAME, DEFAULT_PASSWORD);
   await expect(page).toHaveURL(/\/org$/);
 
-  for (const hiddenHref of [
+  for (const href of [
     "/assignments",
     "/contests",
     "/templates",
     "/discussions",
   ]) {
-    await expect(page.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
+    await expect(page.locator(`nav a[href="${href}"]`)).toBeVisible();
   }
 
   await page.locator('a[href="/org/import-tokens"]').click();
@@ -230,14 +230,14 @@ test("Super Admin clears one-time Import API Token modal when switching X-Acting
   await loginViaUi(page, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
   await expect(page).toHaveURL(/\/admin$/);
 
-  for (const hiddenHref of [
+  for (const href of [
     "/assignments",
     "/contests",
     "/templates",
     "/discussions",
     "/admin/governance",
   ]) {
-    await expect(page.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
+    await expect(page.locator(`nav a[href="${href}"]`)).toBeVisible();
   }
 
   await page.locator('a[href="/admin/import-tokens"]').click();

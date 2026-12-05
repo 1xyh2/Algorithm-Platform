@@ -35,8 +35,8 @@ test("Promotion request -> Super Admin approve -> Teacher edit proposal -> Super
     await loginViaUi(teacherPage, TEACHER_A_USERNAME, DEFAULT_PASSWORD);
     await expect(teacherPage).toHaveURL(/\/teach$/);
 
-    for (const hiddenHref of ["/assignments", "/contests", "/templates", "/discussions"]) {
-      await expect(teacherPage.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
+    for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
+      await expect(teacherPage.locator(`nav a[href="${href}"]`)).toBeVisible();
     }
 
     await teacherPage.goto("/teach/problems");

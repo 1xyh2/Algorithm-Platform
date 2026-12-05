@@ -79,8 +79,8 @@ test("Super Admin cross-org write appears in Org Admin /org/settings audit log, 
     await loginViaUi(orgPage, ORG_ADMIN_A_USERNAME, DEFAULT_PASSWORD);
     await expect(orgPage).toHaveURL(/\/org$/);
 
-    for (const hiddenHref of ["/assignments", "/contests", "/templates", "/discussions"]) {
-      await expect(orgPage.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
+    for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
+      await expect(orgPage.locator(`nav a[href="${href}"]`)).toBeVisible();
     }
 
     await orgPage.locator('a[href="/org/settings"]').first().click();

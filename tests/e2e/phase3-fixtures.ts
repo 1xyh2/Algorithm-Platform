@@ -2,6 +2,8 @@ import { expect, test as base, type Browser, type Page } from "@playwright/test"
 
 const accounts = {
   student: ["e2e_live_stu1", "/dashboard"],
+  examStudent: ["e2e_live_exam_stu", "/dashboard"],
+  otherAdmin: ["e2e_other_org_admin", "/org"],
   peer: ["e2e_live_stu2", "/dashboard"],
   teacher: ["e2e_live_teacher1", "/teach"],
   admin: ["e2e_live_org_admin", "/org"],
@@ -26,6 +28,8 @@ async function signedIn(browser: Browser, role: Role, use: (page: Page) => Promi
 
 export const test = base.extend<Record<Role, Page> & { problemCode: string }>({
   student: ({ browser }, use) => signedIn(browser, "student", use),
+  examStudent: ({ browser }, use) => signedIn(browser, "examStudent", use),
+  otherAdmin: ({ browser }, use) => signedIn(browser, "otherAdmin", use),
   peer: ({ browser }, use) => signedIn(browser, "peer", use),
   teacher: ({ browser }, use) => signedIn(browser, "teacher", use),
   admin: ({ browser }, use) => signedIn(browser, "admin", use),

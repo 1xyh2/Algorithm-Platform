@@ -26,15 +26,14 @@ test("Super Admin opens /admin/system, views live health cards, backup status, a
     await loginViaUi(page, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
     await expect(page).toHaveURL(/\/admin$/);
 
-    for (const hiddenHref of [
+    for (const href of [
       "/assignments",
       "/contests",
       "/templates",
       "/discussions",
-      "/teach/board",
       "/admin/governance",
     ]) {
-      await expect(page.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
+      await expect(page.locator(`nav a[href="${href}"]`)).toBeVisible();
     }
 
     const systemLink = page.locator('a[href="/admin/system"]').first();

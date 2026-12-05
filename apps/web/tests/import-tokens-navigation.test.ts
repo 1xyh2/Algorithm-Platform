@@ -4,7 +4,7 @@ import test from "node:test";
 import { PLATFORM_FEATURE_FLAGS } from "../src/lib/feature-flags.ts";
 import { getVisibleSubNavItems, getVisibleTopNavItems } from "../src/lib/navigation.ts";
 
-test("Phase 1B and Phase 2 Assignments/Contests feature flags are enabled while Phase 3 flags stay false", () => {
+test("All nine platform features are enabled", () => {
   assert.equal(PLATFORM_FEATURE_FLAGS.importApiTokens, true);
   assert.equal(PLATFORM_FEATURE_FLAGS.aiTestcaseGenerator, true);
   assert.equal(PLATFORM_FEATURE_FLAGS.aiBilingualTranslation, true);
@@ -12,11 +12,11 @@ test("Phase 1B and Phase 2 Assignments/Contests feature flags are enabled while 
   assert.equal(PLATFORM_FEATURE_FLAGS.problemGovernance, true);
   assert.equal(PLATFORM_FEATURE_FLAGS.systemAlertingOps, true);
   assert.equal(PLATFORM_FEATURE_FLAGS.assignmentsAndContests, true);
-  assert.equal(PLATFORM_FEATURE_FLAGS.teachingBoardLive, false);
-  assert.equal(PLATFORM_FEATURE_FLAGS.communityAndTemplates, false);
+  assert.equal(PLATFORM_FEATURE_FLAGS.teachingBoardLive, true);
+  assert.equal(PLATFORM_FEATURE_FLAGS.communityAndTemplates, true);
 });
 
-test("Navigation exposes shipped Phase 1/2 routes while keeping Phase 3 routes hidden", () => {
+test("Navigation exposes the enabled routes for each role", () => {
   const adminHrefs = getVisibleSubNavItems("admin", "super_admin").map((item) => item.href);
   assert.ok(adminHrefs.includes("/admin/import-tokens"));
   assert.ok(adminHrefs.includes("/admin/governance"));
@@ -29,11 +29,11 @@ test("Navigation exposes shipped Phase 1/2 routes while keeping Phase 3 routes h
 
   const teachHrefs = getVisibleSubNavItems("teach", "teacher").map((item) => item.href);
   assert.ok(teachHrefs.includes("/teach/assignments"));
-  assert.ok(!teachHrefs.includes("/teach/board"));
+  assert.ok(teachHrefs.includes("/teach/board"));
 
   const studentTopHrefs = getVisibleTopNavItems("student").map((item) => item.href);
   assert.ok(studentTopHrefs.includes("/assignments"));
   assert.ok(studentTopHrefs.includes("/contests"));
-  assert.ok(!studentTopHrefs.includes("/templates"));
-  assert.ok(!studentTopHrefs.includes("/discussions"));
+  assert.ok(studentTopHrefs.includes("/templates"));
+  assert.ok(studentTopHrefs.includes("/discussions"));
 });

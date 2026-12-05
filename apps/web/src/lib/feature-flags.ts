@@ -18,8 +18,8 @@ export const PLATFORM_FEATURE_FLAGS: Readonly<PlatformFeatureFlags> = Object.fre
   orgLifecycleExports: true,
   systemAlertingOps: true,
   assignmentsAndContests: true,
-  teachingBoardLive: false,
-  communityAndTemplates: false,
+  teachingBoardLive: true,
+  communityAndTemplates: true,
 });
 
 export function isFeatureEnabled(flag: keyof PlatformFeatureFlags): boolean {

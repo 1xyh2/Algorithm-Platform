@@ -5,27 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 const SUPER_ADMIN_USERNAME = process.env.E2E_SUPER_ADMIN_USERNAME || "admin";
 const SUPER_ADMIN_PASSWORD = process.env.E2E_SUPER_ADMIN_PASSWORD || "";
 
-const FORBIDDEN_UNSHIPPED_PREFIXES = [
-  "/assignments",
-  "/contests",
-  "/templates",
-  "/discussions",
-  "/teach/board",
-  "/teach/assignments",
-  "/org/settings",
-  "/admin/governance",
-  "/admin/system",
-];
-
-async function assertNoUnshippedChrome(page: Page): Promise<void> {
-  const hrefs = await page.locator("a[href]").evaluateAll((els) =>
-    els.map((el) => el.getAttribute("href") || ""),
-  );
-  for (const href of hrefs) {
-    for (const forbidden of FORBIDDEN_UNSHIPPED_PREFIXES) {
-      expect(href.startsWith(forbidden), `unexpected unshipped nav link: ${href}`).toBe(false);
-    }
-  }
+async function assertNoPlaceholderText(page: Page): Promise<void> {
   const bodyText = await page.locator("body").innerText();
   expect(bodyText).not.toMatch(/coming soon/i);
   expect(bodyText).not.toMatch(/phase 1a shell route/i);
@@ -58,7 +38,7 @@ test("Super Admin creates Org -> Org Admin changes password -> creates Class -> 
 
   await page.goto("/admin/orgs");
   await expect(page.getByRole("heading", { name: /Platform Admin · Organizations/i })).toBeVisible();
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.getByLabel("Organization Name").fill(orgName);
   await page.getByLabel("Organization Slug").fill(orgSlug);
@@ -99,15 +79,15 @@ test("Super Admin creates Org -> Org Admin changes password -> creates Class -> 
 
   await page.goto("/org/teachers");
   await expect(page.getByRole("heading", { name: /Organization Admin · Teachers/i })).toBeVisible();
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.goto("/org/students");
   await expect(page.getByRole("heading", { name: /Organization Admin · Students/i })).toBeVisible();
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.goto("/org/classes");
   await expect(page.getByRole("heading", { name: /Organization Admin · Classes/i })).toBeVisible();
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.getByLabel("Class Name", { exact: true }).fill(className);
   await page.getByTestId("create-class-submit").click();
@@ -116,7 +96,7 @@ test("Super Admin creates Org -> Org Admin changes password -> creates Class -> 
   await page.goto("/teach/classes");
   await expect(page.getByRole("heading", { name: /Teaching · Classes/i })).toBeVisible();
   await expect(page.getByRole("main").getByText(orgName).first()).toBeVisible();
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   const csvContent = [
     "username,display_name,initial_password",

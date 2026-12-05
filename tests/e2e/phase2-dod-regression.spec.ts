@@ -5,9 +5,6 @@ import { expect, test, type Page } from "@playwright/test";
 const SUPER_ADMIN_USERNAME = process.env.E2E_SUPER_ADMIN_USERNAME || "admin";
 const SUPER_ADMIN_PASSWORD = process.env.E2E_SUPER_ADMIN_PASSWORD || "";
 
-const FORBIDDEN_PHASE3_HREFS = ["/templates", "/discussions", "/teach/board"];
-const FORBIDDEN_PHASE3_LABELS = ["Teaching Board", "Code Templates", "Discussions"];
-
 const AC_ADD_CPP_SOURCE = [
   "#include <iostream>",
   "int main() {",
@@ -132,7 +129,7 @@ async function loginWithPasswordSetup(
   await expect(page).toHaveURL(expectedHome);
 }
 
-async function assertPhase2NavAndNoPhase3Chrome(
+async function assertPhase2Nav(
   page: Page,
   opts: { expectTeachSubnav?: boolean } = {},
 ): Promise<void> {
@@ -145,13 +142,6 @@ async function assertPhase2NavAndNoPhase3Chrome(
     await expect(subNav.locator('a[href="/teach/assignments"]')).toHaveText(
       "Assignments & Contests",
     );
-  }
-
-  for (const forbiddenHref of FORBIDDEN_PHASE3_HREFS) {
-    await expect(page.locator(`a[href="${forbiddenHref}"]`)).toHaveCount(0);
-  }
-  for (const forbiddenLabel of FORBIDDEN_PHASE3_LABELS) {
-    await expect(page.getByRole("link", { name: forbiddenLabel, exact: true })).toHaveCount(0);
   }
 }
 
@@ -302,7 +292,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
 
     await loginViaUi(adminPage, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
     await expect(adminPage).toHaveURL(/\/admin$/);
-    await assertPhase2NavAndNoPhase3Chrome(adminPage);
+    await assertPhase2Nav(adminPage);
 
     await adminPage.goto("/admin/orgs");
     await adminPage.getByLabel("Organization Name").fill(orgName);
@@ -323,7 +313,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
       orgAdminPass,
       /\/org$/,
     );
-    await assertPhase2NavAndNoPhase3Chrome(orgAdminPage);
+    await assertPhase2Nav(orgAdminPage);
 
     const createTeacherRes = await orgAdminPage.request.post("/api/v1/org/teachers", {
       data: {
@@ -388,7 +378,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
       teacherPass,
       /\/teach$/,
     );
-    await assertPhase2NavAndNoPhase3Chrome(teacherPage, { expectTeachSubnav: true });
+    await assertPhase2Nav(teacherPage, { expectTeachSubnav: true });
 
     await loginWithPasswordSetup(
       stu1Page,
@@ -397,7 +387,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
       studentPass,
       /\/dashboard$/,
     );
-    await assertPhase2NavAndNoPhase3Chrome(stu1Page);
+    await assertPhase2Nav(stu1Page);
 
     await loginWithPasswordSetup(
       stu2Page,

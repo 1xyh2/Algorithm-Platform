@@ -49,7 +49,7 @@ test("Teacher triggers AI Test Case Generator on /teach/problems/[id]/testdata a
   await loginViaUi(page, TEACHER_USERNAME, DEFAULT_PASSWORD);
   await expect(page).toHaveURL(/\/teach$/);
 
-  for (const hiddenHref of [
+  for (const href of [
     "/assignments",
     "/contests",
     "/templates",
@@ -57,7 +57,7 @@ test("Teacher triggers AI Test Case Generator on /teach/problems/[id]/testdata a
     "/teach/board",
     "/teach/assignments",
   ]) {
-    await expect(page.locator(`a[href="${hiddenHref}"]`)).toHaveCount(0);
+    await expect(page.locator(`nav a[href="${href}"]`)).toBeVisible();
   }
 
   const happyCode = await createDraftProblemViaApi(

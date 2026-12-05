@@ -8,27 +8,7 @@ const STUDENT_USERNAME = process.env.E2E_STUDENT_USERNAME || "e2e_student_a";
 const SECOND_STUDENT_USERNAME = process.env.E2E_SECOND_STUDENT_USERNAME || "e2e_peer_alpha";
 const DEFAULT_PASSWORD = process.env.E2E_DEFAULT_PASSWORD || "E2eInitPass#2026";
 
-const FORBIDDEN_UNSHIPPED_PREFIXES = [
-  "/assignments",
-  "/contests",
-  "/templates",
-  "/discussions",
-  "/teach/board",
-  "/teach/assignments",
-  "/org/settings",
-  "/admin/governance",
-  "/admin/system",
-];
-
-async function assertNoUnshippedChrome(page: Page): Promise<void> {
-  const hrefs = await page.locator("a[href]").evaluateAll((els) =>
-    els.map((el) => el.getAttribute("href") || ""),
-  );
-  for (const href of hrefs) {
-    for (const forbidden of FORBIDDEN_UNSHIPPED_PREFIXES) {
-      expect(href.startsWith(forbidden), `unexpected unshipped nav link: ${href}`).toBe(false);
-    }
-  }
+async function assertNoPlaceholderText(page: Page): Promise<void> {
   const bodyText = await page.locator("body").innerText();
   expect(bodyText).not.toMatch(/coming soon/i);
   expect(bodyText).not.toMatch(/phase 1a shell route/i);
@@ -58,7 +38,7 @@ test("Dual-track attendance flow: teacher starts session, student daily check-in
     await expect(teacherPage.getByTestId("teach-problem-queue-card")).toBeVisible();
     await expect(teacherPage.getByTestId("teach-attention-card")).toBeVisible();
     await expect(teacherPage.getByTestId("teach-home-class-filter")).toBeVisible();
-    await assertNoUnshippedChrome(teacherPage);
+    await assertNoPlaceholderText(teacherPage);
 
     await teacherPage.goto("/teach/attendance");
     await expect(teacherPage.getByRole("heading", { name: /Teaching · Attendance/i })).toBeVisible();
@@ -82,7 +62,7 @@ test("Dual-track attendance flow: teacher starts session, student daily check-in
 
     await loginViaUi(studentPage, STUDENT_USERNAME, DEFAULT_PASSWORD);
     await expect(studentPage).toHaveURL(/\/dashboard$/);
-    await assertNoUnshippedChrome(studentPage);
+    await assertNoPlaceholderText(studentPage);
 
     const dailySection = studentPage.getByTestId("dashboard-daily-checkin");
     await expect(dailySection).toBeVisible();
@@ -181,7 +161,7 @@ test("Org Admin /org and Super Admin /admin homepages render live metrics and Ju
   await expect(page.getByTestId("org-roster-stat")).toBeVisible();
   await expect(page.getByTestId("org-attendance-stat")).toBeVisible();
   await expect(page.getByTestId("org-switch-teach-btn")).toBeVisible();
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.getByRole("button", { name: "Sign Out" }).click();
   await expect(page).toHaveURL(/\/login$/);
@@ -194,7 +174,7 @@ test("Org Admin /org and Super Admin /admin homepages render live metrics and Ju
   await expect(page.getByTestId("admin-judge-engine-status")).toContainText("Ready");
   await expect(page.getByTestId("admin-judge-languages")).toContainText("cpp20");
   await expect(page.getByTestId("admin-judge-languages")).toContainText("python3");
-  await assertNoUnshippedChrome(page);
+  await assertNoPlaceholderText(page);
 
   await page.getByTestId("admin-org-row-xinghuo-oi").getByRole("button", { name: "Enter Context" }).click();
   const banner = page.getByTestId("acting-org-banner");
