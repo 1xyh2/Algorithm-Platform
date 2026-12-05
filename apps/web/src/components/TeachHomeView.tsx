@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { HomeActivityCards } from "@/components/HomeActivityCards";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { ApiClientError, isAbortError } from "@/lib/api-client";
 import { fetchTeachHome } from "@/lib/attendance-api";
@@ -221,6 +222,7 @@ export function TeachHomeView() {
         </div>
       ) : current ? (
         <>
+          <HomeActivityCards key={scopeKey} classId={selectedClassId} />
           <div className="card-grid" style={{ marginBottom: 0 }}>
             <section className="card">
               <div className="stat-label">Active Organization</div>
