@@ -525,6 +525,7 @@ def list_discussion_threads(
     q: str | None = None,
     author_id: int | None = None,
     sort: str = "activity",
+    homepage_highlights: bool = False,
     include_deleted: bool = False,
     page: int = 1,
     page_size: int = 20,
@@ -571,7 +572,7 @@ def list_discussion_threads(
         filters.append(DiscussionThread.scope_type == "problem")
         filters.append(DiscussionThread.problem_id == resolved_problem.id)
     else:
-        if scoped.actor_user.role == Role.STUDENT:
+        if homepage_highlights or scoped.actor_user.role == Role.STUDENT:
             locked_pids = get_locked_discussion_problem_ids_for_org(
                 db, scoped.org_id, now_utc=now_utc
             )
@@ -582,6 +583,7 @@ def list_discussion_threads(
                         DiscussionThread.problem_id.not_in(locked_pids),
                     )
                 )
+        if scoped.actor_user.role == Role.STUDENT:
             filters.append(
                 or_(
                     DiscussionThread.problem_id.is_(None),
@@ -645,7 +647,9 @@ def list_discussion_threads(
 
     total = int(db.execute(select(func.count(DiscussionThread.id)).where(*filters)).scalar_one())
 
-    if sort_key == "newest":
+    if homepage_highlights:
+        order_cols = (DiscussionThread.last_activity_at.desc(), DiscussionThread.id.desc())
+    elif sort_key == "newest":
         order_cols = (
             DiscussionThread.is_pinned.desc(),
             DiscussionThread.created_at.desc(),
@@ -697,7 +701,7 @@ def list_discussion_threads(
         get_locked_discussion_problem_ids_for_org(
             db, scoped.org_id, list(problem_ids), now_utc=now_utc
         )
-        if problem_ids and scoped.actor_user.role != Role.STUDENT
+        if problem_ids and not homepage_highlights and scoped.actor_user.role != Role.STUDENT
         else set()
     )
 

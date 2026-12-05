@@ -48,7 +48,7 @@ function sessionReducer(
   return reduceLiveSessionState(state, action, Date.now());
 }
 
-export function TeachingBoardView() {
+export function TeachingBoardView({ initialClassId }: { initialClassId?: number }) {
   const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
   const isSuperAdmin = user.role === "super_admin";
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
@@ -114,8 +114,9 @@ export function TeachingBoardView() {
         setClasses(activeClasses);
         setActiveSessions(activeList);
         setSelectedClassId((prev) => {
-          if (prev !== null && activeClasses.some((c) => c.id === prev)) {
-            return prev;
+          const preferred = prev ?? initialClassId;
+          if (preferred !== undefined && activeClasses.some((c) => c.id === preferred)) {
+            return preferred;
           }
           if (activeList.length > 0 && activeClasses.some((c) => c.id === activeList[0].class_id)) {
             return activeList[0].class_id;
@@ -135,7 +136,7 @@ export function TeachingBoardView() {
         setLoading(false);
       }
     },
-    [needsActingOrg, switchingOrg, targetOrgId, waitingForInitialOrg],
+    [initialClassId, needsActingOrg, switchingOrg, targetOrgId, waitingForInitialOrg],
   );
 
   useEffect(() => {

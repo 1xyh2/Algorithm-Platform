@@ -4,11 +4,11 @@ import datetime as dt
 import json
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from redis import Redis
-from sqlalchemy import desc, select
+from sqlalchemy import Row, desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -344,13 +344,12 @@ def create_live_session(
     )
 
 
-def list_active_live_sessions(
+def visible_active_live_classes(
     db: Session,
     *,
     ctx: AuthContext,
-    redis_realtime: Redis | None,
     now_utc: dt.datetime | None = None,
-) -> list[LiveSessionSummaryResponse]:
+) -> Sequence[Row[tuple[LiveSession, str]]]:
     now = _effective_now(now_utc)
     enforce_student_not_in_exam_mode(db, ctx, now_utc=now)
 
@@ -387,9 +386,19 @@ def list_active_live_sessions(
     else:
         return []
 
-    rows = db.execute(
+    return db.execute(
         stmt.order_by(LiveSession.started_at.desc(), LiveSession.id.desc())
     ).all()
+
+
+def list_active_live_sessions(
+    db: Session,
+    *,
+    ctx: AuthContext,
+    redis_realtime: Redis | None,
+    now_utc: dt.datetime | None = None,
+) -> list[LiveSessionSummaryResponse]:
+    rows = visible_active_live_classes(db, ctx=ctx, now_utc=now_utc)
     for_student = ctx.actor_user.role == Role.STUDENT
     return [
         _build_session_summary(

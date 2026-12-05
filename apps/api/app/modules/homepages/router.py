@@ -16,11 +16,13 @@ from app.modules.auth.types import AuthContext, OrgScopedAuthContext, Role
 from app.modules.homepages.schemas import (
     AdminHomeResponse,
     DashboardHomeResponse,
+    HomeActivity,
     OrgHomeResponse,
     TeachHomeResponse,
 )
 from app.modules.homepages.service import (
     build_admin_home,
+    build_home_activity,
     build_dashboard_home,
     build_org_home,
     build_teach_home,
@@ -73,4 +75,18 @@ def get_admin_home(
         db,
         ctx=ctx,
         secrets_to_redact=request.app.state.settings.secret_values(),
+    )
+
+
+@router.get("/activity", response_model=HomeActivity)
+def get_home_activity(
+    live: bool = False,
+    community: bool = False,
+    moderation: bool = False,
+    scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.STUDENT)),
+    db: Session = Depends(get_db),
+    now_utc: dt.datetime = Depends(get_now),
+) -> HomeActivity:
+    return build_home_activity(
+        db, scoped=scoped, now_utc=now_utc, live=live, community=community, moderation=moderation
     )

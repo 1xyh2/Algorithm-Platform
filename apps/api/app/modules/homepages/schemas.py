@@ -249,3 +249,28 @@ class AdminHomeResponse(BaseModel):
     published_platform_public_problem_count: int
     total_problem_count: int
     judge_engine: JudgeEngineStatusResponse
+
+
+class HomeLiveClass(BaseModel):
+    public_id: str
+    class_id: int
+    class_name: str
+    title: str | None
+
+
+class HomeHighlight(BaseModel):
+    id: int
+    title: str
+
+
+class HomeCommunity(BaseModel):
+    discussions: list[HomeHighlight]
+    templates: list[HomeHighlight]
+    discussion_count: int
+    shared_template_count: int
+    moderation_count: int | None
+
+
+class HomeActivity(BaseModel):
+    live_classes: list[HomeLiveClass] | None
+    community: HomeCommunity | None
