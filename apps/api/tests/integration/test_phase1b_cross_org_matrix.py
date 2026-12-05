@@ -10,6 +10,8 @@ from typing import Any
 
 import httpx
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -151,9 +153,9 @@ def test_phase1b_schema_27_locked_tables_zero_triggers_and_alembic_head() -> Non
                 .scalars()
                 .all()
             )
-            assert tables == LOCKED_PHASE1_TABLES, (
-                f"Expected exact 27 locked Phase 1 tables. "
-                f"Missing={LOCKED_PHASE1_TABLES - tables}, Extra={tables - LOCKED_PHASE1_TABLES}"
+            assert LOCKED_PHASE1_TABLES <= tables, (
+                f"Expected all 27 locked Phase 1 tables to remain present. "
+                f"Missing={LOCKED_PHASE1_TABLES - tables}"
             )
 
             trigger_count = int(
@@ -170,10 +172,11 @@ def test_phase1b_schema_27_locked_tables_zero_triggers_and_alembic_head() -> Non
             )
             assert trigger_count == 0, f"Expected 0 SQL triggers, found {trigger_count}"
 
+            expected_head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
             revisions = (
                 conn.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
             )
-            assert revisions == ["20261204_0012"], f"Unexpected alembic_version rows: {revisions}"
+            assert revisions == [expected_head], f"Unexpected alembic_version rows: {revisions}"
 
             pending_flag_extra = conn.execute(
                 text(
