@@ -8,6 +8,16 @@ from app.models.attendance import (
 )
 from app.models.audit import AuditLog
 from app.models.classroom import Classroom, ClassStudent, ClassTeacher
+from app.models.community import (
+    CodeTemplate,
+    CodeTemplateRevision,
+    CodeTemplateTopicTag,
+    ContentUpvote,
+    DiscussionReply,
+    DiscussionThread,
+    ModerationLog,
+    TemplateComment,
+)
 from app.models.contest import (
     Contest,
     ContestParticipant,
@@ -47,15 +57,22 @@ __all__ = [
     "ClassStudent",
     "ClassTeacher",
     "Classroom",
+    "CodeTemplate",
+    "CodeTemplateRevision",
+    "CodeTemplateTopicTag",
+    "ContentUpvote",
     "Contest",
     "ContestParticipant",
     "ContestProblem",
     "ContestTargetClass",
     "DataIssueReport",
+    "DiscussionReply",
+    "DiscussionThread",
     "ImportApiToken",
     "LiveSession",
     "LiveWhiteboardSnapshot",
     "MediaAsset",
+    "ModerationLog",
     "NAMING_CONVENTION",
     "OrgExport",
     "Organization",
@@ -66,6 +83,7 @@ __all__ = [
     "PromotionRequest",
     "Submission",
     "SubmissionDetail",
+    "TemplateComment",
     "TestBundle",
     "TestcaseGenJob",
     "TopicTag",
