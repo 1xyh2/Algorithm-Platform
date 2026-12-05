@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from redis import Redis
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -1405,7 +1405,18 @@ def _restore_rejudge_enqueue_failure(
         sub.total_cases = snapshot.total_cases
         sub.is_terminal = snapshot.is_terminal
         sub.finished_at = snapshot.finished_at
-        db.flush()
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception(
+            "failed to restore rejudge submission state after enqueue error",
+            extra={"submission_id": snapshot.submission_id, "problem_id": problem_id},
+        )
+        return
+
+    try:
+        if is_mysql_session(db):
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
         recompute_problem_and_user_status(
             db,
             problem_id=problem_id,
@@ -1415,8 +1426,8 @@ def _restore_rejudge_enqueue_failure(
         db.commit()
     except Exception:
         db.rollback()
-        logger.exception(
-            "failed to restore rejudge submission state after enqueue error",
+        logger.warning(
+            "failed to recompute problem counters after restoring rejudge submission",
             extra={"submission_id": snapshot.submission_id, "problem_id": problem_id},
         )
 
@@ -1534,14 +1545,11 @@ def rejudge_practice_submissions(
         affected_user_ids.append(sub.user_id)
         org_by_user[sub.user_id] = sub.org_id
 
+    rejudge_problem_id = int(problem.id)
+    rejudge_problem_code = str(problem.problem_code)
+    bundle_id_str = str(bundle.bundle_id)
+    bundle_version_int = int(bundle.version)
     if jobs_to_enqueue:
-        db.flush()
-        recompute_problem_and_user_status(
-            db,
-            problem_id=problem.id,
-            user_ids=affected_user_ids,
-            fallback_org_by_user=org_by_user,
-        )
         db.commit()
     else:
         db.rollback()
@@ -1555,11 +1563,11 @@ def rejudge_practice_submissions(
             failed_count += 1
             logger.exception(
                 "failed to enqueue practice rejudge job",
-                extra={"submission_id": snapshot.submission_id, "problem_id": problem.id},
+                extra={"submission_id": snapshot.submission_id, "problem_id": rejudge_problem_id},
             )
             _restore_rejudge_enqueue_failure(
                 db,
-                problem_id=problem.id,
+                problem_id=rejudge_problem_id,
                 snapshot=snapshot,
             )
             continue
@@ -1588,7 +1596,25 @@ def rejudge_practice_submissions(
             db.rollback()
             logger.warning(
                 "failed to clear stale rejudge detail fields after enqueue",
-                extra={"submission_id": snapshot.submission_id, "problem_id": problem.id},
+                extra={"submission_id": snapshot.submission_id, "problem_id": rejudge_problem_id},
+            )
+
+    if queued_ids:
+        try:
+            if is_mysql_session(db):
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+            recompute_problem_and_user_status(
+                db,
+                problem_id=rejudge_problem_id,
+                user_ids=affected_user_ids,
+                fallback_org_by_user=org_by_user,
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.warning(
+                "failed to recompute problem counters after enqueuing practice rejudge",
+                extra={"problem_id": rejudge_problem_id, "queued_count": len(queued_ids)},
             )
 
     for uid in dict.fromkeys(affected_user_ids):
@@ -1597,14 +1623,14 @@ def rejudge_practice_submissions(
         except Exception:
             logger.warning(
                 "failed to invalidate profile analytics cache during practice rejudge",
-                extra={"user_id": uid, "problem_id": problem.id},
+                extra={"user_id": uid, "problem_id": rejudge_problem_id},
             )
 
     return PracticeRejudgeResponse(
-        problem_id=problem.id,
-        problem_code=problem.problem_code,
-        bundle_id=bundle.bundle_id,
-        bundle_version=bundle.version,
+        problem_id=rejudge_problem_id,
+        problem_code=rejudge_problem_code,
+        bundle_id=bundle_id_str,
+        bundle_version=bundle_version_int,
         queued_count=len(queued_ids),
         failed_count=failed_count,
         submission_ids=queued_ids,

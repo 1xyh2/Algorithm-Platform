@@ -7,12 +7,9 @@ const SUPER_ADMIN_USERNAME = process.env.E2E_SUPER_ADMIN_USERNAME || "admin";
 const SUPER_ADMIN_PASSWORD = process.env.E2E_SUPER_ADMIN_PASSWORD || "";
 
 const FORBIDDEN_UNSHIPPED_PREFIXES = [
-  "/assignments",
-  "/contests",
   "/templates",
   "/discussions",
   "/teach/board",
-  "/teach/assignments",
 ];
 
 function crc32(buf: Buffer): number {
@@ -116,7 +113,6 @@ async function assertNoUnshippedChrome(page: Page): Promise<void> {
   const bodyText = await page.locator("body").innerText();
   expect(bodyText).not.toMatch(/coming soon/i);
   expect(bodyText).not.toMatch(/phase 1a shell route/i);
-  await expect(page.getByTestId("profile-contest-history-section")).toHaveCount(0);
 }
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
@@ -425,12 +421,27 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await waitForMonacoReady(studentTab2);
 
     await setMonacoSource(studentPage, "// v2 from tab1\nint main() { return 0; }\n");
+    await expect(studentPage.getByTestId("workspace-save-indicator")).toHaveText(
+      "Unsaved changes",
+      { timeout: 10000 },
+    );
+    const tab1SaveResp = studentPage.waitForResponse(
+      (resp) =>
+        resp.url().includes(`/api/v1/workspace/files/${wsFileId}`) &&
+        resp.request().method() === "PUT" &&
+        resp.status() === 200,
+    );
     await studentPage.getByTestId("workspace-save-btn").click();
+    await tab1SaveResp;
     await expect(studentPage.getByTestId("workspace-save-indicator")).toHaveText("Saved", {
       timeout: 10000,
     });
 
     await setMonacoSource(studentTab2, "// conflicting edit from tab2\nint main() { return 1; }\n");
+    await expect(studentTab2.getByTestId("workspace-save-indicator")).toHaveText(
+      "Unsaved changes",
+      { timeout: 10000 },
+    );
     await studentTab2.getByTestId("workspace-save-btn").click();
     await expect(studentTab2.getByTestId("workspace-conflict-bar")).toBeVisible({ timeout: 10000 });
     await studentTab2.getByTestId("conflict-load-latest-btn").click();

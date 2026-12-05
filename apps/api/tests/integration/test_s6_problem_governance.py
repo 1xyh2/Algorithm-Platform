@@ -1697,9 +1697,6 @@ def test_practice_rejudge_concurrent_normal_submission_and_xadd_failure_real_mys
                 redis_clients.cache,
                 _make_terminal_event(norm_snap_job, "AC"),
             )
-            rejudge_db.execute(
-                select(Problem.id).where(Problem.id == pid_snap).with_for_update()
-            ).scalar_one()
             rj_row = rejudge_db.execute(
                 select(Submission)
                 .where(Submission.id == s_rj_snap_id)
@@ -1710,7 +1707,8 @@ def test_practice_rejudge_concurrent_normal_submission_and_xadd_failure_real_mys
             rj_row.verdict = "WA"
             rj_row.is_terminal = True
             rj_row.finished_at = utc_now()
-            rejudge_db.flush()
+            rejudge_db.commit()
+            rejudge_db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
             recompute_problem_and_user_status(
                 rejudge_db,
                 problem_id=pid_snap,
