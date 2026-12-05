@@ -1132,5 +1132,12 @@ def test_role_home_activity(db_ctx, seeded_env) -> None:
     assert admin.get("/api/v1/home/activity?live=true").json()["community"] is None
     assert admin.get("/api/v1/home/activity?community=true").json()["live_classes"] is None
     assert clients["super_admin"].get("/api/v1/home/activity?live=true").status_code == 400
+    with sessions() as db:
+        db.get(Classroom, class_id).status = "archived"
+        db.commit()
+    assert admin.get("/api/v1/home/activity?live=true").json()["live_classes"] == []
+    with sessions() as db:
+        db.get(Classroom, class_id).status = "active"
+        db.commit()
     assert admin.post(f"/api/v1/live-sessions/{session_id}/end", json={}).status_code == 200
     assert admin.get("/api/v1/home/activity?live=true").json()["live_classes"] == []

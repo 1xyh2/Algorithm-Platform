@@ -115,8 +115,8 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
         setActiveSessions(activeList);
         setSelectedClassId((prev) => {
           const preferred = prev ?? initialClassId;
-          if (preferred !== undefined && activeClasses.some((c) => c.id === preferred)) {
-            return preferred;
+          if (preferred !== undefined) {
+            return activeClasses.some((c) => c.id === preferred) ? preferred : null;
           }
           if (activeList.length > 0 && activeClasses.some((c) => c.id === activeList[0].class_id)) {
             return activeList[0].class_id;
@@ -543,6 +543,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
               }
             }}
           >
+            {selectedClassId === null && classes.length > 0 && <option value="" disabled>Select a class</option>}
             {classes.length === 0 ? (
               <option value="">No active classes</option>
             ) : (
@@ -804,7 +805,9 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
               </>
             ) : (
               <p className="muted-note">
-                You are not assigned to any active class yet. Create or assign a class first.
+                {initialClassId !== undefined
+                  ? "The requested class is unavailable."
+                  : "You are not assigned to any active class yet. Create or assign a class first."}
               </p>
             )}
           </div>

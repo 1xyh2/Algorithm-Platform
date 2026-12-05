@@ -356,7 +356,7 @@ def visible_active_live_classes(
     stmt = (
         select(LiveSession, Classroom.name)
         .join(Classroom, Classroom.id == LiveSession.class_id)
-        .where(LiveSession.status == "active")
+        .where(LiveSession.status == "active", Classroom.status == "active")
     )
     if ctx.is_super_admin:
         if ctx.is_acting_org and ctx.effective_org_id is not None:
