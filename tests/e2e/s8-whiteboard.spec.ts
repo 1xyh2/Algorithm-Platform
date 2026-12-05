@@ -31,6 +31,54 @@ async function expectPaint(page: Page, color: "ink" | "red") {
     .toBeGreaterThan(30);
 }
 
+async function pasteRedPng(page: Page) {
+  await page.locator(".excalidraw canvas.interactive").click();
+  return page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 32;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "red";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const png = await new Promise<Blob>((resolve) =>
+      canvas.toBlob((b) => resolve(b!), "image/png"),
+    );
+    const clipboard = new DataTransfer();
+    clipboard.items.add(new File([png], "diagram.png", { type: "image/png" }));
+    document.activeElement!.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: clipboard,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    return Array.from(new Uint8Array(await png.arrayBuffer()));
+  });
+}
+
+async function pasteDuringPageChange(page: Page, pageButton: string, succeed: boolean) {
+  let releaseUpload!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    releaseUpload = resolve;
+  });
+  const uploading = page.waitForRequest(
+    (r) => r.url().endsWith("/api/v1/assets") && r.method() === "POST",
+  );
+  await page.route("**/api/v1/assets", async (route) => {
+    await hold;
+    if (succeed) await route.continue();
+    else await route.fulfill({ status: 503, body: "Upload unavailable" });
+  }, { times: 1 });
+  try {
+    const png = await pasteRedPng(page);
+    await uploading;
+    await page.getByTestId(pageButton).click();
+    await expect(page.getByText("Syncing page changes…")).toBeVisible();
+    return png;
+  } finally {
+    releaseUpload();
+  }
+}
+
 test("teacher drawing, pasted image, student viewport and class snapshot work offline", async ({
   browser,
   baseURL,
@@ -66,13 +114,34 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await teacher.getByTestId("board-mode-whiteboard").click();
     const drawing = teacher.locator(".excalidraw canvas.interactive");
     await expect(drawing).toBeVisible();
-    await teacher.getByTestId("wb-page-add-btn").click();
-    await expect(teacher.getByTestId("wb-page-tab-2")).toHaveAttribute("aria-selected", "true");
     await teacher.getByTestId("wb-broadcast-toggle-btn").click();
     await login(student, process.env.E2E_LIVE_STU1_USERNAME || "e2e_live_stu1");
     await student.goto(`/live/${sessionId}`);
     const viewing = student.locator(".excalidraw canvas.interactive");
     await expect(viewing).toBeVisible();
+
+    const stencil = teacher.getByLabel("Insert algorithm stencil");
+    async function insertThenNavigate(buttonId: string) {
+      await expect(stencil.locator("option", { hasText: "1D array" })).toHaveCount(1);
+      await stencil.evaluate((select: HTMLSelectElement, buttonId) => {
+        select.value = [...select.options].find((option) => option.text === "1D array")!.value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        document.querySelector<HTMLButtonElement>(`[data-testid="${buttonId}"]`)!.click();
+      }, buttonId);
+    }
+    const viewer = student.getByTestId("whiteboard-viewer-slot");
+    await insertThenNavigate("wb-page-add-btn");
+    for (let groups = 1; groups <= 3; groups++) {
+      await expect(viewer).toContainText("Page 2");
+      await expect(viewer).toContainText("0 elem");
+      await teacher.getByTestId("wb-page-tab-1").click();
+      await expect(viewer).toContainText("Page 1");
+      await expect(viewer).toContainText(`${groups * 5} elem`);
+      await expectPaint(student, "ink");
+      if (groups < 3) await insertThenNavigate("wb-page-tab-2");
+    }
+    await teacher.getByTestId("wb-page-tab-2").click();
+    await expect(viewer).toContainText("Page 2");
     await teacher
       .locator("label")
       .filter({ has: teacher.getByRole("radio", { name: "Rectangle", exact: true }) })
@@ -121,45 +190,20 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await expectPaint(student, "ink");
     await expectPaint(teacher, "ink");
 
-    // Keep the file ID pending across several whiteboard flush intervals.
-    await teacher.route(
-      "**/api/v1/assets",
-      async (route) => {
-        await new Promise((resolve) => setTimeout(resolve, 350));
-        await route.continue();
-      },
-      { times: 1 },
-    );
     const upload = teacher.waitForResponse(
       (r) => r.url().endsWith("/api/v1/assets") && r.request().method() === "POST",
     );
     const studentImage = student.waitForResponse(
       (r) => r.request().method() === "GET" && /\/api\/v1\/assets\/[a-f0-9-]+$/.test(r.url()),
     );
-    await drawing.click();
-    const pastedPng = await teacher.evaluate(async () => {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 32;
-      const ctx = canvas.getContext("2d")!;
-      ctx.fillStyle = "red";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      const png = await new Promise<Blob>((resolve) =>
-        canvas.toBlob((b) => resolve(b!), "image/png"),
-      );
-      const clipboard = new DataTransfer();
-      clipboard.items.add(new File([png], "diagram.png", { type: "image/png" }));
-      document.activeElement!.dispatchEvent(
-        new ClipboardEvent("paste", {
-          clipboardData: clipboard,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      return Array.from(new Uint8Array(await png.arrayBuffer()));
-    });
+    const pastedPng = await pasteDuringPageChange(teacher, "wb-page-tab-1", true);
     const uploadResponse = await upload;
     expect(uploadResponse.status()).toBe(201);
     const uploaded = await uploadResponse.json();
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("Page 1");
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("15 elem");
+    await teacher.getByTestId("wb-page-tab-2").click();
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("Page 2");
     expect((await studentImage).status()).toBe(200);
     await expect.poll(() => outbound.some((f) => f.includes("/api/v1/assets/"))).toBe(true);
     await expectPaint(teacher, "red");
@@ -179,6 +223,9 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     const response = await snapshot;
     expect(response.status()).toBe(201);
     const { id, class_id, page_count, preview_asset_url, scene } = await response.json();
+    const firstPage = scene.pages_data[scene.pages[0].id];
+    expect(Object.values(firstPage.elements)).toHaveLength(15);
+    expect(firstPage.files).toEqual({});
     const saved = scene.pages_data[scene.active_page_id];
     expect(Object.values(saved.elements)).toContainEqual(
       expect.objectContaining({
@@ -230,5 +277,58 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     if (activeSession) await teacher.request.post(`/api/v1/live-sessions/${activeSession}/end`);
     await teacher.close();
     await student.close();
+  }
+});
+
+test("a teacher can retry a page change when the server has not received the edits", async ({
+  page,
+}) => {
+  let deliverEdits = false;
+  await page.routeWebSocket(/live-sessions/, (client) => {
+    const server = client.connectToServer();
+    client.onMessage((message) => {
+      if (JSON.parse(message.toString()).type !== "wb.elements_delta" || deliverEdits)
+        server.send(message);
+    });
+  });
+
+  await login(page, process.env.E2E_LIVE_TEACHER1_USERNAME || "e2e_live_teacher1");
+  await page.goto("/teach/board");
+  await page.getByTestId("start-live-session-btn").click();
+  await expect(page.getByTestId("tb-ws-status")).toHaveText("connected");
+  const session = (await page.getByTestId("tb-session-public-id").innerText()).trim();
+  try {
+    await page.getByTestId("board-mode-whiteboard").click();
+    await expect(page.getByLabel("Insert algorithm stencil").locator("option", {
+      hasText: "1D array",
+    })).toHaveCount(1);
+    await pasteDuringPageChange(page, "wb-page-add-btn", false);
+    await expect(page.getByText("Image upload failed. Paste the image again before changing pages.")).toBeVisible();
+    await expect(page.getByTestId("wb-page-tab-2")).toHaveCount(0);
+    // Excalidraw also reports the rejected file in its error dialog.
+    const dialog = page.getByRole("dialog").filter({ hasText: "Request failed (503)" });
+    await expect(dialog).toBeVisible();
+    await dialog.click({ position: { x: 2, y: 2 } });
+    await expect(dialog).toBeHidden();
+    await page.getByLabel("Insert algorithm stencil").selectOption({ label: "1D array" });
+    await page.getByTestId("wb-page-add-btn").click();
+    await expect(page.getByText("Your edits have not been confirmed.", { exact: false })).toBeVisible();
+    await expect(page.getByTestId("wb-page-tab-2")).toHaveCount(0);
+    await expectPaint(page, "ink");
+
+    deliverEdits = true;
+    await page.getByTestId("wb-page-add-btn").click();
+    await expect(page.getByTestId("wb-page-tab-2")).toHaveAttribute("aria-selected", "true");
+    const response = await page.request.post(`/api/v1/live-sessions/${session}/whiteboard/snapshots`, {
+      data: { label: "Retry page change" },
+    });
+    expect(response.status()).toBe(201);
+    const { scene } = await response.json();
+    expect(Object.values(scene.pages_data[scene.pages[0].id].elements).filter(
+      (el) => !(el as { isDeleted: boolean }).isDeleted,
+    )).toHaveLength(5);
+    expect(Object.keys(scene.pages_data[scene.pages[1].id].elements)).toHaveLength(0);
+  } finally {
+    await page.request.post(`/api/v1/live-sessions/${session}/end`);
   }
 });
