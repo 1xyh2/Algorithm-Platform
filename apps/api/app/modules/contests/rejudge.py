@@ -697,8 +697,15 @@ def cancel_pending_org_rejudge_backlog(
 
         now = normalize_utc_naive(utc_now())
         is_mysql = is_mysql_session(db)
+        contest_status_by_id = {
+            int(row[0]): str(row[1])
+            for row in db.execute(
+                select(Contest.id, Contest.status).where(Contest.id.in_(restored_contest_ids))
+            ).all()
+        }
         for cid, uid in sorted(restored_participant_pairs):
-            refresh_contest_participant_score(db, contest_id=cid, user_id=uid, now=now)
+            if contest_status_by_id.get(cid) != ContestStatus.FINALIZED.value:
+                refresh_contest_participant_score(db, contest_id=cid, user_id=uid, now=now)
         db.commit()
 
         invalidated_users: set[int] = set()

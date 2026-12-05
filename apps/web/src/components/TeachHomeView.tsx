@@ -184,14 +184,14 @@ export function TeachHomeView() {
             {isFeatureEnabled("assignmentsAndContests") ? (
               <>
                 <Link
-                  href="/teach/assignments"
+                  href="/teach/assignments?create=1"
                   className="btn btn-sm"
                   data-testid="teach-quick-create-assignment"
                 >
                   Create Assignment
                 </Link>
                 <Link
-                  href="/teach/assignments?tab=contests"
+                  href="/teach/assignments?tab=contests&create=1"
                   className="btn btn-sm"
                   data-testid="teach-quick-create-contest"
                 >

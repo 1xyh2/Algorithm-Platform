@@ -107,6 +107,8 @@ def compute_student_assignment_progress_summaries(
     if not assignments:
         return []
 
+    now = normalize_utc_naive(now_utc) if now_utc is not None else normalize_utc_naive(utc_now())
+
     filtered_assignments: list[Assignment] = []
     for asgn in assignments:
         if allowed_class_ids is not None:
@@ -118,11 +120,29 @@ def compute_student_assignment_progress_summaries(
             if class_target_ids and not (class_target_ids & allowed_class_ids):
                 continue
         filtered_assignments.append(asgn)
-        if limit is not None and len(filtered_assignments) >= limit:
-            break
 
     if not filtered_assignments:
         return []
+
+    def _assignment_sort_key(asgn: Assignment) -> tuple[int, float, float, int]:
+        published_ts = (
+            normalize_utc_naive(asgn.published_at).timestamp()
+            if asgn.published_at is not None
+            else 0.0
+        )
+        if asgn.due_at is None:
+            return (2, -published_ts, 0.0, -int(asgn.id))
+        due_naive = normalize_utc_naive(asgn.due_at)
+        due_ts = due_naive.timestamp()
+        if now <= due_naive:
+            return (0, due_ts, -published_ts, -int(asgn.id))
+        if not bool(asgn.hard_deadline):
+            return (1, -due_ts, -published_ts, -int(asgn.id))
+        return (3, -due_ts, -published_ts, -int(asgn.id))
+
+    filtered_assignments.sort(key=_assignment_sort_key)
+    if limit is not None:
+        filtered_assignments = filtered_assignments[:limit]
 
     all_problem_ids = sorted(
         {link.problem_id for asgn in filtered_assignments for link in asgn.problem_links}
@@ -140,8 +160,6 @@ def compute_student_assignment_progress_summaries(
             .all()
         )
         status_map = {(int(row.user_id), int(row.problem_id)): row for row in status_rows}
-
-    now = normalize_utc_naive(now_utc) if now_utc is not None else normalize_utc_naive(utc_now())
 
     items: list[StudentAssignmentProgressItemData] = []
     for asgn in filtered_assignments:

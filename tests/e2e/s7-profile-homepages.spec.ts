@@ -106,6 +106,16 @@ test("Student vs teacher /profile/[username] Exam Mode desensitization and Phase
       teacherPage.getByTestId(`attention-overdue-badge-${STUDENT_USERNAME}`),
     ).toBeVisible();
 
+    await teacherPage.getByTestId("teach-quick-create-assignment").click();
+    await expect(teacherPage.getByTestId("assignment-create-form")).toBeVisible({
+      timeout: 15000,
+    });
+    await teacherPage.goto("/teach");
+    await teacherPage.getByTestId("teach-quick-create-contest").click();
+    await expect(teacherPage.getByTestId("contest-create-form")).toBeVisible({
+      timeout: 15000,
+    });
+
     await teacherPage.goto(`/profile/${encodeURIComponent(STUDENT_USERNAME)}`);
     await expect(teacherPage.getByTestId("profile-contest-history-section")).toBeVisible({
       timeout: 15000,

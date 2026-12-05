@@ -1192,7 +1192,13 @@ def update_contest(
         if disclose_changed and redis_cache is not None:
             from app.modules.profiles.cache import invalidate_profile_analytics_cache_many
 
-            refresh_contest_standings_cache(db, redis_cache, contest.id)
+            try:
+                refresh_contest_standings_cache(db, redis_cache, contest.id)
+            except Exception:
+                logger.warning(
+                    "failed to refresh contest standings cache after disclosure update",
+                    extra={"contest_id": contest.id},
+                )
             participant_uids = [
                 int(uid)
                 for uid in db.execute(
@@ -1203,7 +1209,13 @@ def update_contest(
                 .scalars()
                 .all()
             ]
-            invalidate_profile_analytics_cache_many(redis_cache, participant_uids)
+            try:
+                invalidate_profile_analytics_cache_many(redis_cache, participant_uids)
+            except Exception:
+                logger.warning(
+                    "failed to invalidate profile analytics cache after disclosure update",
+                    extra={"contest_id": contest.id},
+                )
         loaded = _load_contest_with_relations(db, contest.id)
         assert loaded is not None
         return _build_teach_contest_detail(

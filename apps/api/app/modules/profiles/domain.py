@@ -356,6 +356,7 @@ def project_contest_history_and_trend(
     entries: Sequence[RawContestParticipationData],
     *,
     viewer_is_student: bool,
+    authorized_contest_ids: Collection[int] | None = None,
 ) -> tuple[list[ProjectedContestHistoryData], list[ProjectedPercentileTrendPoint]]:
     ordered_desc = sorted(
         entries,
@@ -364,10 +365,14 @@ def project_contest_history_and_trend(
     )
     history: list[ProjectedContestHistoryData] = []
     trend_candidates: list[ProjectedPercentileTrendPoint] = []
+    authorized_set = set(authorized_contest_ids) if authorized_contest_ids is not None else None
 
     for entry in ordered_desc:
+        viewer_can_view_privileged = (not viewer_is_student) and (
+            authorized_set is None or entry.contest_id in authorized_set
+        )
         rank_hidden = bool(
-            viewer_is_student
+            (not viewer_can_view_privileged)
             and entry.is_exam_mode
             and not entry.disclose_exam_rank_to_students
         )
@@ -377,7 +382,7 @@ def project_contest_history_and_trend(
         )
         final_rank = None if rank_hidden else entry.final_rank
         percentile = None if rank_hidden else computed_percentile
-        proctor_alert_count = None if viewer_is_student else entry.proctor_alert_count
+        proctor_alert_count = entry.proctor_alert_count if viewer_can_view_privileged else None
 
         history.append(
             ProjectedContestHistoryData(
@@ -419,11 +424,17 @@ def project_exam_proctor_alerts(
     alerts: Sequence[RawExamProctorAlertData],
     *,
     viewer_is_student: bool,
+    authorized_contest_ids: Collection[int] | None = None,
 ) -> list[RawExamProctorAlertData] | None:
     if viewer_is_student:
         return None
+    if authorized_contest_ids is not None:
+        authorized_set = set(authorized_contest_ids)
+        filtered = [item for item in alerts if item.contest_id in authorized_set]
+    else:
+        filtered = list(alerts)
     return sorted(
-        alerts,
+        filtered,
         key=lambda item: (item.switched_at, item.contest_id),
         reverse=True,
     )

@@ -35,6 +35,7 @@ export function TeachAssignmentsView() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialTab = searchParams.get("tab") === "contests" ? "contests" : "assignments";
+  const initialCreate = searchParams.get("create") === "1";
   const [sectionTab, setSectionTab] = useState<"assignments" | "contests">(initialTab);
   const { user, actingOrg, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
 
@@ -46,7 +47,9 @@ export function TeachAssignmentsView() {
   const [statusFilter, setStatusFilter] = useState<AssignmentStatus | "">("");
   const [classFilter, setClassFilter] = useState<string>("");
 
-  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [showCreateForm, setShowCreateForm] = useState(
+    initialTab === "assignments" && initialCreate,
+  );
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [dueAtLocal, setDueAtLocal] = useState("");
@@ -110,6 +113,19 @@ export function TeachAssignmentsView() {
       setLoading(false);
     }
   }, [classFilter, statusFilter, targetOrgId]);
+
+  useEffect(() => {
+    const tabParam = searchParams.get("tab");
+    const createParam = searchParams.get("create") === "1";
+    if (tabParam === "contests") {
+      setSectionTab("contests");
+    } else if (tabParam === "assignments" || createParam) {
+      setSectionTab("assignments");
+      if (createParam) {
+        setShowCreateForm(true);
+      }
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
@@ -267,7 +283,7 @@ export function TeachAssignmentsView() {
       </div>
 
       {sectionTab === "contests" ? (
-        <TeachContestsPanel />
+        <TeachContestsPanel initialOpenCreate={initialTab === "contests" && initialCreate} />
       ) : (
         <>
           <div className="page-header">

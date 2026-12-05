@@ -40,6 +40,7 @@ from app.modules.contests.isolation import (
 )
 from app.modules.contests.scoring import (
     ContestStatus,
+    EnrollmentMode,
     ParticipationStatus,
     should_mask_oi_submission,
 )
@@ -162,6 +163,45 @@ def _can_viewer_view_submission_detail(
     ):
         return False
     return True
+
+
+def _can_viewer_access_contest_proctor_data(
+    ctx: AuthContext,
+    contest: Contest | None,
+    *,
+    teacher_class_ids: set[int] | None,
+) -> bool:
+    if contest is None:
+        return False
+    role = ctx.actor_user.role
+    if role == Role.STUDENT:
+        return False
+    if ctx.is_super_admin:
+        if ctx.is_acting_org and contest.org_id != ctx.effective_org_id:
+            return False
+        return True
+    if contest.org_id != ctx.effective_org_id:
+        return False
+    if role == Role.ORG_ADMIN:
+        return True
+    if role != Role.TEACHER:
+        return False
+
+    allowed_classes = teacher_class_ids or set()
+    target_class_ids = {int(tc.class_id) for tc in contest.target_classes}
+    is_creator = contest.created_by == ctx.actor_user.id
+    if target_class_ids:
+        return bool(target_class_ids & allowed_classes)
+    if contest.enrollment_mode == EnrollmentMode.CLASSES.value:
+        return is_creator and contest.status == ContestStatus.DRAFT.value
+    if is_creator:
+        return True
+    if (
+        contest.enrollment_mode == EnrollmentMode.ORG_OPEN.value
+        and contest.status != ContestStatus.DRAFT.value
+    ):
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -683,17 +723,30 @@ def _project_snapshot_for_viewer(
         )
         live_problems = {int(p.id): p for p in prob_rows}
 
-    recent_contest_ids = list(
+    raw_contest_history = snapshot.get("contest_history_raw", [])
+    raw_proctor_alerts = snapshot.get("exam_proctor_alerts_raw", [])
+    all_contest_ids = list(
         dict.fromkeys(
-            int(item["context_id"])
-            for item in raw_recent
-            if item.get("context_type") == "contest" and item.get("context_id") is not None
+            [
+                int(item["context_id"])
+                for item in raw_recent
+                if item.get("context_type") == "contest" and item.get("context_id") is not None
+            ]
+            + [int(row["contest_id"]) for row in raw_contest_history if "contest_id" in row]
+            + [int(a["contest_id"]) for a in raw_proctor_alerts if "contest_id" in a]
         )
     )
     live_contests: dict[int, Contest] = {}
-    if recent_contest_ids:
+    if all_contest_ids:
         contest_rows = (
-            db.execute(select(Contest).where(Contest.id.in_(recent_contest_ids))).scalars().all()
+            db.execute(
+                select(Contest)
+                .options(selectinload(Contest.target_classes))
+                .where(Contest.id.in_(all_contest_ids))
+                .execution_options(populate_existing=True)
+            )
+            .scalars()
+            .all()
         )
         live_contests = {int(c.id): c for c in contest_rows}
 
@@ -747,28 +800,50 @@ def _project_snapshot_for_viewer(
         )
 
     viewer_is_student = ctx.actor_user.role == Role.STUDENT
-    raw_contest_entries = [
-        RawContestParticipationData(
-            contest_id=int(row["contest_id"]),
-            title=str(row["title"]),
-            scoring_mode=str(row["scoring_mode"]),
-            start_at=str(row["start_at"]),
-            final_score=int(row["final_score"]),
-            solved_count=int(row["solved_count"]),
-            penalty=int(row["penalty"]),
-            final_rank=int(row["final_rank"]),
-            total_participants=int(row["total_participants"]),
-            is_exam_mode=bool(row.get("is_exam_mode", False)),
-            disclose_exam_rank_to_students=bool(
-                row.get("disclose_exam_rank_to_students", False)
-            ),
-            proctor_alert_count=int(row.get("proctor_alert_count", 0)),
+    authorized_contest_ids: set[int] | None = None
+    if not viewer_is_student:
+        authorized_contest_ids = {
+            cid
+            for cid, contest_obj in live_contests.items()
+            if _can_viewer_access_contest_proctor_data(
+                ctx,
+                contest_obj,
+                teacher_class_ids=access.allowed_class_ids,
+            )
+        }
+
+    raw_contest_entries: list[RawContestParticipationData] = []
+    for row in raw_contest_history:
+        cid = int(row["contest_id"])
+        live_contest = live_contests.get(cid)
+        raw_contest_entries.append(
+            RawContestParticipationData(
+                contest_id=cid,
+                title=str(row["title"]),
+                scoring_mode=str(row["scoring_mode"]),
+                start_at=str(row["start_at"]),
+                final_score=int(row["final_score"]),
+                solved_count=int(row["solved_count"]),
+                penalty=int(row["penalty"]),
+                final_rank=int(row["final_rank"]),
+                total_participants=int(row["total_participants"]),
+                is_exam_mode=(
+                    bool(live_contest.is_exam_mode)
+                    if live_contest is not None
+                    else bool(row.get("is_exam_mode", False))
+                ),
+                disclose_exam_rank_to_students=(
+                    bool(live_contest.disclose_exam_rank_to_students)
+                    if live_contest is not None
+                    else False
+                ),
+                proctor_alert_count=int(row.get("proctor_alert_count", 0)),
+            )
         )
-        for row in snapshot.get("contest_history_raw", [])
-    ]
     projected_history, projected_trend = project_contest_history_and_trend(
         raw_contest_entries,
         viewer_is_student=viewer_is_student,
+        authorized_contest_ids=authorized_contest_ids,
     )
     contest_history_items = [
         ProfileContestHistoryItem(
@@ -814,11 +889,12 @@ def _project_snapshot_for_viewer(
                 str(a["acknowledged_at"]) if a.get("acknowledged_at") is not None else None
             ),
         )
-        for a in snapshot.get("exam_proctor_alerts_raw", [])
+        for a in raw_proctor_alerts
     ]
     projected_alerts = project_exam_proctor_alerts(
         raw_alert_entries,
         viewer_is_student=viewer_is_student,
+        authorized_contest_ids=authorized_contest_ids,
     )
     exam_proctor_alert_items: list[ProfileExamProctorAlertItem] | None = (
         None

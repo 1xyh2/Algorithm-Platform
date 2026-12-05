@@ -26,7 +26,11 @@ from app.modules.contests.standings import refresh_contest_standings_cache_from_
 from app.modules.judge_transport.consumer import ResultHandler
 from app.modules.judge_transport.contract import JudgeResultEvent, is_rejudge_job_id
 from app.modules.ops.metrics import record_judge_verdict_metric
-from app.modules.orgs.quotas import release_org_judge_slot, release_org_low_slot
+from app.modules.orgs.quotas import (
+    is_mysql_session,
+    release_org_judge_slot,
+    release_org_low_slot,
+)
 from app.modules.profiles.cache import invalidate_profile_analytics_cache_many
 from app.modules.submissions.domain import (
     compute_next_user_problem_status,
@@ -565,30 +569,65 @@ def _apply_terminal_event(
             db.flush()
             if submission.context_id is not None:
                 cid = int(submission.context_id)
-                post_commit_contest_id = cid
-                refresh_contest_participant_score(
-                    db,
-                    contest_id=cid,
-                    user_id=submission.user_id,
-                    now=finished_at,
-                    bump_standings_version=True,
+                contest_stmt = (
+                    select(Contest)
+                    .where(Contest.id == cid)
+                    .execution_options(populate_existing=True)
                 )
-                if rejudge:
-                    contest_row = db.execute(
-                        select(Contest)
-                        .where(Contest.id == cid)
-                        .execution_options(populate_existing=True)
-                    ).scalar_one_or_none()
-                    if contest_row is not None and contest_row.status in (
-                        ContestStatus.ENDED.value,
-                        ContestStatus.FINALIZED.value,
-                    ):
-                        if contest_row.status == ContestStatus.FINALIZED.value:
-                            post_commit_recompute_single = (
-                                int(submission.problem_id),
-                                int(submission.user_id),
-                                submission.org_id,
+                if is_mysql_session(db):
+                    contest_stmt = contest_stmt.with_for_update()
+                contest_row = db.execute(contest_stmt).scalar_one_or_none()
+
+                if (
+                    rejudge
+                    and contest_row is not None
+                    and contest_row.status == ContestStatus.FINALIZED.value
+                ):
+                    post_commit_recompute_single = (
+                        int(submission.problem_id),
+                        int(submission.user_id),
+                        submission.org_id,
+                    )
+                    remaining_pending = int(
+                        db.execute(
+                            select(func.count(Submission.id)).where(
+                                Submission.context_type == "contest",
+                                Submission.context_id == cid,
+                                Submission.is_terminal.is_(False),
                             )
+                        ).scalar_one()
+                    )
+                    if remaining_pending == 0:
+                        from app.modules.contests.lifecycle import finalize_contest_in_db
+
+                        post_commit_contest_id = cid
+                        changed, part_uids = finalize_contest_in_db(
+                            db,
+                            contest_id=cid,
+                            now=finished_at,
+                            force_recompute=True,
+                            contest_already_locked=True,
+                            backfill_counters=False,
+                        )
+                        if changed:
+                            post_commit_extra_user_ids = part_uids
+                            post_commit_backfill_contest_id = cid
+                            post_commit_backfill_force = True
+                            post_commit_recompute_single = None
+                else:
+                    post_commit_contest_id = cid
+                    refresh_contest_participant_score(
+                        db,
+                        contest_id=cid,
+                        user_id=submission.user_id,
+                        now=finished_at,
+                        bump_standings_version=True,
+                    )
+                    if (
+                        rejudge
+                        and contest_row is not None
+                        and contest_row.status == ContestStatus.ENDED.value
+                    ):
                         remaining_pending = int(
                             db.execute(
                                 select(func.count(Submission.id)).where(
@@ -605,9 +644,7 @@ def _apply_terminal_event(
                                 db,
                                 contest_id=cid,
                                 now=finished_at,
-                                force_recompute=(
-                                    contest_row.status == ContestStatus.FINALIZED.value
-                                ),
+                                force_recompute=False,
                                 contest_already_locked=True,
                                 backfill_counters=False,
                             )
