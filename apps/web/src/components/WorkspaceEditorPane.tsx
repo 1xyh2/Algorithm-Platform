@@ -29,7 +29,6 @@ import {
   writeCustomRunIO,
   type CustomRunResult,
 } from "@/lib/custom-run-api";
-import { isFeatureEnabled } from "@/lib/feature-flags";
 import {
   createProblemSubmission,
   fetchSubmissionDetail,
@@ -76,6 +75,7 @@ import {
 } from "@/lib/workspace-drafts";
 import {
   DEFAULT_WORKSPACE_POLICY_HOOKS,
+  shouldShowTemplateInsertButton,
   type LiveShareAdapter,
   type WorkspacePolicyHooks,
 } from "@/lib/workspace-seams";
@@ -107,6 +107,7 @@ export interface WorkspaceEditorPaneProps {
   onInspectSubmissionDetail?: (detail: SubmissionDetail) => void;
   onReportDataIssue?: (detail: SubmissionDetail) => void;
   flushSaveRef?: MutableRefObject<(() => Promise<WorkspaceFileDetail | null>) | null>;
+  insertSnippetRef?: MutableRefObject<((snippet: string) => void) | null>;
 }
 
 const POLL_FALLBACK_INTERVAL_MS = 500;
@@ -148,6 +149,7 @@ export function WorkspaceEditorPane({
   onInspectSubmissionDetail,
   onReportDataIssue,
   flushSaveRef,
+  insertSnippetRef,
 }: WorkspaceEditorPaneProps) {
   const initialLang = file?.node.language ?? preferredLanguage;
   const [content, setContent] = useState<string>(
@@ -1698,8 +1700,27 @@ export function WorkspaceEditorPane({
             ? "Conflict"
             : "Save failed";
 
-  const showTemplateHook =
-    isFeatureEnabled("communityAndTemplates") && typeof policyHooks.onInsertTemplate === "function";
+  const monacoInsertRef = useRef<((snippet: string) => void) | null>(null);
+
+  useEffect(() => {
+    if (!insertSnippetRef) {
+      return undefined;
+    }
+    insertSnippetRef.current = (snippet: string) => {
+      if (monacoInsertRef.current) {
+        monacoInsertRef.current(snippet);
+        return;
+      }
+      const prev = contentRef.current;
+      const next = prev ? `${prev}\n${snippet}` : snippet;
+      handleEditorChange(next);
+    };
+    return () => {
+      insertSnippetRef.current = null;
+    };
+  }, [handleEditorChange, insertSnippetRef]);
+
+  const showTemplateHook = shouldShowTemplateInsertButton(policyHooks);
 
   return (
     <div className="ws-editor-column" data-testid="workspace-editor-pane">
@@ -1760,7 +1781,13 @@ export function WorkspaceEditorPane({
             <button
               type="button"
               className="ws-btn"
-              onClick={() => policyHooks.onInsertTemplate?.(contentRef.current)}
+              data-testid="workspace-insert-template-btn"
+              onClick={() => {
+                if (policyHooks.isInActiveExam || policyHooks.isWorkspaceTreeLocked) {
+                  return;
+                }
+                policyHooks.onInsertTemplate?.(contentRef.current);
+              }}
             >
               Insert Template
             </button>
@@ -1891,6 +1918,7 @@ export function WorkspaceEditorPane({
         onSaveShortcut={() => void handleExplicitSave()}
         liveShareAdapter={liveShareAdapter}
         onLiveShareReady={onLiveShareReady}
+        insertSnippetRef={monacoInsertRef}
         policyHooks={policyHooks}
       />
 

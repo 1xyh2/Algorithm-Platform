@@ -142,14 +142,16 @@ def assert_org_active_for_execution(
     org_id: int | None,
     *,
     lock_share: bool = False,
+    lock_update: bool = False,
 ) -> Organization | None:
     if org_id is None:
         return None
-    org = (
-        lock_organization(db, org_id, read_only=True)
-        if lock_share
-        else db.get(Organization, org_id)
-    )
+    if lock_update:
+        org = lock_organization(db, org_id, read_only=False)
+    elif lock_share:
+        org = lock_organization(db, org_id, read_only=True)
+    else:
+        org = db.get(Organization, org_id)
     if org is None or org.status != OrgStatus.ACTIVE.value:
         raise ApiError(403, "ORG_INACTIVE", "Organization is not active")
     return org

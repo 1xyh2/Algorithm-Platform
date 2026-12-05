@@ -18,7 +18,11 @@ from app.modules.contests.service import (
     can_view_problem_via_started_contest,
     get_active_exam_lock_status,
 )
-from app.modules.orgs.quotas import enforce_and_charge_org_storage, is_mysql_session
+from app.modules.orgs.quotas import (
+    enforce_and_charge_org_storage,
+    is_mysql_session,
+    lock_organization,
+)
 from app.modules.problems.service import can_view_problem
 
 MEDIA_ASSET_TARGET_TYPES: frozenset[str] = frozenset(
@@ -296,6 +300,9 @@ def attach_assets_to_target(
     )
     if not normalized_ids:
         return []
+
+    if is_mysql_session(db):
+        lock_organization(db, org_id, read_only=False)
 
     allowed_existing_targets = set(allow_already_attached_to_targets)
     query = (
