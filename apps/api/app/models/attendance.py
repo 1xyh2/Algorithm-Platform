@@ -83,7 +83,11 @@ class AttendanceSession(Base):
         ForeignKey("users.id", ondelete="RESTRICT"),
         nullable=False,
     )
-    live_session_id: Mapped[int | None] = mapped_column(UNSIGNED_BIGINT, nullable=True)
+    live_session_id: Mapped[int | None] = mapped_column(
+        UNSIGNED_BIGINT,
+        ForeignKey("live_sessions.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     title: Mapped[str | None] = mapped_column(String(128), nullable=True)
     checkin_code: Mapped[str] = mapped_column(String(12), nullable=False)
     status: Mapped[str] = mapped_column(

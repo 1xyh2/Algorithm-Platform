@@ -43,7 +43,9 @@ from app.modules.ops.domain import (
     OPS_ALERT_PREV_EVICTED_KEY,
     OPS_ALERT_SNAPSHOT_KEY,
     OPS_ALERT_SUSTAINED_PREFIX,
+    OPS_ALERT_WS_4408_WINDOW_KEY,
     OPS_METRICS_JUDGE_INFLIGHT_KEY,
+    OPS_METRICS_WS_4408_EVENTS_KEY,
     OPS_METRICS_WS_4408_KEY,
     OPS_WORKER_HEARTBEAT_KEY,
     REDIS_MQ_MEMORY_CRITICAL_PCT,
@@ -64,6 +66,8 @@ from app.modules.ops.domain import (
     parse_backup_status_payload,
 )
 from app.modules.ops.metrics import (
+    read_active_live_sessions_count,
+    read_active_ws_connections_count,
     record_alert_eval_metric,
     record_alert_webhook_metric,
 )
@@ -850,6 +854,121 @@ def _read_ws_4408_count(redis_cache: Redis | None) -> int:
         return 0
 
 
+def _read_ws_4408_events_delta(
+    redis_cache: Redis | None,
+    *,
+    now_epoch: float,
+    window_seconds: int,
+    mutate: bool,
+) -> int:
+    if redis_cache is None:
+        return 0
+    cutoff = now_epoch - max(1, window_seconds)
+    zrangebyscore = getattr(redis_cache, "zrangebyscore", None)
+    if callable(zrangebyscore):
+        try:
+            if mutate:
+                zrem = getattr(redis_cache, "zremrangebyscore", None)
+                if callable(zrem):
+                    zrem(OPS_METRICS_WS_4408_EVENTS_KEY, "-inf", cutoff - 1.0)
+            members = zrangebyscore(OPS_METRICS_WS_4408_EVENTS_KEY, cutoff, "+inf")
+            total = 0
+            for raw_member in members:
+                text_member = (
+                    raw_member.decode("utf-8", errors="ignore")
+                    if isinstance(raw_member, bytes)
+                    else str(raw_member)
+                )
+                parts = text_member.rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    total += int(parts[1])
+                else:
+                    total += 1
+            return total
+        except (RedisError, ValueError, TypeError):
+            return 0
+    try:
+        raw = redis_cache.get(OPS_METRICS_WS_4408_EVENTS_KEY)
+        if not raw:
+            return 0
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list):
+            return 0
+        kept: list[list[float]] = []
+        total = 0
+        for item in parsed:
+            if not isinstance(item, list) or len(item) != 2:
+                continue
+            ev_ts = float(item[0])
+            ev_amt = max(0, int(item[1]))
+            if ev_ts >= cutoff:
+                kept.append([ev_ts, float(ev_amt)])
+                total += ev_amt
+        if mutate and len(kept) != len(parsed):
+            redis_cache.set(
+                OPS_METRICS_WS_4408_EVENTS_KEY,
+                json.dumps(kept, separators=(",", ":")),
+                ex=1200,
+            )
+        return total
+    except (RedisError, ValueError, TypeError):
+        return 0
+
+
+def _compute_ws_4408_window_delta(
+    redis_cache: Redis | None,
+    *,
+    current_total: int,
+    now_epoch: float,
+    window_seconds: int = 300,
+    mutate: bool = True,
+) -> int:
+    if redis_cache is None:
+        return 0
+    events_delta = _read_ws_4408_events_delta(
+        redis_cache,
+        now_epoch=now_epoch,
+        window_seconds=window_seconds,
+        mutate=mutate,
+    )
+    cutoff = now_epoch - max(1, window_seconds)
+    sample_delta = 0
+    try:
+        raw = redis_cache.get(OPS_ALERT_WS_4408_WINDOW_KEY)
+        samples: list[tuple[float, int]] = []
+        if raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                for item in parsed:
+                    if isinstance(item, list) and len(item) == 2:
+                        samples.append((float(item[0]), max(0, int(item[1]))))
+        samples.sort(key=lambda pair: pair[0])
+
+        older = [pair for pair in samples if pair[0] <= cutoff]
+        recent = [pair for pair in samples if pair[0] > cutoff]
+        pruned: list[tuple[float, int]] = []
+        if older:
+            pruned.append(older[-1])
+        pruned.extend(recent)
+
+        if pruned:
+            baseline = pruned[0][1]
+            sample_delta = max(0, current_total - baseline)
+
+        if mutate:
+            pruned.append((now_epoch, current_total))
+            if len(pruned) > 256:
+                pruned = pruned[-256:]
+            redis_cache.set(
+                OPS_ALERT_WS_4408_WINDOW_KEY,
+                json.dumps([[ts, val] for ts, val in pruned], separators=(",", ":")),
+                ex=max(1200, window_seconds * 4),
+            )
+    except (RedisError, ValueError, TypeError):
+        sample_delta = 0
+    return max(events_delta, sample_delta)
+
+
 @dataclass(frozen=True)
 class AlertEvaluationRunResult:
     evaluated_at: str
@@ -921,6 +1040,15 @@ def evaluate_and_dispatch_alerts(
         now_epoch=now_epoch,
     )
 
+    ws_4408_total = _read_ws_4408_count(cache_for_state)
+    ws_4408_5m_delta = _compute_ws_4408_window_delta(
+        cache_for_state,
+        current_total=ws_4408_total,
+        now_epoch=now_epoch,
+        window_seconds=settings.alert_ws_4408_window_seconds,
+        mutate=True,
+    )
+
     eval_ctx = AlertEvalContext(
         mysql=mysql_health,
         redis_cache=redis_cache_health,
@@ -933,7 +1061,9 @@ def evaluate_and_dispatch_alerts(
         normal_backlog_sustained_seconds=sustained_secs,
         normal_backlog_sustained_threshold_seconds=settings.alert_normal_backlog_sustained_seconds,
         se_min_samples=settings.alert_se_min_samples,
-        ws_4408_count=_read_ws_4408_count(cache_for_state),
+        ws_4408_count=ws_4408_total,
+        ws_4408_5m_delta=ws_4408_5m_delta,
+        ws_4408_delta_threshold=settings.alert_ws_4408_delta_threshold,
     )
     outcomes = evaluate_alert_rules(eval_ctx)
 
@@ -1098,6 +1228,7 @@ def evaluate_and_dispatch_alerts(
             "cooldown_seconds": cooldown_seconds,
             "evicted_keys_delta": evicted_delta,
             "dlq_delta": dlq_delta,
+            "ws_4408_5m_delta": ws_4408_5m_delta,
             "normal_backlog_sustained_seconds": round(sustained_secs, 2),
             "alerts": [item.to_dict() for item in snapshot_items],
         }
@@ -1242,6 +1373,7 @@ def build_system_health_report(
     redactor: Redactor,
     now: dt.datetime | None = None,
     probe_transport: httpx.BaseTransport | None = None,
+    local_ws_connections: int = 0,
 ) -> dict[str, Any]:
     now_utc = now or _utc_now()
     now_epoch = now_utc.timestamp()
@@ -1266,7 +1398,17 @@ def build_system_health_report(
     disk_health = probe_disk_usage(settings)
     backup_health = read_backup_freshness(settings, now=now_utc)
 
-    loaded = _load_alert_snapshot(redis_cache if redis_cache_health.up else None, now=now_utc)
+    cache_if_up = redis_cache if redis_cache_health.up else None
+    ws_4408_total = _read_ws_4408_count(cache_if_up)
+    ws_4408_5m_delta = _compute_ws_4408_window_delta(
+        cache_if_up,
+        current_total=ws_4408_total,
+        now_epoch=now_epoch,
+        window_seconds=settings.alert_ws_4408_window_seconds,
+        mutate=False,
+    )
+
+    loaded = _load_alert_snapshot(cache_if_up, now=now_utc)
     if loaded is not None:
         last_evaluated_at, evicted_delta, dlq_delta, alert_items = loaded
         alert_source = "worker_snapshot"
@@ -1285,7 +1427,9 @@ def build_system_health_report(
             normal_backlog_sustained_seconds=0.0,
             normal_backlog_sustained_threshold_seconds=settings.alert_normal_backlog_sustained_seconds,
             se_min_samples=settings.alert_se_min_samples,
-            ws_4408_count=_read_ws_4408_count(redis_cache if redis_cache_health.up else None),
+            ws_4408_count=ws_4408_total,
+            ws_4408_5m_delta=ws_4408_5m_delta,
+            ws_4408_delta_threshold=settings.alert_ws_4408_delta_threshold,
         )
         alert_items = [
             AlertSnapshotItem(
@@ -1459,5 +1603,14 @@ def build_system_health_report(
         "webhook": {
             "configured": settings.is_alert_webhook_configured(),
             "format": settings.alert_webhook_format,
+        },
+        "live_classroom": {
+            "active_sessions": read_active_live_sessions_count(db_engine),
+            "active_ws_connections": read_active_ws_connections_count(
+                cache_if_up,
+                local_fallback=local_ws_connections,
+            ),
+            "ws_close_4408_total": ws_4408_total,
+            "ws_close_4408_5m_delta": ws_4408_5m_delta,
         },
     }

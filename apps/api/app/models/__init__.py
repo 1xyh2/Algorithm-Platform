@@ -20,6 +20,7 @@ from app.models.governance import (
     PromotionRequest,
 )
 from app.models.import_token import ImportApiToken
+from app.models.live_session import LiveSession, LiveWhiteboardSnapshot
 from app.models.org_export import OrgExport
 from app.models.org_user import Organization, User
 from app.models.problem import (
@@ -52,6 +53,8 @@ __all__ = [
     "ContestTargetClass",
     "DataIssueReport",
     "ImportApiToken",
+    "LiveSession",
+    "LiveWhiteboardSnapshot",
     "MediaAsset",
     "NAMING_CONVENTION",
     "OrgExport",

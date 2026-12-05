@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 SubsystemStatus = Literal["ok", "warn", "critical", "error"]
 AlertSeverity = Literal["critical", "warn"]
@@ -148,6 +148,13 @@ class WebhookConfigStatusSchema(BaseModel):
     format: WebhookFormat
 
 
+class LiveClassroomHealthSchema(BaseModel):
+    active_sessions: int = 0
+    active_ws_connections: int = 0
+    ws_close_4408_total: int = 0
+    ws_close_4408_5m_delta: int = 0
+
+
 class SystemHealthResponse(BaseModel):
     status: SubsystemStatus
     generated_at: str
@@ -155,6 +162,7 @@ class SystemHealthResponse(BaseModel):
     backup: BackupFreshnessSchema
     alerts: AlertsOverviewSchema
     webhook: WebhookConfigStatusSchema
+    live_classroom: LiveClassroomHealthSchema = Field(default_factory=LiveClassroomHealthSchema)
 
 
 class TestWebhookResponse(BaseModel):

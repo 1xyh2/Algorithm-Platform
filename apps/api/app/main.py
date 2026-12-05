@@ -6,10 +6,15 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.core.clock import get_clock_now
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.logging import configure_logging
-from app.core.redis_clients import create_async_redis_cache, create_redis_clients
+from app.core.redis_clients import (
+    create_async_redis_cache,
+    create_async_redis_realtime,
+    create_redis_clients,
+)
 from app.models.org_user import utc_now
 from app.modules.assignments.router import router as assignments_router
 from app.modules.attendance.router import router as attendance_router
@@ -31,6 +36,8 @@ from app.modules.health.router import router as health_router
 from app.modules.homepages.router import router as homepages_router
 from app.modules.import_tokens.router import router as import_tokens_router
 from app.modules.importer.router import router as importer_router
+from app.modules.live_sessions.hub import SessionHub
+from app.modules.live_sessions.router import router as live_sessions_router
 from app.modules.ops.metrics import HttpMetricsStore, MetricsMiddleware
 from app.modules.ops.router import router as ops_router
 from app.modules.org_exports.router import router as org_exports_router
@@ -64,6 +71,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session_factory = create_session_factory(engine)
         redis_clients = create_redis_clients(resolved_settings)
         async_redis_cache = create_async_redis_cache(resolved_settings)
+        async_redis_realtime = create_async_redis_realtime(resolved_settings)
+        live_session_hub = SessionHub(
+            async_redis_realtime=async_redis_realtime,
+            async_redis_cache=async_redis_cache,
+            sync_redis_cache=redis_clients.cache,
+            session_factory=session_factory,
+            settings=resolved_settings,
+            clock=lambda: get_clock_now(app_state=app.state),
+        )
 
         app.state.settings = resolved_settings
         app.state.redactor = redactor
@@ -71,11 +87,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.session_factory = session_factory
         app.state.redis_clients = redis_clients
         app.state.async_redis_cache = async_redis_cache
+        app.state.async_redis_realtime = async_redis_realtime
+        app.state.live_session_hub = live_session_hub
         app.state.audit_recorder = DatabaseAuditRecorder(
             session_factory=session_factory,
             redactor=redactor,
         )
         app.state.asset_storage = AssetStorage(resolved_settings.assets_dir)
+        await live_session_hub.start()
 
         logger.info(
             "api startup complete",
@@ -89,6 +108,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             logger.info("api shutting down")
+            await live_session_hub.close()
+            await async_redis_realtime.aclose()
             await async_redis_cache.aclose()
             redis_clients.close()
             engine.dispose()
@@ -128,6 +149,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(assignments_router)
     app.include_router(contests_router)
     app.include_router(attendance_router)
+    app.include_router(live_sessions_router)
     app.include_router(homepages_router)
     app.include_router(workspace_router)
     app.include_router(custom_runs_router)

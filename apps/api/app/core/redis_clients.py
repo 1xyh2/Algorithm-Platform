@@ -12,10 +12,58 @@ from app.core.config import Settings
 class RedisClients:
     cache: Redis
     mq: Redis
+    realtime: Redis | None = None
+
+    @property
+    def effective_realtime(self) -> Redis:
+        return self.realtime if self.realtime is not None else self.cache
 
     def close(self) -> None:
         self.cache.close()
         self.mq.close()
+        if self.realtime is not None and self.realtime is not self.cache:
+            self.realtime.close()
+
+
+def create_sync_redis_realtime(settings: Settings) -> Redis:
+    timeout = settings.redis_socket_timeout_seconds
+    raw_url = settings.effective_redis_realtime_url()
+    if raw_url:
+        return Redis.from_url(
+            raw_url,
+            decode_responses=True,
+            socket_connect_timeout=timeout,
+            socket_timeout=timeout,
+        )
+    return Redis(
+        host=settings.redis_cache_host,
+        port=settings.redis_cache_port,
+        db=settings.redis_cache_db,
+        password=settings.redis_cache_password.get_secret_value(),
+        decode_responses=True,
+        socket_connect_timeout=timeout,
+        socket_timeout=timeout,
+    )
+
+
+def create_async_redis_realtime(settings: Settings) -> AsyncRedis:
+    raw_url = settings.effective_redis_realtime_url()
+    if raw_url:
+        return AsyncRedis.from_url(
+            raw_url,
+            decode_responses=True,
+            socket_connect_timeout=settings.redis_socket_timeout_seconds,
+            socket_timeout=None,
+        )
+    return AsyncRedis(
+        host=settings.redis_cache_host,
+        port=settings.redis_cache_port,
+        db=settings.redis_cache_db,
+        password=settings.redis_cache_password.get_secret_value(),
+        decode_responses=True,
+        socket_connect_timeout=settings.redis_socket_timeout_seconds,
+        socket_timeout=None,
+    )
 
 
 def create_redis_clients(settings: Settings) -> RedisClients:
@@ -38,7 +86,12 @@ def create_redis_clients(settings: Settings) -> RedisClients:
         socket_connect_timeout=timeout,
         socket_timeout=timeout,
     )
-    return RedisClients(cache=cache, mq=mq)
+    realtime = (
+        create_sync_redis_realtime(settings)
+        if settings.effective_redis_realtime_url()
+        else cache
+    )
+    return RedisClients(cache=cache, mq=mq, realtime=realtime)
 
 
 def create_async_redis_cache(settings: Settings) -> AsyncRedis:

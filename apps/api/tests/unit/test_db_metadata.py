@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 
 from sqlalchemy import CheckConstraint, Column, ForeignKey, Index, Integer, MetaData, String, Table, UniqueConstraint
+from sqlalchemy.dialects import mysql as mysql_dialect
 
 from app.core.config import Settings
 from app.core.db import NAMING_CONVENTION, Base
@@ -24,6 +25,8 @@ from app.models import (
     ContestTargetClass,
     DataIssueReport,
     ImportApiToken,
+    LiveSession,
+    LiveWhiteboardSnapshot,
     MediaAsset,
     Organization,
     OrgExport,
@@ -233,11 +236,13 @@ def test_problem_bank_models_registered_with_expected_constraints() -> None:
         "uq_media_assets_public_id"
     }
     assert {c.name for c in assets.constraints if isinstance(c, CheckConstraint)} == {
-        "ck_media_assets_status_valid"
+        "ck_media_assets_status_valid",
+        "ck_media_assets_attached_target_type_valid",
     }
     assert {ix.name for ix in assets.indexes} == {
         "ix_media_assets_status_created_at",
         "ix_media_assets_problem_id",
+        "ix_media_assets_attached_target",
     }
 
 
@@ -266,10 +271,13 @@ def test_attendance_models_registered_with_expected_constraints() -> None:
 
     assert sessions.primary_key.name == "pk_attendance_sessions"
     assert sessions.columns["live_session_id"].nullable is True
-    assert not any(
-        "live_session_id" in [c.name for c in fk.columns]
-        for fk in sessions.foreign_key_constraints
-    )
+    att_live_fks = [
+        fk for fk in sessions.foreign_key_constraints
+        if "live_session_id" in [c.name for c in fk.columns]
+    ]
+    assert len(att_live_fks) == 1
+    assert att_live_fks[0].name == "fk_attendance_sessions_live_session_id_live_sessions"
+    assert att_live_fks[0].ondelete == "RESTRICT"
     assert {c.name for c in sessions.constraints if isinstance(c, CheckConstraint)} == {
         "ck_attendance_sessions_status_valid"
     }
@@ -334,8 +342,8 @@ def test_workspace_models_registered_with_expected_constraints() -> None:
     assert fk.ondelete == "CASCADE"
 
 
-def test_s7_phase2_34_table_schema() -> None:
-    expected_34_tables = {
+def test_s8_phase3_36_table_schema() -> None:
+    expected_36_tables = {
         "organizations",
         "users",
         "classes",
@@ -370,9 +378,53 @@ def test_s7_phase2_34_table_schema() -> None:
         "contest_target_classes",
         "contest_problems",
         "contest_participants",
+        "live_sessions",
+        "live_whiteboard_snapshots",
     }
-    assert set(Base.metadata.tables.keys()) == expected_34_tables
-    assert len(Base.metadata.tables) == 34
+    assert set(Base.metadata.tables.keys()) == expected_36_tables
+    assert len(Base.metadata.tables) == 36
+
+    ls_tbl = LiveSession.__table__
+    assert ls_tbl.primary_key.name == "pk_live_sessions"
+    assert ls_tbl.columns["active_flag"].computed is not None
+    assert ls_tbl.columns["active_flag"].nullable is True
+    assert {c.name for c in ls_tbl.constraints if isinstance(c, UniqueConstraint)} == {
+        "uq_live_sessions_public_id",
+        "uq_live_sessions_class_active",
+    }
+    assert {c.name for c in ls_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_live_sessions_status_valid",
+        "ck_live_sessions_end_reason_valid",
+    }
+    assert {fk.name: fk.ondelete for fk in ls_tbl.foreign_key_constraints} == {
+        "fk_live_sessions_org_id_organizations": "RESTRICT",
+        "fk_live_sessions_class_id_classes": "RESTRICT",
+        "fk_live_sessions_started_by_users": "RESTRICT",
+        "fk_live_sessions_ended_by_users": "RESTRICT",
+    }
+    assert {ix.name for ix in ls_tbl.indexes} == {
+        "ix_live_sessions_org_status_started",
+        "ix_live_sessions_status_started",
+    }
+
+    wb_tbl = LiveWhiteboardSnapshot.__table__
+    assert wb_tbl.primary_key.name == "pk_live_whiteboard_snapshots"
+    assert wb_tbl.columns["scene_json"].type.compile(dialect=mysql_dialect.dialect()) == "LONGTEXT"
+    assert {c.name for c in wb_tbl.constraints if isinstance(c, CheckConstraint)} == {
+        "ck_live_whiteboard_snapshots_type_valid",
+        "ck_live_whiteboard_snapshots_page_count",
+    }
+    assert {fk.name: fk.ondelete for fk in wb_tbl.foreign_key_constraints} == {
+        "fk_live_whiteboard_snapshots_org_id_organizations": "RESTRICT",
+        "fk_live_whiteboard_snapshots_live_session_id_live_sessions": "CASCADE",
+        "fk_live_whiteboard_snapshots_class_id_classes": "RESTRICT",
+        "fk_live_whiteboard_snapshots_created_by_users": "RESTRICT",
+        "fk_live_whiteboard_snapshots_preview_asset_id_media_assets": "SET NULL",
+    }
+    assert {ix.name for ix in wb_tbl.indexes} == {
+        "ix_live_wb_snapshots_org_class_created",
+        "ix_live_wb_snapshots_expires_at",
+    }
 
     contest_tbl = Contest.__table__
     assert contest_tbl.primary_key.name == "pk_contests"

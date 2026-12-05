@@ -32,11 +32,14 @@ def prometheus_metrics(request: Request) -> Response:
     settings: Settings = request.app.state.settings
     redis_clients = getattr(request.app.state, "redis_clients", None)
     redis_cache = redis_clients.cache if redis_clients is not None else None
+    hub = getattr(request.app.state, "live_session_hub", None)
+    local_ws_conns = int(getattr(hub, "active_connection_count", 0)) if hub is not None else 0
     body = render_prometheus_metrics(
         service_name=settings.service_name,
         db_engine=getattr(request.app.state, "db_engine", None),
         redis_cache=redis_cache,
         http_collector=getattr(request.app.state, "metrics_collector", None),
+        local_ws_connections=local_ws_conns,
     )
     return Response(content=body, media_type=PROMETHEUS_CONTENT_TYPE)
 
@@ -50,12 +53,15 @@ def get_admin_system_health(
     db_engine = request.app.state.db_engine
     redis_clients = request.app.state.redis_clients
     redactor: Redactor = getattr(request.app.state, "redactor", Redactor(settings.secret_values()))
+    hub = getattr(request.app.state, "live_session_hub", None)
+    local_ws_conns = int(getattr(hub, "active_connection_count", 0)) if hub is not None else 0
     report = build_system_health_report(
         settings=settings,
         db_engine=db_engine,
         redis_cache=redis_clients.cache,
         redis_mq=redis_clients.mq,
         redactor=redactor,
+        local_ws_connections=local_ws_conns,
     )
     return SystemHealthResponse.model_validate(report)
 

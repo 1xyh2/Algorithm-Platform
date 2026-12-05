@@ -413,8 +413,13 @@ class MediaAsset(Base):
             "status IN ('pending','attached','deleted')",
             name="status_valid",
         ),
+        CheckConstraint(
+            "attached_target_type IS NULL OR attached_target_type IN ('problem','live_session','live_whiteboard_snapshot','code_template','discussion_thread','discussion_reply','template_comment')",
+            name="attached_target_type_valid",
+        ),
         Index(None, "status", "created_at"),
         Index(None, "problem_id"),
+        Index("ix_media_assets_attached_target", "attached_target_type", "attached_target_id"),
         MYSQL_TABLE_OPTIONS,
     )
 
@@ -435,6 +440,8 @@ class MediaAsset(Base):
         ForeignKey("problems.id", ondelete="SET NULL"),
         nullable=True,
     )
+    attached_target_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    attached_target_id: Mapped[int | None] = mapped_column(UNSIGNED_BIGINT, nullable=True)
     mime_type: Mapped[str] = mapped_column(String(64), nullable=False)
     size_bytes: Mapped[int] = mapped_column(UNSIGNED_INT, nullable=False)
     sha256: Mapped[str] = mapped_column(CHAR_64, nullable=False)

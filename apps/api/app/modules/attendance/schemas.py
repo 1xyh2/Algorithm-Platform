@@ -72,6 +72,7 @@ class CreateAttendanceSessionRequest(BaseModel):
     title: str | None = Field(default=None, max_length=128)
     duration_minutes: int = Field(default=10, ge=1, le=240)
     late_grace_minutes: int = Field(default=0, ge=0, le=120)
+    live_session_id: int | None = Field(default=None, gt=0)
 
 
 class ExtendAttendanceSessionRequest(BaseModel):

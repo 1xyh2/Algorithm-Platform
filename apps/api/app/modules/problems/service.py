@@ -427,7 +427,11 @@ def attach_problem_assets(
                 "ASSET_ALREADY_ATTACHED",
                 "Media asset is already attached to another problem",
             )
-        if asset.status != "pending" or asset.problem_id is not None:
+        if (
+            asset.status != "pending"
+            or asset.problem_id is not None
+            or asset.attached_target_type is not None
+        ):
             raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
 
         if problem.origin_org_id is not None:
@@ -455,10 +459,13 @@ def attach_problem_assets(
                 MediaAsset.id.in_(pending_ids),
                 MediaAsset.status == "pending",
                 MediaAsset.problem_id.is_(None),
+                MediaAsset.attached_target_type.is_(None),
             )
             .values(
                 status="attached",
                 problem_id=problem.id,
+                attached_target_type="problem",
+                attached_target_id=problem.id,
                 attached_at=now,
             )
         )

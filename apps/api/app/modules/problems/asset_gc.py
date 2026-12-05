@@ -6,6 +6,7 @@ import logging
 from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import Session
 
+from app.core.clock import get_clock_now
 from app.models.org_user import utc_now
 from app.models.problem import MediaAsset
 from app.modules.problems.asset_storage import AssetStorage
@@ -29,6 +30,7 @@ def sweep_orphan_pending_assets(
         .where(
             MediaAsset.status == "pending",
             MediaAsset.problem_id.is_(None),
+            MediaAsset.attached_target_type.is_(None),
             MediaAsset.created_at < cutoff,
         )
         .order_by(MediaAsset.created_at.asc(), MediaAsset.id.asc())
@@ -43,6 +45,7 @@ def sweep_orphan_pending_assets(
                 MediaAsset.id == asset_id,
                 MediaAsset.status == "pending",
                 MediaAsset.problem_id.is_(None),
+                MediaAsset.attached_target_type.is_(None),
                 MediaAsset.created_at < cutoff,
             )
             .values(status="deleted")
@@ -103,12 +106,14 @@ def run_orphan_asset_gc_once(worker_ctx: object) -> None:
         return
 
     storage = AssetStorage(settings.assets_dir)
+    now = get_clock_now(worker_ctx=worker_ctx)
     total_swept = 0
     with session_factory() as session:
         while True:
             count = sweep_orphan_pending_assets(
                 session,
                 storage,
+                now=now,
                 max_age_hours=settings.orphan_asset_max_age_hours,
             )
             total_swept += count
