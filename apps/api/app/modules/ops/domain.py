@@ -29,6 +29,10 @@ OPS_METRICS_JUDGE_VERDICTS_KEY = "ops:metrics:judge_verdicts"
 OPS_METRICS_AI_TESTGEN_KEY = "ops:metrics:ai_testgen"
 OPS_METRICS_AI_TRANSLATIONS_KEY = "ops:metrics:ai_translations"
 OPS_METRICS_WS_4408_KEY = "ops:metrics:ws_close_4408"
+OPS_METRICS_WS_4408_EVENTS_KEY = "ops:metrics:ws_close_4408:events"
+OPS_ALERT_WS_4408_WINDOW_KEY = "ops:alerts:window:ws_close_4408"
+OPS_METRICS_WS_WORKER_CONNS_PREFIX = "ops:metrics:ws_worker_conns:"
+OPS_METRICS_WS_WORKERS_SET_KEY = "ops:metrics:ws_workers"
 OPS_METRICS_JUDGE_INFLIGHT_KEY = "ops:metrics:judge_inflight"
 OPS_METRICS_ALERT_EVAL_KEY = "ops:metrics:alert_eval"
 OPS_METRICS_ALERT_WEBHOOK_KEY = "ops:metrics:alert_webhook"
@@ -43,6 +47,7 @@ DISK_CRITICAL_PCT = 92.0
 HIGH_LANE_LATENCY_WARN_SECONDS = 15.0
 NORMAL_BACKLOG_WARN_COUNT = 50
 MYSQL_CONNECTIONS_WARN_PCT = 80.0
+WS_4408_DELTA_WARN_THRESHOLD = 5
 
 KNOWN_VERDICTS: tuple[str, ...] = ("AC", "WA", "TLE", "MLE", "RE", "CE", "OLE", "SE", "PA")
 KNOWN_TESTGEN_STATUSES: tuple[str, ...] = (
@@ -175,6 +180,8 @@ class AlertEvalContext:
     normal_backlog_sustained_threshold_seconds: float = 120.0
     se_min_samples: int = 10
     ws_4408_count: int = 0
+    ws_4408_5m_delta: int = 0
+    ws_4408_delta_threshold: int = WS_4408_DELTA_WARN_THRESHOLD
 
 
 @dataclass(frozen=True)
@@ -407,11 +414,19 @@ def _eval_data_disk_warn(ctx: AlertEvalContext) -> tuple[bool, str, str]:
 
 
 def _eval_ws_4408_slow_consumer(ctx: AlertEvalContext) -> tuple[bool, str, str]:
-    count = max(0, ctx.ws_4408_count)
+    delta = max(0, ctx.ws_4408_5m_delta)
+    threshold = max(1, ctx.ws_4408_delta_threshold)
+    total = max(0, ctx.ws_4408_count)
+    if delta >= threshold:
+        return (
+            True,
+            f"WebSocket 4408 slow-consumer disconnects reached {delta} in 5m (>= {threshold}, total {total})",
+            str(delta),
+        )
     return (
         False,
-        f"Phase 3 WebSocket 4408 slow-consumer stub (count={count})",
-        str(count),
+        f"WebSocket 4408 slow-consumer disconnects: {delta} in 5m (threshold >= {threshold}, total {total})",
+        str(delta),
     )
 
 
@@ -488,9 +503,9 @@ ALERT_RULE_SPECS: tuple[AlertRuleSpec, ...] = (
     ),
     AlertRuleSpec(
         rule="ws_4408_slow_consumer",
-        title="WebSocket 4408 Slow Consumers (Phase 3 Stub)",
+        title="WebSocket 4408 Slow Consumers",
         severity="warn",
-        threshold="Phase 3 stub (0 in Phase 1B)",
+        threshold="5m delta >= 5",
         evaluate=_eval_ws_4408_slow_consumer,
     ),
 )

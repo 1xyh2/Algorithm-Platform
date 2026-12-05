@@ -167,9 +167,10 @@ def update_admin_organization_status(
     audit_recorder: AuditRecorder = Depends(get_audit_recorder),
     db: Session = Depends(get_db),
 ) -> OrganizationStatusTransitionResponse:
+    redis_clients = request.app.state.redis_clients
     return transition_organization_status(
         db,
-        request.app.state.redis_clients.cache,
+        redis_clients.cache,
         org_id=org_id,
         new_status=payload.status,
         reason=payload.reason,
@@ -177,6 +178,7 @@ def update_admin_organization_status(
         actor_username=ctx.actor_user.username,
         actor_role=ctx.actor_user.role.value,
         audit_recorder=audit_recorder,
+        redis_realtime=redis_clients.effective_realtime,
     )
 
 

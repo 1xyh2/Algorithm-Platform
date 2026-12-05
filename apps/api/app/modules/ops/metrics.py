@@ -4,14 +4,18 @@ import json
 import math
 import threading
 import time
+import uuid
 from collections.abc import Mapping
 
 from redis import Redis
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.models.live_session import LiveSession
 from app.modules.ops.domain import (
     ALERT_RULE_SPECS,
     KNOWN_TESTGEN_STATUSES,
@@ -28,7 +32,10 @@ from app.modules.ops.domain import (
     OPS_METRICS_HTTP_REQUESTS_PREFIX,
     OPS_METRICS_JUDGE_INFLIGHT_KEY,
     OPS_METRICS_JUDGE_VERDICTS_KEY,
+    OPS_METRICS_WS_4408_EVENTS_KEY,
     OPS_METRICS_WS_4408_KEY,
+    OPS_METRICS_WS_WORKER_CONNS_PREFIX,
+    OPS_METRICS_WS_WORKERS_SET_KEY,
     OPS_WORKER_HEARTBEAT_KEY,
 )
 
@@ -519,13 +526,108 @@ def record_ai_translation_metric(redis_cache: Redis | None, status: str) -> None
     _safe_hincrby(redis_cache, OPS_METRICS_AI_TRANSLATIONS_KEY, label, 1)
 
 
-def record_ws_close_4408_metric(redis_cache: Redis | None, amount: int = 1) -> None:
+def record_ws_close_4408_metric(
+    redis_cache: Redis | None,
+    amount: int = 1,
+    *,
+    now_epoch: float | None = None,
+) -> None:
     if redis_cache is None or amount <= 0:
         return
+    ts = time.time() if now_epoch is None else float(now_epoch)
     try:
         redis_cache.incrby(OPS_METRICS_WS_4408_KEY, amount)
     except Exception:
         return
+    try:
+        zadd = getattr(redis_cache, "zadd", None)
+        if callable(zadd):
+            member = f"{int(ts * 1000)}:{uuid.uuid4().hex}:{int(amount)}"
+            zadd(OPS_METRICS_WS_4408_EVENTS_KEY, {member: ts})
+            zrem = getattr(redis_cache, "zremrangebyscore", None)
+            if callable(zrem):
+                zrem(OPS_METRICS_WS_4408_EVENTS_KEY, "-inf", ts - 900.0)
+            expire = getattr(redis_cache, "expire", None)
+            if callable(expire):
+                expire(OPS_METRICS_WS_4408_EVENTS_KEY, 1200)
+        else:
+            raw = redis_cache.get(OPS_METRICS_WS_4408_EVENTS_KEY)
+            events: list[list[float]] = []
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        events = [
+                            [float(item[0]), float(item[1])]
+                            for item in parsed
+                            if isinstance(item, list) and len(item) == 2 and float(item[0]) >= ts - 900.0
+                        ]
+                except (ValueError, TypeError):
+                    events = []
+            events.append([ts, float(amount)])
+            redis_cache.set(
+                OPS_METRICS_WS_4408_EVENTS_KEY,
+                json.dumps(events, separators=(",", ":")),
+                ex=1200,
+            )
+    except Exception:
+        return
+
+
+def read_active_live_sessions_count(db_engine: Engine | None) -> int:
+    if db_engine is None:
+        return 0
+    try:
+        with db_engine.connect() as conn:
+            val = conn.execute(
+                select(func.count(LiveSession.id)).where(LiveSession.status == "active")
+            ).scalar_one()
+            return max(0, int(val or 0))
+    except (OperationalError, ProgrammingError, Exception):
+        return 0
+
+
+def read_active_ws_connections_count(
+    redis_cache: Redis | None,
+    *,
+    local_fallback: int = 0,
+) -> int:
+    if redis_cache is None:
+        return max(0, local_fallback)
+    smembers = getattr(redis_cache, "smembers", None)
+    if not callable(smembers):
+        return max(0, local_fallback)
+    try:
+        worker_ids = smembers(OPS_METRICS_WS_WORKERS_SET_KEY)
+    except Exception:
+        return max(0, local_fallback)
+    if not worker_ids:
+        return max(0, local_fallback)
+
+    total = 0
+    stale: list[str] = []
+    for raw_wid in worker_ids:
+        wid = raw_wid.decode("utf-8", errors="ignore") if isinstance(raw_wid, bytes) else str(raw_wid)
+        try:
+            raw_val = redis_cache.get(f"{OPS_METRICS_WS_WORKER_CONNS_PREFIX}{wid}")
+        except Exception:
+            continue
+        if raw_val is None:
+            stale.append(wid)
+            continue
+        try:
+            total += max(0, int(raw_val))
+        except (TypeError, ValueError):
+            stale.append(wid)
+
+    if stale:
+        srem = getattr(redis_cache, "srem", None)
+        if callable(srem):
+            try:
+                srem(OPS_METRICS_WS_WORKERS_SET_KEY, *stale)
+            except Exception:
+                pass
+    return max(total, local_fallback)
 
 
 def record_alert_eval_metric(redis_cache: Redis | None, outcome: str) -> None:
@@ -635,6 +737,7 @@ def render_prometheus_metrics(
     redis_cache: Redis | None = None,
     http_collector: HttpMetricsStore | None = None,
     worker_heartbeat_age_seconds: float | None = None,
+    local_ws_connections: int = 0,
 ) -> str:
     lines: list[str] = [
         "# HELP platform_service_up Service process availability indicator.",
@@ -772,11 +875,22 @@ def render_prometheus_metrics(
     )
 
     ws_4408_total = _safe_get_int(redis_cache, OPS_METRICS_WS_4408_KEY, default=0)
+    live_sessions_active = read_active_live_sessions_count(db_engine)
+    ws_connections_active = read_active_ws_connections_count(
+        redis_cache,
+        local_fallback=local_ws_connections,
+    )
     lines.extend(
         [
-            "# HELP platform_ws_close_4408_total Total Phase 3 WebSocket 4408 slow-consumer disconnects.",
+            "# HELP platform_ws_close_4408_total Total WebSocket 4408 slow-consumer disconnects.",
             "# TYPE platform_ws_close_4408_total counter",
             f"platform_ws_close_4408_total {max(0, ws_4408_total)}",
+            "# HELP platform_live_sessions_active Current active classroom live sessions.",
+            "# TYPE platform_live_sessions_active gauge",
+            f"platform_live_sessions_active {max(0, live_sessions_active)}",
+            "# HELP platform_ws_connections_active Current active live-session WebSocket connections.",
+            "# TYPE platform_ws_connections_active gauge",
+            f"platform_ws_connections_active {max(0, ws_connections_active)}",
         ]
     )
 

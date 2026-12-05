@@ -143,6 +143,7 @@ def transition_organization_status(
     actor_username: str | None = None,
     actor_role: str | None = None,
     audit_recorder: AuditRecorder | None = None,
+    redis_realtime: Redis | None = None,
 ) -> OrganizationStatusTransitionResponse:
     org = lock_organization(db, org_id)
     if org is None:
@@ -153,6 +154,7 @@ def transition_organization_status(
     cleaned_reason = reason.strip() if isinstance(reason, str) and reason.strip() else None
 
     cancelled_jobs = 0
+    ended_live_session_public_ids: list[str] = []
     non_admin_user_ids: list[int] = []
     if new_status in (OrgStatus.SUSPENDED, OrgStatus.ARCHIVED):
         now = utc_now()
@@ -171,6 +173,19 @@ def transition_organization_status(
             )
         )
         cancelled_jobs = int(cancel_res.rowcount or 0)
+        from sqlalchemy import inspect as sa_inspect
+
+        bind = db.get_bind()
+        if bind is not None and sa_inspect(bind).has_table("live_sessions"):
+            from app.modules.live_sessions.service import end_active_org_live_sessions_in_tx
+
+            ended_live_session_public_ids = end_active_org_live_sessions_in_tx(
+                db,
+                org_id=org.id,
+                new_status=new_status,
+                actor_user_id=actor_user_id,
+                now_utc=now,
+            )
         non_admin_user_ids = [
             int(uid)
             for uid in db.execute(
@@ -199,12 +214,24 @@ def transition_organization_status(
                 "status": new_status.value,
                 "reason": cleaned_reason,
                 "cancelled_testcase_gen_jobs": cancelled_jobs,
+                "ended_live_sessions": len(ended_live_session_public_ids),
             },
         )
         stage_audit_event(db, audit_event, audit_recorder=audit_recorder)
 
     db.commit()
     db.refresh(org)
+
+    if ended_live_session_public_ids:
+        from app.modules.live_sessions.service import cleanup_ended_org_live_sessions_redis
+
+        cleanup_ended_org_live_sessions_redis(
+            redis_realtime if redis_realtime is not None else redis_cache,
+            public_ids=ended_live_session_public_ids,
+            end_reason=(
+                "org_suspended" if new_status == OrgStatus.SUSPENDED else "org_archived"
+            ),
+        )
 
     cancelled_rejudge_jobs = 0
     if new_status in (OrgStatus.SUSPENDED, OrgStatus.ARCHIVED):
@@ -281,6 +308,7 @@ def transition_organization_status(
         revoked_users=revoked_users,
         cancelled_testcase_gen_jobs=cancelled_jobs,
         cancelled_rejudge_jobs=cancelled_rejudge_jobs,
+        ended_live_sessions=len(ended_live_session_public_ids),
         published_lifecycle_event=published,
     )
 

@@ -35,6 +35,12 @@ from app.modules.judge_transport.consumer import (
     ResultDispatcher,
     ResultHandler,
 )
+from app.modules.live_sessions.watchdog import (
+    purge_expired_whiteboard_snapshots,
+    run_live_session_watchdog_once,
+    run_whiteboard_snapshot_gc_once,
+    sweep_stale_live_sessions,
+)
 from app.modules.ops.metrics import (
     PROMETHEUS_CONTENT_TYPE,
     HttpMetricsStore,
@@ -81,8 +87,10 @@ __all__ = [
     "purge_expired_org_exports",
     "purge_expired_staging_dirs",
     "purge_expired_trash_nodes",
+    "purge_expired_whiteboard_snapshots",
     "reconcile_platform_counters",
     "sweep_orphan_pending_assets",
+    "sweep_stale_live_sessions",
 ]
 
 logger = logging.getLogger(__name__)
@@ -201,6 +209,16 @@ def build_default_worker_tasks(
             name="contest_rejudge_dispatcher",
             interval_seconds=settings.contest_rejudge_poll_interval_seconds,
             run_once=drain_contest_rejudge_queues_once,
+        ),
+        WorkerTask(
+            name="live_session_watchdog",
+            interval_seconds=settings.live_session_watchdog_interval_seconds,
+            run_once=run_live_session_watchdog_once,
+        ),
+        WorkerTask(
+            name="whiteboard_snapshot_gc",
+            interval_seconds=settings.whiteboard_snapshot_gc_interval_seconds,
+            run_once=run_whiteboard_snapshot_gc_once,
         ),
     ]
 
