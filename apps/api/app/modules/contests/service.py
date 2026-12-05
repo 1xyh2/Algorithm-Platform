@@ -3570,6 +3570,103 @@ def list_student_contest_submissions(
     )
 
 
+PROBLEM_DISCUSSION_LOCKED_CODE = "PROBLEM_DISCUSSION_LOCKED_BY_CONTEST"
+PROBLEM_DISCUSSION_LOCKED_MESSAGE = "该题目正在本机构比赛中，讨论区暂已锁定"
+
+
+def is_problem_discussion_locked_for_org(
+    db: Session,
+    org_id: int,
+    problem_id: int,
+    now_utc: dt.datetime | None = None,
+) -> bool:
+    now = _effective_now(now_utc)
+    hit = db.execute(
+        select(ContestProblem.contest_id)
+        .join(Contest, Contest.id == ContestProblem.contest_id)
+        .where(
+            ContestProblem.problem_id == problem_id,
+            ContestProblem.org_id == org_id,
+            Contest.org_id == org_id,
+            Contest.status.in_((ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)),
+            Contest.start_at <= now,
+            Contest.end_at > now,
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    return hit is not None
+
+
+def get_locked_discussion_problem_ids_for_org(
+    db: Session,
+    org_id: int,
+    problem_ids: Sequence[int] | None = None,
+    now_utc: dt.datetime | None = None,
+) -> set[int]:
+    if problem_ids is not None and len(problem_ids) == 0:
+        return set()
+    now = _effective_now(now_utc)
+    filters: list[Any] = [
+        ContestProblem.org_id == org_id,
+        Contest.org_id == org_id,
+        Contest.status.in_((ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)),
+        Contest.start_at <= now,
+        Contest.end_at > now,
+    ]
+    if problem_ids is not None:
+        unique_ids = list(dict.fromkeys(int(pid) for pid in problem_ids))
+        filters.append(ContestProblem.problem_id.in_(unique_ids))
+    rows = db.execute(
+        select(ContestProblem.problem_id)
+        .join(Contest, Contest.id == ContestProblem.contest_id)
+        .where(*filters)
+        .distinct()
+    ).scalars().all()
+    return {int(pid) for pid in rows}
+
+
+def student_contest_problem_ids(ctx: AuthContext, *, now_utc: dt.datetime):
+    """Problems available through class membership or explicit contest registration."""
+    org_id = ctx.effective_org_id
+    participant = exists().where(
+        ContestParticipant.contest_id == Contest.id,
+        ContestParticipant.user_id == ctx.actor_user.id,
+        or_(
+            Contest.enrollment_mode != EnrollmentMode.CLASSES.value,
+            ContestParticipant.enrolled_via == EnrolledVia.WHITELIST.value,
+        ),
+    )
+    class_member = exists(
+        select(1)
+        .select_from(ContestTargetClass)
+        .join(ClassStudent, ClassStudent.class_id == ContestTargetClass.class_id)
+        .where(
+            ContestTargetClass.contest_id == Contest.id,
+            ContestTargetClass.org_id == org_id,
+            ClassStudent.org_id == org_id,
+            ClassStudent.student_id == ctx.actor_user.id,
+        )
+    )
+    return (
+        select(ContestProblem.problem_id)
+        .join(Contest, Contest.id == ContestProblem.contest_id)
+        .where(
+            ContestProblem.org_id == org_id,
+            Contest.org_id == org_id,
+            Contest.status != ContestStatus.DRAFT.value,
+            Contest.start_at <= now_utc,
+            or_(
+                Contest.upsolving_enabled.is_(True),
+                and_(
+                    Contest.status.in_((ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)),
+                    Contest.end_at > now_utc,
+                ),
+            ),
+            or_(participant, and_(Contest.enrollment_mode == EnrollmentMode.CLASSES.value, class_member)),
+        )
+    )
+
+
 def can_view_problem_via_started_contest(
     db: Session,
     ctx: AuthContext,
@@ -3581,6 +3678,9 @@ def can_view_problem_via_started_contest(
     if org_id is None:
         return False
     now = _effective_now(now_utc)
+    if ctx.actor_user.role == Role.STUDENT:
+        query = student_contest_problem_ids(ctx, now_utc=now)
+        return db.scalar(query.where(ContestProblem.problem_id == problem_id).limit(1)) is not None
     contests = (
         db.execute(
             select(Contest)

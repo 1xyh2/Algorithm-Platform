@@ -178,6 +178,7 @@ def list_moderation_logs(
     target_type: str | None = None,
     target_id: int | None = None,
     action: str | None = None,
+    actor_user_id: int | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[list[tuple[ModerationLog, User | None]], int]:
@@ -188,6 +189,8 @@ def list_moderation_logs(
         filters.append(ModerationLog.target_id == target_id)
     if action:
         filters.append(ModerationLog.action == action)
+    if actor_user_id is not None:
+        filters.append(ModerationLog.actor_user_id == actor_user_id)
 
     total = int(
         db.execute(

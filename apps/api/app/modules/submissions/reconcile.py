@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, case, func, select, text, update
 from sqlalchemy.orm import Session
 
+from app.models.community import (
+    CodeTemplate,
+    ContentUpvote,
+    DiscussionReply,
+    DiscussionThread,
+    TemplateComment,
+)
 from app.models.org_user import Organization
 from app.models.problem import MediaAsset, Problem, TestBundle
 from app.models.submission import Submission
@@ -25,6 +32,58 @@ logger = logging.getLogger(__name__)
 class ReconciliationReport:
     problems_updated: int
     organizations_updated: int
+    discussion_threads_reply_count_updated: int = 0
+    discussion_threads_upvote_count_updated: int = 0
+    discussion_replies_upvote_count_updated: int = 0
+    code_templates_upvote_count_updated: int = 0
+    template_comments_upvote_count_updated: int = 0
+
+
+def _reconcile_upvote_counter(
+    db: Session,
+    *,
+    is_mysql: bool,
+    model_cls: Any,
+    target_type: str,
+) -> int:
+    db.rollback()
+    target_ids = [
+        int(tid)
+        for tid in db.execute(select(model_cls.id).order_by(model_cls.id.asc())).scalars().all()
+    ]
+    db.rollback()
+
+    updated = 0
+    for target_id in target_ids:
+        db.rollback()
+        if is_mysql:
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+
+        row_stmt = select(model_cls.upvote_count).where(model_cls.id == target_id)
+        if is_mysql:
+            row_stmt = row_stmt.with_for_update()
+        cur_upvote = db.execute(row_stmt).scalar_one_or_none()
+        if cur_upvote is None:
+            db.rollback()
+            continue
+
+        exp_upvote = int(
+            db.execute(
+                select(func.count(ContentUpvote.user_id)).where(
+                    ContentUpvote.target_type == target_type,
+                    ContentUpvote.target_id == target_id,
+                )
+            ).scalar_one()
+        )
+        if int(cur_upvote) != exp_upvote:
+            db.execute(
+                update(model_cls)
+                .where(model_cls.id == target_id)
+                .values(upvote_count=exp_upvote)
+            )
+            updated += 1
+        db.commit()
+    return updated
 
 
 def _is_mysql_session(db: Session) -> bool:
@@ -164,10 +223,93 @@ def reconcile_platform_counters(db: Session) -> ReconciliationReport:
             organizations_updated += 1
         db.commit()
 
+    db.rollback()
+    thread_ids = [
+        int(tid)
+        for tid in db.execute(
+            select(DiscussionThread.id).order_by(DiscussionThread.id.asc())
+        ).scalars().all()
+    ]
+    db.rollback()
+
+    discussion_threads_reply_count_updated = 0
+    discussion_threads_upvote_count_updated = 0
+    for thread_id in thread_ids:
+        db.rollback()
+        if is_mysql:
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+
+        thread_stmt = select(
+            DiscussionThread.reply_count,
+            DiscussionThread.upvote_count,
+        ).where(DiscussionThread.id == thread_id)
+        if is_mysql:
+            thread_stmt = thread_stmt.with_for_update()
+        thread_row = db.execute(thread_stmt).one_or_none()
+        if thread_row is None:
+            db.rollback()
+            continue
+
+        exp_reply_cnt = int(
+            db.execute(
+                select(func.count(DiscussionReply.id)).where(
+                    DiscussionReply.thread_id == thread_id,
+                    DiscussionReply.deleted_at.is_(None),
+                )
+            ).scalar_one()
+        )
+        exp_upvote_cnt = int(
+            db.execute(
+                select(func.count(ContentUpvote.user_id)).where(
+                    ContentUpvote.target_type == "discussion_thread",
+                    ContentUpvote.target_id == thread_id,
+                )
+            ).scalar_one()
+        )
+        cur_reply_cnt, cur_upvote_cnt = int(thread_row[0]), int(thread_row[1])
+        if cur_reply_cnt != exp_reply_cnt or cur_upvote_cnt != exp_upvote_cnt:
+            db.execute(
+                update(DiscussionThread)
+                .where(DiscussionThread.id == thread_id)
+                .values(
+                    reply_count=exp_reply_cnt,
+                    upvote_count=exp_upvote_cnt,
+                )
+            )
+            if cur_reply_cnt != exp_reply_cnt:
+                discussion_threads_reply_count_updated += 1
+            if cur_upvote_cnt != exp_upvote_cnt:
+                discussion_threads_upvote_count_updated += 1
+        db.commit()
+
+    discussion_replies_upvote_count_updated = _reconcile_upvote_counter(
+        db,
+        is_mysql=is_mysql,
+        model_cls=DiscussionReply,
+        target_type="discussion_reply",
+    )
+    code_templates_upvote_count_updated = _reconcile_upvote_counter(
+        db,
+        is_mysql=is_mysql,
+        model_cls=CodeTemplate,
+        target_type="code_template",
+    )
+    template_comments_upvote_count_updated = _reconcile_upvote_counter(
+        db,
+        is_mysql=is_mysql,
+        model_cls=TemplateComment,
+        target_type="template_comment",
+    )
+
     db.expire_all()
     return ReconciliationReport(
         problems_updated=problems_updated,
         organizations_updated=organizations_updated,
+        discussion_threads_reply_count_updated=discussion_threads_reply_count_updated,
+        discussion_threads_upvote_count_updated=discussion_threads_upvote_count_updated,
+        discussion_replies_upvote_count_updated=discussion_replies_upvote_count_updated,
+        code_templates_upvote_count_updated=code_templates_upvote_count_updated,
+        template_comments_upvote_count_updated=template_comments_upvote_count_updated,
     )
 
 
@@ -179,5 +321,10 @@ def run_nightly_counter_reconciliation_once(ctx: WorkerContext) -> None:
         extra={
             "problems_updated": report.problems_updated,
             "organizations_updated": report.organizations_updated,
+            "discussion_threads_reply_count_updated": report.discussion_threads_reply_count_updated,
+            "discussion_threads_upvote_count_updated": report.discussion_threads_upvote_count_updated,
+            "discussion_replies_upvote_count_updated": report.discussion_replies_upvote_count_updated,
+            "code_templates_upvote_count_updated": report.code_templates_upvote_count_updated,
+            "template_comments_upvote_count_updated": report.template_comments_upvote_count_updated,
         },
     )
