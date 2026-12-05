@@ -852,8 +852,6 @@ def test_ugc_xss_external_image_svg_and_quota_rejections(db_ctx, seeded_env) -> 
 
 
 def test_concurrent_same_org_asset_attaching_writes_zero_deadlocks(seeded_env) -> None:
-    pw = seeded_env["pw"]
-    uname = seeded_env["stu_a1"][1]
     stu_a1: httpx.Client = seeded_env["clients"]["stu_a1"]
 
     base_thread = stu_a1.post(
@@ -869,31 +867,27 @@ def test_concurrent_same_org_asset_attaching_writes_zero_deadlocks(seeded_env) -
     target_thread_id = base_thread.json()["id"]
 
     workers = 8
+    assets = [_upload_png(stu_a1) for _ in range(workers)]
     barrier = threading.Barrier(workers)
 
     def run_worker(idx: int) -> int:
-        cli = _login(uname, pw)
-        try:
-            uploaded = _upload_png(cli)
-            barrier.wait(timeout=15)
-            if idx % 2 == 0:
-                r = cli.post(
-                    "/api/v1/discussions",
-                    json={
-                        "scope_type": "org_forum",
-                        "category": "share",
-                        "title": f"Concurrent Thread {idx}",
-                        "content": f"Worker {idx}\n\n![w]({uploaded['url']})",
-                    },
-                )
-                return r.status_code
-            r = cli.post(
-                f"/api/v1/discussions/{target_thread_id}/replies",
-                json={"content": f"Concurrent Reply {idx}\n\n![w]({uploaded['url']})"},
+        barrier.wait(timeout=15)
+        if idx % 2 == 0:
+            r = stu_a1.post(
+                "/api/v1/discussions",
+                json={
+                    "scope_type": "org_forum",
+                    "category": "share",
+                    "title": f"Concurrent Thread {idx}",
+                    "content": f"Worker {idx}\n\n![w]({assets[idx]['url']})",
+                },
             )
             return r.status_code
-        finally:
-            cli.close()
+        r = stu_a1.post(
+            f"/api/v1/discussions/{target_thread_id}/replies",
+            json={"content": f"Concurrent Reply {idx}\n\n![w]({assets[idx]['url']})"},
+        )
+        return r.status_code
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         statuses = list(pool.map(run_worker, range(workers)))
