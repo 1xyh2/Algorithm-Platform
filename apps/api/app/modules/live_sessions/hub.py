@@ -535,20 +535,21 @@ class SessionHub:
         cur_ver = self._last_stage_version_by_session.get(public_id, -1)
         if has_ver and cur_ver >= 0 and ver < cur_ver:
             return False
-        if has_ver and ver >= cur_ver:
-            self._last_stage_version_by_session[public_id] = ver
-        if is_full_stage and (not has_ver or ver >= cur_ver):
-            is_anon = bool(payload.get("anonymous", False))
-            self._last_stage_meta_by_session[public_id] = {
-                "stage_version": ver,
-                "mode": payload.get("mode"),
-                "anonymous": is_anon,
-                "anonymous_label": (
-                    payload.get("anonymous_label") or payload.get("student_display_label")
-                    if is_anon
-                    else None
-                ),
-            }
+        if is_full_stage:
+            if has_ver and ver >= cur_ver:
+                self._last_stage_version_by_session[public_id] = ver
+            if not has_ver or ver >= cur_ver:
+                is_anon = bool(payload.get("anonymous", False))
+                self._last_stage_meta_by_session[public_id] = {
+                    "stage_version": ver,
+                    "mode": payload.get("mode"),
+                    "anonymous": is_anon,
+                    "anonymous_label": (
+                        payload.get("anonymous_label") or payload.get("student_display_label")
+                        if is_anon
+                        else None
+                    ),
+                }
         return True
 
     def _enqueue_on_conn(
@@ -559,12 +560,20 @@ class SessionHub:
     ) -> EnqueueOutcome:
         if conn.closed_event.is_set() or conn.pending_close is not None:
             return EnqueueOutcome.ENQUEUED
-        if msg_type in _STAGE_VERSIONED_TYPES:
-            raw_ver = payload.get("stage_version")
+        if msg_type == "session.state_sync":
+            stage_obj = payload.get("stage")
+            raw_ver = stage_obj.get("stage_version") if isinstance(stage_obj, Mapping) else None
             if isinstance(raw_ver, int) and not isinstance(raw_ver, bool):
                 if raw_ver < conn.last_stage_version:
                     return EnqueueOutcome.ENQUEUED
                 if raw_ver > conn.last_stage_version:
+                    conn.last_stage_version = raw_ver
+        elif msg_type in _STAGE_VERSIONED_TYPES:
+            raw_ver = payload.get("stage_version")
+            if isinstance(raw_ver, int) and not isinstance(raw_ver, bool):
+                if raw_ver < conn.last_stage_version:
+                    return EnqueueOutcome.ENQUEUED
+                if msg_type == "stage.updated" and raw_ver > conn.last_stage_version:
                     conn.last_stage_version = raw_ver
         outbound_payload: dict[str, Any]
         if conn.role_in_session == RoleInSession.STUDENT:
@@ -1060,11 +1069,9 @@ class SessionHub:
     ) -> None:
         pub = conn.public_id
         self._connections_by_id[conn.conn_id] = conn
-        self._connections_by_session.setdefault(pub, set()).add(conn.conn_id)
 
         try:
             await self._ensure_session_subscription(pub)
-            await self._publish_worker_connection_gauge()
 
             if conn.role_in_session == RoleInSession.TEACHER:
                 await self._store.register_teacher_online(pub, conn.conn_id)
@@ -1085,6 +1092,11 @@ class SessionHub:
                     await self._store.set_share(pub, conn.user_id, existing_share)
                     await self._store.publish_teachers(pub, "share.roster_updated", existing_share)
 
+            state_sync = await self._build_state_sync_payload(conn, session_meta=session_meta)
+            self._enqueue_on_conn(conn, "session.state_sync", state_sync)
+            self._connections_by_session.setdefault(pub, set()).add(conn.conn_id)
+            await self._publish_worker_connection_gauge()
+
             conn.writer_task = asyncio.create_task(
                 self._writer_loop(conn),
                 name=f"live-ws-writer-{conn.conn_id[:8]}",
@@ -1094,9 +1106,6 @@ class SessionHub:
                 name=f"live-ws-hb-{conn.conn_id[:8]}",
             )
             conn.reader_task = asyncio.current_task()
-
-            state_sync = await self._build_state_sync_payload(conn, session_meta=session_meta)
-            self._enqueue_on_conn(conn, "session.state_sync", state_sync)
 
             while not conn.closed_event.is_set():
                 try:

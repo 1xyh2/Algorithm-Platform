@@ -260,9 +260,6 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "REDIS_REALTIME_URL must be a valid redis:// or rediss:// URL with a hostname"
                 )
-            raw_path_db = unquote(url_parts.path or "").replace("/", "").strip()
-            if raw_path_db and not raw_path_db.isdigit():
-                raise ValueError("REDIS_REALTIME_URL database index must be an integer")
             rt_host = raw_host.strip().lower()
             raw_port = parsed_kwargs.get("port", 6379)
             try:

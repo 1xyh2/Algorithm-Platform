@@ -1284,5 +1284,142 @@ def test_resumed_whiteboard_asset_attachment_policy() -> None:
                     now_utc=now,
                 )
             assert exc_org.value.status_code == 404
+
+            from app.modules.problems.assets_service import (
+                authorize_media_asset_read,
+                should_rebind_asset_to_whiteboard_snapshot,
+            )
+
+            snap2.expires_at = now + dt.timedelta(days=45)
+            db.flush()
+            attach_assets_to_target(
+                db,
+                public_ids=[a_s1.public_id, a_snap1.public_id],
+                target_type="live_whiteboard_snapshot",
+                target_id=snap2.id,
+                org_id=org1.id,
+                actor_user_id=teacher.id,
+                actor_role=Role.TEACHER,
+                allow_existing_asset=allow_fn,
+                rebind_existing_asset=lambda _db, asset: should_rebind_asset_to_whiteboard_snapshot(
+                    _db,
+                    asset,
+                    org_id=org1.id,
+                    class_id=cls1.id,
+                    new_expires_at=snap2.expires_at,
+                ),
+                now_utc=now,
+            )
+            assert a_s1.attached_target_type == "live_whiteboard_snapshot" and a_s1.attached_target_id == snap2.id
+            assert a_snap1.attached_target_type == "live_whiteboard_snapshot" and a_snap1.attached_target_id == snap2.id
+
+            # Purge expired original snapshot snap1; asset remains readable while snap2 is valid.
+            db.delete(snap1)
+            db.commit()
+            db.refresh(a_snap1)
+            admin_user = User(
+                org_id=org1.id, username="adm_asset", display_name="Adm", password_hash="x",
+                role="org_admin", status="active", must_change_password=False,
+            )
+            db.add(admin_user)
+            db.commit()
+            authorize_media_asset_read(
+                db,
+                ctx=_ctx_for(admin_user),
+                asset=a_snap1,
+                now_utc=now + dt.timedelta(days=31),
+            )
     finally:
         engine.dispose()
+
+
+def test_stage_sync_ordering_and_custom_run_does_not_suppress_stage_update(
+    sample_settings: Settings,
+) -> None:
+    from app.modules.live_sessions.hub import SessionHub, WsConnection
+
+    hub = SessionHub(
+        session_factory=lambda: None,  # type: ignore[arg-type]
+        async_redis_realtime=None,  # type: ignore[arg-type]
+        async_redis_cache=None,  # type: ignore[arg-type]
+        sync_redis_cache=None,  # type: ignore[arg-type]
+        settings=sample_settings,
+    )
+    conn = WsConnection(
+        conn_id="conn-stu-1",
+        public_id="pub-order-1",
+        live_session_id=1,
+        org_id=1,
+        class_id=1,
+        user_id=42,
+        username="stu42",
+        display_name="Student 42",
+        actor_role=Role.STUDENT,
+        role_in_session=RoleInSession.STUDENT,
+        websocket=None,  # type: ignore[arg-type]
+    )
+
+    def _drain_types(q: BoundedOutboundQueue) -> list[str]:
+        out: list[str] = []
+        while (item := q.pop_left()) is not None:
+            out.append(item.msg_type)
+        return out
+
+    # Full stage v2 followed by stale state_sync v1 must drop stale state_sync.
+    hub._enqueue_on_conn(
+        conn,
+        "stage.updated",
+        {"mode": "whiteboard", "anonymous": False, "stage_version": 2},
+    )
+    hub._enqueue_on_conn(
+        conn,
+        "session.state_sync",
+        {"stage": {"mode": "idle", "anonymous": False, "stage_version": 1}},
+    )
+    queued_types = _drain_types(conn.queue)
+    assert queued_types == ["stage.updated"]
+    assert conn.last_stage_version == 2
+
+    # Custom run overlay with higher version must NOT suppress full stage.updated v3.
+    hub._observe_stage_meta(
+        "pub-order-1",
+        {"mode": "whiteboard", "anonymous": False, "stage_version": 2},
+        is_full_stage=True,
+    )
+    assert hub._observe_stage_meta(
+        "pub-order-1",
+        {"custom_run_id": 1, "stage_version": 4},
+        is_full_stage=False,
+    ) is True
+    assert hub._observe_stage_meta(
+        "pub-order-1",
+        {"mode": "showcase_code", "anonymous": True, "stage_version": 3},
+        is_full_stage=True,
+    ) is True
+
+    hub._enqueue_on_conn(
+        conn,
+        "stage.custom_run",
+        {"custom_run_id": 1, "stage_version": 4, "anonymous": True},
+    )
+    hub._enqueue_on_conn(
+        conn,
+        "stage.updated",
+        {"mode": "showcase_code", "anonymous": True, "stage_version": 3},
+    )
+    queued_types_2 = _drain_types(conn.queue)
+    assert queued_types_2 == ["stage.custom_run", "stage.updated"]
+    assert conn.last_stage_version == 3
+
+
+def test_redis_realtime_url_signed_positive_db_parity(
+    base_env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s1 = _make_settings(base_env, monkeypatch, REDIS_REALTIME_URL="redis://redis-cache:6379/+1")
+    assert s1.effective_redis_realtime_url() == "redis://redis-cache:6379/+1"
+    s2 = _make_settings(base_env, monkeypatch, REDIS_REALTIME_URL="redis://redis-cache:6379/%2B1")
+    assert s2.effective_redis_realtime_url() == "redis://redis-cache:6379/%2B1"
+    s3 = _make_settings(base_env, monkeypatch, REDIS_REALTIME_URL="redis://redis-cache:6379/+1?db=2")
+    assert s3.effective_redis_realtime_url() == "redis://redis-cache:6379/+1?db=2"
+

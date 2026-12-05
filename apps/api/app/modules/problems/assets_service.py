@@ -131,6 +131,34 @@ def is_asset_attached_to_class_live_resource(
     return False
 
 
+def should_rebind_asset_to_whiteboard_snapshot(
+    db: Session,
+    asset: MediaAsset,
+    *,
+    org_id: int,
+    class_id: int,
+    new_expires_at: dt.datetime,
+) -> bool:
+    if (
+        asset.status != "attached"
+        or asset.org_id != org_id
+        or asset.problem_id is not None
+        or asset.attached_target_id is None
+    ):
+        return False
+    if asset.attached_target_type == "live_session":
+        session = db.get(LiveSession, asset.attached_target_id)
+        return session is not None and session.org_id == org_id and session.class_id == class_id
+    if asset.attached_target_type == "live_whiteboard_snapshot":
+        snapshot = db.get(LiveWhiteboardSnapshot, asset.attached_target_id)
+        if snapshot is None:
+            return True
+        if snapshot.org_id != org_id or snapshot.class_id != class_id:
+            return False
+        return normalize_utc_naive(snapshot.expires_at) <= normalize_utc_naive(new_expires_at)
+    return False
+
+
 def _deny_unregistered_target(
     _db: Session,
     _ctx: AuthContext,
@@ -257,6 +285,7 @@ def attach_assets_to_target(
     actor_role: Role,
     allow_already_attached_to_targets: Iterable[tuple[str, int]] = (),
     allow_existing_asset: Callable[[Session, MediaAsset], bool] | None = None,
+    rebind_existing_asset: Callable[[Session, MediaAsset], bool] | None = None,
     now_utc: dt.datetime | None = None,
 ) -> list[MediaAsset]:
     if target_type not in PHASE3_ATTACHED_TARGET_TYPES:
@@ -286,6 +315,7 @@ def attach_assets_to_target(
         raise ApiError(404, "ASSET_NOT_FOUND", "Referenced media asset not found")
 
     pending_to_attach: list[MediaAsset] = []
+    existing_to_rebind: list[MediaAsset] = []
     resolved_assets: list[MediaAsset] = []
     org_storage_deltas: dict[int, int] = defaultdict(int)
     now = normalize_utc_naive(now_utc) if now_utc is not None else utc_now()
@@ -311,9 +341,13 @@ def attach_assets_to_target(
                 and (asset.attached_target_type, int(asset.attached_target_id))
                 in allowed_existing_targets
             ):
+                if rebind_existing_asset is not None and rebind_existing_asset(db, asset):
+                    existing_to_rebind.append(asset)
                 resolved_assets.append(asset)
                 continue
             if allow_existing_asset is not None and allow_existing_asset(db, asset):
+                if rebind_existing_asset is not None and rebind_existing_asset(db, asset):
+                    existing_to_rebind.append(asset)
                 resolved_assets.append(asset)
                 continue
             raise ApiError(
@@ -334,6 +368,26 @@ def attach_assets_to_target(
 
         pending_to_attach.append(asset)
         resolved_assets.append(asset)
+
+    if existing_to_rebind:
+        rebind_ids = [asset.id for asset in existing_to_rebind]
+        db.execute(
+            update(MediaAsset)
+            .where(
+                MediaAsset.id.in_(rebind_ids),
+                MediaAsset.status == "attached",
+                MediaAsset.problem_id.is_(None),
+            )
+            .values(
+                attached_target_type=target_type,
+                attached_target_id=target_id,
+                attached_at=now,
+            )
+        )
+        for asset in existing_to_rebind:
+            asset.attached_target_type = target_type
+            asset.attached_target_id = target_id
+            asset.attached_at = now
 
     if pending_to_attach:
         pending_ids = [asset.id for asset in pending_to_attach]

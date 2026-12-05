@@ -56,6 +56,7 @@ from app.modules.orgs.service import get_authorized_teach_class, get_org_class_o
 from app.modules.problems.assets_service import (
     attach_assets_to_target,
     is_asset_attached_to_class_live_resource,
+    should_rebind_asset_to_whiteboard_snapshot,
 )
 
 logger = logging.getLogger(__name__)
@@ -514,6 +515,13 @@ def end_live_session_internal(
                                 org_id=session.org_id,
                                 class_id=session.class_id,
                             ),
+                            rebind_existing_asset=lambda _db, asset: should_rebind_asset_to_whiteboard_snapshot(
+                                _db,
+                                asset,
+                                org_id=session.org_id,
+                                class_id=session.class_id,
+                                new_expires_at=snap.expires_at,
+                            ),
                             now_utc=now,
                         )
                     auto_snapshot_id = snap.id
@@ -853,6 +861,13 @@ def create_manual_whiteboard_snapshot(
                     asset,
                     org_id=scoped.org_id,
                     class_id=session.class_id,
+                ),
+                rebind_existing_asset=lambda _db, asset: should_rebind_asset_to_whiteboard_snapshot(
+                    _db,
+                    asset,
+                    org_id=scoped.org_id,
+                    class_id=session.class_id,
+                    new_expires_at=snap.expires_at,
                 ),
                 now_utc=now,
             )

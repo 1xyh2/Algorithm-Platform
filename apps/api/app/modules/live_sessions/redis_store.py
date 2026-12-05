@@ -589,7 +589,8 @@ class AsyncLiveSessionStore:
                 try:
                     await pipe.watch(key)
                     stage = _decode_json_dict(await pipe.get(key), default_stage_state())
-                    next_version = int(stage.get("stage_version") or 0) + 1
+                    stage_version = int(stage.get("stage_version") or 0)
+                    custom_run_version = int(stage.get("custom_run_version") or 0) + 1
                     is_anon = bool(stage.get("anonymous", False))
                     run_payload = {
                         **dict(base_run_payload),
@@ -600,11 +601,12 @@ class AsyncLiveSessionStore:
                             if is_anon
                             else None
                         ),
-                        "stage_version": next_version,
+                        "stage_version": stage_version,
+                        "custom_run_version": custom_run_version,
                         "updated_at": updated_at,
                     }
                     stage["custom_run"] = run_payload
-                    stage["stage_version"] = next_version
+                    stage["custom_run_version"] = custom_run_version
                     stage["updated_at"] = updated_at
                     pipe.multi()
                     pipe.set(key, _encode_json(stage), ex=LIVE_SESSION_REDIS_TTL_SECONDS)
