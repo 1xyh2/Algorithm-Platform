@@ -36,7 +36,7 @@ export interface MonacoCodeEditorProps {
   onSaveShortcut?: () => void;
   liveShareAdapter?: LiveShareAdapter;
   onLiveShareReady?: (bridge: LiveShareAdapter) => void;
-  insertSnippetRef?: MutableRefObject<((snippet: string) => void) | null>;
+  insertSnippetRef?: MutableRefObject<((snippet: string) => boolean) | null>;
   policyHooks?: WorkspacePolicyHooks;
 }
 
@@ -85,19 +85,26 @@ export function MonacoCodeEditor({
     insertSnippetPropRef.current = insertSnippetRef;
     const editor = editorInstanceRef.current;
     if (insertSnippetRef && editor) {
-      insertSnippetRef.current = (snippet: string) => {
+      insertSnippetRef.current = (snippet: string): boolean => {
+        if (effectiveReadOnlyRef.current) {
+          return false;
+        }
         const selection = editor.getSelection();
         const model = editor.getModel();
         if (!model) {
-          return;
+          return false;
         }
         const range = selection ?? model.getFullModelRange();
         editor.pushUndoStop();
-        editor.executeEdits("template-insert", [
+        const applied = editor.executeEdits("template-insert", [
           { range, text: snippet, forceMoveMarkers: true },
         ]);
         editor.pushUndoStop();
+        if (!applied) {
+          return false;
+        }
         editor.focus();
+        return true;
       };
     }
     return () => {
@@ -119,6 +126,8 @@ export function MonacoCodeEditor({
 
   const monacoLanguage = WORKSPACE_LANGUAGES[language].monacoLanguage;
   const effectiveReadOnly = readOnly || remoteLock !== null;
+  const effectiveReadOnlyRef = useRef(effectiveReadOnly);
+  effectiveReadOnlyRef.current = effectiveReadOnly;
   const editorPropValue = remoteLock !== null ? remoteLock.frozenValue : value;
 
   useEffect(() => {
@@ -148,19 +157,26 @@ export function MonacoCodeEditor({
 
     editorInstanceRef.current = editor;
     if (insertSnippetPropRef.current) {
-      insertSnippetPropRef.current.current = (snippet: string) => {
+      insertSnippetPropRef.current.current = (snippet: string): boolean => {
+        if (effectiveReadOnlyRef.current) {
+          return false;
+        }
         const selection = editor.getSelection();
         const model = editor.getModel();
         if (!model) {
-          return;
+          return false;
         }
         const range = selection ?? model.getFullModelRange();
         editor.pushUndoStop();
-        editor.executeEdits("template-insert", [
+        const applied = editor.executeEdits("template-insert", [
           { range, text: snippet, forceMoveMarkers: true },
         ]);
         editor.pushUndoStop();
+        if (!applied) {
+          return false;
+        }
         editor.focus();
+        return true;
       };
     }
 

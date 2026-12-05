@@ -924,3 +924,88 @@ test("out-of-range annotations clamp strictly to [1, lineCount] without huge map
   assert.equal(emptyIndexed.annotationsByLine.size, 0);
   assert.equal(emptyIndexed.annotationsEndingAt.size, 0);
 });
+
+test("offline stop suppresses restored share on reconnect until stop flushes", () => {
+  let state = createInitialLiveSessionState();
+  state = reduceLiveSessionState(state, { kind: "local.share_start", fileKey: "file-a" }, 100);
+  state = reduceLiveSessionState(
+    state,
+    { kind: "server.frame", frame: { v: 1, type: "share.started", seq: 1, ts: null, payload: {} } },
+    110,
+  );
+  assert.equal(state.studentSelf.sharing, true);
+  assert.equal(state.studentSelf.shared_file_key, "file-a");
+
+  // Disconnected file switch fails to send share.stop, setting pendingStopOnReconnect.
+  state = reduceLiveSessionState(
+    state,
+    { kind: "local.share_stopped", pendingStopOnReconnect: true, viaTakeoverReclaim: true },
+    120,
+  );
+  assert.equal(state.studentSelf.sharing, false);
+  assert.equal(state.studentSelf.pending_stop_on_reconnect, true);
+
+  // Reconnect hydrates with server still reporting sharing + takeover inside 30s grace.
+  state = reduceLiveSessionState(
+    state,
+    {
+      kind: "server.frame",
+      frame: {
+        v: 1,
+        type: "session.state_sync",
+        seq: 2,
+        ts: null,
+        payload: {
+          role_in_session: "student",
+          session: { id: 1, public_id: "pub", org_id: 1, class_id: 1, class_name: "C", status: "active" },
+          stage: { mode: "idle" },
+          whiteboard: { active_page_id: "page-1", pages: [] },
+          self_state: {
+            sharing: true,
+            share_status: "active",
+            under_takeover: true,
+            takeover: { student_id: 1, teacher_id: 2, teacher_conn_id: "c", teacher_name: "T", revision: 3 },
+          },
+        },
+      },
+    },
+    130,
+  );
+  assert.equal(state.studentSelf.sharing, false);
+  assert.equal(state.studentSelf.under_takeover, false);
+  assert.equal(state.studentSelf.shared_file_key, null);
+  assert.equal(state.studentSelf.pending_stop_on_reconnect, true);
+});
+
+test("stop followed immediately by reshare preserves new shared_file_key across old share.stopped ack", () => {
+  let state = createInitialLiveSessionState();
+  state = reduceLiveSessionState(state, { kind: "local.share_start", fileKey: "file-a" }, 100);
+  state = reduceLiveSessionState(
+    state,
+    { kind: "server.frame", frame: { v: 1, type: "share.started", seq: 1, ts: null, payload: {} } },
+    110,
+  );
+  // Stop file A, then immediately start file B before server acks share.stopped.
+  state = reduceLiveSessionState(state, { kind: "local.share_stopped" }, 120);
+  state = reduceLiveSessionState(state, { kind: "local.share_start", fileKey: "file-b" }, 125);
+  assert.equal(state.studentSelf.pending_share_file_key, "file-b");
+
+  // Stale share.stopped for file A arrives after local.share_start(file-b).
+  state = reduceLiveSessionState(
+    state,
+    { kind: "server.frame", frame: { v: 1, type: "share.stopped", seq: 2, ts: null, payload: {} } },
+    130,
+  );
+  assert.equal(state.studentSelf.pending_share_file_key, "file-b");
+  assert.equal(state.studentSelf.shared_file_key, "file-b");
+
+  // share.started for file B arrives and must retain shared_file_key = file-b.
+  state = reduceLiveSessionState(
+    state,
+    { kind: "server.frame", frame: { v: 1, type: "share.started", seq: 3, ts: null, payload: {} } },
+    140,
+  );
+  assert.equal(state.studentSelf.sharing, true);
+  assert.equal(state.studentSelf.shared_file_key, "file-b");
+  assert.equal(state.studentSelf.pending_share_file_key, null);
+});

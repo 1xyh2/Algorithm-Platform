@@ -173,6 +173,9 @@ export interface StudentSelfState {
   sharing: boolean;
   share_status: "active" | "reconnecting" | null;
   shared_file_key: string | null;
+  pending_share_file_key: string | null;
+  pending_stop_on_reconnect: boolean;
+  pending_stop_via_reclaim: boolean;
   hand_raised: boolean;
   cadence_ms: number;
   under_takeover: boolean;
@@ -245,8 +248,16 @@ export type LiveSessionAction =
   | { kind: "ws.closed"; closeCode: number | null; closeReason: string | null }
   | { kind: "server.frame"; frame: LiveServerEnvelope }
   | { kind: "local.share_start"; fileKey: string }
-  | { kind: "local.share_stopped" }
-  | { kind: "local.takeover_reclaimed"; stopSharing: boolean }
+  | {
+      kind: "local.share_stopped";
+      pendingStopOnReconnect?: boolean;
+      viaTakeoverReclaim?: boolean;
+    }
+  | {
+      kind: "local.takeover_reclaimed";
+      stopSharing: boolean;
+      pendingStopOnReconnect?: boolean;
+    }
   | { kind: "local.dismiss_invite" }
   | { kind: "local.clear_error" }
   | { kind: "local.set_hand_raised"; raised: boolean }
@@ -606,6 +617,9 @@ export function createInitialLiveSessionState(): LiveSessionClientState {
       sharing: false,
       share_status: null,
       shared_file_key: null,
+      pending_share_file_key: null,
+      pending_stop_on_reconnect: false,
+      pending_stop_via_reclaim: false,
       hand_raised: false,
       cadence_ms: DEFAULT_SHARE_CADENCE_MS,
       under_takeover: false,
@@ -1089,7 +1103,11 @@ function areAnnotationListsEqual(
 function clearStudentShareState(
   state: LiveSessionClientState,
   extraStudentSelf?: Partial<StudentSelfState>,
+  options?: { preservePendingStart?: boolean },
 ): LiveSessionClientState {
+  const pendingKey = options?.preservePendingStart
+    ? state.studentSelf.pending_share_file_key
+    : null;
   return {
     ...state,
     shareGeneration: state.shareGeneration + 1,
@@ -1099,7 +1117,10 @@ function clearStudentShareState(
       ...state.studentSelf,
       sharing: false,
       share_status: null,
-      shared_file_key: null,
+      shared_file_key: pendingKey,
+      pending_share_file_key: pendingKey,
+      pending_stop_on_reconnect: false,
+      pending_stop_via_reclaim: false,
       hand_raised: false,
       under_takeover: false,
       takeover: null,
@@ -1145,7 +1166,10 @@ function reduceServerFrame(
 
     if (roleInSession === "student") {
       const myTakeover = parseTakeoverLease(selfRec?.takeover);
-      const isSharing = Boolean(selfRec?.sharing);
+      const serverSharing = Boolean(selfRec?.sharing);
+      const mustSuppressForPendingStop =
+        state.studentSelf.pending_stop_on_reconnect && serverSharing;
+      const isSharing = serverSharing && !mustSuppressForPendingStop;
       return {
         ...state,
         connectionStatus: "connected",
@@ -1161,14 +1185,21 @@ function reduceServerFrame(
         studentSelf: {
           ...state.studentSelf,
           sharing: isSharing,
-          share_status:
-            selfRec?.share_status === "reconnecting"
+          share_status: !isSharing
+            ? null
+            : selfRec?.share_status === "reconnecting"
               ? "reconnecting"
               : selfRec?.share_status === "active"
                 ? "active"
                 : null,
-          shared_file_key: isSharing ? state.studentSelf.shared_file_key : null,
-          hand_raised: Boolean(selfRec?.hand_raised),
+          shared_file_key: isSharing
+            ? (state.studentSelf.shared_file_key ?? state.studentSelf.pending_share_file_key)
+            : state.studentSelf.pending_share_file_key,
+          pending_stop_on_reconnect: mustSuppressForPendingStop,
+          pending_stop_via_reclaim: mustSuppressForPendingStop
+            ? (state.studentSelf.pending_stop_via_reclaim || Boolean(selfRec?.under_takeover))
+            : false,
+          hand_raised: isSharing && Boolean(selfRec?.hand_raised),
           cadence_ms: asPositiveInt(selfRec?.cadence_ms) ?? DEFAULT_SHARE_CADENCE_MS,
           under_takeover: isSharing && Boolean(selfRec?.under_takeover) && myTakeover !== null,
           takeover: isSharing ? myTakeover : null,
@@ -1255,6 +1286,8 @@ function reduceServerFrame(
   }
 
   if (type === "share.started") {
+    const resolvedFileKey =
+      state.studentSelf.pending_share_file_key ?? state.studentSelf.shared_file_key;
     return {
       ...state,
       shareGeneration: state.shareGeneration + 1,
@@ -1264,6 +1297,10 @@ function reduceServerFrame(
         ...state.studentSelf,
         sharing: true,
         share_status: "active",
+        shared_file_key: resolvedFileKey,
+        pending_share_file_key: null,
+        pending_stop_on_reconnect: false,
+        pending_stop_via_reclaim: false,
         pending_invite: null,
         last_force_stop: null,
       },
@@ -1271,7 +1308,7 @@ function reduceServerFrame(
   }
 
   if (type === "share.stopped") {
-    return clearStudentShareState(state);
+    return clearStudentShareState(state, undefined, { preservePendingStart: true });
   }
 
   if (type === "share.set_cadence") {
@@ -1626,7 +1663,7 @@ function reduceServerFrame(
   if (type === "takeover.released" || type === "takeover.reclaimed") {
     if (state.roleInSession === "student") {
       if (type === "takeover.reclaimed" && Boolean(payload.stop_sharing)) {
-        return clearStudentShareState(state);
+        return clearStudentShareState(state, undefined, { preservePendingStart: true });
       }
       return {
         ...state,
@@ -1860,15 +1897,24 @@ export function reduceLiveSessionState(
         studentSelf: {
           ...state.studentSelf,
           shared_file_key: action.fileKey,
+          pending_share_file_key: action.fileKey,
+          pending_stop_on_reconnect: false,
+          pending_stop_via_reclaim: false,
           pending_invite: null,
           last_force_stop: null,
         },
       };
     case "local.share_stopped":
-      return clearStudentShareState(state);
+      return clearStudentShareState(state, {
+        pending_stop_on_reconnect: Boolean(action.pendingStopOnReconnect),
+        pending_stop_via_reclaim: Boolean(action.viaTakeoverReclaim),
+      });
     case "local.takeover_reclaimed":
       if (action.stopSharing) {
-        return clearStudentShareState(state);
+        return clearStudentShareState(state, {
+          pending_stop_on_reconnect: Boolean(action.pendingStopOnReconnect),
+          pending_stop_via_reclaim: Boolean(action.pendingStopOnReconnect),
+        });
       }
       return {
         ...state,

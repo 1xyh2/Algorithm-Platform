@@ -107,7 +107,7 @@ export interface WorkspaceEditorPaneProps {
   onInspectSubmissionDetail?: (detail: SubmissionDetail) => void;
   onReportDataIssue?: (detail: SubmissionDetail) => void;
   flushSaveRef?: MutableRefObject<(() => Promise<WorkspaceFileDetail | null>) | null>;
-  insertSnippetRef?: MutableRefObject<((snippet: string) => void) | null>;
+  insertSnippetRef?: MutableRefObject<((snippet: string) => boolean) | null>;
 }
 
 const POLL_FALLBACK_INTERVAL_MS = 500;
@@ -1700,20 +1700,20 @@ export function WorkspaceEditorPane({
             ? "Conflict"
             : "Save failed";
 
-  const monacoInsertRef = useRef<((snippet: string) => void) | null>(null);
+  const monacoInsertRef = useRef<((snippet: string) => boolean) | null>(null);
 
   useEffect(() => {
     if (!insertSnippetRef) {
       return undefined;
     }
-    insertSnippetRef.current = (snippet: string) => {
+    insertSnippetRef.current = (snippet: string): boolean => {
       if (monacoInsertRef.current) {
-        monacoInsertRef.current(snippet);
-        return;
+        return monacoInsertRef.current(snippet);
       }
       const prev = contentRef.current;
       const next = prev ? `${prev}\n${snippet}` : snippet;
       handleEditorChange(next);
+      return true;
     };
     return () => {
       insertSnippetRef.current = null;

@@ -75,6 +75,9 @@ export function WorkspaceLiveBar({
   const liveShareBridgeRef = useRef<LiveShareAdapter | null>(liveShareBridge);
   const sharingRef = useRef<boolean>(false);
   const sharedFileKeyRef = useRef<string | null>(null);
+  const pendingShareFileKeyRef = useRef<string | null>(null);
+  const pendingStopOnReconnectRef = useRef<boolean>(false);
+  const pendingStopViaReclaimRef = useRef<boolean>(false);
   const underTakeoverRef = useRef<boolean>(false);
   const cadenceMsRef = useRef<number>(DEFAULT_SHARE_CADENCE_MS);
   const applyingRemoteEditRef = useRef<boolean>(false);
@@ -91,6 +94,9 @@ export function WorkspaceLiveBar({
   liveShareBridgeRef.current = liveShareBridge;
   sharingRef.current = liveState.studentSelf.sharing;
   sharedFileKeyRef.current = liveState.studentSelf.shared_file_key;
+  pendingShareFileKeyRef.current = liveState.studentSelf.pending_share_file_key;
+  pendingStopOnReconnectRef.current = liveState.studentSelf.pending_stop_on_reconnect;
+  pendingStopViaReclaimRef.current = liveState.studentSelf.pending_stop_via_reclaim;
   underTakeoverRef.current = liveState.studentSelf.under_takeover;
   cadenceMsRef.current = liveState.studentSelf.cadence_ms;
 
@@ -174,6 +180,9 @@ export function WorkspaceLiveBar({
     lastAppliedShareGenRef.current = 0;
     sharingRef.current = false;
     sharedFileKeyRef.current = null;
+    pendingShareFileKeyRef.current = null;
+    pendingStopOnReconnectRef.current = false;
+    pendingStopViaReclaimRef.current = false;
     underTakeoverRef.current = false;
     clearPendingCodeUpdate();
 
@@ -186,28 +195,78 @@ export function WorkspaceLiveBar({
       onAction: (action) => {
         if (action.kind === "server.frame") {
           const { type, payload } = action.frame;
-          const stopShareFrame =
+          const forceStopOrEnd = type === "share.force_stopped" || type === "session.ended";
+          const softStopAck =
             type === "share.stopped" ||
-            type === "share.force_stopped" ||
-            type === "session.ended" ||
             (type === "takeover.reclaimed" && Boolean(payload.stop_sharing));
-          const stateSyncNotSharing =
+          const selfRec =
             type === "session.state_sync" &&
             payload.role_in_session === "student" &&
-            !(
-              typeof payload.self_state === "object" &&
-              payload.self_state !== null &&
-              Boolean((payload.self_state as Record<string, unknown>).sharing)
-            );
-          if (stopShareFrame || stateSyncNotSharing) {
+            typeof payload.self_state === "object" &&
+            payload.self_state !== null
+              ? (payload.self_state as Record<string, unknown>)
+              : null;
+          const stateSyncSharing = selfRec !== null && Boolean(selfRec.sharing);
+          const stateSyncNotSharing = selfRec !== null && !stateSyncSharing;
+          const stateSyncMustStop =
+            stateSyncSharing &&
+            (pendingStopOnReconnectRef.current ||
+              sharedFileKeyRef.current === null ||
+              sharedFileKeyRef.current !== activeFileKeyRef.current);
+
+          if (stateSyncMustStop) {
+            clearPendingCodeUpdate();
+            const useReclaim =
+              Boolean(selfRec?.under_takeover) || pendingStopViaReclaimRef.current;
+            const flushed = useReclaim
+              ? client.sendTakeoverReclaim(true)
+              : client.sendShareStop();
+            pendingStopOnReconnectRef.current = !flushed;
+            pendingStopViaReclaimRef.current = !flushed && useReclaim;
+            sharingRef.current = false;
+            underTakeoverRef.current = false;
+            sharedFileKeyRef.current = null;
+            pendingShareFileKeyRef.current = null;
+            lastAppliedTakeoverRevRef.current = 0;
+            liveShareBridgeRef.current?.setRemoteEditLock(false);
+            liveShareBridgeRef.current?.applyRemoteAnnotations([]);
+            dispatch(action);
+            dispatch({
+              kind: "local.share_stopped",
+              pendingStopOnReconnect: !flushed,
+              viaTakeoverReclaim: !flushed && useReclaim,
+            });
+            return;
+          }
+
+          if (forceStopOrEnd || stateSyncNotSharing) {
             clearPendingCodeUpdate();
             sharingRef.current = false;
             underTakeoverRef.current = false;
             sharedFileKeyRef.current = null;
+            pendingShareFileKeyRef.current = null;
+            pendingStopOnReconnectRef.current = false;
+            pendingStopViaReclaimRef.current = false;
+            lastAppliedTakeoverRevRef.current = 0;
+            liveShareBridgeRef.current?.setRemoteEditLock(false);
+            liveShareBridgeRef.current?.applyRemoteAnnotations([]);
+          } else if (softStopAck) {
+            clearPendingCodeUpdate();
+            sharingRef.current = false;
+            underTakeoverRef.current = false;
+            if (pendingShareFileKeyRef.current === null) {
+              sharedFileKeyRef.current = null;
+            }
             lastAppliedTakeoverRevRef.current = 0;
             liveShareBridgeRef.current?.setRemoteEditLock(false);
             liveShareBridgeRef.current?.applyRemoteAnnotations([]);
           } else if (type === "share.started") {
+            if (pendingShareFileKeyRef.current !== null) {
+              sharedFileKeyRef.current = pendingShareFileKeyRef.current;
+              pendingShareFileKeyRef.current = null;
+            }
+            pendingStopOnReconnectRef.current = false;
+            pendingStopViaReclaimRef.current = false;
             lastAppliedTakeoverRevRef.current = 0;
           }
         }
@@ -423,18 +482,24 @@ export function WorkspaceLiveBar({
       return;
     }
     clearPendingCodeUpdate();
-    if (decision.viaTakeoverReclaim || underTakeoverRef.current) {
-      wsClientRef.current?.sendTakeoverReclaim(true);
-    } else {
-      wsClientRef.current?.sendShareStop();
-    }
+    const useReclaim = decision.viaTakeoverReclaim || underTakeoverRef.current;
+    const sent = useReclaim
+      ? Boolean(wsClientRef.current?.sendTakeoverReclaim(true))
+      : Boolean(wsClientRef.current?.sendShareStop());
     liveShareBridge?.setRemoteEditLock(false);
     liveShareBridge?.applyRemoteAnnotations([]);
     sharingRef.current = false;
     underTakeoverRef.current = false;
     sharedFileKeyRef.current = null;
+    pendingShareFileKeyRef.current = null;
+    pendingStopOnReconnectRef.current = !sent;
+    pendingStopViaReclaimRef.current = !sent && useReclaim;
     lastAppliedTakeoverRevRef.current = 0;
-    dispatch({ kind: "local.share_stopped" });
+    dispatch({
+      kind: "local.share_stopped",
+      pendingStopOnReconnect: !sent,
+      viaTakeoverReclaim: !sent && useReclaim,
+    });
   }, [
     clearPendingCodeUpdate,
     currentFileKey,
@@ -465,6 +530,9 @@ export function WorkspaceLiveBar({
     latestCodeRef.current = currentCode;
     lastCodeSentAtRef.current = Date.now();
     sharedFileKeyRef.current = currentFileKey;
+    pendingShareFileKeyRef.current = currentFileKey;
+    pendingStopOnReconnectRef.current = false;
+    pendingStopViaReclaimRef.current = false;
     lastAppliedTakeoverRevRef.current = 0;
     dispatch({ kind: "local.share_start", fileKey: currentFileKey });
     wsClientRef.current?.sendShareStart({
@@ -478,14 +546,17 @@ export function WorkspaceLiveBar({
 
   const handleStopSharing = () => {
     clearPendingCodeUpdate();
+    const sent = Boolean(wsClientRef.current?.sendShareStop());
     sharingRef.current = false;
     underTakeoverRef.current = false;
     sharedFileKeyRef.current = null;
+    pendingShareFileKeyRef.current = null;
+    pendingStopOnReconnectRef.current = !sent;
+    pendingStopViaReclaimRef.current = false;
     lastAppliedTakeoverRevRef.current = 0;
     liveShareBridge?.setRemoteEditLock(false);
     liveShareBridge?.applyRemoteAnnotations([]);
-    dispatch({ kind: "local.share_stopped" });
-    wsClientRef.current?.sendShareStop();
+    dispatch({ kind: "local.share_stopped", pendingStopOnReconnect: !sent });
   };
 
   const handleToggleRaiseHand = () => {
@@ -495,16 +566,23 @@ export function WorkspaceLiveBar({
   };
 
   const handleReclaim = (stopSharing: boolean) => {
-    wsClientRef.current?.sendTakeoverReclaim(stopSharing);
+    const sent = Boolean(wsClientRef.current?.sendTakeoverReclaim(stopSharing));
     liveShareBridge?.setRemoteEditLock(false);
     underTakeoverRef.current = false;
     if (stopSharing) {
       clearPendingCodeUpdate();
       sharingRef.current = false;
       sharedFileKeyRef.current = null;
+      pendingShareFileKeyRef.current = null;
+      pendingStopOnReconnectRef.current = !sent;
+      pendingStopViaReclaimRef.current = !sent;
       lastAppliedTakeoverRevRef.current = 0;
       liveShareBridge?.applyRemoteAnnotations([]);
-      dispatch({ kind: "local.share_stopped" });
+      dispatch({
+        kind: "local.share_stopped",
+        pendingStopOnReconnect: !sent,
+        viaTakeoverReclaim: !sent,
+      });
     } else {
       dispatch({ kind: "local.takeover_reclaimed", stopSharing: false });
     }

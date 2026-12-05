@@ -146,7 +146,7 @@ export function WorkspaceIdeView({
   >(null);
   const initialTemplateHandledRef = useRef<number | null>(null);
   const flushSaveRef = useRef<(() => Promise<WorkspaceFileDetail | null>) | null>(null);
-  const insertSnippetRef = useRef<((snippet: string) => void) | null>(null);
+  const insertSnippetRef = useRef<((snippet: string) => boolean) | null>(null);
   const fileLoadSeqRef = useRef(0);
 
   useEffect(() => {
@@ -287,8 +287,7 @@ export function WorkspaceIdeView({
       if (!allowed) {
         return false;
       }
-      insertSnippetRef.current?.(template.code);
-      return true;
+      return insertSnippetRef.current?.(template.code) ?? false;
     },
     [verifyTemplateImportAllowed],
   );
