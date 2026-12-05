@@ -8,6 +8,29 @@ async function login(page: Page, username: string) {
   await expect(page).not.toHaveURL(/\/login/);
 }
 
+async function expectPaint(page: Page, color: "ink" | "red") {
+  const canvas = page.locator(".excalidraw canvas.static");
+  await expect
+    .poll(() =>
+      canvas.evaluate((canvas: HTMLCanvasElement, color) => {
+        const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+        let pixels = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i],
+            g = data[i + 1],
+            b = data[i + 2];
+          if (
+            data[i + 3] > 200 &&
+            (color === "red" ? r > 230 && g < 30 && b < 30 : Math.max(r, g, b) < 140)
+          )
+            pixels++;
+        }
+        return pixels;
+      }, color),
+    )
+    .toBeGreaterThan(30);
+}
+
 test("teacher drawing, pasted image, student viewport and class snapshot work offline", async ({
   browser,
   baseURL,
@@ -89,6 +112,24 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await expect(studentZoom).toHaveText(nextZoom);
     await expect(follow).toBeHidden();
 
+    await student.reload();
+    await expectPaint(student, "ink");
+    await teacher.getByTestId("wb-page-tab-1").click();
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("Page 1");
+    await teacher.getByTestId("wb-page-tab-2").click();
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("Page 2");
+    await expectPaint(student, "ink");
+    await expectPaint(teacher, "ink");
+
+    // Keep the file ID pending across several whiteboard flush intervals.
+    await teacher.route(
+      "**/api/v1/assets",
+      async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        await route.continue();
+      },
+      { times: 1 },
+    );
     const upload = teacher.waitForResponse(
       (r) => r.url().endsWith("/api/v1/assets") && r.request().method() === "POST",
     );
@@ -96,21 +137,40 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
       (r) => r.request().method() === "GET" && /\/api\/v1\/assets\/[a-f0-9-]+$/.test(r.url()),
     );
     await drawing.click();
-    await teacher.evaluate(async () => {
+    const pastedPng = await teacher.evaluate(async () => {
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 32;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "red";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       const png = await new Promise<Blob>((resolve) =>
         canvas.toBlob((b) => resolve(b!), "image/png"),
       );
       const clipboard = new DataTransfer();
       clipboard.items.add(new File([png], "diagram.png", { type: "image/png" }));
       document.activeElement!.dispatchEvent(
-        new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }),
+        new ClipboardEvent("paste", {
+          clipboardData: clipboard,
+          bubbles: true,
+          cancelable: true,
+        }),
       );
+      return Array.from(new Uint8Array(await png.arrayBuffer()));
     });
-    expect((await upload).status()).toBe(201);
+    const uploadResponse = await upload;
+    expect(uploadResponse.status()).toBe(201);
+    const uploaded = await uploadResponse.json();
     expect((await studentImage).status()).toBe(200);
     await expect.poll(() => outbound.some((f) => f.includes("/api/v1/assets/"))).toBe(true);
+    await expectPaint(teacher, "red");
+    await expectPaint(student, "red");
+    const sentImages = outbound
+      .map((frame) => JSON.parse(frame))
+      .filter((frame) => frame.type === "wb.elements_delta")
+      .flatMap((frame) => frame.payload.elements)
+      .filter((el) => el.type === "image");
+    expect(sentImages.length).toBeGreaterThan(0);
+    expect(sentImages.every((el) => el.fileId)).toBe(true);
     await teacher.getByTestId("wb-save-snapshot-btn").click();
     await teacher.getByLabel("Snapshot label").fill("Algorithm exercise");
     await teacher.getByLabel("PNG preview").check();
@@ -118,7 +178,19 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await teacher.getByRole("button", { name: "Save", exact: true }).click();
     const response = await snapshot;
     expect(response.status()).toBe(201);
-    const { id, class_id, page_count, preview_asset_url } = await response.json();
+    const { id, class_id, page_count, preview_asset_url, scene } = await response.json();
+    const saved = scene.pages_data[scene.active_page_id];
+    expect(Object.values(saved.elements)).toContainEqual(
+      expect.objectContaining({
+        type: "image",
+        isDeleted: false,
+        fileId: uploaded.public_id,
+      }),
+    );
+    expect(saved.files[uploaded.public_id].url).toBe(uploaded.url);
+    const asset = await student.request.get(saved.files[uploaded.public_id].url);
+    expect(asset.status()).toBe(200);
+    expect(await asset.body()).toEqual(Buffer.from(pastedPng));
     expect(page_count).toBe(2);
     expect(preview_asset_url).toMatch(/^\/api\/v1\/assets\//);
     const reviewPath = `/classes/${class_id}/whiteboard-snapshots/${id}`;
@@ -132,11 +204,14 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await student.goto(reviewPath);
     await expect(student.getByRole("heading", { name: "Algorithm exercise" })).toBeVisible();
     await expect(viewing).toBeVisible();
+    await expectPaint(student, "red");
     await student.getByRole("button", { name: "Page 1" }).click();
     await expect(student.getByRole("button", { name: "Page 1" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
+    await student.getByRole("button", { name: "Page 2" }).click();
+    await expectPaint(student, "red");
     await teacher.getByTestId("end-live-session-btn").click();
     await teacher.getByTestId("live-session-resume-snapshot-select").selectOption(String(id));
     await teacher.getByTestId("start-live-session-btn").click();
@@ -144,6 +219,10 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     activeSession = (await teacher.getByTestId("tb-session-public-id").innerText()).trim();
     await teacher.getByTestId("board-mode-whiteboard").click();
     await expect(teacher.getByTestId("wb-page-tab-2")).toHaveAttribute("aria-selected", "true");
+    await expectPaint(teacher, "red");
+    await teacher.getByTestId("wb-broadcast-toggle-btn").click();
+    await student.goto(`/live/${activeSession}`);
+    await expectPaint(student, "red");
     expect(outbound.filter((f) => /data:image\//i.test(f))).toEqual([]);
     expect(external).toEqual([]);
     expect(errors).toEqual([]);

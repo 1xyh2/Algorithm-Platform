@@ -61,6 +61,7 @@ async function readImage(id: string, url: string, signal: AbortSignal): Promise<
 }
 
 export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
+  const editor = useRef<ExcalidrawImperativeAPI | null>(null);
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [error, setError] = useState("");
   const [following, setFollowing] = useState(true);
@@ -150,6 +151,8 @@ export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
       dirty.current = false;
       for (const el of api.getSceneElementsIncludingDeleted()) {
         if (!newerElement(el, known.current.get(el.id))) continue;
+        // Excalidraw mutates this placeholder when generateIdForFile resolves.
+        if (el.type === "image" && !el.fileId && !el.isDeleted) continue;
         const json = JSON.stringify(el);
         const size = new TextEncoder().encode(json).length + 256;
         if (size > 62 * 1024 || /data:image\//i.test(json)) {
@@ -372,7 +375,9 @@ export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
         onKeyDownCapture={startManualNavigation}
       >
         <Excalidraw
-          excalidrawAPI={setApi}
+          excalidrawAPI={(instance) => {
+            editor.current = instance;
+          }}
           viewModeEnabled={!client}
           validateEmbeddable={false}
           onPaste={async ({ files }) => {
@@ -401,6 +406,8 @@ export function ExcalidrawWhiteboard({ board, client, review, save }: Props) {
             return asset.public_id;
           }}
           onChange={() => {
+            // The API exists before async initialization. Changes start after it finishes.
+            if (!api) setApi(editor.current);
             dirty.current = true;
           }}
           onScrollChange={(scrollX, scrollY, zoom) => {
