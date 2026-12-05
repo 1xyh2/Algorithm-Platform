@@ -38,6 +38,7 @@ from app.modules.import_tokens.router import router as import_tokens_router
 from app.modules.importer.router import router as importer_router
 from app.modules.live_sessions.hub import SessionHub
 from app.modules.live_sessions.router import router as live_sessions_router
+from app.modules.moderation.router import router as moderation_router
 from app.modules.ops.metrics import HttpMetricsStore, MetricsMiddleware
 from app.modules.ops.router import router as ops_router
 from app.modules.org_exports.router import router as org_exports_router
@@ -50,6 +51,7 @@ from app.modules.problems.router import router as problems_router
 from app.modules.problems.tags_router import router as topic_tags_router
 from app.modules.profiles.router import router as profiles_router
 from app.modules.submissions.router import router as submissions_router
+from app.modules.templates.router import router as templates_router
 from app.modules.testcase_gen.router import router as testcase_gen_router
 from app.modules.translation.router import router as translation_router
 from app.modules.workspace.router import router as workspace_router
@@ -150,6 +152,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(contests_router)
     app.include_router(attendance_router)
     app.include_router(live_sessions_router)
+    app.include_router(moderation_router)
+    app.include_router(templates_router)
     app.include_router(homepages_router)
     app.include_router(workspace_router)
     app.include_router(custom_runs_router)
