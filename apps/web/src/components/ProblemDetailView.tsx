@@ -7,6 +7,8 @@ import { useActingOrg } from "@/components/AppShell";
 import { DataIssueReportModal } from "@/components/DataIssueReportModal";
 import { EditProposalModal } from "@/components/EditProposalModal";
 import { WorkspaceLiveBar } from "@/components/live/WorkspaceLiveBar";
+import { ProblemDiscussionPanel } from "@/components/ProblemDiscussionPanel";
+import { ProblemRelatedTemplatesPanel } from "@/components/ProblemRelatedTemplatesPanel";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { WorkspaceEditorPane } from "@/components/WorkspaceEditorPane";
@@ -62,7 +64,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
   const [liveShareBridge, setLiveShareBridge] = useState<LiveShareAdapter | null>(null);
   const flushSaveRef = useRef<(() => Promise<WorkspaceFileDetail | null>) | null>(null);
 
-  const [leftTab, setLeftTab] = useState<"statement" | "submissions">("statement");
+  const [leftTab, setLeftTab] = useState<"statement" | "submissions" | "discussion">("statement");
   const [historyScope, setHistoryScope] = useState<"mine" | "org">("mine");
   const [submissions, setSubmissions] = useState<SubmissionSummary[]>([]);
   const [submissionsTotal, setSubmissionsTotal] = useState(0);
@@ -493,6 +495,16 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
               >
                 Submissions{submissionsTotal > 0 ? ` (${submissionsTotal})` : ""}
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={leftTab === "discussion"}
+                data-testid="problem-tab-discussion"
+                className={`btn btn-sm ${leftTab === "discussion" ? "btn-primary" : ""}`}
+                onClick={() => setLeftTab("discussion")}
+              >
+                Discussion
+              </button>
             </div>
           </div>
           <div className="row-actions">
@@ -541,7 +553,21 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
         ) : null}
 
         {leftTab === "statement" ? (
-          <ProblemStatementPanel problem={problem} />
+          <>
+            <ProblemStatementPanel problem={problem} />
+            <ProblemRelatedTemplatesPanel
+              tags={problem.tags}
+              actingOrgId={isSuperAdmin ? actingOrgId : undefined}
+              needsActingOrg={isSuperAdmin && actingOrgId === null}
+            />
+          </>
+        ) : leftTab === "discussion" ? (
+          <ProblemDiscussionPanel
+            problemCode={problem.problem_code}
+            isTeacherOrAbove={isTeacherOrAbove}
+            actingOrgId={isSuperAdmin ? actingOrgId : undefined}
+            needsActingOrg={isSuperAdmin && actingOrgId === null}
+          />
         ) : (
           <section className="card" data-testid="problem-submissions-panel">
             <div className="card-header-row" style={{ marginBottom: 12 }}>

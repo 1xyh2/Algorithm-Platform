@@ -19,11 +19,14 @@ def get_moderation_logs(
     target_type: str | None = Query(default=None),
     target_id: int | None = Query(default=None, ge=1),
     action: str | None = Query(default=None),
+    actor_user_id: int | None = Query(default=None, ge=1),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     scoped: OrgScopedAuthContext = Depends(require_org_scope(Role.TEACHER)),
     db: Session = Depends(get_db),
 ) -> ModerationLogListResponse:
+    if actor_user_id is not None and not scoped.auth.has_role_at_least(Role.ORG_ADMIN):
+        raise ApiError(403, "FORBIDDEN", "Only administrators may filter moderation logs by actor")
     if target_type is not None and target_type not in MODERATION_TARGET_TYPES:
         raise ApiError(422, "INVALID_TARGET_TYPE", "Unsupported moderation target_type")
     if action is not None and action not in MODERATION_ACTIONS:
@@ -35,6 +38,7 @@ def get_moderation_logs(
         target_type=target_type,
         target_id=target_id,
         action=action,
+        actor_user_id=actor_user_id,
         page=page,
         page_size=page_size,
     )
