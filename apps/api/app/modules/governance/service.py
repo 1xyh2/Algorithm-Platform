@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from redis import Redis
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -1405,7 +1405,9 @@ def _restore_rejudge_enqueue_failure(
         sub.total_cases = snapshot.total_cases
         sub.is_terminal = snapshot.is_terminal
         sub.finished_at = snapshot.finished_at
-        db.flush()
+        db.commit()
+        if is_mysql_session(db):
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
         recompute_problem_and_user_status(
             db,
             problem_id=problem_id,
@@ -1535,10 +1537,13 @@ def rejudge_practice_submissions(
         org_by_user[sub.user_id] = sub.org_id
 
     if jobs_to_enqueue:
-        db.flush()
+        rejudge_problem_id = int(problem.id)
+        db.commit()
+        if is_mysql_session(db):
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
         recompute_problem_and_user_status(
             db,
-            problem_id=problem.id,
+            problem_id=rejudge_problem_id,
             user_ids=affected_user_ids,
             fallback_org_by_user=org_by_user,
         )

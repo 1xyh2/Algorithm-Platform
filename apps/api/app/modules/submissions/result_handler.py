@@ -166,8 +166,6 @@ def recompute_problem_and_user_status(
         Submission.finished_at,
         Submission.created_at,
     ).where(*sub_filters)
-    if is_mysql:
-        sub_rows_stmt = sub_rows_stmt.with_for_update(read=True)
     terminal_rows = db.execute(sub_rows_stmt).all()
 
     total_cnt = len(terminal_rows)
@@ -657,12 +655,10 @@ def _apply_terminal_event(
                                 post_commit_recompute_single = None
         elif rejudge:
             db.flush()
-            recompute_problem_and_user_status(
-                db,
-                problem_id=submission.problem_id,
-                user_ids=[submission.user_id],
-                fallback_org_by_user={submission.user_id: submission.org_id},
-                now=finished_at,
+            post_commit_recompute_single = (
+                int(submission.problem_id),
+                int(submission.user_id),
+                submission.org_id,
             )
         else:
             counter_values: dict[str, Any] = {
@@ -688,6 +684,7 @@ def _apply_terminal_event(
         db.flush()
         post_commit_user_id = submission.user_id
         post_commit_submission_id = submission.id
+        post_commit_problem_id = submission.problem_id
         if detail is not None:
             detail_response = submission_to_detail(submission, detail)
             post_commit_payload = {
@@ -697,29 +694,28 @@ def _apply_terminal_event(
 
         db.commit()
 
-        if submission.context_type == "contest" and submission.context_id is not None:
-            if post_commit_backfill_contest_id is not None:
-                from app.modules.contests.lifecycle import backfill_contest_problem_counters
+        if post_commit_backfill_contest_id is not None:
+            from app.modules.contests.lifecycle import backfill_contest_problem_counters
 
-                backfill_contest_problem_counters(
-                    db,
-                    contest_id=post_commit_backfill_contest_id,
-                    now=finished_at,
-                    force_recompute=post_commit_backfill_force,
-                )
-            elif post_commit_recompute_single is not None:
-                b_pid, b_uid, b_org = post_commit_recompute_single
-                bind = db.get_bind()
-                if bind is not None and bind.dialect.name == "mysql":
-                    db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
-                recompute_problem_and_user_status(
-                    db,
-                    problem_id=b_pid,
-                    user_ids=[b_uid],
-                    fallback_org_by_user={b_uid: b_org},
-                    now=finished_at,
-                )
-                db.commit()
+            backfill_contest_problem_counters(
+                db,
+                contest_id=post_commit_backfill_contest_id,
+                now=finished_at,
+                force_recompute=post_commit_backfill_force,
+            )
+        elif post_commit_recompute_single is not None:
+            b_pid, b_uid, b_org = post_commit_recompute_single
+            bind = db.get_bind()
+            if bind is not None and bind.dialect.name == "mysql":
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+            recompute_problem_and_user_status(
+                db,
+                problem_id=b_pid,
+                user_ids=[b_uid],
+                fallback_org_by_user={b_uid: b_org},
+                now=finished_at,
+            )
+            db.commit()
 
         logger.info(
             "submission terminal result persisted",
@@ -727,7 +723,7 @@ def _apply_terminal_event(
                 "submission_id": post_commit_submission_id,
                 "judge_job_id": event.job_id,
                 "user_id": post_commit_user_id,
-                "problem_id": submission.problem_id,
+                "problem_id": post_commit_problem_id,
                 "verdict": verdict,
                 "raw_score": raw_score,
                 "max_score": max_score,
