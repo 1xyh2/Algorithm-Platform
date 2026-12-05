@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { WorkspaceLiveBar } from "@/components/live/WorkspaceLiveBar";
 import { MonacoCodeEditor } from "@/components/MonacoCodeEditor";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
 import { WorkspaceEditorPane } from "@/components/WorkspaceEditorPane";
@@ -43,6 +44,7 @@ import {
 } from "@/lib/workspace-domain";
 import {
   DEFAULT_WORKSPACE_POLICY_HOOKS,
+  type LiveShareAdapter,
   type WorkspacePolicyHooks,
 } from "@/lib/workspace-seams";
 
@@ -125,9 +127,16 @@ export function WorkspaceIdeView({
   const [previewProblem, setPreviewProblem] = useState<ProblemDetail | null>(null);
   const [loadingProblem, setLoadingProblem] = useState(false);
   const [problemDrawerError, setProblemDrawerError] = useState<string | null>(null);
+  const [liveShareBridge, setLiveShareBridge] = useState<LiveShareAdapter | null>(null);
 
   const flushSaveRef = useRef<(() => Promise<WorkspaceFileDetail | null>) | null>(null);
   const fileLoadSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!activeFile || examLock !== null) {
+      setLiveShareBridge(null);
+    }
+  }, [activeFile, examLock]);
 
   const isTreeLocked = policyHooks.isWorkspaceTreeLocked || examLock !== null;
   const effectivePolicyHooks = useMemo<WorkspacePolicyHooks>(
@@ -812,6 +821,19 @@ export function WorkspaceIdeView({
         </div>
       </div>
 
+      <WorkspaceLiveBar
+        userRole={user.role}
+        examLocked={examLock !== null}
+        liveShareBridge={liveShareBridge}
+        activeFileKey={activeFile ? `file:${activeFile.node.id}` : null}
+        activeFileName={activeFile?.node.name ?? null}
+        activeLanguage={
+          activeFile ? normalizeWorkspaceLanguage(activeFile.node.language) : preferredLanguage
+        }
+        activeProblemCode={activeFile?.node.problem_code ?? null}
+        fallbackCode={activeFile?.content ?? ""}
+      />
+
       {examLock ? (
         <div className="ws-exam-lock-banner" role="status" data-testid="workspace-exam-lock-banner">
           <div>
@@ -987,6 +1009,7 @@ export function WorkspaceIdeView({
             preferredLanguage={preferredLanguage}
             actingOrgId={isSuperAdmin ? actingOrgId : undefined}
             policyHooks={effectivePolicyHooks}
+            onLiveShareReady={setLiveShareBridge}
             flushSaveRef={flushSaveRef}
             onFileMaterialized={handleFileMaterialized}
             onFileUpdated={handleFileUpdated}
