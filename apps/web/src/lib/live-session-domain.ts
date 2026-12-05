@@ -221,6 +221,7 @@ export interface LiveSessionClientState {
   session: LiveSessionMeta | null;
   stage: LiveBroadcastStage;
   whiteboard: LiveWhiteboardState;
+  pendingPageCommand: WhiteboardPageCommand | null;
   rosterByStudentId: Record<number, LiveRosterShare>;
   codeByStudentId: Record<number, LiveCodeSnapshot>;
   annotationsByStudentId: Record<number, LiveAnnotation[]>;
@@ -242,7 +243,12 @@ export interface LiveServerEnvelope {
   payload: Record<string, unknown>;
 }
 
+export type WhiteboardPageCommand =
+  | { kind: "create" }
+  | { kind: "select" | "delete"; pageId: string };
+
 export type LiveSessionAction =
+  | { kind: "local.wb_page_sent"; command: WhiteboardPageCommand }
   | { kind: "ws.connecting" }
   | { kind: "ws.open" }
   | { kind: "ws.reconnecting"; closeCode?: number | null; closeReason?: string | null }
@@ -605,6 +611,7 @@ export function createInitialLiveSessionState(): LiveSessionClientState {
     session: null,
     stage: createDefaultStage(),
     whiteboard: createDefaultWhiteboard(),
+    pendingPageCommand: null,
     rosterByStudentId: {},
     codeByStudentId: {},
     annotationsByStudentId: {},
@@ -1179,6 +1186,7 @@ function reduceServerFrame(
         session: sessionMeta,
         stage,
         whiteboard,
+        pendingPageCommand: null,
         stateSyncGeneration: state.stateSyncGeneration + 1,
         shareGeneration: isSharing ? state.shareGeneration : state.shareGeneration + 1,
         lastRemoteEditRevision: isSharing ? state.lastRemoteEditRevision : 0,
@@ -1262,6 +1270,7 @@ function reduceServerFrame(
       session: sessionMeta,
       stage,
       whiteboard,
+      pendingPageCommand: null,
       rosterByStudentId: nextRoster,
       codeByStudentId: nextCodeByStudentId,
       annotationsByStudentId: nextAnnotationsByStudentId,
@@ -1777,8 +1786,16 @@ function reduceServerFrame(
       page_version: payload.page_version ?? 0,
       viewport: state.whiteboard.viewport,
     });
+    const pending = state.pendingPageCommand;
+    const confirmed =
+      (type === "wb.page_created" && pending?.kind === "create") ||
+      (type === "wb.page_selected" &&
+        pending?.kind === "select" && pending.pageId === payload.page_id) ||
+      (type === "wb.page_deleted" &&
+        pending?.kind === "delete" && pending.pageId === payload.deleted_page_id);
     return {
       ...state,
+      pendingPageCommand: confirmed ? null : pending,
       whiteboard: nextWb,
     };
   }
@@ -1903,6 +1920,8 @@ export function reduceLiveSessionState(
     }
     case "server.frame":
       return reduceServerFrame(state, action.frame, nowMs);
+    case "local.wb_page_sent":
+      return { ...state, pendingPageCommand: action.command };
     case "local.share_start":
       return {
         ...state,

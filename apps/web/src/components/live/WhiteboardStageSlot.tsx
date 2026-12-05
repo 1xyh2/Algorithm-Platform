@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WhiteboardCanvas } from "./WhiteboardCanvas";
-import type { LiveSessionMeta, LiveWhiteboardState } from "@/lib/live-session-domain";
+import type { BoardWorkspaceMode, LiveWhiteboardState, WhiteboardPageCommand } from "@/lib/live-session-domain";
 import type { LiveSessionWsClient } from "@/lib/live-ws-client";
 
 export interface WhiteboardStageSlotProps {
-  session: LiveSessionMeta;
+  sessionPublicId: string;
   wsClient: LiveSessionWsClient | null;
   whiteboard: LiveWhiteboardState;
-  mode: "whiteboard" | "split";
+  mode: BoardWorkspaceMode;
+  pendingCommand: WhiteboardPageCommand | null;
+  sendPageCommand: (command: WhiteboardPageCommand) => boolean;
   isOnAir: boolean;
   onSaveSnapshot?: (label?: string, preview?: string) => Promise<void>;
   onToggleBroadcastWhiteboard?: () => void;
@@ -20,10 +22,12 @@ export function WhiteboardStageSlot(props: WhiteboardStageSlotProps) {
 }
 
 function WhiteboardPage({
-  session,
+  sessionPublicId,
   wsClient,
   whiteboard,
   mode,
+  pendingCommand,
+  sendPageCommand,
   isOnAir,
   onSaveSnapshot,
   onToggleBroadcastWhiteboard,
@@ -33,41 +37,50 @@ function WhiteboardPage({
 
   const prepareToLeave = useRef<(() => Promise<void>) | null>(null);
   const navigating = useRef(false);
-  const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [changing, setChanging] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState("");
+  const [delayed, setDelayed] = useState<WhiteboardPageCommand | null>(null);
+  const changing = preparing || pendingCommand !== null;
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     navigating.current = false;
-    clearTimeout(timeout.current);
   }, []);
+  useEffect(() => {
+    if (!pendingCommand) return;
+    const timeout = setTimeout(() => setDelayed(pendingCommand), 5000);
+    return () => clearTimeout(timeout);
+  }, [pendingCommand]);
 
-  async function changePage(send: () => boolean) {
-    if (navigating.current) return;
+  async function changePage(command: WhiteboardPageCommand) {
+    if (navigating.current || pendingCommand) return;
     navigating.current = true;
-    setChanging(true);
+    setPreparing(true);
     setError("");
     try {
       await prepareToLeave.current?.();
       if (!navigating.current) return;
-      if (!send()) throw new Error("Could not change pages. Check your connection and try again.");
-      timeout.current = setTimeout(() => {
-        setError("Still waiting for the server. Reload the board to see the current page.");
-      }, 5000);
+      if (!sendPageCommand(command))
+        throw new Error("Could not change pages. Check your connection and try again.");
     } catch (err) {
-      if (!navigating.current) return;
+      if (navigating.current)
+        setError(err instanceof Error ? err.message : "Could not sync this page.");
+    } finally {
       navigating.current = false;
-      setChanging(false);
-      setError(err instanceof Error ? err.message : "Could not sync this page.");
+      setPreparing(false);
     }
   }
 
+  // Keep the source editor alive while it drains uploads, including after a failed attempt.
+  if (mode === "grid" && !preparing && !error) return null;
+
   return (
     <section
+      style={mode === "grid" ? { display: "none" } : undefined}
+      inert={mode === "grid"}
       className="tb-wb-slot"
       data-testid="whiteboard-stage-slot"
       data-wb-mode={mode}
-      data-session-public-id={session.public_id}
+      data-session-public-id={sessionPublicId}
     >
       <div className="tb-wb-toolbar">
         <div className="tb-topbar-group">
@@ -83,8 +96,8 @@ function WhiteboardPage({
                 data-testid={`wb-page-tab-${idx + 1}`}
                 disabled={changing}
                 onClick={() => {
-                  if (page.id !== activePage?.id && wsClient)
-                    void changePage(() => wsClient.sendWbPageSelect(page.id));
+                  if (page.id !== activePage?.id)
+                    void changePage({ kind: "select", pageId: page.id });
                 }}
               >
                 P{idx + 1}
@@ -95,7 +108,7 @@ function WhiteboardPage({
               title="Add whiteboard page (max 10)"
               data-testid="wb-page-add-btn"
               disabled={changing || whiteboard.pages.length >= 10}
-              onClick={() => wsClient && void changePage(() => wsClient.sendWbPageCreate())}
+              onClick={() => void changePage({ kind: "create" })}
             >
               +
             </button>
@@ -109,7 +122,7 @@ function WhiteboardPage({
               className="tb-btn tb-btn-xs"
               disabled={changing}
               data-testid="wb-page-delete-btn"
-              onClick={() => wsClient?.sendWbPageDelete(activePage.id)}
+              onClick={() => void changePage({ kind: "delete", pageId: activePage.id })}
             >
               Delete {activePage.title}
             </button>
@@ -128,10 +141,13 @@ function WhiteboardPage({
       </div>
 
       {error && <div role="alert">{error}</div>}
+      {pendingCommand && delayed === pendingCommand && (
+        <div role="alert">Still waiting for the server. Reload the board to see the current page.</div>
+      )}
       {changing && <div role="status">Syncing page changes…</div>}
       <WhiteboardCanvas
         board={whiteboard}
-        client={wsClient}
+        client={pendingCommand ? null : wsClient}
         save={onSaveSnapshot}
         prepareToLeave={prepareToLeave}
         changingPage={changing}

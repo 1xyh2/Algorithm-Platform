@@ -358,6 +358,8 @@ test("a delayed page confirmation survives Grid, Whiteboard and Split", async ({
   let edits = 0;
   let uploads = 0;
   let release = () => {};
+  let dropSelection = false;
+  let syncs = 0;
   teacher.on("request", (request) => {
     if (request.method() === "POST" && request.url().endsWith("/api/v1/assets")) uploads++;
   });
@@ -370,11 +372,18 @@ test("a delayed page confirmation survives Grid, Whiteboard and Split", async ({
       for (const message of held.splice(0)) client.send(message);
     };
     server.onMessage((message) => {
+      if (JSON.parse(message.toString()).type === "session.state_sync") syncs++;
       if (paused) held.push(message);
       else client.send(message);
     });
     client.onMessage((message) => {
       const { type } = JSON.parse(message.toString());
+      if (dropSelection && type === "wb.page_select") {
+        dropSelection = false;
+        client.close({ code: 1012 });
+        server.close();
+        return;
+      }
       if (type === "wb.page_create") {
         creates++;
         paused = true;
@@ -408,9 +417,9 @@ test("a delayed page confirmation survives Grid, Whiteboard and Split", async ({
       await expect(add).toHaveCount(0);
       await teacher.getByTestId(`board-mode-${mode}`).click();
       await expect(teacher.getByTestId("wb-page-tab-1")).toHaveAttribute("aria-selected", "true");
-      if (await add.isEnabled()) await expect(teacher.locator("canvas.interactive")).toBeVisible();
-      const board = teacher.getByTestId("whiteboard-stage-slot");
-      const bounds = (await board.boundingBox())!;
+      const canvas = teacher.locator("canvas.interactive");
+      await expect(canvas).toBeVisible();
+      const bounds = (await canvas.boundingBox())!;
       await teacher.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
       await dispatchPngPaste(teacher);
       await add.click({ force: true });
@@ -437,6 +446,17 @@ test("a delayed page confirmation survives Grid, Whiteboard and Split", async ({
     expect(Object.keys(second.files)).toHaveLength(1);
     expect(await (await student.request.get(asset.url)).body()).toEqual(Buffer.from(png));
     expect({ creates, uploads }).toEqual({ creates: 1, uploads: 1 });
+
+    // Drop a manual selection before delivery. Reconnect must unlock the same active page.
+    const previousSyncs = syncs;
+    dropSelection = true;
+    await teacher.getByTestId("wb-page-tab-1").click();
+    await expect.poll(() => syncs).toBeGreaterThan(previousSyncs);
+    await expect(add).toBeEnabled();
+    await expect(teacher.getByTestId("wb-page-tab-2")).toHaveAttribute("aria-selected", "true");
+    await expectPaint(teacher, "red");
+    await teacher.getByTestId("wb-page-tab-1").click();
+    await expect(viewer).toContainText("Page 1");
   } finally {
     release();
     if (session) await teacher.request.post(`/api/v1/live-sessions/${session}/end`);
