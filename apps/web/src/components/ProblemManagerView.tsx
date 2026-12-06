@@ -1,5 +1,26 @@
 "use client";
 
+import { motion } from "motion/react";
+import {
+  AlertTriangle,
+  Archive,
+  ArrowUpRight,
+  BookOpen,
+  Building2,
+  Database,
+  Eye,
+  FileUp,
+  Globe,
+  Languages,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
@@ -11,6 +32,8 @@ import { PromotionRequestModal } from "@/components/PromotionRequestModal";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { TestBundlePanel } from "@/components/TestBundlePanel";
 import { TopicTagManager } from "@/components/TopicTagManager";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
 import {
   ApiClientError,
   archiveAdminProblem,
@@ -27,6 +50,7 @@ import {
   fetchTeachProblems,
   fetchTeachPromotedProblems,
   fetchTopicTags,
+  getLocalizedApiError,
   isAbortError,
   publishAdminProblem,
   publishTeachProblem,
@@ -40,18 +64,16 @@ import {
   updateTeachProblem,
 } from "@/lib/api-client";
 import { isFeatureEnabled } from "@/lib/feature-flags";
-import { DATA_ISSUE_REASON_LABELS, dataIssueStatusBadgeClass } from "@/lib/governance-domain";
 import {
   findChineseStatement,
   findOriginalStatement,
-  formatLanguageName,
   isActiveTranslationStatus,
   isChineseLang,
-  translationStatusBadgeClass,
-  translationStatusLabel,
 } from "@/lib/translation-domain";
 import type {
+  DataIssueReasonCategory,
   DataIssueReportItem,
+  DataIssueReportStatus,
   LanguageLimitOverride,
   ProblemCreatePayload,
   ProblemDetail,
@@ -91,6 +113,83 @@ type LanguageOverrideFormState = Record<
   SupportedLanguageKey,
   { time_limit_ms: string; memory_limit_kb: string }
 >;
+
+const DATA_ISSUE_REASON_ZH: Readonly<Record<DataIssueReasonCategory, string>> = {
+  wrong_output: "标准输出有误",
+  invalid_input: "测试输入非法",
+  time_limit: "时限过紧",
+  spj_needed: "缺少自定义评测 (SPJ)",
+  other: "其他数据问题",
+};
+
+function dataIssueStatusZh(status: DataIssueReportStatus): {
+  label: string;
+  tone: "orange" | "red" | "green" | "neutral";
+} {
+  if (status === "open") return { label: "待处理", tone: "orange" };
+  if (status === "downgraded") return { label: "已降级", tone: "red" };
+  if (status === "resolved") return { label: "已解决", tone: "green" };
+  return { label: "已忽略", tone: "neutral" };
+}
+
+function problemStatusZh(status: ProblemStatus): {
+  label: string;
+  tone: "green" | "orange" | "neutral";
+} {
+  if (status === "published") return { label: "已发布", tone: "green" };
+  if (status === "draft") return { label: "草稿", tone: "orange" };
+  return { label: "已归档", tone: "neutral" };
+}
+
+function problemVisibilityZh(visibility: ProblemVisibility): {
+  label: string;
+  tone: "blue" | "purple" | "neutral";
+} {
+  if (visibility === "platform_public") return { label: "平台公开", tone: "blue" };
+  if (visibility === "org_only") return { label: "机构内公开", tone: "purple" };
+  return { label: "仅作者可见", tone: "neutral" };
+}
+
+function difficultyZh(difficulty: ProblemDifficulty): {
+  label: string;
+  tone: "green" | "orange" | "red";
+} {
+  if (difficulty === "easy") return { label: "简单", tone: "green" };
+  if (difficulty === "hard") return { label: "困难", tone: "red" };
+  return { label: "中等", tone: "orange" };
+}
+
+function statementLangZh(lang: string): string {
+  const lower = lang.trim().toLowerCase();
+  if (lower === "zh" || lower === "zh-cn") return "中文";
+  if (lower === "en") return "英文";
+  if (lower === "ja") return "日文";
+  return lang.toUpperCase();
+}
+
+function translationStatusZh(status: TranslationStatusValue): {
+  label: string;
+  tone: "green" | "orange" | "red" | "blue" | "neutral";
+} {
+  switch (status) {
+    case "idle":
+      return { label: "空闲", tone: "neutral" };
+    case "queued":
+      return { label: "排队中", tone: "blue" };
+    case "running":
+      return { label: "翻译中", tone: "blue" };
+    case "succeeded":
+      return { label: "已完成", tone: "green" };
+    case "warning_draft":
+      return { label: "草稿待精修", tone: "orange" };
+    case "failed":
+      return { label: "翻译失败", tone: "red" };
+  }
+}
+
+function buildStatementTestId(section: string, lang: string): string {
+  return `stmt-${section}-${lang}`;
+}
 
 function emptyLanguageOverrides(): LanguageOverrideFormState {
   return {
@@ -136,13 +235,13 @@ function parseLanguageOverrides(state: LanguageOverrideFormState): {
 
     if (rawTime !== "") {
       if (!/^\d+$/.test(rawTime)) {
-        return { value: null, error: `${label} time override must be an integer (100-60000 ms).` };
+        return { value: null, error: `${label} 时间限制覆写须为整数（100–60000 ms）。` };
       }
       const parsedTime = Number.parseInt(rawTime, 10);
       if (parsedTime < 100 || parsedTime > 60000) {
         return {
           value: null,
-          error: `${label} time override must be between 100 and 60000 ms.`,
+          error: `${label} 时间限制覆写须在 100 至 60000 ms 之间。`,
         };
       }
       entry.time_limit_ms = parsedTime;
@@ -150,16 +249,13 @@ function parseLanguageOverrides(state: LanguageOverrideFormState): {
 
     if (rawMem !== "") {
       if (!/^\d+$/.test(rawMem)) {
-        return {
-          value: null,
-          error: `${label} memory override must be an integer (16384-4194304 KiB).`,
-        };
+        return { value: null, error: `${label} 内存限制覆写须为整数（16384–4194304 KiB）。` };
       }
       const parsedMem = Number.parseInt(rawMem, 10);
       if (parsedMem < 16384 || parsedMem > 4194304) {
         return {
           value: null,
-          error: `${label} memory override must be between 16384 and 4194304 KiB.`,
+          error: `${label} 内存限制覆写须在 16384 至 4194304 KiB 之间。`,
         };
       }
       entry.memory_limit_kb = parsedMem;
@@ -183,6 +279,9 @@ function emptyStatement(lang: string): ProblemStatementPayload {
     samples: [{ input: "", output: "", explanation: "" }],
   };
 }
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] disabled:opacity-50";
 
 export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
   const { user, actingOrgId, actingOrg, loadingOrgs, switchingOrg } = useActingOrg();
@@ -232,13 +331,18 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
   const [statements, setStatements] = useState<ProblemStatementPayload[]>([emptyStatement("zh")]);
   const [statementMeta, setStatementMeta] = useState<
-    Record<string, { is_original: boolean; is_stale: boolean; translation_source: TranslationSource | null }>
+    Record<
+      string,
+      { is_original: boolean; is_stale: boolean; translation_source: TranslationSource | null }
+    >
   >({});
   const [dirtyLangs, setDirtyLangs] = useState<Record<string, boolean>>({});
   const [activeLang, setActiveLang] = useState("zh");
   const [showOriginalReference, setShowOriginalReference] = useState(true);
 
-  const [translationStatus, setTranslationStatus] = useState<TranslationStatusResponse | null>(null);
+  const [translationStatus, setTranslationStatus] = useState<TranslationStatusResponse | null>(
+    null,
+  );
   const [translationTriggering, setTranslationTriggering] = useState(false);
   const [translationError, setTranslationError] = useState<string | null>(null);
 
@@ -423,11 +527,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
         return;
       }
       setLoadedList(null);
-      setError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to load problems",
-      );
+      setError(getLocalizedApiError(err, "加载题目列表失败"));
       setLoading(false);
     }
   }, [
@@ -583,8 +683,8 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
           hydrateStatementsFromDetail(refreshed, "zh");
           setFeedback(
             nextStatus.status === "warning_draft"
-              ? `AI 翻译草稿已生成 (${refreshed.problem_code})，请根据校验提示精修后保存。`
-              : `AI 中文译文已生成 (${refreshed.problem_code})，可对照原题面进一步编辑。`,
+              ? `AI 翻译草稿已生成（${refreshed.problem_code}），请根据校验提示精修后保存。`
+              : `AI 中文译文已生成（${refreshed.problem_code}），可对照原题面进一步编辑。`,
           );
           void loadList();
         }
@@ -592,11 +692,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
         if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
           return;
         }
-        setTranslationError(
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Failed to load translation status",
-        );
+        setTranslationError(getLocalizedApiError(err, "获取翻译状态失败"));
       }
     },
     [bilingualEnabled, hydrateStatementsFromDetail, loadList, mode, targetOrgId],
@@ -683,7 +779,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
         ) {
           return;
         }
-        setError(err instanceof Error ? err.message : "Failed to load problem details");
+        setError(getLocalizedApiError(err, "加载题目详情失败"));
       }
     },
     [bilingualEnabled, hydrateStatementsFromDetail, loadTranslationStatus, mode, targetOrgId],
@@ -726,7 +822,14 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     return () => {
       window.clearInterval(timer);
     };
-  }, [bilingualEnabled, editingCode, editorOpen, loadTranslationStatus, switchingOrg, translationStatus?.status]);
+  }, [
+    bilingualEnabled,
+    editingCode,
+    editorOpen,
+    loadTranslationStatus,
+    switchingOrg,
+    translationStatus?.status,
+  ]);
 
   const handleTriggerAiTranslation = async () => {
     if (!editingCode || switchingOrg) {
@@ -754,12 +857,9 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
+      const msg = getLocalizedApiError(err, "发起 AI 翻译失败");
       setTranslationError(
-        err instanceof ApiClientError
-          ? `${err.message} (${err.code})`
-          : err instanceof Error
-            ? err.message
-            : "Failed to trigger AI translation",
+        err instanceof ApiClientError && err.code ? `${msg} (${err.code})` : msg,
       );
       void loadTranslationStatus(editingCode);
     } finally {
@@ -785,14 +885,8 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
 
   const activeStatement =
     statements.find((s) => s.lang === activeLang) ?? statements[0] ?? emptyStatement("zh");
-  const editorOriginalStatement = useMemo(
-    () => findOriginalStatement(statements),
-    [statements],
-  );
-  const editorZhStatement = useMemo(
-    () => findChineseStatement(statements),
-    [statements],
-  );
+  const editorOriginalStatement = useMemo(() => findOriginalStatement(statements), [statements]);
+  const editorZhStatement = useMemo(() => findChineseStatement(statements), [statements]);
   const isForeignOriginalProblem =
     editorOriginalStatement !== null && !isChineseLang(editorOriginalStatement.lang);
   const zhMeta = editorZhStatement ? statementMeta[editorZhStatement.lang] : undefined;
@@ -933,7 +1027,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
         if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
           return;
         }
-        setFeedback(`Updated ${saved.problem_code} (${saved.title}).`);
+        setFeedback(`已更新 ${saved.problem_code}（${saved.title}）。`);
       } else {
         saved =
           mode === "admin"
@@ -942,7 +1036,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
         if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
           return;
         }
-        setFeedback(`Created ${saved.problem_code} (${saved.title}) as Draft.`);
+        setFeedback(`已创建草稿题目 ${saved.problem_code}（${saved.title}）。`);
       }
       setEditorOpen(false);
       setEditingCode(null);
@@ -951,11 +1045,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      setFormError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to save problem",
-      );
+      setFormError(getLocalizedApiError(err, "保存题目失败"));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -979,19 +1069,14 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
-      setFeedback(`Published ${updated.problem_code}.`);
+      setFeedback(`已发布题目 ${updated.problem_code}。`);
       await loadList();
     } catch (err: unknown) {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      setError(
-        err instanceof ApiClientError
-          ? `${err.message} (${err.code})`
-          : err instanceof Error
-            ? err.message
-            : "Publish failed",
-      );
+      const msg = getLocalizedApiError(err, "发布题目失败");
+      setError(err instanceof ApiClientError && err.code ? `${msg} (${err.code})` : msg);
     }
   };
 
@@ -1017,15 +1102,15 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       }
       setFeedback(
         updated.status === "archived"
-          ? `Archived ${updated.problem_code}.`
-          : `Restored ${updated.problem_code} to Draft.`,
+          ? `已归档题目 ${updated.problem_code}。`
+          : `已将题目 ${updated.problem_code} 恢复为草稿。`,
       );
       await loadList();
     } catch (err: unknown) {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      setError(err instanceof Error ? err.message : "Action failed");
+      setError(getLocalizedApiError(err, "操作失败"));
     }
   };
 
@@ -1037,14 +1122,11 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     try {
       const res = await triggerAdminPracticeRejudge(problemCode);
       setFeedback(
-        `Queued ${res.queued_count} practice submission(s) on low lane for ${res.problem_code} (bundle v${res.bundle_version}).`,
+        `已为 ${res.problem_code} 排队重测 ${res.queued_count} 条练习提交（数据包 v${res.bundle_version}）。`,
       );
     } catch (err: unknown) {
-      setError(
-        err instanceof ApiClientError
-          ? `${err.message} (${err.code})`
-          : "Failed to trigger practice rejudge",
-      );
+      const msg = getLocalizedApiError(err, "触发练习重测失败");
+      setError(err instanceof ApiClientError && err.code ? `${msg} (${err.code})` : msg);
     } finally {
       setGovBusyKey(null);
     }
@@ -1057,14 +1139,11 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
     setFeedback(null);
     try {
       await demoteAdminProblem(problemCode);
-      setFeedback(`Demoted ${problemCode} back to org_only.`);
+      setFeedback(`已将 ${problemCode} 退回原机构私有题库。`);
       await loadList();
     } catch (err: unknown) {
-      setError(
-        err instanceof ApiClientError
-          ? `${err.message} (${err.code})`
-          : "Failed to demote problem",
-      );
+      const msg = getLocalizedApiError(err, "退回题目失败");
+      setError(err instanceof ApiClientError && err.code ? `${msg} (${err.code})` : msg);
     } finally {
       setGovBusyKey(null);
     }
@@ -1082,61 +1161,90 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       await triageTeachDataIssueReport(rep.id, action, null, targetOrgId);
       setFeedback(
         action === "downgrade"
-          ? `Downgraded ${rep.problem_code} to draft from report #${rep.id}.`
-          : `Marked report #${rep.id} as ${action === "resolve" ? "resolved" : "dismissed"}.`,
+          ? `已根据数据报错 #${rep.id} 将 ${rep.problem_code} 降级为草稿。`
+          : `已将数据报错 #${rep.id} 标记为${action === "resolve" ? "已解决" : "已忽略"}。`,
       );
       await loadList();
     } catch (err: unknown) {
-      setError(
-        err instanceof ApiClientError
-          ? `${err.message} (${err.code})`
-          : "Failed to triage report",
-      );
+      const msg = getLocalizedApiError(err, "处理数据报错失败");
+      setError(err instanceof ApiClientError && err.code ? `${msg} (${err.code})` : msg);
     } finally {
       setGovBusyKey(null);
     }
   };
 
   if (needsActingOrg) {
-    return <ActingOrgRequiredCard scopeLabel="Teaching · Problems" />;
+    return <ActingOrgRequiredCard scopeLabel="题目管理" />;
   }
 
+  const orgName = actingOrg?.name ?? user.org_name;
+  const showBilingualSplit =
+    bilingualEnabled &&
+    isForeignOriginalProblem &&
+    isChineseLang(activeStatement.lang) &&
+    showOriginalReference &&
+    editorOriginalStatement;
+
   return (
-    <div className="section-stack" data-testid={`problem-manager-${mode}`}>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">
-            {mode === "admin" ? "Platform Admin · Public Problems" : "Teaching · Problems"}
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+      data-testid={`problem-manager-${mode}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+            {mode === "admin" ? "平台公开题库" : "题目管理"}
           </h1>
-          <p className="page-subtitle">
-            {mode === "admin"
-              ? "Manage Platform Public problems, draft queue, and the controlled two-level topic tag taxonomy."
-              : `Author and manage Org Only & Private problems${actingOrg ? ` for ${actingOrg.name}` : user.org_name ? ` for ${user.org_name}` : ""}.`}
-          </p>
+          {mode === "teach" && orgName ? (
+            <AppleBadge tone="blue">
+              <Building2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>{orgName}</span>
+            </AppleBadge>
+          ) : null}
         </div>
 
-        <div className="row-actions">
+        <div className="flex flex-wrap items-center gap-2.5">
           {mode === "admin" ? (
-            <div className="row-actions" role="tablist" aria-label="Admin problem bank tabs">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={adminTab === "problems"}
-                className={`btn btn-sm ${adminTab === "problems" ? "btn-primary" : ""}`}
-                onClick={() => setAdminTab("problems")}
-              >
-                Problems
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={adminTab === "tags"}
-                data-testid="admin-topic-tags-tab"
-                className={`btn btn-sm ${adminTab === "tags" ? "btn-primary" : ""}`}
-                onClick={() => setAdminTab("tags")}
-              >
-                Topic Tags
-              </button>
+            <div
+              role="tablist"
+              aria-label="公开题库管理视图"
+              className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
+            >
+              {(
+                [
+                  { value: "problems", label: "题目列表", testId: undefined },
+                  { value: "tags", label: "算法标签", testId: "admin-topic-tags-tab" },
+                ] as const
+              ).map((tab) => {
+                const active = adminTab === tab.value;
+                return (
+                  <button
+                    key={tab.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={tab.testId}
+                    onClick={() => setAdminTab(tab.value)}
+                    className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors whitespace-nowrap ${
+                      active
+                        ? "text-[var(--apple-ink)]"
+                        : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                    }`}
+                  >
+                    {active ? (
+                      <motion.span
+                        layoutId="admin-problem-bank-tabs"
+                        transition={APPLE_SPRING_SNAPPY}
+                        className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                      />
+                    ) : null}
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
           ) : null}
 
@@ -1144,19 +1252,21 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
             <>
               <Link
                 href={mode === "admin" ? "/admin/problems/import" : "/teach/problems/import"}
-                className="btn"
                 data-testid="import-problems-link"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[14px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
               >
-                Import Problems
+                <FileUp className="h-4 w-4" strokeWidth={1.8} />
+                <span>题目导入器</span>
               </Link>
-              <button
-                type="button"
-                className="btn btn-primary"
+              <AppleButton
+                variant="primary"
+                size="md"
                 data-testid="create-problem-btn"
                 onClick={openCreateForm}
               >
-                New Problem
-              </button>
+                <Plus className="h-4 w-4" strokeWidth={1.8} />
+                <span>新建题目</span>
+              </AppleButton>
             </>
           ) : null}
         </div>
@@ -1167,238 +1277,312 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
       ) : (
         <>
           {feedback ? (
-            <div className="alert alert-success" role="status" data-testid="problem-manager-feedback">
+            <div
+              role="status"
+              data-testid="problem-manager-feedback"
+              className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+            >
               {feedback}
             </div>
           ) : null}
           {error ? (
-            <div className="alert alert-danger" role="alert">
+            <div
+              role="alert"
+              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+            >
               {error}
             </div>
           ) : null}
 
           {editorOpen ? (
-            <section className="card" data-testid="problem-authoring-form">
-              <div className="card-header-row">
-                <h2 className="section-heading" style={{ margin: 0 }}>
-                  {editingCode ? `Edit Problem ${editingCode}` : "Create New Problem"}
-                </h2>
-                <button type="button" className="btn btn-sm" onClick={closeEditor}>
-                  Close Editor
-                </button>
+            <AppleCard data-testid="problem-authoring-form" className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                    <Pencil className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
+                    {editingCode ? `编辑题目 ${editingCode}` : "新建题目"}
+                  </h2>
+                </div>
+                <AppleButton variant="secondary" size="sm" onClick={closeEditor}>
+                  <X className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>关闭编辑器</span>
+                </AppleButton>
               </div>
 
               {formError ? (
-                <div className="alert alert-danger" role="alert" style={{ marginBottom: 12 }}>
+                <div
+                  role="alert"
+                  className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+                >
                   {formError}
                 </div>
               ) : null}
 
-              <form className="form-stack" onSubmit={(e) => void handleSaveProblem(e)}>
-                <div className="form-grid">
-                  <div className="field">
-                    <label htmlFor="prob-visibility">Visibility</label>
+              <form className="space-y-5" onSubmit={(e) => void handleSaveProblem(e)}>
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="prob-visibility"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      可见范围
+                    </label>
                     <select
                       id="prob-visibility"
-                      className="select"
                       value={visibility}
                       data-testid="problem-visibility-select"
                       onChange={(e) => setVisibility(e.target.value as ProblemVisibility)}
+                      className={INPUT_CLASS}
                     >
-                      {mode === "admin" ? (
-                        <option value="platform_public">Platform Public</option>
-                      ) : null}
-                      <option value="org_only">Org Only</option>
-                      <option value="private">Private (Author Only)</option>
+                      {mode === "admin" ? <option value="platform_public">平台公开</option> : null}
+                      <option value="org_only">机构内公开</option>
+                      <option value="private">仅作者可见</option>
                     </select>
                   </div>
 
-                  <div className="field">
-                    <label htmlFor="prob-difficulty">Difficulty</label>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="prob-difficulty"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      难度
+                    </label>
                     <select
                       id="prob-difficulty"
-                      className="select"
                       value={difficulty}
                       data-testid="problem-difficulty-select"
                       onChange={(e) => setDifficulty(e.target.value as ProblemDifficulty)}
+                      className={INPUT_CLASS}
                     >
-                      <option value="easy">Easy</option>
-                      <option value="medium">Medium</option>
-                      <option value="hard">Hard</option>
+                      <option value="easy">简单</option>
+                      <option value="medium">中等</option>
+                      <option value="hard">困难</option>
                     </select>
                   </div>
 
-                  <div className="field">
-                    <label htmlFor="prob-platform">Source Platform</label>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="prob-platform"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      题目来源
+                    </label>
                     <select
                       id="prob-platform"
-                      className="select"
                       value={sourcePlatform}
                       onChange={(e) => setSourcePlatform(e.target.value as SourcePlatform)}
+                      className={INPUT_CLASS}
                     >
-                      <option value="local">Local / Custom</option>
-                      <option value="luogu">Luogu</option>
-                      <option value="codeforces">Codeforces</option>
-                      <option value="atcoder">AtCoder</option>
+                      <option value="local">自建题目</option>
+                      <option value="luogu">洛谷</option>
+                      <option value="codeforces">CF 题库</option>
+                      <option value="atcoder">AT 题库</option>
                     </select>
                   </div>
 
-                  <div className="field">
-                    <label htmlFor="prob-external-id">External ID (optional)</label>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="prob-external-id"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      原站编号（可选）
+                    </label>
                     <input
                       id="prob-external-id"
-                      className="input mono"
                       value={externalId}
-                      placeholder="1000A / P1000 / abc300_a"
+                      placeholder="如：P1000 / 1000A"
                       onChange={(e) => setExternalId(e.target.value)}
+                      className={`${INPUT_CLASS} font-mono`}
                     />
                   </div>
 
-                  <div className="field">
-                    <label htmlFor="prob-source-url">Source URL (optional, http/https)</label>
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <label
+                      htmlFor="prob-source-url"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      原题链接（可选）
+                    </label>
                     <input
                       id="prob-source-url"
-                      className="input"
                       value={sourceUrl}
-                      placeholder="https://codeforces.com/problemset/problem/1000/A"
+                      placeholder="输入完整网页地址"
                       onChange={(e) => setSourceUrl(e.target.value)}
+                      className={INPUT_CLASS}
                     />
                   </div>
 
-                  <div className="field">
-                    <label htmlFor="prob-source-diff">Source Difficulty (optional)</label>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="prob-source-diff"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      原站难度（可选）
+                    </label>
                     <input
                       id="prob-source-diff"
-                      className="input"
                       value={sourceDifficulty}
-                      placeholder="CF 1400 / 普及/提高-"
+                      placeholder="如：CF 1400 / 普及-"
                       onChange={(e) => setSourceDifficulty(e.target.value)}
+                      className={INPUT_CLASS}
                     />
                   </div>
 
-                  <div className="field">
-                    <label htmlFor="prob-series">Contest Series (optional)</label>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="prob-series"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      赛事系列（可选）
+                    </label>
                     <input
                       id="prob-series"
-                      className="input"
                       value={contestSeries}
-                      placeholder="CSP-S / NOIP / CF Div.2"
+                      placeholder="如：提高组 / 省选 / CF"
                       onChange={(e) => setContestSeries(e.target.value)}
+                      className={INPUT_CLASS}
                     />
                   </div>
 
-                  <div className="field">
-                    <label htmlFor="prob-year">Contest Year (optional)</label>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="prob-year"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      年份（可选）
+                    </label>
                     <input
                       id="prob-year"
                       type="number"
-                      className="input"
                       value={contestYear}
                       placeholder="2025"
                       onChange={(e) => setContestYear(e.target.value)}
+                      className={`${INPUT_CLASS} apple-tabular font-mono`}
                     />
                   </div>
 
-                  <div className="field">
-                    <label htmlFor="prob-time-limit">C++ Time Limit (ms)</label>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="prob-time-limit"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      C++ 基准时限 (ms)
+                    </label>
                     <input
                       id="prob-time-limit"
                       type="number"
-                      className="input mono"
                       min={100}
                       max={30000}
                       required
                       value={timeLimitMs}
                       onChange={(e) => setTimeLimitMs(e.target.value)}
+                      className={`${INPUT_CLASS} apple-tabular font-mono`}
                     />
                   </div>
 
-                  <div className="field">
-                    <label htmlFor="prob-mem-limit">C++ Memory Limit (KiB)</label>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="prob-mem-limit"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      C++ 基准内存 (KiB)
+                    </label>
                     <input
                       id="prob-mem-limit"
                       type="number"
-                      className="input mono"
                       min={16384}
                       max={2097152}
                       required
                       value={memoryLimitKb}
                       onChange={(e) => setMemoryLimitKb(e.target.value)}
+                      className={`${INPUT_CLASS} apple-tabular font-mono`}
                     />
                   </div>
                 </div>
 
-                <label className="checkbox-row">
+                <label className="flex cursor-pointer items-center gap-2.5 text-[13.5px] font-medium text-[var(--apple-ink)]">
                   <input
                     type="checkbox"
                     checked={strictLimits}
                     data-testid="problem-strict-limits-checkbox"
                     onChange={(e) => setStrictLimits(e.target.checked)}
+                    className="h-4 w-4 rounded accent-[var(--apple-blue)]"
                   />
-                  <span>Strict 1x limits across all languages (disable default multipliers)</span>
+                  <span>全语言严格统一时空限制（关闭默认语言倍率）</span>
                 </label>
 
                 {!strictLimits ? (
                   <div
-                    className="override-section"
                     data-testid="language-limit-overrides-section"
+                    className="space-y-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/60 p-4"
                   >
-                    <div className="field">
-                      <label>Per-Language Limit Overrides (optional)</label>
-                      <p className="muted-note">
-                        Leave blank to apply default language multipliers to the C++ baseline limits.
-                      </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[13.5px] font-semibold text-[var(--apple-ink)]">
+                        分语言时空限制覆写（可选）
+                      </span>
+                      <AppleBadge tone="neutral">留空按默认倍率计算</AppleBadge>
                     </div>
-                    <div className="override-grid">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                       {OVERRIDE_LANGUAGES.map((lang) => {
                         const baseTime = Number.parseInt(timeLimitMs, 10) || 1000;
                         const baseMem = Number.parseInt(memoryLimitKb, 10) || 262144;
                         const defaultTime = Math.round(baseTime * lang.timeMult);
                         const defaultMem = Math.round(baseMem * lang.memMult);
                         return (
-                          <div key={lang.key} className="override-card">
-                            <strong className="mono" style={{ fontSize: 12.5 }}>
+                          <div
+                            key={lang.key}
+                            className="space-y-2 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] p-3"
+                          >
+                            <div className="font-mono text-[13px] font-semibold text-[var(--apple-ink)]">
                               {lang.label}
-                            </strong>
-                            <div className="override-inputs">
-                              <div className="field">
-                                <label htmlFor={`prob-override-${lang.key}-time`}>Time (ms)</label>
-                                <input
-                                  id={`prob-override-${lang.key}-time`}
-                                  type="number"
-                                  className="input mono"
-                                  min={100}
-                                  max={60000}
-                                  placeholder={String(defaultTime)}
-                                  data-testid={`override-${lang.key}-time`}
-                                  value={languageOverrides[lang.key].time_limit_ms}
-                                  onChange={(e) =>
-                                    updateLanguageOverride(lang.key, "time_limit_ms", e.target.value)
-                                  }
-                                />
-                              </div>
-                              <div className="field">
-                                <label htmlFor={`prob-override-${lang.key}-memory`}>
-                                  Memory (KiB)
-                                </label>
-                                <input
-                                  id={`prob-override-${lang.key}-memory`}
-                                  type="number"
-                                  className="input mono"
-                                  min={16384}
-                                  max={4194304}
-                                  placeholder={String(defaultMem)}
-                                  data-testid={`override-${lang.key}-memory`}
-                                  value={languageOverrides[lang.key].memory_limit_kb}
-                                  onChange={(e) =>
-                                    updateLanguageOverride(
-                                      lang.key,
-                                      "memory_limit_kb",
-                                      e.target.value,
-                                    )
-                                  }
-                                />
-                              </div>
+                            </div>
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`prob-override-${lang.key}-time`}
+                                className="block text-[12px] text-[var(--apple-ink-secondary)]"
+                              >
+                                时限 (ms)
+                              </label>
+                              <input
+                                id={`prob-override-${lang.key}-time`}
+                                type="number"
+                                min={100}
+                                max={60000}
+                                placeholder={String(defaultTime)}
+                                data-testid={`override-${lang.key}-time`}
+                                value={languageOverrides[lang.key].time_limit_ms}
+                                onChange={(e) =>
+                                  updateLanguageOverride(lang.key, "time_limit_ms", e.target.value)
+                                }
+                                className="apple-tabular h-8 w-full rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 font-mono text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`prob-override-${lang.key}-memory`}
+                                className="block text-[12px] text-[var(--apple-ink-secondary)]"
+                              >
+                                内存 (KiB)
+                              </label>
+                              <input
+                                id={`prob-override-${lang.key}-memory`}
+                                type="number"
+                                min={16384}
+                                max={4194304}
+                                placeholder={String(defaultMem)}
+                                data-testid={`override-${lang.key}-memory`}
+                                value={languageOverrides[lang.key].memory_limit_kb}
+                                onChange={(e) =>
+                                  updateLanguageOverride(
+                                    lang.key,
+                                    "memory_limit_kb",
+                                    e.target.value,
+                                  )
+                                }
+                                className="apple-tabular h-8 w-full rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 font-mono text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+                              />
                             </div>
                           </div>
                         );
@@ -1407,21 +1591,32 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                   </div>
                 ) : null}
 
-                <div className="field">
-                  <label>Topic Tags ({selectedTagIds.length} selected)</label>
-                  <div className="tag-picker-box">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-semibold text-[var(--apple-ink)]">
+                      算法标签
+                    </span>
+                    <AppleBadge tone="blue">已选 {selectedTagIds.length}</AppleBadge>
+                  </div>
+                  <div className="space-y-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/50 p-4">
                     {tagGroups.map(({ category, children }) => (
-                      <div key={category.id} className="tag-picker-group">
-                        <div className="tag-picker-cat">{category.name}</div>
-                        <div className="row-actions" style={{ gap: 6 }}>
+                      <div key={category.id} className="space-y-2">
+                        <div className="text-[12.5px] font-semibold text-[var(--apple-ink-secondary)]">
+                          {category.name}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
                           {children.map((child) => {
                             const selected = selectedTagIds.includes(child.id);
                             return (
                               <button
                                 key={child.id}
                                 type="button"
-                                className={`btn btn-sm ${selected ? "btn-primary" : ""}`}
                                 onClick={() => toggleTagId(child.id)}
+                                className={`cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
+                                  selected
+                                    ? "bg-[var(--apple-blue-solid)] text-white"
+                                    : "border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
+                                }`}
                               >
                                 {child.name}
                               </button>
@@ -1433,26 +1628,27 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                   </div>
                 </div>
 
-                <div className="statement-editor-section">
+                <div className="space-y-4 border-t border-[var(--apple-glass-border)] pt-5">
                   {editingCode && bilingualEnabled && isForeignOriginalProblem ? (
                     <div
-                      className="translation-workbench-bar"
                       data-testid="bilingual-translation-panel"
+                      className="space-y-3 rounded-2xl border border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)]/40 p-4"
                     >
                       {zhIsStale ? (
                         <div
-                          className="alert alert-warning"
                           role="status"
                           data-testid="translation-stale-banner"
+                          className="space-y-2 rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[13.5px] text-[var(--apple-orange)]"
                         >
-                          <div className="card-header-row" style={{ marginBottom: 4 }}>
-                            <strong>
-                              译文已过期 / Translation Stale (translation_stale)
-                            </strong>
-                            <div className="row-actions">
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-primary"
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 font-semibold">
+                              <AlertTriangle className="h-4 w-4" strokeWidth={1.8} />
+                              <span>译文已过期</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <AppleButton
+                                variant="primary"
+                                size="sm"
                                 data-testid="stale-retranslate-btn"
                                 disabled={
                                   translationTriggering ||
@@ -1461,32 +1657,33 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                 }
                                 onClick={() => void handleTriggerAiTranslation()}
                               >
-                                重新 AI 翻译 / Re-translate
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
+                                重新 AI 翻译
+                              </AppleButton>
+                              <AppleButton
+                                variant="secondary"
+                                size="sm"
                                 data-testid="stale-edit-zh-btn"
                                 onClick={() => {
                                   setActiveLang("zh");
                                   setShowOriginalReference(true);
                                 }}
                               >
-                                编辑中文译文 / Edit Chinese
-                              </button>
+                                编辑中文译文
+                              </AppleButton>
                             </div>
                           </div>
                           <div>
-                            原题面 ({editorOriginalStatement.lang.toUpperCase()}) 已重新导入更新，当前中文译文已保留且未被覆盖。请核对原题面后重新翻译或保存手工精修以清除过期标记。
+                            原题面（{statementLangZh(editorOriginalStatement.lang)}
+                            ）已重新导入更新，当前中文译文已保留，请核对后重新翻译或保存精修。
                           </div>
                         </div>
                       ) : null}
 
-                      <div className="card-header-row" style={{ marginBottom: 0 }}>
-                        <div className="row-actions">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <AppleButton
+                            variant="primary"
+                            size="sm"
                             data-testid="one-click-ai-translate-btn"
                             disabled={
                               translationTriggering ||
@@ -1495,73 +1692,74 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                             }
                             onClick={() => void handleTriggerAiTranslation()}
                           >
-                            {translationTriggering ||
-                            isActiveTranslationStatus(translationStatus?.status)
-                              ? "正在 AI 翻译..."
-                              : "一键 AI 翻译 / One-Click AI Translate"}
-                          </button>
+                            <Languages className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            <span>
+                              {translationTriggering ||
+                              isActiveTranslationStatus(translationStatus?.status)
+                                ? "正在 AI 翻译..."
+                                : "一键 AI 翻译"}
+                            </span>
+                          </AppleButton>
                           {translationStatus ? (
-                            <span
-                              className={translationStatusBadgeClass(translationStatus.status)}
+                            <AppleBadge
+                              tone={translationStatusZh(translationStatus.status).tone}
                               data-testid="translation-status-badge"
                             >
-                              {translationStatusLabel(translationStatus.status)}
-                            </span>
+                              {translationStatusZh(translationStatus.status).label}
+                            </AppleBadge>
                           ) : null}
                           {zhMeta?.translation_source ? (
-                            <span
-                              className="badge"
-                              data-testid="translation-source-badge"
-                            >
-                              {zhMeta.translation_source === "manual"
-                                ? "人工精修 (manual)"
-                                : "AI DeepSeek (ai_deepseek)"}
-                            </span>
+                            <AppleBadge tone="neutral" data-testid="translation-source-badge">
+                              {zhMeta.translation_source === "manual" ? "人工精修" : "AI 翻译"}
+                            </AppleBadge>
                           ) : null}
                         </div>
 
-                        <div className="row-actions">
-                          {isChineseLang(activeStatement.lang) ? (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              data-testid="toggle-original-ref-btn"
-                              onClick={() => setShowOriginalReference((prev) => !prev)}
-                            >
-                              {showOriginalReference
-                                ? "隐藏原题面对照 / Hide Original"
-                                : "对照原题面 / Compare Original"}
-                            </button>
-                          ) : null}
-                        </div>
+                        {isChineseLang(activeStatement.lang) ? (
+                          <AppleButton
+                            variant="secondary"
+                            size="sm"
+                            data-testid="toggle-original-ref-btn"
+                            onClick={() => setShowOriginalReference((prev) => !prev)}
+                          >
+                            {showOriginalReference ? "隐藏原题面对照" : "对照原题面"}
+                          </AppleButton>
+                        ) : null}
                       </div>
 
                       {translationStatus?.llm_configured === false ? (
-                        <p className="muted-note">
-                          LLM 网关未配置（请设置 LLM_BASE_URL 与 LLM_API_KEY 后再使用一键 AI 翻译）。
-                        </p>
+                        <div
+                          role="alert"
+                          className="rounded-xl bg-[var(--apple-orange-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-orange)]"
+                        >
+                          大模型网关尚未配置，暂不可发起一键 AI 翻译。
+                        </div>
                       ) : null}
 
                       {isActiveTranslationStatus(translationStatus?.status) ? (
-                        <p className="muted-note" data-testid="translation-progress-note">
-                          后台翻译任务执行中（已锁定当前题目防重复计费，冻结样例 I/O 并自动校验 LaTeX 与图片链接）...
-                        </p>
+                        <div
+                          role="status"
+                          data-testid="translation-progress-note"
+                          className="rounded-xl bg-[var(--apple-surface)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-blue)]"
+                        >
+                          后台 AI 翻译执行中，正在冻结样例并校验数学公式与图片链接...
+                        </div>
                       ) : null}
 
                       {translationError ? (
                         <div
-                          className="alert alert-danger"
                           role="alert"
                           data-testid="translation-error-alert"
+                          className="rounded-xl bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
                         >
                           {translationError}
                         </div>
                       ) : translationStatus?.status === "failed" &&
                         translationStatus.error_message ? (
                         <div
-                          className="alert alert-danger"
                           role="alert"
                           data-testid="translation-error-alert"
+                          className="rounded-xl bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
                         >
                           {translationStatus.error_code
                             ? `[${translationStatus.error_code}] `
@@ -1572,14 +1770,14 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
 
                       {translationStatus && translationStatus.translation_warnings.length > 0 ? (
                         <div
-                          className="alert alert-warning"
                           role="status"
                           data-testid="translation-warnings-callout"
+                          className="rounded-xl bg-[var(--apple-orange-soft)] px-3.5 py-2.5 text-[13px] text-[var(--apple-orange)]"
                         >
-                          <strong>
-                            翻译校验警告（已保存草稿，请手工精修后点击 Save Changes）：
-                          </strong>
-                          <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                          <div className="font-semibold">
+                            翻译校验提示（已保存草稿，请精修后保存修改）：
+                          </div>
+                          <ul className="mt-1 list-disc space-y-0.5 pl-5">
                             {translationStatus.translation_warnings.map((warn, idx) => (
                               <li key={idx}>{warn}</li>
                             ))}
@@ -1589,238 +1787,238 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                     </div>
                   ) : null}
 
-                  <div className="card-header-row">
-                    <div className="row-actions">
-                      <strong style={{ fontSize: 14 }}>Statement Languages:</strong>
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[14px] font-semibold text-[var(--apple-ink)]">
+                        题面语言
+                      </span>
                       {statements.map((stmt) => (
-                        <div key={stmt.lang} className="row-actions" style={{ gap: 4 }}>
-                          <button
-                            type="button"
+                        <div key={stmt.lang} className="inline-flex items-center gap-1">
+                          <AppleButton
+                            variant={stmt.lang === activeStatement.lang ? "primary" : "secondary"}
+                            size="sm"
                             data-testid={`editor-lang-tab-${stmt.lang}`}
-                            className={`btn btn-sm ${
-                              stmt.lang === activeStatement.lang ? "btn-primary" : ""
-                            }`}
                             onClick={() => setActiveLang(stmt.lang)}
                           >
-                            {formatLanguageName(stmt.lang)}
+                            {statementLangZh(stmt.lang)}
                             {statementMeta[stmt.lang]?.is_original ? " · 原" : ""}
-                          </button>
+                          </AppleButton>
                           {statements.length > 1 && !statementMeta[stmt.lang]?.is_original ? (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-ghost"
-                              title={`Remove ${stmt.lang}`}
+                            <AppleButton
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`移除${statementLangZh(stmt.lang)}题面`}
                               onClick={() => removeLanguage(stmt.lang)}
                             >
-                              ×
-                            </button>
+                              <X className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            </AppleButton>
                           ) : null}
                         </div>
                       ))}
                     </div>
 
-                    <div className="row-actions">
+                    <div className="flex flex-wrap items-center gap-2">
                       {!statements.some((s) => s.lang === "en") ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
+                        <AppleButton
+                          variant="secondary"
+                          size="sm"
                           data-testid="add-lang-en-btn"
                           onClick={() => addSecondLanguage("en")}
                         >
-                          + Add English (en)
-                        </button>
+                          + 添加英文题面
+                        </AppleButton>
                       ) : null}
                       {!statements.some((s) => s.lang === "zh") ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
+                        <AppleButton
+                          variant="secondary"
+                          size="sm"
                           data-testid="add-lang-zh-btn"
                           onClick={() => addSecondLanguage("zh")}
                         >
-                          + Add 中文 (zh)
-                        </button>
+                          + 添加中文题面
+                        </AppleButton>
                       ) : null}
                     </div>
                   </div>
 
                   <div
-                    className={
-                      bilingualEnabled &&
-                      isForeignOriginalProblem &&
-                      isChineseLang(activeStatement.lang) &&
-                      showOriginalReference &&
-                      editorOriginalStatement
-                        ? "bilingual-workbench"
-                        : undefined
-                    }
-                    data-testid={
-                      bilingualEnabled &&
-                      isForeignOriginalProblem &&
-                      isChineseLang(activeStatement.lang) &&
-                      showOriginalReference &&
-                      editorOriginalStatement
-                        ? "bilingual-workbench"
-                        : undefined
-                    }
+                    className={showBilingualSplit ? "grid grid-cols-1 gap-5 lg:grid-cols-2" : undefined}
+                    data-testid={showBilingualSplit ? "bilingual-workbench" : undefined}
                   >
-                    {bilingualEnabled &&
-                    isForeignOriginalProblem &&
-                    isChineseLang(activeStatement.lang) &&
-                    showOriginalReference &&
-                    editorOriginalStatement ? (
+                    {showBilingualSplit ? (
                       <BilingualOriginalReferencePane statement={editorOriginalStatement} />
                     ) : null}
-                    <div className="form-stack">
-                    <div className="field">
-                      <label htmlFor={`stmt-title-${activeStatement.lang}`}>
-                        Title ({activeStatement.lang})
-                      </label>
-                      <input
-                        id={`stmt-title-${activeStatement.lang}`}
-                        className="input"
-                        required
-                        value={activeStatement.title}
-                        placeholder="e.g. 线段树区间求和 / Range Sum Query"
-                        data-testid={`stmt-title-${activeStatement.lang}`}
-                        onChange={(e) => updateActiveStatement({ title: e.target.value })}
+
+                    <div className="space-y-4">
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor={`stmt-title-${activeStatement.lang}`}
+                          className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                        >
+                          题目标题（{statementLangZh(activeStatement.lang)}）
+                        </label>
+                        <input
+                          id={`stmt-title-${activeStatement.lang}`}
+                          required
+                          value={activeStatement.title}
+                          placeholder="如：线段树区间求和"
+                          data-testid={`stmt-title-${activeStatement.lang}`}
+                          onChange={(e) => updateActiveStatement({ title: e.target.value })}
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+
+                      <MarkdownLatexEditor
+                        id={`stmt-desc-${activeStatement.lang}`}
+                        label={`题目描述（${statementLangZh(activeStatement.lang)}）`}
+                        value={activeStatement.description_md}
+                        onChange={(next) => updateActiveStatement({ description_md: next })}
+                        placeholder="请输入题目描述，支持数学公式与排版语法..."
+                        rows={8}
+                        allowImageUpload
+                        actingOrgId={mode === "admin" ? null : targetOrgId}
+                        testIdPrefix={buildStatementTestId("desc", activeStatement.lang)}
                       />
-                    </div>
 
-                    <MarkdownLatexEditor
-                      id={`stmt-desc-${activeStatement.lang}`}
-                      label={`Description (${activeStatement.lang})`}
-                      value={activeStatement.description_md}
-                      onChange={(next) => updateActiveStatement({ description_md: next })}
-                      placeholder="Write problem description using Markdown and $LaTeX$..."
-                      rows={8}
-                      allowImageUpload
-                      actingOrgId={mode === "admin" ? null : targetOrgId}
-                      testIdPrefix={`stmt-desc-${activeStatement.lang}`}
-                    />
+                      <MarkdownLatexEditor
+                        id={`stmt-input-${activeStatement.lang}`}
+                        label={`输入格式（${statementLangZh(activeStatement.lang)}）`}
+                        value={activeStatement.input_format_md}
+                        onChange={(next) => updateActiveStatement({ input_format_md: next })}
+                        placeholder="请描述输入格式..."
+                        rows={4}
+                        allowImageUpload={false}
+                        testIdPrefix={buildStatementTestId("input", activeStatement.lang)}
+                      />
 
-                    <MarkdownLatexEditor
-                      id={`stmt-input-${activeStatement.lang}`}
-                      label={`Input Format (${activeStatement.lang})`}
-                      value={activeStatement.input_format_md}
-                      onChange={(next) => updateActiveStatement({ input_format_md: next })}
-                      placeholder="Describe input format..."
-                      rows={4}
-                      allowImageUpload={false}
-                      testIdPrefix={`stmt-input-${activeStatement.lang}`}
-                    />
+                      <MarkdownLatexEditor
+                        id={`stmt-output-${activeStatement.lang}`}
+                        label={`输出格式（${statementLangZh(activeStatement.lang)}）`}
+                        value={activeStatement.output_format_md}
+                        onChange={(next) => updateActiveStatement({ output_format_md: next })}
+                        placeholder="请描述输出格式..."
+                        rows={4}
+                        allowImageUpload={false}
+                        testIdPrefix={buildStatementTestId("output", activeStatement.lang)}
+                      />
 
-                    <MarkdownLatexEditor
-                      id={`stmt-output-${activeStatement.lang}`}
-                      label={`Output Format (${activeStatement.lang})`}
-                      value={activeStatement.output_format_md}
-                      onChange={(next) => updateActiveStatement({ output_format_md: next })}
-                      placeholder="Describe output format..."
-                      rows={4}
-                      allowImageUpload={false}
-                      testIdPrefix={`stmt-output-${activeStatement.lang}`}
-                    />
+                      <MarkdownLatexEditor
+                        id={`stmt-constraints-${activeStatement.lang}`}
+                        label={`数据范围与提示（${statementLangZh(activeStatement.lang)}）`}
+                        value={activeStatement.constraints_and_hints_md}
+                        onChange={(next) =>
+                          updateActiveStatement({ constraints_and_hints_md: next })
+                        }
+                        placeholder="如：1 ≤ n ≤ 100000"
+                        rows={4}
+                        allowImageUpload={false}
+                        testIdPrefix={buildStatementTestId("constraints", activeStatement.lang)}
+                      />
 
-                    <MarkdownLatexEditor
-                      id={`stmt-constraints-${activeStatement.lang}`}
-                      label={`Constraints & Hints (${activeStatement.lang})`}
-                      value={activeStatement.constraints_and_hints_md}
-                      onChange={(next) =>
-                        updateActiveStatement({ constraints_and_hints_md: next })
-                      }
-                      placeholder="$1 \le n \le 10^5$"
-                      rows={4}
-                      allowImageUpload={false}
-                      testIdPrefix={`stmt-constraints-${activeStatement.lang}`}
-                    />
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[13.5px] font-semibold text-[var(--apple-ink)]">
+                            样例（{statementLangZh(activeStatement.lang)}）
+                          </span>
+                          <AppleButton variant="secondary" size="sm" onClick={addSample}>
+                            <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            <span>添加样例</span>
+                          </AppleButton>
+                        </div>
 
-                    <div className="field">
-                      <div className="card-header-row" style={{ marginBottom: 6 }}>
-                        <label>Samples ({activeStatement.lang})</label>
-                        <button type="button" className="btn btn-sm" onClick={addSample}>
-                          + Add Sample
-                        </button>
-                      </div>
-                      <div className="section-stack" style={{ gap: 10 }}>
-                        {activeStatement.samples.map((sample, idx) => (
-                          <div key={idx} className="sample-editor-card">
-                            <div className="card-header-row" style={{ marginBottom: 8 }}>
-                              <strong>Sample #{idx + 1}</strong>
-                              {activeStatement.samples.length > 1 ? (
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-danger"
-                                  onClick={() => removeSample(idx)}
+                        <div className="space-y-3">
+                          {activeStatement.samples.map((sample, idx) => (
+                            <div
+                              key={idx}
+                              className="space-y-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/60 p-4"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <strong className="text-[13.5px] text-[var(--apple-ink)]">
+                                  样例 #{idx + 1}
+                                </strong>
+                                {activeStatement.samples.length > 1 ? (
+                                  <AppleButton
+                                    variant="danger"
+                                    size="sm"
+                                    onClick={() => removeSample(idx)}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                    <span>删除</span>
+                                  </AppleButton>
+                                ) : null}
+                              </div>
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div className="space-y-1">
+                                  <label
+                                    htmlFor={`sample-in-${activeStatement.lang}-${idx}`}
+                                    className="block text-[12.5px] font-medium text-[var(--apple-ink-secondary)]"
+                                  >
+                                    样例输入
+                                  </label>
+                                  <textarea
+                                    id={`sample-in-${activeStatement.lang}-${idx}`}
+                                    rows={3}
+                                    value={sample.input}
+                                    onChange={(e) => updateSample(idx, { input: e.target.value })}
+                                    className="w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 py-2 font-mono text-[12.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label
+                                    htmlFor={`sample-out-${activeStatement.lang}-${idx}`}
+                                    className="block text-[12.5px] font-medium text-[var(--apple-ink-secondary)]"
+                                  >
+                                    样例输出
+                                  </label>
+                                  <textarea
+                                    id={`sample-out-${activeStatement.lang}-${idx}`}
+                                    rows={3}
+                                    value={sample.output}
+                                    onChange={(e) => updateSample(idx, { output: e.target.value })}
+                                    className="w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 py-2 font-mono text-[12.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+                                  />
+                                </div>
+                              </div>
+                              <div className="space-y-1">
+                                <label
+                                  htmlFor={`sample-exp-${activeStatement.lang}-${idx}`}
+                                  className="block text-[12.5px] font-medium text-[var(--apple-ink-secondary)]"
                                 >
-                                  Remove
-                                </button>
-                              ) : null}
-                            </div>
-                            <div className="sample-grid">
-                              <div className="field">
-                                <label htmlFor={`sample-in-${activeStatement.lang}-${idx}`}>
-                                  Input
+                                  样例解释（可选）
                                 </label>
-                                <textarea
-                                  id={`sample-in-${activeStatement.lang}-${idx}`}
-                                  className="md-textarea mono"
-                                  rows={3}
-                                  value={sample.input}
-                                  onChange={(e) => updateSample(idx, { input: e.target.value })}
-                                />
-                              </div>
-                              <div className="field">
-                                <label htmlFor={`sample-out-${activeStatement.lang}-${idx}`}>
-                                  Output
-                                </label>
-                                <textarea
-                                  id={`sample-out-${activeStatement.lang}-${idx}`}
-                                  className="md-textarea mono"
-                                  rows={3}
-                                  value={sample.output}
-                                  onChange={(e) => updateSample(idx, { output: e.target.value })}
+                                <input
+                                  id={`sample-exp-${activeStatement.lang}-${idx}`}
+                                  value={sample.explanation ?? ""}
+                                  onChange={(e) =>
+                                    updateSample(idx, { explanation: e.target.value })
+                                  }
+                                  className={INPUT_CLASS}
                                 />
                               </div>
                             </div>
-                            <div className="field" style={{ marginTop: 8 }}>
-                              <label htmlFor={`sample-exp-${activeStatement.lang}-${idx}`}>
-                                Explanation (optional Markdown)
-                              </label>
-                              <input
-                                id={`sample-exp-${activeStatement.lang}-${idx}`}
-                                className="input"
-                                value={sample.explanation ?? ""}
-                                onChange={(e) =>
-                                  updateSample(idx, { explanation: e.target.value })
-                                }
-                              />
-                            </div>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
                       </div>
                     </div>
-                  </div>
                   </div>
                 </div>
 
-                <div className="row-actions">
-                  <button
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <AppleButton
                     type="submit"
-                    className="btn btn-primary"
+                    variant="primary"
+                    size="md"
                     disabled={submitting}
                     data-testid="save-problem-submit"
                   >
-                    {submitting
-                      ? "Saving..."
-                      : editingCode
-                        ? "Save Changes"
-                        : "Create Problem Draft"}
-                  </button>
-                  <button type="button" className="btn" onClick={closeEditor}>
-                    Cancel
-                  </button>
+                    {submitting ? "保存中..." : editingCode ? "保存修改" : "创建草稿题目"}
+                  </AppleButton>
+                  <AppleButton variant="secondary" size="md" onClick={closeEditor}>
+                    取消
+                  </AppleButton>
                 </div>
               </form>
-            </section>
+            </AppleCard>
           ) : null}
 
           {activeBundleProblem ? (
@@ -1839,328 +2037,364 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
             />
           ) : null}
 
-          <section className="card">
-            <div className="card-header-row">
-              <h2 className="section-heading" style={{ margin: 0 }}>
-                Managed Problems {listData ? `(${listData.total})` : ""}
-              </h2>
-              <div className="row-actions">
+          <AppleCard className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <BookOpen className="h-4 w-4" strokeWidth={1.8} />
+                </span>
+                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                  题库列表
+                </h2>
+                {listData ? <AppleBadge tone="neutral">{listData.total}</AppleBadge> : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
                 <input
-                  className="inline-input"
                   value={searchQuery}
-                  placeholder="Filter by code or title..."
+                  placeholder="按题号或标题筛选..."
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  className="h-9 w-52 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
                 />
                 <select
-                  className="inline-input"
                   value={statusFilter}
-                  aria-label="Filter by status"
+                  aria-label="按题目状态筛选"
                   onChange={(e) => setStatusFilter(e.target.value as ProblemStatus | "")}
+                  className="h-9 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                 >
-                  <option value="">All Statuses</option>
-                  <option value="draft">Draft</option>
-                  <option value="published">Published</option>
-                  <option value="archived">Archived</option>
+                  <option value="">全部状态</option>
+                  <option value="draft">草稿</option>
+                  <option value="published">已发布</option>
+                  <option value="archived">已归档</option>
                 </select>
-                <label className="checkbox-row">
+                <label className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-[var(--apple-ink)]">
                   <input
                     type="checkbox"
                     checked={missingDataOnly}
                     onChange={(e) => setMissingDataOnly(e.target.checked)}
+                    className="h-4 w-4 rounded accent-[var(--apple-blue)]"
                   />
-                  <span>Missing Test Data Only</span>
+                  <span>仅看缺测试数据</span>
                 </label>
               </div>
             </div>
 
             {loading && !listData ? (
-              <p className="muted-note">Loading managed problems...</p>
+              <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载题目列表...</div>
             ) : listData && listData.items.length === 0 ? (
-              <p className="muted-note">No problems found. Click &ldquo;New Problem&rdquo; to author one.</p>
+              <div
+                data-ui-state="empty"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+              >
+                <span>暂无符合条件的题目</span>
+                <AppleButton variant="primary" size="sm" onClick={openCreateForm}>
+                  新建题目
+                </AppleButton>
+              </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table">
+              <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                <table className="w-full border-collapse text-left text-[13px]">
                   <thead>
-                    <tr>
-                      <th>Code</th>
-                      <th>Title</th>
-                      <th>Status</th>
-                      <th>Test Data</th>
-                      <th>Visibility</th>
-                      <th>Difficulty</th>
-                      <th>Actions</th>
+                    <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                      <th className="px-3.5 py-2.5">题号</th>
+                      <th className="px-3.5 py-2.5">标题</th>
+                      <th className="px-3.5 py-2.5">状态</th>
+                      <th className="px-3.5 py-2.5">测试数据</th>
+                      <th className="px-3.5 py-2.5">可见范围</th>
+                      <th className="px-3.5 py-2.5">难度</th>
+                      <th className="px-3.5 py-2.5 text-right">操作</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {(listData?.items ?? []).map((item) => (
-                      <tr key={item.id} data-testid={`managed-problem-row-${item.problem_code}`}>
-                        <td className="mono" style={{ fontWeight: 700 }}>
-                          {item.problem_code}
-                        </td>
-                        <td>
-                          <div className="row-actions" style={{ gap: 6 }}>
-                            <Link
-                              href={`/problems/${item.problem_code}`}
-                              className="text-link"
-                              style={{ fontWeight: 600 }}
-                            >
-                              {item.title}
-                            </Link>
-                            {bilingualEnabled &&
-                            item.original_lang &&
-                            !isChineseLang(item.original_lang) ? (
-                              <span className="badge mono">
-                                {item.original_lang.toUpperCase()}
-                                {item.has_zh_translation ? " → ZH" : ""}
-                              </span>
-                            ) : null}
-                            {bilingualEnabled && item.translation_stale ? (
-                              <span
-                                className="badge badge-warning"
-                                data-testid={`problem-stale-badge-${item.problem_code}`}
-                              >
-                                译文过期
-                              </span>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td>
-                          <span
-                            className={`badge ${
-                              item.status === "published"
-                                ? "badge-success"
-                                : item.status === "draft"
-                                  ? "badge-warning"
-                                  : ""
-                            }`}
-                          >
-                            {item.status}
-                          </span>
-                        </td>
-                        <td>
-                          {item.has_test_bundle ? (
-                            <span className="badge badge-success">Ready</span>
-                          ) : (
-                            <span className="badge badge-danger">Missing Test Data</span>
-                          )}
-                        </td>
-                        <td>
-                          <span className="badge">{item.visibility}</span>
-                        </td>
-                        <td>
-                          <span className="badge">{item.difficulty}</span>
-                        </td>
-                        <td>
-                          <div className="row-actions">
-                            <Link
-                              href={`/problems/${item.problem_code}`}
-                              className="btn btn-sm"
-                              data-testid={`view-problem-${item.problem_code}`}
-                            >
-                              View
-                            </Link>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              data-testid={`manage-bundles-${item.problem_code}`}
-                              onClick={() => {
-                                setEditorOpen(false);
-                                setBundleTargetCode(item.problem_code);
-                              }}
-                            >
-                              Test Data
-                            </button>
-                            {isFeatureEnabled("aiTestcaseGenerator") ? (
+                  <tbody className="divide-y divide-[var(--apple-glass-border)]">
+                    {(listData?.items ?? []).map((item) => {
+                      const statusMeta = problemStatusZh(item.status);
+                      const visMeta = problemVisibilityZh(item.visibility);
+                      const diffMeta = difficultyZh(item.difficulty);
+                      return (
+                        <tr
+                          key={item.id}
+                          data-testid={`managed-problem-row-${item.problem_code}`}
+                          className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
+                        >
+                          <td className="px-3.5 py-2.5 font-mono font-semibold text-[var(--apple-ink)]">
+                            {item.problem_code}
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <Link
-                                href={
-                                  mode === "admin"
-                                    ? `/admin/problems/${item.problem_code}/testdata`
-                                    : `/teach/problems/${item.problem_code}/testdata`
-                                }
-                                className="btn btn-sm"
-                                data-testid={`testdata-studio-${item.problem_code}`}
+                                href={`/problems/${item.problem_code}`}
+                                className="font-semibold text-[var(--apple-ink)] hover:text-[var(--apple-blue)]"
                               >
-                                AI Generator
+                                {item.title}
                               </Link>
-                            ) : null}
-                            {item.status === "draft" ? (
-                              <button
-                                type="button"
-                                className={`btn btn-sm ${
-                                  item.has_test_bundle ? "btn-primary" : ""
-                                }`}
-                                data-testid={`publish-problem-${item.problem_code}`}
-                                onClick={() => void handlePublish(item.problem_code)}
+                              {bilingualEnabled &&
+                              item.original_lang &&
+                              !isChineseLang(item.original_lang) ? (
+                                <AppleBadge tone="neutral">
+                                  {statementLangZh(item.original_lang)}
+                                  {item.has_zh_translation ? " → 中文" : ""}
+                                </AppleBadge>
+                              ) : null}
+                              {bilingualEnabled && item.translation_stale ? (
+                                <AppleBadge
+                                  tone="orange"
+                                  data-testid={`problem-stale-badge-${item.problem_code}`}
+                                >
+                                  译文过期
+                                </AppleBadge>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            {item.has_test_bundle ? (
+                              <AppleBadge tone="green">已就绪</AppleBadge>
+                            ) : (
+                              <AppleBadge tone="red">缺测试数据</AppleBadge>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            <AppleBadge tone={visMeta.tone}>{visMeta.label}</AppleBadge>
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            <AppleBadge tone={diffMeta.tone}>{diffMeta.label}</AppleBadge>
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              <Link
+                                href={`/problems/${item.problem_code}`}
+                                data-testid={`view-problem-${item.problem_code}`}
+                                className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                               >
-                                Publish
-                              </button>
-                            ) : null}
-                            {bilingualEnabled &&
-                            item.original_lang &&
-                            !isChineseLang(item.original_lang) ? (
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                data-testid={`translate-problem-${item.problem_code}`}
+                                <Eye className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                <span>查看</span>
+                              </Link>
+                              <AppleButton
+                                variant="secondary"
+                                size="sm"
+                                data-testid={`manage-bundles-${item.problem_code}`}
                                 onClick={() => {
-                                  setBundleTargetCode(null);
-                                  void openEditForm(
-                                    item.problem_code,
-                                    item.has_zh_translation ? "zh" : item.original_lang ?? undefined,
-                                  );
+                                  setEditorOpen(false);
+                                  setBundleTargetCode(item.problem_code);
                                 }}
                               >
-                                {item.translation_stale
-                                  ? "重新翻译"
-                                  : item.has_zh_translation
-                                    ? "译文编辑"
-                                    : "AI 翻译"}
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              data-testid={`edit-problem-${item.problem_code}`}
-                              onClick={() => {
-                                setBundleTargetCode(null);
-                                void openEditForm(item.problem_code);
-                              }}
-                            >
-                              Edit
-                            </button>
-                            {governanceEnabled &&
-                            mode === "teach" &&
-                            item.visibility === "org_only" &&
-                            item.status === "published" &&
-                            item.has_test_bundle ? (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-primary"
-                                data-testid={`request-promotion-${item.problem_code}`}
-                                onClick={() => setPromotionTarget(item)}
+                                <Database className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                <span>测试数据</span>
+                              </AppleButton>
+                              {isFeatureEnabled("aiTestcaseGenerator") ? (
+                                <Link
+                                  href={
+                                    mode === "admin"
+                                      ? `/admin/problems/${item.problem_code}/testdata`
+                                      : `/teach/problems/${item.problem_code}/testdata`
+                                  }
+                                  data-testid={`testdata-studio-${item.problem_code}`}
+                                  className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12.5px] font-medium text-[var(--apple-purple)] hover:bg-[var(--apple-surface-tertiary)]"
+                                >
+                                  <Sparkles className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                  <span>数据生成</span>
+                                </Link>
+                              ) : null}
+                              {item.status === "draft" ? (
+                                <AppleButton
+                                  variant={item.has_test_bundle ? "primary" : "secondary"}
+                                  size="sm"
+                                  data-testid={`publish-problem-${item.problem_code}`}
+                                  onClick={() => void handlePublish(item.problem_code)}
+                                >
+                                  <Send className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                  <span>发布</span>
+                                </AppleButton>
+                              ) : null}
+                              {bilingualEnabled &&
+                              item.original_lang &&
+                              !isChineseLang(item.original_lang) ? (
+                                <AppleButton
+                                  variant="secondary"
+                                  size="sm"
+                                  data-testid={`translate-problem-${item.problem_code}`}
+                                  onClick={() => {
+                                    setBundleTargetCode(null);
+                                    void openEditForm(
+                                      item.problem_code,
+                                      item.has_zh_translation
+                                        ? "zh"
+                                        : (item.original_lang ?? undefined),
+                                    );
+                                  }}
+                                >
+                                  <Languages className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                  <span>
+                                    {item.translation_stale
+                                      ? "重新翻译"
+                                      : item.has_zh_translation
+                                        ? "译文编辑"
+                                        : "AI 翻译"}
+                                  </span>
+                                </AppleButton>
+                              ) : null}
+                              <AppleButton
+                                variant="secondary"
+                                size="sm"
+                                data-testid={`edit-problem-${item.problem_code}`}
+                                onClick={() => {
+                                  setBundleTargetCode(null);
+                                  void openEditForm(item.problem_code);
+                                }}
                               >
-                                Request Promotion
-                              </button>
-                            ) : null}
-                            {governanceEnabled && mode === "admin" && item.has_test_bundle ? (
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                disabled={govBusyKey === `rejudge:${item.problem_code}`}
-                                data-testid={`rejudge-problem-${item.problem_code}`}
-                                onClick={() => void handleAdminRejudge(item.problem_code)}
+                                <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                <span>编辑</span>
+                              </AppleButton>
+                              {governanceEnabled &&
+                              mode === "teach" &&
+                              item.visibility === "org_only" &&
+                              item.status === "published" &&
+                              item.has_test_bundle ? (
+                                <AppleButton
+                                  variant="primary"
+                                  size="sm"
+                                  data-testid={`request-promotion-${item.problem_code}`}
+                                  onClick={() => setPromotionTarget(item)}
+                                >
+                                  <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                  <span>申请公开</span>
+                                </AppleButton>
+                              ) : null}
+                              {governanceEnabled && mode === "admin" && item.has_test_bundle ? (
+                                <AppleButton
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={govBusyKey === `rejudge:${item.problem_code}`}
+                                  data-testid={`rejudge-problem-${item.problem_code}`}
+                                  onClick={() => void handleAdminRejudge(item.problem_code)}
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                  <span>重测</span>
+                                </AppleButton>
+                              ) : null}
+                              {governanceEnabled &&
+                              mode === "admin" &&
+                              item.visibility === "platform_public" &&
+                              item.origin_org_id !== null ? (
+                                <AppleButton
+                                  variant="danger"
+                                  size="sm"
+                                  disabled={govBusyKey === `demote:${item.problem_code}`}
+                                  data-testid={`demote-problem-${item.problem_code}`}
+                                  onClick={() => void handleAdminDemote(item.problem_code)}
+                                >
+                                  退回机构
+                                </AppleButton>
+                              ) : null}
+                              <AppleButton
+                                variant={item.status === "archived" ? "secondary" : "danger"}
+                                size="sm"
+                                onClick={() =>
+                                  void handleArchiveToggle(item.problem_code, item.status)
+                                }
                               >
-                                Rejudge
-                              </button>
-                            ) : null}
-                            {governanceEnabled &&
-                            mode === "admin" &&
-                            item.visibility === "platform_public" &&
-                            item.origin_org_id !== null ? (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-danger"
-                                disabled={govBusyKey === `demote:${item.problem_code}`}
-                                data-testid={`demote-problem-${item.problem_code}`}
-                                onClick={() => void handleAdminDemote(item.problem_code)}
-                              >
-                                Demote
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              className={`btn btn-sm ${
-                                item.status === "archived" ? "" : "btn-danger"
-                              }`}
-                              onClick={() =>
-                                void handleArchiveToggle(item.problem_code, item.status)
-                              }
-                            >
-                              {item.status === "archived" ? "Restore" : "Archive"}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                                {item.status === "archived" ? (
+                                  <>
+                                    <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                    <span>恢复</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Archive className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                    <span>归档</span>
+                                  </>
+                                )}
+                              </AppleButton>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
-          </section>
+          </AppleCard>
 
           {governanceEnabled && mode === "teach" ? (
             <>
-              <section className="card" data-testid="teach-promoted-problems-section">
-                <div className="card-header-row">
-                  <h2 className="section-heading" style={{ marginBottom: 0 }}>
-                    Promoted Platform Public Problems ({promotedProblems.length})
-                  </h2>
-                  <span className="muted-note">
-                    Direct writes are managed by Platform Admin. Submit Edit Proposals for errata.
-                  </span>
+              <AppleCard data-testid="teach-promoted-problems-section" className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                      <Globe className="h-4 w-4" strokeWidth={1.8} />
+                    </span>
+                    <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                      已收录至平台公开题库
+                    </h2>
+                  </div>
+                  <AppleBadge tone="neutral">{promotedProblems.length}</AppleBadge>
                 </div>
+
                 {promotedProblems.length === 0 ? (
-                  <p className="muted-note">
-                    No organization problems have been promoted to Platform Public yet.
-                  </p>
+                  <div
+                    data-ui-state="empty"
+                    className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+                  >
+                    暂无已升入平台公开题库的题目
+                  </div>
                 ) : (
-                  <div className="table-wrap">
-                    <table className="data-table">
+                  <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                    <table className="w-full border-collapse text-left text-[13px]">
                       <thead>
-                        <tr>
-                          <th>Code</th>
-                          <th>Title</th>
-                          <th>Status</th>
-                          <th>Difficulty</th>
-                          <th>Actions</th>
+                        <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                          <th className="px-3.5 py-2.5">题号</th>
+                          <th className="px-3.5 py-2.5">标题</th>
+                          <th className="px-3.5 py-2.5">状态</th>
+                          <th className="px-3.5 py-2.5">难度</th>
+                          <th className="px-3.5 py-2.5 text-right">操作</th>
                         </tr>
                       </thead>
-                      <tbody>
+                      <tbody className="divide-y divide-[var(--apple-glass-border)]">
                         {promotedProblems.map((prob) => (
                           <tr
                             key={prob.id}
                             data-testid={`teach-promoted-row-${prob.problem_code}`}
                           >
-                            <td className="mono" style={{ fontWeight: 700 }}>
+                            <td className="px-3.5 py-2.5 font-mono font-semibold">
                               {prob.problem_code}
                             </td>
-                            <td>
-                              <Link href={`/problems/${prob.problem_code}`} className="text-link">
+                            <td className="px-3.5 py-2.5 font-medium">
+                              <Link
+                                href={`/problems/${prob.problem_code}`}
+                                className="text-[var(--apple-ink)] hover:text-[var(--apple-blue)]"
+                              >
                                 {prob.title}
                               </Link>
                             </td>
-                            <td>
-                              <span
-                                className={`badge ${
-                                  prob.status === "published"
-                                    ? "badge-success"
-                                    : prob.status === "draft"
-                                      ? "badge-warning"
-                                      : ""
-                                }`}
-                              >
-                                {prob.status}
-                              </span>
+                            <td className="px-3.5 py-2.5">
+                              <AppleBadge tone={problemStatusZh(prob.status).tone}>
+                                {problemStatusZh(prob.status).label}
+                              </AppleBadge>
                             </td>
-                            <td>
-                              <span className="badge">{prob.difficulty}</span>
+                            <td className="px-3.5 py-2.5">
+                              <AppleBadge tone={difficultyZh(prob.difficulty).tone}>
+                                {difficultyZh(prob.difficulty).label}
+                              </AppleBadge>
                             </td>
-                            <td>
-                              <div className="row-actions">
+                            <td className="px-3.5 py-2.5">
+                              <div className="flex items-center justify-end gap-2">
                                 <Link
                                   href={`/problems/${prob.problem_code}`}
-                                  className="btn btn-sm"
+                                  className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                                 >
-                                  View
+                                  查看
                                 </Link>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-primary"
+                                <AppleButton
+                                  variant="primary"
+                                  size="sm"
                                   data-testid={`teach-propose-edit-${prob.problem_code}`}
                                   onClick={() => setProposalTarget(prob)}
                                 >
-                                  Propose Edit
-                                </button>
+                                  提交修改提案
+                                </AppleButton>
                               </div>
                             </td>
                           </tr>
@@ -2169,82 +2403,96 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                     </table>
                   </div>
                 )}
-              </section>
+              </AppleCard>
 
               {teachReports.length > 0 ? (
-                <section className="card" data-testid="teach-data-reports-section">
-                  <div className="card-header-row">
-                    <h2 className="section-heading" style={{ marginBottom: 0 }}>
-                      Open Data Issue Reports ({teachReports.length})
-                    </h2>
+                <AppleCard data-testid="teach-data-reports-section" className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                        <AlertTriangle className="h-4 w-4" strokeWidth={1.8} />
+                      </span>
+                      <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                        待处理数据报错
+                      </h2>
+                    </div>
+                    <AppleBadge tone="orange">{teachReports.length}</AppleBadge>
                   </div>
-                  <div className="table-wrap">
-                    <table className="data-table">
+
+                  <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                    <table className="w-full border-collapse text-left text-[13px]">
                       <thead>
-                        <tr>
-                          <th>ID</th>
-                          <th>Problem</th>
-                          <th>Submission</th>
-                          <th>Reason</th>
-                          <th>Description</th>
-                          <th>Status</th>
-                          <th>Actions</th>
+                        <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                          <th className="px-3.5 py-2.5">编号</th>
+                          <th className="px-3.5 py-2.5">题号</th>
+                          <th className="px-3.5 py-2.5">关联提交</th>
+                          <th className="px-3.5 py-2.5">原因分类</th>
+                          <th className="px-3.5 py-2.5">问题描述</th>
+                          <th className="px-3.5 py-2.5">状态</th>
+                          <th className="px-3.5 py-2.5 text-right">操作</th>
                         </tr>
                       </thead>
-                      <tbody>
-                        {teachReports.map((rep) => (
-                          <tr key={rep.id} data-testid={`teach-report-row-${rep.id}`}>
-                            <td className="mono">#{rep.id}</td>
-                            <td className="mono">{rep.problem_code}</td>
-                            <td className="mono">#{rep.submission_id}</td>
-                            <td>
-                              <span className="badge badge-warning">
-                                {DATA_ISSUE_REASON_LABELS[rep.reason_category]}
-                              </span>
-                            </td>
-                            <td>{rep.description}</td>
-                            <td>
-                              <span className={`badge ${dataIssueStatusBadgeClass(rep.status)}`}>
-                                {rep.status}
-                              </span>
-                            </td>
-                            <td>
-                              <div className="row-actions">
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-danger"
-                                  disabled={govBusyKey === `teach-rep:${rep.id}`}
-                                  data-testid={`teach-downgrade-report-${rep.id}`}
-                                  onClick={() => void handleTeachReportTriage(rep, "downgrade")}
-                                >
-                                  Downgrade
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-primary"
-                                  disabled={govBusyKey === `teach-rep:${rep.id}`}
-                                  data-testid={`teach-resolve-report-${rep.id}`}
-                                  onClick={() => void handleTeachReportTriage(rep, "resolve")}
-                                >
-                                  Resolve
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  disabled={govBusyKey === `teach-rep:${rep.id}`}
-                                  data-testid={`teach-dismiss-report-${rep.id}`}
-                                  onClick={() => void handleTeachReportTriage(rep, "dismiss")}
-                                >
-                                  Dismiss
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                      <tbody className="divide-y divide-[var(--apple-glass-border)]">
+                        {teachReports.map((rep) => {
+                          const statusMeta = dataIssueStatusZh(rep.status);
+                          return (
+                            <tr key={rep.id} data-testid={`teach-report-row-${rep.id}`}>
+                              <td className="apple-tabular px-3.5 py-2.5 font-mono">#{rep.id}</td>
+                              <td className="px-3.5 py-2.5 font-mono font-semibold">
+                                {rep.problem_code}
+                              </td>
+                              <td className="apple-tabular px-3.5 py-2.5 font-mono">
+                                #{rep.submission_id}
+                              </td>
+                              <td className="px-3.5 py-2.5">
+                                <AppleBadge tone="orange">
+                                  {DATA_ISSUE_REASON_ZH[rep.reason_category]}
+                                </AppleBadge>
+                              </td>
+                              <td className="px-3.5 py-2.5 text-[var(--apple-ink)]">
+                                {rep.description}
+                              </td>
+                              <td className="px-3.5 py-2.5">
+                                <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                              </td>
+                              <td className="px-3.5 py-2.5">
+                                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                  <AppleButton
+                                    variant="danger"
+                                    size="sm"
+                                    disabled={govBusyKey === `teach-rep:${rep.id}`}
+                                    data-testid={`teach-downgrade-report-${rep.id}`}
+                                    onClick={() => void handleTeachReportTriage(rep, "downgrade")}
+                                  >
+                                    降级草稿
+                                  </AppleButton>
+                                  <AppleButton
+                                    variant="primary"
+                                    size="sm"
+                                    disabled={govBusyKey === `teach-rep:${rep.id}`}
+                                    data-testid={`teach-resolve-report-${rep.id}`}
+                                    onClick={() => void handleTeachReportTriage(rep, "resolve")}
+                                  >
+                                    已解决
+                                  </AppleButton>
+                                  <AppleButton
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={govBusyKey === `teach-rep:${rep.id}`}
+                                    data-testid={`teach-dismiss-report-${rep.id}`}
+                                    onClick={() => void handleTeachReportTriage(rep, "dismiss")}
+                                  >
+                                    忽略
+                                  </AppleButton>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
-                </section>
+                </AppleCard>
               ) : null}
             </>
           ) : null}
@@ -2257,7 +2505,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
             onClose={() => setPromotionTarget(null)}
             onSubmitted={(req) => {
               setFeedback(
-                `Submitted promotion request #${req.id} for ${req.problem_code} to Platform Admin.`,
+                `已向平台管理员提交公开题库审核申请 #${req.id}（${req.problem_code}）。`,
               );
             }}
           />
@@ -2271,13 +2519,11 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
             actingOrgId={targetOrgId}
             onClose={() => setProposalTarget(null)}
             onSubmitted={(prop) => {
-              setFeedback(
-                `Submitted edit proposal #${prop.id} ("${prop.summary}") for ${prop.problem_code}.`,
-              );
+              setFeedback(`已提交修改提案 #${prop.id}（${prop.problem_code}：${prop.summary}）。`);
             }}
           />
         </>
       )}
-    </div>
+    </motion.div>
   );
 }

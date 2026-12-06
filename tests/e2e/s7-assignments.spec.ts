@@ -98,12 +98,12 @@ test("Teacher creates & publishes Assignment -> Student solves via Problem Bank 
 
     await teacherPage.getByTestId(`order-up-${PROB1_CODE}`).click();
     await teacherPage.getByTestId("save-assignment-problems-btn").click();
-    await expect(teacherPage.getByTestId("assignment-detail-feedback")).toContainText("saved", {
+    await expect(teacherPage.getByTestId("assignment-detail-feedback")).toContainText("已保存", {
       timeout: 15000,
     });
 
     await teacherPage.getByTestId("assignment-publish-btn").click();
-    await expect(teacherPage.getByTestId("assignment-status-badge")).toHaveText("Published", {
+    await expect(teacherPage.getByTestId("assignment-status-badge")).toHaveText("已发布", {
       timeout: 15000,
     });
     await expect(teacherPage.getByTestId("assignment-matrix-table")).toBeVisible({

@@ -1,11 +1,25 @@
 "use client";
 
+import { motion } from "motion/react";
+import {
+  Clock,
+  Download,
+  History,
+  Play,
+  RefreshCw,
+  Square,
+  Timer,
+  UserCheck,
+  Users,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
-import { ApiClientError, fetchTeachClasses, isAbortError } from "@/lib/api-client";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import { fetchTeachClasses, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   closeTeachAttendanceSession,
   createTeachAttendanceSession,
@@ -19,24 +33,52 @@ import {
   refreshTeachAttendanceCode,
 } from "@/lib/attendance-api";
 import {
-  attendanceSessionBadgeClass,
-  attendanceSessionStatusLabel,
-  attendanceStatusBadgeClass,
   formatAttendanceRate,
   formatUtcTimestamp,
   type AttendanceAuditLogItem,
   type AttendanceRecordStatus,
   type AttendanceSessionDetail,
+  type AttendanceSessionStatus,
   type AttendanceSessionSummary,
   type ClassAttendanceSummary,
 } from "@/lib/attendance-types";
 import type { ClassDetail } from "@/lib/types";
-import "./attendance-home.css";
 
 interface OverrideDraft {
   status: AttendanceRecordStatus;
   note: string;
 }
+
+function attendanceRecordMetaZh(status: AttendanceRecordStatus): {
+  label: string;
+  tone: "green" | "orange" | "blue" | "red";
+} {
+  switch (status) {
+    case "present":
+      return { label: "已出勤", tone: "green" };
+    case "late":
+      return { label: "迟到", tone: "orange" };
+    case "excused":
+      return { label: "请假", tone: "blue" };
+    case "absent":
+      return { label: "缺勤", tone: "red" };
+  }
+}
+
+function attendanceSessionMetaZh(
+  status: AttendanceSessionStatus,
+  isActiveWindow: boolean,
+): { label: string; tone: "green" | "orange" | "neutral" } {
+  if (status === "closed") {
+    return { label: "已结束", tone: "neutral" };
+  }
+  return isActiveWindow
+    ? { label: "进行中", tone: "green" }
+    : { label: "已截止", tone: "orange" };
+}
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] disabled:opacity-50";
 
 export function TeachAttendanceView() {
   const { user, actingOrg, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
@@ -164,7 +206,7 @@ export function TeachAttendanceView() {
         ) {
           return;
         }
-        setError(err instanceof ApiClientError ? err.message : "Failed to load classes");
+        setError(getLocalizedApiError(err, "加载班级列表失败"));
         setLoadingClasses(false);
       })
       .finally(() => {
@@ -218,7 +260,7 @@ export function TeachAttendanceView() {
         ) {
           return;
         }
-        setError(err instanceof ApiClientError ? err.message : "Failed to load class attendance");
+        setError(getLocalizedApiError(err, "加载班级考勤数据失败"));
       } finally {
         if (
           !controller.signal.aborted &&
@@ -303,7 +345,7 @@ export function TeachAttendanceView() {
         ) {
           return;
         }
-        setError(err instanceof ApiClientError ? err.message : "Failed to load session detail");
+        setError(getLocalizedApiError(err, "加载点名详情失败"));
       } finally {
         if (
           !controller.signal.aborted &&
@@ -341,6 +383,9 @@ export function TeachAttendanceView() {
     };
   }, [selectedSessionId, loadSessionDetail]);
 
+  const activeSessionDetail =
+    sessionDetail !== null && sessionDetail.id === selectedSessionId ? sessionDetail : null;
+
   const handleSelectSession = (nextSessionId: number) => {
     if (nextSessionId === selectedSessionId) {
       if (activeSessionDetail === null && !loadingSessionDetail) {
@@ -359,9 +404,6 @@ export function TeachAttendanceView() {
     setSelectedSessionId(nextSessionId);
   };
 
-  const activeSessionDetail =
-    sessionDetail !== null && sessionDetail.id === selectedSessionId ? sessionDetail : null;
-
   const handleCreateSession = async (event: FormEvent) => {
     event.preventDefault();
     if (selectedClassId === null) {
@@ -370,11 +412,11 @@ export function TeachAttendanceView() {
     const duration = Number.parseInt(durationInput, 10);
     const grace = Number.parseInt(graceInput, 10);
     if (!Number.isInteger(duration) || duration < 1 || duration > 240) {
-      setError("Duration must be between 1 and 240 minutes.");
+      setError("签到时长须在 1 至 240 分钟之间");
       return;
     }
     if (!Number.isInteger(grace) || grace < 0 || grace > 120) {
-      setError("Late grace window must be between 0 and 120 minutes.");
+      setError("迟到宽限须在 0 至 120 分钟之间");
       return;
     }
 
@@ -409,7 +451,7 @@ export function TeachAttendanceView() {
       setTitleInput("");
       setSelectedSessionId(created.id);
       setFeedback(
-        `Started Attendance Session #${created.id} with code ${created.checkin_code} (${created.counts.total_students} snapshotted students).`,
+        `已发起点名场次 #${created.id}，签到码 ${created.checkin_code}（已锁定 ${created.counts.total_students} 名学生名单）。`,
       );
       await loadClassAttendance(scopedClassId, created.id);
     } catch (err: unknown) {
@@ -421,7 +463,7 @@ export function TeachAttendanceView() {
       ) {
         return;
       }
-      setError(err instanceof ApiClientError ? err.message : "Failed to start attendance session");
+      setError(getLocalizedApiError(err, "发起课堂点名失败"));
     } finally {
       if (epoch === scopeEpochRef.current && mutationId === mutationReqRef.current) {
         setBusyAction(null);
@@ -483,7 +525,7 @@ export function TeachAttendanceView() {
       ) {
         return;
       }
-      setError(err instanceof ApiClientError ? err.message : "Attendance update failed");
+      setError(getLocalizedApiError(err, "更新点名状态失败"));
     } finally {
       if (epoch === scopeEpochRef.current && mutationId === mutationReqRef.current) {
         setBusyAction(null);
@@ -538,7 +580,8 @@ export function TeachAttendanceView() {
       ) {
         return;
       }
-      setFeedback(`Updated attendance for ${username} to ${draft.status} (audit logged).`);
+      const nextStatusLabel = attendanceRecordMetaZh(draft.status).label;
+      setFeedback(`已更新 ${username} 的考勤状态为「${nextStatusLabel}」（已记入审计日志）。`);
       if (switchEpoch === sessionSwitchEpochRef.current) {
         await Promise.all([
           loadSessionDetail(scopedSessionId),
@@ -556,7 +599,7 @@ export function TeachAttendanceView() {
       ) {
         return;
       }
-      setError(err instanceof ApiClientError ? err.message : "Failed to override attendance");
+      setError(getLocalizedApiError(err, "手动改签考勤失败"));
     } finally {
       if (epoch === scopeEpochRef.current && mutationId === mutationReqRef.current) {
         setBusyAction(null);
@@ -594,7 +637,7 @@ export function TeachAttendanceView() {
       ) {
         return;
       }
-      setFeedback(`Exported attendance matrix CSV (${filename}).`);
+      setFeedback(`已导出考勤汇总表（${filename}）。`);
     } catch (err: unknown) {
       if (
         controller.signal.aborted ||
@@ -604,7 +647,7 @@ export function TeachAttendanceView() {
       ) {
         return;
       }
-      setError(err instanceof ApiClientError ? err.message : "Failed to export attendance CSV");
+      setError(getLocalizedApiError(err, "导出考勤表失败"));
     } finally {
       if (epoch === scopeEpochRef.current && mutationId === mutationReqRef.current) {
         setBusyAction(null);
@@ -618,221 +661,287 @@ export function TeachAttendanceView() {
   const currentClass = classes.find((c) => c.id === selectedClassId) ?? null;
 
   return (
-    <div className="section-stack">
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">Teaching · Attendance</h1>
-          <p className="page-subtitle">
-            Start timed class roll calls with snapshotted rosters, audited overrides, and CSV
-            exports.
-          </p>
-        </div>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+          课堂点名
+        </h1>
 
         {classes.length > 0 && selectedClassId !== null ? (
-          <div className="row-actions">
+          <div className="flex flex-wrap items-center gap-2.5">
             <select
-              aria-label="Select class"
+              aria-label="选择班级"
               data-testid="attendance-class-select"
-              className="select"
-              style={{ width: "auto", minWidth: 220 }}
               disabled={busyAction !== null}
               value={String(selectedClassId)}
               onChange={(e) => setSelectedClassId(Number.parseInt(e.target.value, 10))}
+              className="h-10 min-w-[220px] rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
             >
               {classes.map((cls) => (
                 <option key={cls.id} value={String(cls.id)}>
-                  {cls.name} ({cls.student_count} students)
+                  {cls.name}（{cls.student_count} 人）
                 </option>
               ))}
             </select>
-            <button
-              type="button"
-              className="btn"
+            <AppleButton
+              variant="secondary"
+              size="md"
               disabled={busyAction !== null}
               data-testid="attendance-export-csv-btn"
               onClick={() => void handleExportCsv()}
             >
-              {busyAction === "export" ? "Exporting..." : "Export Attendance CSV"}
-            </button>
+              <Download className="h-4 w-4" strokeWidth={1.8} />
+              <span>{busyAction === "export" ? "导出中..." : "导出考勤表"}</span>
+            </AppleButton>
           </div>
         ) : null}
       </div>
 
       {waitingForInitialOrg || switchingOrg || loadingClasses ? (
-        <section className="card" data-testid="attendance-loading">
-          Loading attendance workspace...
-        </section>
+        <AppleCard data-testid="attendance-loading">正在加载课堂点名控制台...</AppleCard>
       ) : needsActingOrg ? (
-        <ActingOrgRequiredCard scopeLabel="attendance management" />
+        <ActingOrgRequiredCard scopeLabel="课堂点名" />
       ) : (
         <>
           {error ? (
-            <div className="alert alert-danger" role="alert">
+            <div
+              role="alert"
+              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+            >
               {error}
             </div>
           ) : null}
           {feedback ? (
-            <div className="alert alert-success" role="status" data-testid="attendance-feedback">
+            <div
+              role="status"
+              data-testid="attendance-feedback"
+              className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+            >
               {feedback}
             </div>
           ) : null}
 
           {classes.length === 0 ? (
-            <section className="card">
-              <p style={{ margin: 0, color: "var(--text-secondary)" }}>
-                No classes assigned yet. Assign or create a class before starting an attendance
-                session.
-              </p>
-            </section>
+            <AppleCard>
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-[14px] text-[var(--apple-ink-secondary)]"
+              >
+                暂未分配授课班级
+              </div>
+            </AppleCard>
           ) : (
             <>
-              <section className="card" data-testid="start-session-form">
-                <h2 className="section-heading">
-                  Start New Attendance Session{currentClass ? ` · ${currentClass.name}` : ""}
-                </h2>
-                <form className="form-grid" onSubmit={(e) => void handleCreateSession(e)}>
-                  <div className="field">
-                    <label htmlFor="att-title">Session Title (Optional)</label>
+              <AppleCard data-testid="start-session-form">
+                <div className="mb-4 flex items-center gap-2.5">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                    <Play className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                    发起新点名{currentClass ? ` · ${currentClass.name}` : ""}
+                  </h2>
+                </div>
+                <form
+                  className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4"
+                  onSubmit={(e) => void handleCreateSession(e)}
+                >
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="att-title"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      点名主题（可选）
+                    </label>
                     <input
                       id="att-title"
-                      className="input"
                       data-testid="attendance-title-input"
-                      placeholder="e.g. Week 5 DP Lecture"
+                      placeholder="如：第 5 周动态规划课"
                       maxLength={128}
                       value={titleInput}
                       onChange={(e) => setTitleInput(e.target.value)}
+                      className={INPUT_CLASS}
                     />
                   </div>
-                  <div className="field">
-                    <label htmlFor="att-duration">Duration (minutes)</label>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="att-duration"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      有效时长（分钟）
+                    </label>
                     <input
                       id="att-duration"
                       type="number"
                       min={1}
                       max={240}
-                      className="input"
                       data-testid="attendance-duration-input"
                       value={durationInput}
                       onChange={(e) => setDurationInput(e.target.value)}
+                      className={`${INPUT_CLASS} apple-tabular font-mono`}
                     />
                   </div>
-                  <div className="field">
-                    <label htmlFor="att-grace">Late Grace Window (minutes)</label>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="att-grace"
+                      className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                    >
+                      迟到宽限（分钟）
+                    </label>
                     <input
                       id="att-grace"
                       type="number"
                       min={0}
                       max={120}
-                      className="input"
                       data-testid="attendance-grace-input"
                       value={graceInput}
                       onChange={(e) => setGraceInput(e.target.value)}
+                      className={`${INPUT_CLASS} apple-tabular font-mono`}
                     />
                   </div>
-                  <div className="field" style={{ justifyContent: "flex-end" }}>
-                    <button
+                  <div className="flex items-end">
+                    <AppleButton
                       type="submit"
-                      className="btn btn-primary"
+                      variant="primary"
+                      size="md"
+                      fullWidth
                       disabled={busyAction !== null || currentClass?.status === "archived"}
                       data-testid="start-attendance-session-btn"
                     >
-                      {busyAction === "create" ? "Starting..." : "Start Attendance Session"}
-                    </button>
+                      {busyAction === "create" ? "发起中..." : "发起课堂点名"}
+                    </AppleButton>
                   </div>
                 </form>
-              </section>
+              </AppleCard>
 
-              <div className="split-layout">
-                <section className="card">
-                  <div className="card-header-row">
-                    <h2 className="section-heading" style={{ marginBottom: 0 }}>
-                      Sessions ({sessions.length})
-                    </h2>
-                    {loadingClassData ? <span className="badge">Syncing...</span> : null}
-                  </div>
-                  {sessions.length === 0 ? (
-                    <p className="muted-note">No attendance sessions started for this class.</p>
-                  ) : (
-                    <div className="section-stack" style={{ gap: 8 }}>
-                      {sessions.map((sess) => (
-                        <button
-                          key={sess.id}
-                          type="button"
-                          className={`class-list-item${selectedSessionId === sess.id ? " active" : ""}`}
-                          data-testid={`session-list-item-${sess.id}`}
-                          onClick={() => handleSelectSession(sess.id)}
-                        >
-                          <div className="card-header-row" style={{ marginBottom: 0 }}>
-                            <strong>#{sess.id}{sess.title ? ` · ${sess.title}` : ""}</strong>
-                            <span
-                              className={attendanceSessionBadgeClass(
-                                sess.status,
-                                sess.is_active_window,
-                              )}
-                            >
-                              {attendanceSessionStatusLabel(sess.status, sess.is_active_window)}
-                            </span>
-                          </div>
-                          <div className="muted-note">
-                            {formatUtcTimestamp(sess.opens_at, tz)}
-                          </div>
-                          <div className="muted-note mono">
-                            P:{sess.counts.present} L:{sess.counts.late} E:{sess.counts.excused} A:
-                            {sess.counts.absent} · {formatAttendanceRate(sess.counts.attendance_rate)}
-                          </div>
-                        </button>
-                      ))}
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                <div className="lg:col-span-4">
+                  <AppleCard>
+                    <div className="mb-4 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                          <Clock className="h-4 w-4" strokeWidth={1.8} />
+                        </span>
+                        <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                          历史场次
+                        </h2>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {loadingClassData ? <AppleBadge tone="blue">同步中</AppleBadge> : null}
+                        <AppleBadge tone="neutral">{sessions.length}</AppleBadge>
+                      </div>
                     </div>
-                  )}
-                </section>
 
-                <div className="section-stack">
+                    {sessions.length === 0 ? (
+                      <div
+                        data-ui-state="empty"
+                        className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+                      >
+                        当前班级暂无点名记录
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-2">
+                        {sessions.map((sess) => {
+                          const active = selectedSessionId === sess.id;
+                          const badge = attendanceSessionMetaZh(sess.status, sess.is_active_window);
+                          return (
+                            <button
+                              key={sess.id}
+                              type="button"
+                              data-testid={`session-list-item-${sess.id}`}
+                              onClick={() => handleSelectSession(sess.id)}
+                              className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-2xl border p-3.5 text-left transition-colors ${
+                                active
+                                  ? "border-[var(--apple-blue)]/40 bg-[var(--apple-blue-soft)]"
+                                  : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <strong className="truncate text-[14px] font-semibold text-[var(--apple-ink)]">
+                                  #{sess.id}
+                                  {sess.title ? ` · ${sess.title}` : ""}
+                                </strong>
+                                <AppleBadge tone={badge.tone}>{badge.label}</AppleBadge>
+                              </div>
+                              <div
+                                data-ui-meta=""
+                                className="apple-tabular font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+                              >
+                                {formatUtcTimestamp(sess.opens_at, tz)}
+                              </div>
+                              <div
+                                data-ui-meta=""
+                                className="apple-tabular font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+                              >
+                                出勤 {sess.counts.present} · 迟到 {sess.counts.late} · 请假{" "}
+                                {sess.counts.excused} · 缺勤 {sess.counts.absent} ·{" "}
+                                {formatAttendanceRate(sess.counts.attendance_rate)}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </AppleCard>
+                </div>
+
+                <div className="space-y-5 lg:col-span-8">
                   {activeSessionDetail ? (
                     <>
-                      <section className="card" data-testid="attendance-session-detail">
-                        <div className="card-header-row">
+                      <AppleCard data-testid="attendance-session-detail">
+                        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                           <div>
-                            <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                              Session #{activeSessionDetail.id}
+                            <h2 className="apple-heading text-[20px] font-semibold text-[var(--apple-ink)]">
+                              点名场次 #{activeSessionDetail.id}
                               {activeSessionDetail.title ? ` · ${activeSessionDetail.title}` : ""}
                             </h2>
-                            <p className="muted-note">
-                              Opens {formatUtcTimestamp(activeSessionDetail.opens_at, tz)} · Closes{" "}
-                              {formatUtcTimestamp(activeSessionDetail.closes_at, tz)} · Late until{" "}
+                            <div
+                              data-ui-meta=""
+                              className="apple-tabular mt-1 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]"
+                            >
+                              开始 {formatUtcTimestamp(activeSessionDetail.opens_at, tz)} · 截止{" "}
+                              {formatUtcTimestamp(activeSessionDetail.closes_at, tz)} · 迟到截止{" "}
                               {formatUtcTimestamp(activeSessionDetail.late_until, tz)}
-                            </p>
+                            </div>
                           </div>
-                          <span
-                            className={attendanceSessionBadgeClass(
-                              activeSessionDetail.status,
-                              activeSessionDetail.is_active_window,
-                            )}
+                          <AppleBadge
+                            tone={
+                              attendanceSessionMetaZh(
+                                activeSessionDetail.status,
+                                activeSessionDetail.is_active_window,
+                              ).tone
+                            }
                             data-testid="attendance-session-status"
                           >
-                            {attendanceSessionStatusLabel(
-                              activeSessionDetail.status,
-                              activeSessionDetail.is_active_window,
-                            )}
-                          </span>
+                            {
+                              attendanceSessionMetaZh(
+                                activeSessionDetail.status,
+                                activeSessionDetail.is_active_window,
+                              ).label
+                            }
+                          </AppleBadge>
                         </div>
 
-                        <div
-                          className="row-actions"
-                          style={{ justifyContent: "space-between", marginBottom: 16 }}
-                        >
-                          <div className="row-actions">
-                            <span className="stat-label">Check-in Code</span>
+                        <div className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)]/50 p-4">
+                          <div className="flex items-center gap-4">
+                            <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
+                              动态签到码
+                            </span>
                             <div
-                              className="checkin-code-display"
                               data-testid="attendance-checkin-code"
+                              className="apple-tabular rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-5 py-2 font-mono text-[32px] font-bold tracking-[0.22em] text-[var(--apple-blue)] shadow-[var(--apple-shadow-sm)]"
                             >
                               {activeSessionDetail.checkin_code}
                             </div>
                           </div>
-                          <div className="row-actions">
-                            <button
-                              type="button"
-                              className="btn btn-sm"
+                          <div className="flex flex-wrap items-center gap-2">
+                            <AppleButton
+                              variant="secondary"
+                              size="sm"
                               disabled={
                                 busyAction !== null || activeSessionDetail.status === "closed"
                               }
@@ -847,15 +956,16 @@ export function TeachAttendanceView() {
                                       targetOrgId,
                                       signal,
                                     ),
-                                  (u) => `Refreshed check-in code to ${u.checkin_code}.`,
+                                  (u) => `已刷新签到码为 ${u.checkin_code}。`,
                                 )
                               }
                             >
-                              Refresh Code
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
+                              <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} />
+                              <span>刷新签到码</span>
+                            </AppleButton>
+                            <AppleButton
+                              variant="secondary"
+                              size="sm"
                               disabled={
                                 busyAction !== null || activeSessionDetail.status === "closed"
                               }
@@ -871,15 +981,16 @@ export function TeachAttendanceView() {
                                       targetOrgId,
                                       signal,
                                     ),
-                                  () => "Extended check-in window by 5 minutes.",
+                                  () => "已延长签到时间 5 分钟。",
                                 )
                               }
                             >
-                              Extend +5m
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
+                              <Timer className="h-3.5 w-3.5" strokeWidth={1.8} />
+                              <span>延长 5 分钟</span>
+                            </AppleButton>
+                            <AppleButton
+                              variant="danger"
+                              size="sm"
                               disabled={
                                 busyAction !== null || activeSessionDetail.status === "closed"
                               }
@@ -894,98 +1005,149 @@ export function TeachAttendanceView() {
                                       targetOrgId,
                                       signal,
                                     ),
-                                  () => `Closed Attendance Session #${activeSessionDetail.id}.`,
+                                  () => `已结束点名场次 #${activeSessionDetail.id}。`,
                                 )
                               }
                             >
-                              Close Session
-                            </button>
+                              <Square className="h-3.5 w-3.5" strokeWidth={1.8} />
+                              <span>结束点名</span>
+                            </AppleButton>
                           </div>
                         </div>
 
-                        <div className="card-grid" style={{ marginBottom: 16 }}>
-                          <div className="limit-chip">
-                            <span className="stat-label">Present</span>
-                            <strong>{activeSessionDetail.counts.present}</strong>
+                        <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-3.5 py-3">
+                            <div
+                              className="text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                              data-ui-meta=""
+                            >
+                              已出勤
+                            </div>
+                            <div className="apple-tabular mt-1 font-mono text-[22px] font-semibold text-[var(--apple-green)]">
+                              {activeSessionDetail.counts.present}
+                            </div>
                           </div>
-                          <div className="limit-chip">
-                            <span className="stat-label">Late</span>
-                            <strong>{activeSessionDetail.counts.late}</strong>
+                          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-3.5 py-3">
+                            <div
+                              className="text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                              data-ui-meta=""
+                            >
+                              迟到
+                            </div>
+                            <div className="apple-tabular mt-1 font-mono text-[22px] font-semibold text-[var(--apple-orange)]">
+                              {activeSessionDetail.counts.late}
+                            </div>
                           </div>
-                          <div className="limit-chip">
-                            <span className="stat-label">Excused</span>
-                            <strong>{activeSessionDetail.counts.excused}</strong>
+                          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-3.5 py-3">
+                            <div
+                              className="text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                              data-ui-meta=""
+                            >
+                              请假
+                            </div>
+                            <div className="apple-tabular mt-1 font-mono text-[22px] font-semibold text-[var(--apple-blue)]">
+                              {activeSessionDetail.counts.excused}
+                            </div>
                           </div>
-                          <div className="limit-chip">
-                            <span className="stat-label">Absent</span>
-                            <strong>{activeSessionDetail.counts.absent}</strong>
+                          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-3.5 py-3">
+                            <div
+                              className="text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                              data-ui-meta=""
+                            >
+                              缺勤
+                            </div>
+                            <div className="apple-tabular mt-1 font-mono text-[22px] font-semibold text-[var(--apple-red)]">
+                              {activeSessionDetail.counts.absent}
+                            </div>
                           </div>
-                          <div className="limit-chip">
-                            <span className="stat-label">Rate</span>
-                            <strong>
+                          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-3.5 py-3">
+                            <div
+                              className="text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                              data-ui-meta=""
+                            >
+                              出勤率
+                            </div>
+                            <div className="apple-tabular mt-1 font-mono text-[22px] font-semibold text-[var(--apple-ink)]">
                               {formatAttendanceRate(activeSessionDetail.counts.attendance_rate)}
-                            </strong>
+                            </div>
                           </div>
                         </div>
 
-                        <h3 className="section-heading" style={{ fontSize: 14 }}>
-                          Snapshotted Roster ({activeSessionDetail.records.length})
-                        </h3>
+                        <div className="mb-3 flex items-center justify-between gap-2">
+                          <h3 className="apple-heading text-[15px] font-semibold text-[var(--apple-ink)]">
+                            点名快照名单（{activeSessionDetail.records.length} 人）
+                          </h3>
+                        </div>
+
                         {activeSessionDetail.records.length === 0 ? (
-                          <p className="muted-note">
-                            No active students were enrolled when this session started.
-                          </p>
+                          <div
+                            data-ui-state="empty"
+                            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+                          >
+                            发起点名时班级暂无在读学生
+                          </div>
                         ) : (
-                          <div className="table-wrap">
+                          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
                             <table
-                              className="data-table"
                               data-testid="attendance-records-table"
+                              className="w-full border-collapse text-left text-[13.5px]"
                             >
                               <thead>
-                                <tr>
-                                  <th>Student</th>
-                                  <th>Status</th>
-                                  <th>Checked In</th>
-                                  <th>Manual Override</th>
+                                <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                                  <th className="px-3.5 py-2.5">学生</th>
+                                  <th className="px-3.5 py-2.5">状态</th>
+                                  <th className="px-3.5 py-2.5">签到时间</th>
+                                  <th className="px-3.5 py-2.5">手动改签</th>
                                 </tr>
                               </thead>
-                              <tbody>
+                              <tbody className="divide-y divide-[var(--apple-glass-border)]">
                                 {activeSessionDetail.records.map((rec) => {
                                   const draft = overrideDrafts[rec.student_id] ?? {
                                     status: rec.status,
                                     note: rec.note ?? "",
                                   };
+                                  const badge = attendanceRecordMetaZh(rec.status);
                                   return (
                                     <tr
                                       key={`${activeSessionDetail.id}-${rec.student_id}`}
                                       data-testid={`attendance-record-row-${rec.username}`}
+                                      className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                                     >
-                                      <td>
+                                      <td className="px-3.5 py-2.5">
                                         <Link
                                           href={`/profile/${encodeURIComponent(rec.username)}`}
-                                          className="text-link"
+                                          className="block hover:text-[var(--apple-blue)]"
                                         >
-                                          <strong>{rec.display_name}</strong>
-                                          <div className="mono muted-note">{rec.username}</div>
+                                          <div className="font-semibold text-[var(--apple-ink)]">
+                                            {rec.display_name}
+                                          </div>
+                                          <div
+                                            data-ui-meta=""
+                                            className="font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+                                          >
+                                            {rec.username}
+                                          </div>
                                         </Link>
                                       </td>
-                                      <td>
-                                        <span className={attendanceStatusBadgeClass(rec.status)}>
-                                          {rec.status}
-                                        </span>
+                                      <td className="px-3.5 py-2.5">
+                                        <AppleBadge tone={badge.tone}>{badge.label}</AppleBadge>
                                         {rec.note ? (
-                                          <div className="muted-note">{rec.note}</div>
+                                          <div
+                                            data-ui-meta=""
+                                            className="mt-1 text-[12px] text-[var(--apple-ink-secondary)]"
+                                          >
+                                            {rec.note}
+                                          </div>
                                         ) : null}
                                       </td>
-                                      <td className="mono" style={{ fontSize: 12 }}>
+                                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                                         {formatUtcTimestamp(rec.checked_in_at, tz)}
                                       </td>
-                                      <td>
-                                        <div className="row-actions">
+                                      <td className="px-3.5 py-2.5">
+                                        <div className="flex flex-wrap items-center gap-2">
                                           <select
-                                            aria-label={`Override status for ${rec.username}`}
+                                            aria-label={`修改 ${rec.username} 考勤状态`}
                                             data-testid={`override-status-${rec.username}`}
-                                            className="inline-input"
                                             value={draft.status}
                                             onChange={(e) =>
                                               setOverrideDrafts((prev) => ({
@@ -996,18 +1158,17 @@ export function TeachAttendanceView() {
                                                 },
                                               }))
                                             }
+                                            className="h-8 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                                           >
-                                            <option value="present">present</option>
-                                            <option value="late">late</option>
-                                            <option value="excused">excused</option>
-                                            <option value="absent">absent</option>
+                                            <option value="present">已出勤</option>
+                                            <option value="late">迟到</option>
+                                            <option value="excused">请假</option>
+                                            <option value="absent">缺勤</option>
                                           </select>
                                           <input
                                             type="text"
-                                            className="inline-input"
-                                            style={{ width: 150 }}
-                                            placeholder="Optional note"
-                                            aria-label={`Override note for ${rec.username}`}
+                                            placeholder="备注（可选）"
+                                            aria-label={`${rec.username} 改签备注`}
                                             data-testid={`override-note-${rec.username}`}
                                             value={draft.note}
                                             onChange={(e) =>
@@ -1019,10 +1180,11 @@ export function TeachAttendanceView() {
                                                 },
                                               }))
                                             }
+                                            className="h-8 w-36 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
                                           />
-                                          <button
-                                            type="button"
-                                            className="btn btn-sm btn-primary"
+                                          <AppleButton
+                                            variant="primary"
+                                            size="sm"
                                             disabled={busyAction !== null}
                                             data-testid={`override-save-${rec.username}`}
                                             onClick={() =>
@@ -1033,8 +1195,8 @@ export function TeachAttendanceView() {
                                               )
                                             }
                                           >
-                                            Save
-                                          </button>
+                                            保存
+                                          </AppleButton>
                                         </div>
                                       </td>
                                     </tr>
@@ -1044,137 +1206,177 @@ export function TeachAttendanceView() {
                             </table>
                           </div>
                         )}
-                      </section>
+                      </AppleCard>
 
-                      <section className="card" data-testid="attendance-audit-logs">
-                        <h3 className="section-heading" style={{ fontSize: 15 }}>
-                          Manual Override Audit Log ({auditLogs.length})
-                        </h3>
+                      <AppleCard data-testid="attendance-audit-logs">
+                        <div className="mb-4 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                              <History className="h-4 w-4" strokeWidth={1.8} />
+                            </span>
+                            <h3 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+                              手动改签审计日志
+                            </h3>
+                          </div>
+                          <AppleBadge tone="neutral">{auditLogs.length}</AppleBadge>
+                        </div>
+
                         {auditLogs.length === 0 ? (
-                          <p className="muted-note">No manual overrides recorded for this session.</p>
+                          <div
+                            data-ui-state="empty"
+                            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+                          >
+                            当前场次暂无改签记录
+                          </div>
                         ) : (
-                          <div className="table-wrap">
-                            <table className="data-table">
+                          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                            <table className="w-full border-collapse text-left text-[13px]">
                               <thead>
-                                <tr>
-                                  <th>Time</th>
-                                  <th>Actor</th>
-                                  <th>Student</th>
-                                  <th>Change</th>
-                                  <th>Note</th>
+                                <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                                  <th className="px-3.5 py-2.5">时间</th>
+                                  <th className="px-3.5 py-2.5">操作人</th>
+                                  <th className="px-3.5 py-2.5">学生</th>
+                                  <th className="px-3.5 py-2.5">状态变更</th>
+                                  <th className="px-3.5 py-2.5">备注</th>
                                 </tr>
                               </thead>
-                              <tbody>
+                              <tbody className="divide-y divide-[var(--apple-glass-border)]">
                                 {auditLogs.map((log) => (
                                   <tr key={log.id} data-testid={`audit-log-row-${log.id}`}>
-                                    <td className="mono" style={{ fontSize: 12 }}>
+                                    <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                                       {formatUtcTimestamp(log.created_at, tz)}
                                     </td>
-                                    <td className="mono">{log.actor_username}</td>
-                                    <td>
-                                      {log.student_display_name}{" "}
-                                      <span className="mono muted-note">
+                                    <td className="px-3.5 py-2.5 font-mono">
+                                      {log.actor_username}
+                                    </td>
+                                    <td className="px-3.5 py-2.5">
+                                      <span className="font-medium text-[var(--apple-ink)]">
+                                        {log.student_display_name}
+                                      </span>{" "}
+                                      <span className="font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                                         ({log.student_username})
                                       </span>
                                     </td>
-                                    <td className="mono">
-                                      {log.from_status} → {log.to_status}
+                                    <td className="px-3.5 py-2.5 font-medium text-[var(--apple-ink)]">
+                                      {attendanceRecordMetaZh(log.from_status).label} →{" "}
+                                      {attendanceRecordMetaZh(log.to_status).label}
                                     </td>
-                                    <td>{log.note ?? "—"}</td>
+                                    <td className="px-3.5 py-2.5 text-[var(--apple-ink-secondary)]">
+                                      {log.note ?? "—"}
+                                    </td>
                                   </tr>
                                 ))}
                               </tbody>
                             </table>
                           </div>
                         )}
-                      </section>
+                      </AppleCard>
                     </>
                   ) : loadingSessionDetail ? (
-                    <section className="card" data-testid="attendance-session-detail-loading">
-                      <p className="muted-note">Loading attendance session detail...</p>
-                    </section>
+                    <AppleCard data-testid="attendance-session-detail-loading">
+                      <div className="text-[14px] text-[var(--apple-ink-secondary)]">
+                        正在加载点名场次详情...
+                      </div>
+                    </AppleCard>
                   ) : selectedSessionId !== null ? (
-                    <section className="card" data-testid="attendance-session-detail-error">
-                      <p className="muted-note">Unable to load attendance session detail.</p>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        data-testid="attendance-session-detail-retry"
-                        onClick={() => void loadSessionDetail(selectedSessionId)}
-                      >
-                        Retry
-                      </button>
-                    </section>
+                    <AppleCard data-testid="attendance-session-detail-error">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-[14px] text-[var(--apple-ink-secondary)]">
+                          点名详情加载失败
+                        </span>
+                        <AppleButton
+                          variant="secondary"
+                          size="sm"
+                          data-testid="attendance-session-detail-retry"
+                          onClick={() => void loadSessionDetail(selectedSessionId)}
+                        >
+                          重试
+                        </AppleButton>
+                      </div>
+                    </AppleCard>
                   ) : (
-                    <section className="card">
-                      <p className="muted-note">
-                        Select an attendance session on the left or start a new session above.
-                      </p>
-                    </section>
+                    <AppleCard>
+                      <div
+                        data-ui-state="empty"
+                        className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-[14px] text-[var(--apple-ink-secondary)]"
+                      >
+                        请在左侧选择点名场次或发起新点名
+                      </div>
+                    </AppleCard>
                   )}
                 </div>
               </div>
 
               {summary ? (
-                <section className="card" data-testid="attendance-summary-table">
-                  <div className="card-header-row">
-                    <div>
-                      <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                        Class Attendance Summary · {summary.class_name}
+                <AppleCard data-testid="attendance-summary-table">
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                        <UserCheck className="h-4 w-4" strokeWidth={1.8} />
+                      </span>
+                      <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                        班级考勤汇总 · {summary.class_name}
                       </h2>
-                      <p className="muted-note">
-                        Formula: (present + late) / (total_sessions - excused). Displays — when all
-                        sessions are excused or no sessions exist.
-                      </p>
                     </div>
-                    <span className="badge badge-accent">
-                      Overall Rate: {formatAttendanceRate(summary.attendance_rate)}
-                    </span>
+                    <AppleBadge tone="blue" className="apple-tabular">
+                      <Users className="h-3.5 w-3.5" strokeWidth={1.8} />
+                      <span>综合出勤率 {formatAttendanceRate(summary.attendance_rate)}</span>
+                    </AppleBadge>
                   </div>
 
                   {summary.students.length === 0 ? (
-                    <p className="muted-note">No student attendance records yet.</p>
+                    <div
+                      data-ui-state="empty"
+                      className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+                    >
+                      暂无学生考勤记录
+                    </div>
                   ) : (
-                    <div className="table-wrap">
-                      <table className="data-table">
+                    <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                      <table className="w-full border-collapse text-left text-[13.5px]">
                         <thead>
-                          <tr>
-                            <th>Student</th>
-                            <th>Present</th>
-                            <th>Late</th>
-                            <th>Excused</th>
-                            <th>Absent</th>
-                            <th>Total</th>
-                            <th>Rate</th>
+                          <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                            <th className="px-4 py-2.5">学生</th>
+                            <th className="px-4 py-2.5">出勤</th>
+                            <th className="px-4 py-2.5">迟到</th>
+                            <th className="px-4 py-2.5">请假</th>
+                            <th className="px-4 py-2.5">缺勤</th>
+                            <th className="px-4 py-2.5">总场次</th>
+                            <th className="px-4 py-2.5">出勤率</th>
                           </tr>
                         </thead>
-                        <tbody>
+                        <tbody className="divide-y divide-[var(--apple-glass-border)]">
                           {summary.students.map((st) => (
                             <tr
                               key={st.student_id}
                               data-testid={`attendance-summary-row-${st.username}`}
+                              className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                             >
-                              <td>
-                                <Link
-                                  href={`/profile/${encodeURIComponent(st.username)}`}
-                                  className="text-link"
-                                >
-                                  <strong>{st.display_name}</strong>{" "}
-                                  <span className="mono muted-note">({st.username})</span>
-                                </Link>
-                                {!st.is_currently_enrolled ? (
-                                  <span className="badge" style={{ marginLeft: 6 }}>
-                                    Historical
-                                  </span>
-                                ) : null}
+                              <td className="px-4 py-2.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Link
+                                    href={`/profile/${encodeURIComponent(st.username)}`}
+                                    className="font-semibold text-[var(--apple-ink)] hover:text-[var(--apple-blue)]"
+                                  >
+                                    {st.display_name}{" "}
+                                    <span className="font-mono text-[12.5px] font-normal text-[var(--apple-ink-secondary)]">
+                                      ({st.username})
+                                    </span>
+                                  </Link>
+                                  {!st.is_currently_enrolled ? (
+                                    <AppleBadge tone="neutral">历史成员</AppleBadge>
+                                  ) : null}
+                                </div>
                               </td>
-                              <td className="mono">{st.present}</td>
-                              <td className="mono">{st.late}</td>
-                              <td className="mono">{st.excused}</td>
-                              <td className="mono">{st.absent}</td>
-                              <td className="mono">{st.total_sessions}</td>
+                              <td className="apple-tabular px-4 py-2.5 font-mono">{st.present}</td>
+                              <td className="apple-tabular px-4 py-2.5 font-mono">{st.late}</td>
+                              <td className="apple-tabular px-4 py-2.5 font-mono">{st.excused}</td>
+                              <td className="apple-tabular px-4 py-2.5 font-mono">{st.absent}</td>
+                              <td className="apple-tabular px-4 py-2.5 font-mono">
+                                {st.total_sessions}
+                              </td>
                               <td
-                                className="mono"
+                                className="apple-tabular px-4 py-2.5 font-mono font-semibold text-[var(--apple-ink)]"
                                 data-testid={`attendance-rate-${st.username}`}
                               >
                                 {formatAttendanceRate(st.attendance_rate)}
@@ -1185,12 +1387,12 @@ export function TeachAttendanceView() {
                       </table>
                     </div>
                   )}
-                </section>
+                </AppleCard>
               ) : null}
             </>
           )}
         </>
       )}
-    </div>
+    </motion.div>
   );
 }

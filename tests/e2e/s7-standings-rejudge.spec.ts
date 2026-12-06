@@ -137,13 +137,13 @@ test("Live standings 5s ETag polling, Scoreboard Freeze ? vs teacher live view, 
     await expect(stu1Page.getByTestId(`standings-cell-${STU2_ID}-A`)).toContainText("+");
 
     await teacherPage.goto(`/teach/contests/${FINALIZE_CONTEST_ID}`);
-    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("Finalized", {
+    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("已终榜", {
       timeout: 20000,
     });
 
     await teacherPage.getByTestId("contest-upsolving-toggle-btn").click();
     await expect(teacherPage.getByTestId("contest-upsolving-toggle-btn")).toContainText(
-      "Upsolving: ON",
+      "赛后补题：开启",
       { timeout: 15000 },
     );
 

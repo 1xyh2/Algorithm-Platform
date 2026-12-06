@@ -172,20 +172,20 @@ test("Exam Mode workspace lock, in-contest Custom Run & OI submit, single-device
       timeout: 20000,
     });
     await expect(teacherPage.getByTestId("proctor-unacknowledged-count")).toContainText(
-      "1 Unacknowledged Alert",
+      "1 条未确认告警",
     );
     await expect(teacherPage.getByTestId(`proctor-alert-badge-${STU1_ID}`)).toContainText(
-      "1 Handover Alert",
+      "1 次换设备告警",
     );
     await expect(teacherPage.getByTestId(`proctor-alert-item-${STU1_ID}-0`)).toContainText("->");
 
     await teacherPage.getByTestId(`proctor-ack-btn-${STU1_ID}`).click();
     await expect(teacherPage.getByTestId("proctor-unacknowledged-count")).toContainText(
-      "0 Unacknowledged Alerts",
+      "0 条未确认告警",
       { timeout: 15000 },
     );
     await expect(teacherPage.getByTestId(`proctor-alert-badge-${STU1_ID}`)).toContainText(
-      "Acknowledged",
+      "已确认",
     );
     await expect(teacherPage.getByTestId(`proctor-ack-btn-${STU1_ID}`)).toHaveCount(0);
   } finally {

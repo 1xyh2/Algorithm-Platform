@@ -1,5 +1,22 @@
 "use client";
 
+import { motion } from "motion/react";
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Building2,
+  Code2,
+  Eye,
+  FileCode2,
+  Play,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Square,
+  Terminal,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import Link from "next/link";
 import {
   useCallback,
@@ -15,7 +32,8 @@ import { useActingOrg } from "@/components/AppShell";
 import { PromotionRequestModal } from "@/components/PromotionRequestModal";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { TestBundlePanel } from "@/components/TestBundlePanel";
-import { isFeatureEnabled } from "@/lib/feature-flags";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
 import {
   ApiClientError,
   cancelAdminTestcaseGenJob,
@@ -24,22 +42,22 @@ import {
   fetchAdminTestcaseGenJobs,
   fetchTeachProblemDetail,
   fetchTeachTestcaseGenJobs,
+  getLocalizedApiError,
   isAbortError,
   triggerAdminTestcaseGen,
   triggerTeachTestcaseGen,
 } from "@/lib/api-client";
-import {
-  computeTierBreakdown,
-  isActiveTestcaseGenStatus,
-  testcaseGenStatusBadgeClass,
-  testcaseGenStatusLabel,
-} from "@/lib/testcase-gen-domain";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import { computeTierBreakdown, isActiveTestcaseGenStatus } from "@/lib/testcase-gen-domain";
 import type {
   ManualInputItem,
   ProblemDetail,
+  ProblemDifficulty,
+  ProblemStatus,
   TestcaseGenJobDetail,
   TestcaseGenJobListResponse,
   TestcaseGenMode,
+  TestcaseGenStatus,
 } from "@/lib/types";
 
 interface ProblemTestdataViewProps {
@@ -48,11 +66,11 @@ interface ProblemTestdataViewProps {
 }
 
 const LANGUAGE_OPTIONS = [
-  { value: "cpp17", label: "C++17 (cpp17)" },
-  { value: "cpp20", label: "C++20 (cpp20)" },
-  { value: "python3", label: "Python 3 (python3)" },
-  { value: "go", label: "Go (go)" },
-  { value: "java21", label: "Java 21 (java21)" },
+  { value: "cpp17", label: "C++17" },
+  { value: "cpp20", label: "C++20" },
+  { value: "python3", label: "Python 3" },
+  { value: "go", label: "Go" },
+  { value: "java21", label: "Java 21" },
 ] as const;
 
 const DEFAULT_GENERATOR_TEMPLATE = `import random, sys
@@ -82,6 +100,71 @@ int main() {
   return 0;
 }
 `;
+
+function problemStatusZh(status: ProblemStatus): {
+  label: string;
+  tone: "green" | "orange" | "neutral";
+} {
+  if (status === "published") return { label: "已发布", tone: "green" };
+  if (status === "draft") return { label: "草稿", tone: "orange" };
+  return { label: "已归档", tone: "neutral" };
+}
+
+function difficultyZh(difficulty: ProblemDifficulty): {
+  label: string;
+  tone: "green" | "orange" | "red";
+} {
+  if (difficulty === "easy") return { label: "简单", tone: "green" };
+  if (difficulty === "hard") return { label: "困难", tone: "red" };
+  return { label: "中等", tone: "orange" };
+}
+
+function genModeZh(genMode: TestcaseGenMode): string {
+  if (genMode === "ai_auto") return "AI 自动生成";
+  if (genMode === "manual_generator") return "自定义生成器";
+  return "手动输入数据";
+}
+
+function genStatusZh(status: TestcaseGenStatus): {
+  label: string;
+  tone: "green" | "red" | "orange" | "blue";
+} {
+  switch (status) {
+    case "queued":
+      return { label: "排队中", tone: "blue" };
+    case "analyzing":
+      return { label: "分析 SPJ", tone: "blue" };
+    case "generating_solution":
+      return { label: "生成标程", tone: "blue" };
+    case "verifying_samples":
+      return { label: "校验样例", tone: "blue" };
+    case "generating_inputs":
+      return { label: "生成输入", tone: "blue" };
+    case "cross_checking":
+      return { label: "暴力对拍", tone: "blue" };
+    case "generating_outputs":
+      return { label: "生成输出", tone: "blue" };
+    case "materializing":
+      return { label: "打包数据", tone: "blue" };
+    case "succeeded":
+      return { label: "已完成", tone: "green" };
+    case "halted_spj_required":
+      return { label: "已暂停 · 需 SPJ", tone: "orange" };
+    case "failed":
+      return { label: "失败", tone: "red" };
+    case "cancelled":
+      return { label: "已取消", tone: "orange" };
+  }
+}
+
+function languageLabelZh(lang: string | null | undefined): string {
+  if (!lang) return "未知";
+  const matched = LANGUAGE_OPTIONS.find((item) => item.value === lang);
+  return matched ? matched.label : lang;
+}
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] disabled:opacity-50";
 
 export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataViewProps) {
   const { user, actingOrgId, actingOrg, loadingOrgs, switchingOrg } = useActingOrg();
@@ -196,13 +279,8 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
         if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
           return;
         }
-        setError(
-          err instanceof ApiClientError
-            ? `${err.message} (${err.code})`
-            : err instanceof Error
-              ? err.message
-              : "Failed to load test data studio",
-        );
+        const msg = getLocalizedApiError(err, "加载测试数据生成器失败");
+        setError(err instanceof ApiClientError && err.code ? `${msg} (${err.code})` : msg);
         setLoading(false);
       }
     },
@@ -290,7 +368,7 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
     }
     setManualGenCount(String(job.target_case_count || 20));
     setActiveTab("manual_generator");
-    setFeedback(`Loaded draft code from job ${job.job_uuid.slice(0, 8)} into Manual Generator.`);
+    setFeedback(`已将任务 ${job.job_uuid.slice(0, 8)} 的代码草稿载入自定义生成器。`);
   };
 
   const handleTriggerSubmit = async (event: FormEvent) => {
@@ -345,20 +423,15 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
       }
       setSelectedJobUuid(created.job_uuid);
       setFeedback(
-        `Queued ${created.mode} job ${created.job_uuid.slice(0, 8)} (${created.target_case_count} cases) on Judge Engine batch_run.`,
+        `已提交${genModeZh(created.mode)}任务 ${created.job_uuid.slice(0, 8)}（目标 ${created.target_case_count} 组测试点）。`,
       );
       await loadAll({ silent: true });
     } catch (err: unknown) {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      setError(
-        err instanceof ApiClientError
-          ? `${err.message} (${err.code})`
-          : err instanceof Error
-            ? err.message
-            : "Failed to queue generation job",
-      );
+      const msg = getLocalizedApiError(err, "提交测试数据生成任务失败");
+      setError(err instanceof ApiClientError && err.code ? `${msg} (${err.code})` : msg);
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -383,19 +456,14 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
       if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
-      setFeedback(`Cancelled job ${jobUuid.slice(0, 8)}.`);
+      setFeedback(`已取消生成任务 ${jobUuid.slice(0, 8)}。`);
       await loadAll({ silent: true });
     } catch (err: unknown) {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      setError(
-        err instanceof ApiClientError
-          ? `${err.message} (${err.code})`
-          : err instanceof Error
-            ? err.message
-            : "Failed to cancel job",
-      );
+      const msg = getLocalizedApiError(err, "取消生成任务失败");
+      setError(err instanceof ApiClientError && err.code ? `${msg} (${err.code})` : msg);
     } finally {
       if (epoch === scopeEpochRef.current) {
         setCancellingUuid(null);
@@ -410,7 +478,8 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
     }
     const loaded: ManualInputItem[] = [];
     for (const file of files) {
-      const stem = file.name.replace(/\.(in|txt)$/i, "").replace(/[^A-Za-z0-9._-]/g, "_") || "case";
+      const stem =
+        file.name.replace(/\.(in|txt)$/i, "").replace(/[^A-Za-z0-9._-]/g, "_") || "case";
       const text = await file.text();
       loaded.push({ case_id: stem.slice(0, 64), content: text });
     }
@@ -419,56 +488,54 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
   };
 
   if (waitingForInitialOrg) {
-    return (
-      <div className="card">
-        <p className="muted-note">Loading organization context...</p>
-      </div>
-    );
+    return <AppleCard>正在加载机构上下文...</AppleCard>;
   }
 
   if (needsActingOrg) {
-    return <ActingOrgRequiredCard scopeLabel="Teaching · Test Data Studio" />;
+    return <ActingOrgRequiredCard scopeLabel="测试数据生成器" />;
   }
 
   const backHref = mode === "admin" ? "/admin/problems" : "/teach/problems";
+  const orgName = actingOrg?.name ?? user.org_name;
 
   return (
-    <div className="section-stack" data-testid={`problem-testdata-${mode}`}>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">
-            Test Data Studio ·{" "}
-            <span className="mono">{problem?.problem_code ?? problemIdOrCode}</span>
-            {problem ? ` (${problem.title})` : ""}
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+      data-testid={`problem-testdata-${mode}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="apple-display text-[26px] font-semibold text-[var(--apple-ink)]">
+            测试数据生成器 · <span className="font-mono">{problem?.problem_code ?? problemIdOrCode}</span>
+            {problem ? `（${problem.title}）` : ""}
           </h1>
-          <p className="page-subtitle">
-            Generate, cross-check, and materialize immutable Test Bundles exclusively inside{" "}
-            <span className="mono">Judge Engine batch_run</span> (low priority lane).
-            {mode === "teach" && (actingOrg?.name || user.org_name)
-              ? ` Organization: ${actingOrg?.name ?? user.org_name}.`
-              : ""}
-          </p>
+          {mode === "teach" && orgName ? (
+            <AppleBadge tone="blue">
+              <Building2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>{orgName}</span>
+            </AppleBadge>
+          ) : null}
         </div>
 
-        <div className="row-actions">
+        <div className="flex flex-wrap items-center gap-2">
           {problem ? (
-            <span
-              className={`badge ${
-                problem.status === "published"
-                  ? "badge-success"
-                  : problem.status === "draft"
-                    ? "badge-warning"
-                    : ""
-              }`}
+            <AppleBadge
+              tone={problemStatusZh(problem.status).tone}
               data-testid="testdata-problem-status-badge"
             >
-              {problem.status}
-            </span>
+              {problemStatusZh(problem.status).label}
+            </AppleBadge>
           ) : null}
           {problem ? (
-            <span className="badge" data-testid="testdata-problem-difficulty-badge">
-              {problem.difficulty}
-            </span>
+            <AppleBadge
+              tone={difficultyZh(problem.difficulty).tone}
+              data-testid="testdata-problem-difficulty-badge"
+            >
+              {difficultyZh(problem.difficulty).label}
+            </AppleBadge>
           ) : null}
           {governanceEnabled &&
           mode === "teach" &&
@@ -476,160 +543,207 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
           problem.visibility === "org_only" &&
           problem.status === "published" &&
           problem.has_test_bundle ? (
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
+            <AppleButton
+              variant="primary"
+              size="sm"
               data-testid="testdata-request-promotion-btn"
               onClick={() => setPromotionModalOpen(true)}
             >
-              Request Promotion
-            </button>
+              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>申请公开</span>
+            </AppleButton>
           ) : null}
-          <Link href={`/problems/${problem?.problem_code ?? problemIdOrCode}`} className="btn btn-sm">
-            View Statement
+          <Link
+            href={`/problems/${problem?.problem_code ?? problemIdOrCode}`}
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+          >
+            <Eye className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>查看题面</span>
           </Link>
-          <Link href={backHref} className="btn btn-sm">
-            Back to Problems
+          <Link
+            href={backHref}
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>返回题库</span>
           </Link>
         </div>
       </div>
 
       {feedback ? (
-        <div className="alert alert-success" role="status" data-testid="testdata-feedback-alert">
+        <div
+          role="status"
+          data-testid="testdata-feedback-alert"
+          className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+        >
           {feedback}
         </div>
       ) : null}
 
       {error ? (
-        <div className="alert alert-danger" role="alert" data-testid="testdata-error-alert">
+        <div
+          role="alert"
+          data-testid="testdata-error-alert"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+        >
           {error}
         </div>
       ) : null}
 
-      <section className="card" data-testid="testcase-gen-runner-card">
-        <div className="card-header-row">
-          <h2 className="section-heading" style={{ margin: 0 }}>
-            Sandboxed Test Case Generator (<span className="mono">batch_run</span>)
-          </h2>
-          <div className="row-actions" role="tablist" aria-label="Test case generation modes">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "ai_auto"}
-              className={`btn btn-sm ${activeTab === "ai_auto" ? "btn-primary" : ""}`}
-              data-testid="tab-mode-ai-auto"
-              onClick={() => setActiveTab("ai_auto")}
-            >
-              AI Auto Generator
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "manual_generator"}
-              className={`btn btn-sm ${activeTab === "manual_generator" ? "btn-primary" : ""}`}
-              data-testid="tab-mode-manual-generator"
-              onClick={() => setActiveTab("manual_generator")}
-            >
-              Manual Generator
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "manual_inputs"}
-              className={`btn btn-sm ${activeTab === "manual_inputs" ? "btn-primary" : ""}`}
-              data-testid="tab-mode-manual-inputs"
-              onClick={() => setActiveTab("manual_inputs")}
-            >
-              Manual Inputs
-            </button>
+      <AppleCard data-testid="testcase-gen-runner-card" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+              <Sparkles className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              评测沙箱生成流水线
+            </h2>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="测试数据生成模式"
+            className="inline-flex flex-wrap items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
+          >
+            {(
+              [
+                { value: "ai_auto", label: "AI 自动生成", testId: "tab-mode-ai-auto" },
+                { value: "manual_generator", label: "自定义生成器", testId: "tab-mode-manual-generator" },
+                { value: "manual_inputs", label: "手动输入数据", testId: "tab-mode-manual-inputs" },
+              ] as const
+            ).map((tab) => {
+              const active = activeTab === tab.value;
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={tab.testId}
+                  onClick={() => setActiveTab(tab.value)}
+                  className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? "text-[var(--apple-ink)]"
+                      : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                  }`}
+                >
+                  {active ? (
+                    <motion.span
+                      layoutId="testdata-gen-mode-tabs"
+                      transition={APPLE_SPRING_SNAPPY}
+                      className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                    />
+                  ) : null}
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <form className="form-stack" onSubmit={(e) => void handleTriggerSubmit(e)}>
+        <form className="space-y-4" onSubmit={(e) => void handleTriggerSubmit(e)}>
           {activeTab === "ai_auto" ? (
             <>
               {jobsData && !jobsData.llm_configured ? (
-                <div className="alert alert-warning" data-testid="llm-not-configured-warning">
-                  LLM gateway is not configured on this server (set{" "}
-                  <span className="mono">LLM_BASE_URL</span> and{" "}
-                  <span className="mono">LLM_API_KEY</span>). Use Manual Generator or Manual Inputs
-                  below, or upload a Test Bundle ZIP directly.
+                <div
+                  role="alert"
+                  data-testid="llm-not-configured-warning"
+                  className="rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-orange)]"
+                >
+                  当前服务器尚未配置大模型网关，请切换至自定义生成器、手动输入数据或直接上传测试数据包。
                 </div>
               ) : null}
 
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="ai-case-count">Target Test Case Count (1–50)</label>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="ai-case-count"
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    目标测试点数量（1–50）
+                  </label>
                   <input
                     id="ai-case-count"
                     type="number"
                     min={1}
                     max={50}
-                    className="input mono"
                     value={aiCaseCount}
                     data-testid="ai-case-count-input"
                     onChange={(e) => setAiCaseCount(e.target.value)}
+                    className={`${INPUT_CLASS} apple-tabular font-mono`}
                   />
                 </div>
-                <div className="field">
-                  <label>Tier Distribution (&lt;tier&gt; &lt;seed&gt; protocol)</label>
-                  <div className="row-actions" style={{ paddingTop: 6 }}>
-                    <span className="badge">small (n &lt;= 10): {aiBreakdown.small}</span>
-                    <span className="badge">edge: {aiBreakdown.edge}</span>
-                    <span className="badge">large (&lt;= 0.8x TL): {aiBreakdown.large}</span>
+                <div className="space-y-1.5">
+                  <div className="text-[13px] font-medium text-[var(--apple-ink)]">数据梯度分配</div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                    <AppleBadge tone="blue">小规模 {aiBreakdown.small}</AppleBadge>
+                    <AppleBadge tone="orange">边界 {aiBreakdown.edge}</AppleBadge>
+                    <AppleBadge tone="purple">大规模 {aiBreakdown.large}</AppleBadge>
                   </div>
                 </div>
               </div>
 
-              <p className="muted-note" style={{ margin: 0 }}>
-                Reads the original statement (<span className="mono">is_original = true</span>),
-                halts constructive/SPJ problems into <span className="mono">draft</span>, verifies
-                100% of samples with at most 2 bounded self-repairs, cross-checks{" "}
-                <span className="mono">hard</span> problems against brute-force on small cases, and
-                auto-publishes only when every gate passes.
-              </p>
-
-              <div className="row-actions">
-                <button
+              <div>
+                <AppleButton
                   type="submit"
-                  className="btn btn-primary"
-                  disabled={submitting || hasActiveJob || switchingOrg || (jobsData !== null && !jobsData.llm_configured)}
+                  variant="primary"
+                  size="md"
+                  disabled={
+                    submitting ||
+                    hasActiveJob ||
+                    switchingOrg ||
+                    (jobsData !== null && !jobsData.llm_configured)
+                  }
                   data-testid="trigger-ai-gen-btn"
                 >
-                  {submitting
-                    ? "Queuing AI Generator..."
-                    : hasActiveJob
-                      ? "Generation Job Active..."
-                      : "Generate Test Cases with AI"}
-                </button>
+                  <Sparkles className="h-4 w-4" strokeWidth={1.8} />
+                  <span>
+                    {submitting
+                      ? "正在提交 AI 生成任务..."
+                      : hasActiveJob
+                        ? "已有任务执行中..."
+                        : "启动 AI 生成测试数据"}
+                  </span>
+                </AppleButton>
               </div>
             </>
           ) : null}
 
           {activeTab === "manual_generator" ? (
             <>
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="manual-gen-count">Target Case Count (1–50)</label>
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="manual-gen-count"
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    测试点数量（1–50）
+                  </label>
                   <input
                     id="manual-gen-count"
                     type="number"
                     min={1}
                     max={50}
-                    className="input mono"
                     value={manualGenCount}
                     data-testid="manual-gen-count-input"
                     onChange={(e) => setManualGenCount(e.target.value)}
+                    className={`${INPUT_CLASS} apple-tabular font-mono`}
                   />
                 </div>
-                <div className="field">
-                  <label htmlFor="manual-gen-lang">Input Generator Language</label>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="manual-gen-lang"
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    输入数据生成器语言
+                  </label>
                   <select
                     id="manual-gen-lang"
-                    className="select"
                     value={generatorLang}
                     data-testid="manual-gen-lang-select"
                     onChange={(e) => setGeneratorLang(e.target.value)}
+                    className={INPUT_CLASS}
                   >
                     {LANGUAGE_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -638,14 +752,19 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                     ))}
                   </select>
                 </div>
-                <div className="field">
-                  <label htmlFor="manual-sol-lang">Reference Solution Language</label>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="manual-sol-lang"
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    标程语言
+                  </label>
                   <select
                     id="manual-sol-lang"
-                    className="select"
                     value={manualSolutionLang}
                     data-testid="manual-sol-lang-select"
                     onChange={(e) => setManualSolutionLang(e.target.value)}
+                    className={INPUT_CLASS}
                   >
                     {LANGUAGE_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -656,56 +775,71 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                 </div>
               </div>
 
-              <div className="field">
-                <label htmlFor="manual-gen-code">
-                  Input Generator Source (reads &lt;tier&gt; &lt;seed&gt; from stdin, prints .in to stdout)
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="manual-gen-code"
+                  className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                >
+                  输入数据生成器源码（从标准输入读取梯度与随机种子，输出单组测试输入）
                 </label>
                 <textarea
                   id="manual-gen-code"
-                  className="md-textarea mono"
                   rows={8}
                   value={generatorCode}
                   data-testid="manual-gen-code-input"
                   onChange={(e) => setGeneratorCode(e.target.value)}
+                  className="w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
                 />
               </div>
 
-              <div className="field">
-                <label htmlFor="manual-sol-code">Reference Solution Source (标程)</label>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="manual-sol-code"
+                  className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                >
+                  标程源码
+                </label>
                 <textarea
                   id="manual-sol-code"
-                  className="md-textarea mono"
                   rows={8}
                   value={manualSolutionCode}
                   data-testid="manual-sol-code-input"
                   onChange={(e) => setManualSolutionCode(e.target.value)}
+                  className="w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
                 />
               </div>
 
-              <div className="row-actions">
-                <button
+              <div>
+                <AppleButton
                   type="submit"
-                  className="btn btn-primary"
+                  variant="primary"
+                  size="md"
                   disabled={submitting || hasActiveJob || switchingOrg}
                   data-testid="trigger-manual-gen-btn"
                 >
-                  {submitting ? "Queuing Manual Generator..." : "Run Manual Generator in Sandbox"}
-                </button>
+                  <Play className="h-4 w-4" strokeWidth={1.8} />
+                  <span>{submitting ? "正在提交任务..." : "在评测沙箱运行自定义生成器"}</span>
+                </AppleButton>
               </div>
             </>
           ) : null}
 
           {activeTab === "manual_inputs" ? (
             <>
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="manual-inputs-sol-lang">Reference Solution Language</label>
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="manual-inputs-sol-lang"
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    标程语言
+                  </label>
                   <select
                     id="manual-inputs-sol-lang"
-                    className="select"
                     value={manualInputsSolLang}
                     data-testid="manual-inputs-sol-lang-select"
                     onChange={(e) => setManualInputsSolLang(e.target.value)}
+                    className={INPUT_CLASS}
                   >
                     {LANGUAGE_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -714,40 +848,50 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                     ))}
                   </select>
                 </div>
-                <div className="field">
-                  <label htmlFor="manual-inputs-file-picker">
-                    Load .in Files (optional, replaces rows below)
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="manual-inputs-file-picker"
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    批量导入输入文件（可选，将替换下方列表）
                   </label>
                   <input
                     id="manual-inputs-file-picker"
                     type="file"
                     multiple
                     accept=".in,.txt"
-                    className="input"
                     data-testid="manual-inputs-file-picker"
                     onChange={(e) => void handleManualInputFiles(e)}
+                    className="w-full cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-2 text-[13px] text-[var(--apple-ink)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--apple-surface)] file:px-3 file:py-1 file:text-[13px] file:font-medium file:text-[var(--apple-ink)]"
                   />
                 </div>
               </div>
 
-              <div className="field">
-                <label htmlFor="manual-inputs-sol-code">Reference Solution Source</label>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="manual-inputs-sol-code"
+                  className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                >
+                  标程源码
+                </label>
                 <textarea
                   id="manual-inputs-sol-code"
-                  className="md-textarea mono"
                   rows={7}
                   value={manualInputsSolCode}
                   data-testid="manual-inputs-sol-code-input"
                   onChange={(e) => setManualInputsSolCode(e.target.value)}
+                  className="w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
                 />
               </div>
 
-              <div className="field">
-                <div className="card-header-row" style={{ marginBottom: 6 }}>
-                  <label>Raw Input Cases ({manualInputs.length} / 50)</label>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-[var(--apple-ink)]">
+                    原始测试输入（{manualInputs.length} / 50）
+                  </span>
+                  <AppleButton
+                    variant="secondary"
+                    size="sm"
                     disabled={manualInputs.length >= 50}
                     onClick={() =>
                       setManualInputs((prev) => [
@@ -756,17 +900,21 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                       ])
                     }
                   >
-                    + Add Input Case
-                  </button>
+                    <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    <span>添加输入点</span>
+                  </AppleButton>
                 </div>
-                <div className="section-stack" style={{ gap: 10 }}>
+
+                <div className="space-y-2.5">
                   {manualInputs.map((item, idx) => (
-                    <div key={idx} className="sample-editor-card">
-                      <div className="card-header-row" style={{ marginBottom: 6 }}>
+                    <div
+                      key={idx}
+                      className="space-y-2 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/60 p-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
                         <input
-                          className="inline-input mono"
                           value={item.case_id}
-                          aria-label={`Case ID #${idx + 1}`}
+                          aria-label={`测试点编号 #${idx + 1}`}
                           onChange={(e) =>
                             setManualInputs((prev) =>
                               prev.map((row, rIdx) =>
@@ -774,24 +922,25 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                               ),
                             )
                           }
+                          className="h-8 w-36 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 font-mono text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                         />
                         {manualInputs.length > 1 ? (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
+                          <AppleButton
+                            variant="danger"
+                            size="sm"
                             onClick={() =>
                               setManualInputs((prev) => prev.filter((_, rIdx) => rIdx !== idx))
                             }
                           >
-                            Remove
-                          </button>
+                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            <span>移除</span>
+                          </AppleButton>
                         ) : null}
                       </div>
                       <textarea
-                        className="md-textarea mono"
                         rows={3}
                         value={item.content}
-                        aria-label={`Input content for ${item.case_id}`}
+                        aria-label={`测试点 ${item.case_id} 输入内容`}
                         onChange={(e) =>
                           setManualInputs((prev) =>
                             prev.map((row, rIdx) =>
@@ -799,112 +948,132 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                             ),
                           )
                         }
+                        className="w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 py-2 font-mono text-[12.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                       />
                     </div>
                   ))}
                 </div>
               </div>
 
-              <div className="row-actions">
-                <button
+              <div>
+                <AppleButton
                   type="submit"
-                  className="btn btn-primary"
+                  variant="primary"
+                  size="md"
                   disabled={submitting || hasActiveJob || switchingOrg}
                   data-testid="trigger-manual-inputs-btn"
                 >
-                  {submitting ? "Queuing Manual Inputs..." : "Generate Outputs from Raw Inputs"}
-                </button>
+                  <Upload className="h-4 w-4" strokeWidth={1.8} />
+                  <span>{submitting ? "正在提交任务..." : "运行标程生成标准输出"}</span>
+                </AppleButton>
               </div>
             </>
           ) : null}
         </form>
-      </section>
+      </AppleCard>
 
-      <section className="card" data-testid="testcase-gen-jobs-card">
-        <div className="card-header-row">
-          <h2 className="section-heading" style={{ margin: 0 }}>
-            Generation Jobs ({jobsData?.items.length ?? 0})
-          </h2>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => void loadAll({ silent: true })}
-          >
-            Refresh
-          </button>
+      <AppleCard data-testid="testcase-gen-jobs-card" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+              <Terminal className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              生成任务队列
+            </h2>
+            <AppleBadge tone="neutral">{jobsData?.items.length ?? 0}</AppleBadge>
+          </div>
+          <AppleButton variant="secondary" size="sm" onClick={() => void loadAll({ silent: true })}>
+            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>刷新</span>
+          </AppleButton>
         </div>
 
         {loading && !jobsData ? (
-          <p className="muted-note">Loading generation jobs...</p>
+          <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载生成任务...</div>
         ) : !jobsData || jobsData.items.length === 0 ? (
-          <p className="muted-note">No test case generation jobs recorded yet.</p>
+          <div
+            data-ui-state="empty"
+            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+          >
+            暂无测试数据生成记录
+          </div>
         ) : (
-          <div className="table-wrap">
-            <table className="data-table" data-testid="testcase-gen-jobs-table">
+          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+            <table
+              data-testid="testcase-gen-jobs-table"
+              className="w-full border-collapse text-left text-[13px]"
+            >
               <thead>
-                <tr>
-                  <th>Job</th>
-                  <th>Mode</th>
-                  <th>Status</th>
-                  <th>Cases</th>
-                  <th>Repairs</th>
-                  <th>Error / Bundle</th>
-                  <th>Created</th>
-                  <th>Actions</th>
+                <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                  <th className="px-3.5 py-2.5">任务编号</th>
+                  <th className="px-3.5 py-2.5">模式</th>
+                  <th className="px-3.5 py-2.5">状态</th>
+                  <th className="px-3.5 py-2.5">测试点</th>
+                  <th className="px-3.5 py-2.5">修复轮次</th>
+                  <th className="px-3.5 py-2.5">结果 / 错误码</th>
+                  <th className="px-3.5 py-2.5">创建时间</th>
+                  <th className="px-3.5 py-2.5 text-right">操作</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-[var(--apple-glass-border)]">
                 {jobsData.items.map((job) => {
                   const isSelected = selectedJob?.job_uuid === job.job_uuid;
                   const isActive = isActiveTestcaseGenStatus(job.status);
+                  const statusMeta = genStatusZh(job.status);
                   return (
                     <tr
                       key={job.job_uuid}
                       data-testid={`testcase-gen-job-row-${job.job_uuid}`}
-                      style={isSelected ? { background: "var(--surface-hover, rgba(0,0,0,0.03))" } : undefined}
+                      className={isSelected ? "bg-[var(--apple-blue-soft)]/50" : undefined}
                     >
-                      <td className="mono">{job.job_uuid.slice(0, 8)}</td>
-                      <td>
-                        <span className="badge">{job.mode}</span>
+                      <td className="px-3.5 py-2.5 font-mono">{job.job_uuid.slice(0, 8)}</td>
+                      <td className="px-3.5 py-2.5">
+                        <AppleBadge tone="neutral">{genModeZh(job.mode)}</AppleBadge>
                       </td>
-                      <td>
-                        <span
-                          className={testcaseGenStatusBadgeClass(job.status)}
+                      <td className="px-3.5 py-2.5">
+                        <AppleBadge
+                          tone={statusMeta.tone}
                           data-testid={`job-status-${job.job_uuid}`}
                         >
-                          {testcaseGenStatusLabel(job.status)}
-                        </span>
+                          {statusMeta.label}
+                        </AppleBadge>
                       </td>
-                      <td>{job.target_case_count}</td>
-                      <td>{job.repair_attempts}</td>
-                      <td className="mono">
+                      <td className="apple-tabular px-3.5 py-2.5 font-mono">
+                        {job.target_case_count}
+                      </td>
+                      <td className="apple-tabular px-3.5 py-2.5 font-mono">
+                        {job.repair_attempts}
+                      </td>
+                      <td className="px-3.5 py-2.5 font-mono text-[12.5px]">
                         {job.result_bundle_id
-                          ? `Bundle #${job.result_bundle_id}`
+                          ? `数据包 #${job.result_bundle_id}`
                           : job.error_code ?? "—"}
                       </td>
-                      <td className="muted-note">
-                        {new Date(job.created_at).toLocaleString()}
+                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                        {new Date(job.created_at).toLocaleString("zh-CN")}
                       </td>
-                      <td>
-                        <div className="row-actions">
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${isSelected ? "btn-primary" : ""}`}
+                      <td className="px-3.5 py-2.5">
+                        <div className="flex items-center justify-end gap-2">
+                          <AppleButton
+                            variant={isSelected ? "primary" : "secondary"}
+                            size="sm"
                             data-testid={`inspect-job-${job.job_uuid}`}
                             onClick={() => setSelectedJobUuid(job.job_uuid)}
                           >
-                            Inspect
-                          </button>
+                            详情
+                          </AppleButton>
                           {isActive ? (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
+                            <AppleButton
+                              variant="danger"
+                              size="sm"
                               disabled={cancellingUuid === job.job_uuid}
                               data-testid={`cancel-job-${job.job_uuid}`}
                               onClick={() => void handleCancelJob(job.job_uuid)}
                             >
-                              {cancellingUuid === job.job_uuid ? "Cancelling..." : "Cancel"}
-                            </button>
+                              <Square className="h-3 w-3" strokeWidth={1.8} />
+                              <span>{cancellingUuid === job.job_uuid ? "取消中..." : "取消"}</span>
+                            </AppleButton>
                           ) : null}
                         </div>
                       </td>
@@ -918,81 +1087,73 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
 
         {selectedJob ? (
           <div
-            style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--border)" }}
             data-testid="testcase-gen-job-detail"
+            className="space-y-4 border-t border-[var(--apple-glass-border)] pt-4"
           >
-            <div className="card-header-row">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h3 className="section-heading" style={{ fontSize: 15, margin: 0 }}>
-                  Job Details · <span className="mono">{selectedJob.job_uuid}</span>
+                <h3 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+                  任务详情 · <span className="font-mono">{selectedJob.job_uuid}</span>
                 </h3>
-                <p className="muted-note" style={{ marginTop: 4 }}>
-                  Mode: <span className="mono">{selectedJob.mode}</span> · Repairs:{" "}
-                  <span className="mono">{selectedJob.repair_attempts}</span>
-                  {selectedJob.judge_batch_job_id ? (
-                    <>
-                      {" "}
-                      · Last batch_run: <span className="mono">{selectedJob.judge_batch_job_id}</span>
-                    </>
-                  ) : null}
-                  {selectedJob.staging_rel_path ? (
-                    <>
-                      {" "}
-                      · Staging: <span className="mono">/data/staging/{selectedJob.staging_rel_path}</span>
-                    </>
-                  ) : null}
-                </p>
-              </div>
-              <div className="row-actions">
-                <span
-                  className={testcaseGenStatusBadgeClass(selectedJob.status)}
-                  data-testid="selected-job-status-badge"
+                <div
+                  data-ui-meta=""
+                  className="apple-tabular mt-1 flex flex-wrap items-center gap-2 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
                 >
-                  {selectedJob.status}
+                  <span>模式：{genModeZh(selectedJob.mode)}</span>
+                  <span>· 修复轮次：{selectedJob.repair_attempts}</span>
+                  {selectedJob.judge_batch_job_id ? (
+                    <span>· 沙箱任务：{selectedJob.judge_batch_job_id}</span>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  data-testid="selected-job-status-badge"
+                  data-status={selectedJob.status}
+                >
+                  <AppleBadge tone={genStatusZh(selectedJob.status).tone}>
+                    {genStatusZh(selectedJob.status).label}
+                  </AppleBadge>
                 </span>
                 {selectedJob.generator_code || selectedJob.solution_code ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
+                  <AppleButton
+                    variant="secondary"
+                    size="sm"
                     data-testid="takeover-manual-gen-btn"
                     onClick={() => handleLoadDraftIntoManual(selectedJob)}
                   >
-                    Edit Draft in Manual Generator
-                  </button>
+                    <Code2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    <span>载入自定义生成器</span>
+                  </AppleButton>
                 ) : null}
               </div>
             </div>
 
             {selectedJob.error_code || selectedJob.error_message ? (
               <div
-                className={`alert ${
-                  selectedJob.status === "halted_spj_required" ? "alert-warning" : "alert-danger"
-                }`}
-                style={{ marginBottom: 12 }}
+                role="alert"
                 data-testid="selected-job-error-box"
+                className={`rounded-2xl px-4 py-3 text-[13.5px] font-medium ${
+                  selectedJob.status === "halted_spj_required"
+                    ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
+                    : "bg-[var(--apple-red-soft)] text-[var(--apple-red)]"
+                }`}
               >
-                <strong>{selectedJob.error_code ?? "ERROR"}:</strong>{" "}
-                {selectedJob.error_message ?? "Generation did not complete."}
+                <strong className="font-mono">{selectedJob.error_code ?? "错误"}：</strong>{" "}
+                {selectedJob.error_message ?? "生成流程未能完成。"}
               </div>
             ) : null}
 
             {selectedJob.solution_code ? (
-              <div className="field" style={{ marginBottom: 12 }}>
-                <label>
-                  Retained Reference Solution (
-                  <span className="mono">{selectedJob.solution_lang ?? "unknown"}</span>)
-                </label>
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--apple-ink)]">
+                  <FileCode2 className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
+                  <span>保留标程代码（{languageLabelZh(selectedJob.solution_lang)}）</span>
+                </div>
                 <pre
-                  className="code-preview mono"
-                  style={{
-                    maxHeight: 260,
-                    overflow: "auto",
-                    padding: 12,
-                    borderRadius: 8,
-                    border: "1px solid var(--border)",
-                    margin: 0,
-                  }}
                   data-testid="retained-solution-code"
+                  className="max-h-64 overflow-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 font-mono text-[12.5px] leading-relaxed text-[var(--apple-ink)]"
                 >
                   {selectedJob.solution_code}
                 </pre>
@@ -1000,22 +1161,14 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
             ) : null}
 
             {selectedJob.generator_code ? (
-              <div className="field" style={{ marginBottom: 12 }}>
-                <label>
-                  Retained Input Generator (
-                  <span className="mono">{selectedJob.generator_lang ?? "unknown"}</span>)
-                </label>
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--apple-ink)]">
+                  <FileCode2 className="h-4 w-4 text-[var(--apple-purple)]" strokeWidth={1.8} />
+                  <span>保留输入数据生成器（{languageLabelZh(selectedJob.generator_lang)}）</span>
+                </div>
                 <pre
-                  className="code-preview mono"
-                  style={{
-                    maxHeight: 240,
-                    overflow: "auto",
-                    padding: 12,
-                    borderRadius: 8,
-                    border: "1px solid var(--border)",
-                    margin: 0,
-                  }}
                   data-testid="retained-generator-code"
+                  className="max-h-60 overflow-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 font-mono text-[12.5px] leading-relaxed text-[var(--apple-ink)]"
                 >
                   {selectedJob.generator_code}
                 </pre>
@@ -1023,49 +1176,32 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
             ) : null}
 
             {selectedJob.brute_force_code ? (
-              <div className="field" style={{ marginBottom: 12 }}>
-                <label>
-                  Retained Brute-Force Solution (
-                  <span className="mono">{selectedJob.brute_force_lang ?? "unknown"}</span>)
-                </label>
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--apple-ink)]">
+                  <FileCode2 className="h-4 w-4 text-[var(--apple-orange)]" strokeWidth={1.8} />
+                  <span>保留暴力对拍程序（{languageLabelZh(selectedJob.brute_force_lang)}）</span>
+                </div>
                 <pre
-                  className="code-preview mono"
-                  style={{
-                    maxHeight: 220,
-                    overflow: "auto",
-                    padding: 12,
-                    borderRadius: 8,
-                    border: "1px solid var(--border)",
-                    margin: 0,
-                  }}
                   data-testid="retained-brute-force-code"
+                  className="max-h-56 overflow-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 font-mono text-[12.5px] leading-relaxed text-[var(--apple-ink)]"
                 >
                   {selectedJob.brute_force_code}
                 </pre>
               </div>
             ) : null}
 
-            <div className="field">
-              <label>Diagnostic Log</label>
+            <div className="space-y-1.5">
+              <div className="text-[13px] font-semibold text-[var(--apple-ink)]">诊断日志</div>
               <pre
-                className="code-preview mono"
-                style={{
-                  maxHeight: 260,
-                  overflow: "auto",
-                  padding: 12,
-                  borderRadius: 8,
-                  border: "1px solid var(--border)",
-                  margin: 0,
-                  whiteSpace: "pre-wrap",
-                }}
                 data-testid="testcase-gen-diagnostic-log"
+                className="max-h-64 overflow-auto whitespace-pre-wrap rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 font-mono text-[12px] leading-relaxed text-[var(--apple-ink)]"
               >
-                {selectedJob.diagnostic_log || "No diagnostic entries recorded yet."}
+                {selectedJob.diagnostic_log || "暂无诊断日志。"}
               </pre>
             </div>
           </div>
         ) : null}
-      </section>
+      </AppleCard>
 
       {problem ? (
         <TestBundlePanel
@@ -1093,11 +1229,9 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
         actingOrgId={targetOrgId}
         onClose={() => setPromotionModalOpen(false)}
         onSubmitted={(req) => {
-          setFeedback(
-            `Submitted promotion request #${req.id} for ${req.problem_code} to Platform Admin.`,
-          );
+          setFeedback(`已向平台管理员提交公开题库审核申请 #${req.id}（${req.problem_code}）。`);
         }}
       />
-    </div>
+    </motion.div>
   );
 }

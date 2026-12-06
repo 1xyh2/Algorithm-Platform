@@ -42,7 +42,7 @@ test("Dual-track attendance flow: teacher starts session, student daily check-in
     await assertNoPlaceholderText(teacherPage);
 
     await teacherPage.goto("/teach/attendance");
-    await expect(teacherPage.getByRole("heading", { name: /Teaching · Attendance/i })).toBeVisible();
+    await expect(teacherPage.getByRole("heading", { name: /课堂点名/ })).toBeVisible();
     await expect(teacherPage.getByTestId("start-session-form")).toBeVisible();
 
     const sessionTitle = `Roll Call ${Date.now().toString(36).slice(-5)}`;
@@ -109,7 +109,7 @@ test("Dual-track attendance flow: teacher starts session, student daily check-in
     await teacherPage.reload();
     await expect(
       teacherPage.getByTestId(`attendance-record-row-${STUDENT_USERNAME}`),
-    ).toContainText("present");
+    ).toContainText("已出勤");
 
     await teacherPage
       .getByTestId(`override-status-${SECOND_STUDENT_USERNAME}`)
@@ -119,14 +119,14 @@ test("Dual-track attendance flow: teacher starts session, student daily check-in
       .fill("School olympiad travel");
     await teacherPage.getByTestId(`override-save-${SECOND_STUDENT_USERNAME}`).click();
 
-    await expect(teacherPage.getByTestId("attendance-feedback")).toContainText("audit logged");
+    await expect(teacherPage.getByTestId("attendance-feedback")).toContainText("已记入审计日志");
     await expect(
       teacherPage.getByTestId(`attendance-record-row-${SECOND_STUDENT_USERNAME}`),
-    ).toContainText("excused");
+    ).toContainText("请假");
 
     const auditCard = teacherPage.getByTestId("attendance-audit-logs");
     await expect(auditCard).toContainText(SECOND_STUDENT_USERNAME);
-    await expect(auditCard).toContainText("absent → excused");
+    await expect(auditCard).toContainText("缺勤 → 请假");
     await expect(auditCard).toContainText("School olympiad travel");
 
     await expect(
@@ -259,7 +259,7 @@ test("TeachAttendanceView hides stale session overrides during switches and rese
 
   releaseDetailGate();
   await expect(page.getByTestId("attendance-session-detail")).toContainText(
-    `Session #${firstSessionId}`,
+    `点名场次 #${firstSessionId}`,
   );
   await page.unroute(detailUrlPattern);
 

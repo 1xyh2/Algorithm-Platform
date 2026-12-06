@@ -107,7 +107,7 @@ test("a teacher publishes a private contest problem and a student submits an acc
     const contestId = teacherPage.url().split("/").pop()!;
 
     await teacherPage.getByTestId("contest-publish-btn").click();
-    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("Running", {
+    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("进行中", {
       timeout: 15000,
     });
 
