@@ -1,9 +1,37 @@
 "use client";
 
+import { motion } from "motion/react";
+import {
+  Columns2,
+  EyeOff,
+  Hand,
+  MessageSquarePlus,
+  Play,
+  Radio,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  Unlock,
+  UserCheck,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { MonacoCodeEditor } from "@/components/MonacoCodeEditor";
-import { ApiClientError, isAbortError } from "@/lib/api-client";
+import { LiveBadge } from "@/components/live/LiveBadge";
+import {
+  ANNOTATION_COLOR_HEX,
+  ANNOTATION_COLOR_LABELS_ZH,
+  LIVE_BANNER_TONE_CLASSES,
+  LIVE_DANGER_SOFT_BUTTON_CLASS,
+  LIVE_ORANGE_SOFT_BUTTON_CLASS,
+  formatCustomRunPhaseStatusZh,
+  formatCustomRunStatusZh,
+  getCustomRunBadgeTone,
+} from "@/components/live/live-labels";
+import { AppleButton } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import { getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   customRunEventsUrl,
   fetchCustomRunStatus,
@@ -51,17 +79,6 @@ export interface FocusDrawerProps {
   ) => void;
   onEnterSplitMode?: () => void;
 }
-
-const COLOR_HEX: Record<AnnotationColor, string> = {
-  amber: "#f59e0b",
-  red: "#ef4444",
-  blue: "#3b82f6",
-  green: "#22c55e",
-  purple: "#a855f7",
-  rose: "#f43f5e",
-  sky: "#0ea5e9",
-  emerald: "#10b981",
-};
 
 type TeacherRunPhase =
   | { kind: "idle" }
@@ -148,7 +165,7 @@ export function FocusDrawer({
       }
       pendingEditCodeRef.current = null;
       if (student.takeover === null) {
-        setReclaimNotice("Floor control ended or reclaimed by student.");
+        setReclaimNotice("控制权已释放或已被学生收回。");
       }
     }
     wasMyTakeoverRef.current = isMyTakeover;
@@ -195,6 +212,22 @@ export function FocusDrawer({
     });
     return () => dispose();
   }, [bridge]);
+
+  useEffect(() => {
+    if (inline || !onClose) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !(event.target instanceof HTMLElement && event.target.closest(".monaco-editor"))
+      ) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [inline, onClose]);
 
   const cleanupCustomRunWatchers = useCallback(() => {
     runEventSourceRef.current?.close();
@@ -334,7 +367,7 @@ export function FocusDrawer({
           if (Date.now() - startedAt > 60_000) {
             settled = true;
             cleanupCustomRunWatchers();
-            setRunPhase({ kind: "error", message: "Custom run timed out waiting for result." });
+            setRunPhase({ kind: "error", message: "自测运行等待超时，请重试。" });
             return;
           }
           try {
@@ -393,10 +426,7 @@ export function FocusDrawer({
       }
       setRunPhase({
         kind: "error",
-        message:
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Teacher custom run failed",
+        message: getLocalizedApiError(err, "自测运行启动失败"),
       });
     }
   };
@@ -411,32 +441,35 @@ export function FocusDrawer({
   );
 
   const inspectorBody = (
-    <div className="tb-inspector" data-testid={inline ? "split-focus-inspector" : "focus-drawer-inner"}>
-      <div className="tb-inspector-head">
-        <div className="tb-topbar-group">
-          <span className="tb-badge tb-badge-local">Private Inspection</span>
-          <strong style={{ fontSize: 13.5 }} data-testid="focus-student-name">
+    <div
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--apple-surface)] text-[var(--apple-ink)]"
+      data-testid={inline ? "split-focus-inspector" : "focus-drawer-inner"}
+    >
+      <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-3.5 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <LiveBadge tone="blue">私密巡视</LiveBadge>
+          <strong className="text-[14px] font-semibold text-[var(--apple-ink)]" data-testid="focus-student-name">
             {student.display_name}
           </strong>
-          <span className="tb-route-pill">
+          <span className="rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--apple-ink-secondary)]">
             {student.username} · {student.file_name ?? editorLanguage}
           </span>
-          {student.problem_code ? <span className="tb-route-pill">{student.problem_code}</span> : null}
-          <span className="tb-route-pill" title="Focused student reports every 150ms">
-            {FOCUSED_SHARE_CADENCE_MS}ms
-          </span>
+          {student.problem_code ? (
+            <LiveBadge tone="purple">{student.problem_code}</LiveBadge>
+          ) : null}
+          <LiveBadge tone="neutral">{FOCUSED_SHARE_CADENCE_MS} ms</LiveBadge>
           {isOnAir ? (
-            <span className="tb-badge tb-badge-onair">
-              ON AIR{stage.anonymous ? " (Anon)" : ""}
-            </span>
+            <LiveBadge tone="onair">
+              <Radio className="h-3 w-3" strokeWidth={2} />
+              <span>广播中{stage.anonymous ? "（匿名）" : ""}</span>
+            </LiveBadge>
           ) : null}
         </div>
-        <div className="tb-topbar-group">
+
+        <div className="flex items-center gap-2">
           {inline && onSwitchStudent && roster.length > 1 ? (
             <select
-              aria-label="Switch focused student"
-              className="select"
-              style={{ fontSize: 12, padding: "3px 7px" }}
+              aria-label="切换巡视学生"
               value={String(student.student_id)}
               onChange={(event) => {
                 const nextId = Number.parseInt(event.target.value, 10);
@@ -444,6 +477,7 @@ export function FocusDrawer({
                   onSwitchStudent(nextId);
                 }
               }}
+              className="h-8 cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
             >
               {roster.map((item) => (
                 <option key={item.student_id} value={String(item.student_id)}>
@@ -453,63 +487,72 @@ export function FocusDrawer({
             </select>
           ) : null}
           {onClose ? (
-            <button
+            <AppleButton
               type="button"
-              className="tb-btn tb-btn-xs"
+              variant="secondary"
+              size="sm"
               data-testid="focus-drawer-close-btn"
               onClick={onClose}
             >
-              Close Drawer
-            </button>
+              <X className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>关闭</span>
+            </AppleButton>
           ) : null}
         </div>
       </div>
 
-      <div className="tb-inspector-actions">
-        <div className="tb-topbar-group">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/65 px-3.5 py-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {isMyTakeover ? (
-            <button
+            <AppleButton
               type="button"
-              className="tb-btn tb-btn-xs tb-btn-takeover"
+              variant="primary"
+              size="sm"
               data-testid="focus-takeover-release-btn"
               onClick={() => wsClient?.sendTakeoverRelease(student.student_id)}
+              className="!bg-[#b45309] !text-white hover:!bg-[#92400e] shadow-[0_2px_8px_rgba(180,83,9,0.28)]"
             >
-              Release Control
-            </button>
+              <Unlock className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>释放控制权</span>
+            </AppleButton>
           ) : (
-            <button
+            <AppleButton
               type="button"
-              className="tb-btn tb-btn-xs tb-btn-takeover-soft"
+              variant="secondary"
+              size="sm"
               data-testid="focus-takeover-acquire-btn"
               disabled={isOtherTakeover}
               onClick={() => {
                 setReclaimNotice(null);
                 wsClient?.sendTakeoverAcquire(student.student_id);
               }}
+              className={LIVE_ORANGE_SOFT_BUTTON_CLASS}
             >
-              {isOtherTakeover
-                ? `Locked by ${student.takeover?.teacher_name}`
-                : "Take Over (60s Lease)"}
-            </button>
+              <Hand className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>
+                {isOtherTakeover
+                  ? `${student.takeover?.teacher_name} 接管中`
+                  : "接管编辑（60秒）"}
+              </span>
+            </AppleButton>
           )}
-          <button
+          <AppleButton
             type="button"
-            className="tb-btn tb-btn-xs"
+            variant="secondary"
+            size="sm"
             data-testid="focus-custom-run-toggle"
             onClick={() => setCustomRunOpen((prev) => !prev)}
           >
-            {customRunOpen ? "Hide Custom Run" : "Teacher Custom Run"}
-          </button>
+            <Terminal className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>{customRunOpen ? "收起自测" : "自测运行"}</span>
+          </AppleButton>
         </div>
 
-        <div className="tb-topbar-group">
-          <button
+        <div className="flex flex-wrap items-center gap-1.5">
+          <AppleButton
             type="button"
-            className={`tb-btn tb-btn-xs ${
-              isOnAir && stage.mode === "showcase_code" && stage.anonymous
-                ? "tb-btn-broadcast"
-                : "tb-btn-broadcast-soft"
-            }`}
+            variant="secondary"
+            size="sm"
             data-testid="focus-showcase-anon-btn"
             onClick={() =>
               onPromoteStage("showcase_code", {
@@ -517,16 +560,19 @@ export function FocusDrawer({
                 anonymous: true,
               })
             }
+            className={
+              isOnAir && stage.mode === "showcase_code" && stage.anonymous
+                ? "!border-transparent !bg-[#be123c] !text-white hover:!bg-[#9f1239] shadow-[0_2px_8px_rgba(190,18,60,0.28)]"
+                : LIVE_DANGER_SOFT_BUTTON_CLASS
+            }
           >
-            Showcase on Stage (Anon)
-          </button>
-          <button
+            <EyeOff className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>匿名上台</span>
+          </AppleButton>
+          <AppleButton
             type="button"
-            className={`tb-btn tb-btn-xs ${
-              isOnAir && stage.mode === "showcase_code" && !stage.anonymous
-                ? "tb-btn-broadcast"
-                : ""
-            }`}
+            variant="secondary"
+            size="sm"
             data-testid="focus-showcase-named-btn"
             onClick={() =>
               onPromoteStage("showcase_code", {
@@ -534,14 +580,19 @@ export function FocusDrawer({
                 anonymous: false,
               })
             }
+            className={
+              isOnAir && stage.mode === "showcase_code" && !stage.anonymous
+                ? "!border-transparent !bg-[#be123c] !text-white hover:!bg-[#9f1239] shadow-[0_2px_8px_rgba(190,18,60,0.28)]"
+                : ""
+            }
           >
-            Showcase Named
-          </button>
-          <button
+            <UserCheck className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>实名上台</span>
+          </AppleButton>
+          <AppleButton
             type="button"
-            className={`tb-btn tb-btn-xs ${
-              isOnAir && stage.mode === "split" ? "tb-btn-broadcast" : ""
-            }`}
+            variant="secondary"
+            size="sm"
             data-testid="focus-split-stage-btn"
             onClick={() => {
               onPromoteStage("split", {
@@ -550,59 +601,69 @@ export function FocusDrawer({
               });
               onEnterSplitMode?.();
             }}
+            className={
+              isOnAir && stage.mode === "split"
+                ? "!border-transparent !bg-[#be123c] !text-white hover:!bg-[#9f1239] shadow-[0_2px_8px_rgba(190,18,60,0.28)]"
+                : ""
+            }
           >
-            Split with Whiteboard
-          </button>
+            <Columns2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>分屏白板</span>
+          </AppleButton>
         </div>
       </div>
 
       {student.takeover ? (
         <div
-          className="tb-takeover-banner"
           role="status"
           data-testid="focus-takeover-banner"
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[12.5px] font-medium ${LIVE_BANNER_TONE_CLASSES.orange}`}
         >
-          <span>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <ShieldCheck className="h-4 w-4 shrink-0" strokeWidth={1.8} />
             <strong>
               {isMyTakeover
-                ? "Floor Control Active (You)"
-                : `Floor Control Held by ${student.takeover.teacher_name}`}
-            </strong>{" "}
-            · rev #{student.takeover.revision} · lease{" "}
-            <strong className="mono" data-testid="focus-takeover-countdown">
-              {remainingSeconds}s
-            </strong>{" "}
-            {isMyTakeover ? "(auto-heartbeat 15s · student read-only)" : "(read-only)"}
+                ? "接管编辑中（你已获得控制权）"
+                : `由 ${student.takeover.teacher_name} 接管编辑中`}
+            </strong>
+            <span>· 版本 #{student.takeover.revision} · 剩余</span>
+            <strong className="apple-tabular font-mono" data-testid="focus-takeover-countdown">
+              {remainingSeconds} 秒
+            </strong>
+            <span>{isMyTakeover ? "（学生端只读）" : "（只读）"}</span>
           </span>
           {isMyTakeover ? (
-            <button
+            <AppleButton
               type="button"
-              className="tb-btn tb-btn-xs tb-btn-takeover"
+              variant="primary"
+              size="sm"
               onClick={() => wsClient?.sendTakeoverRelease(student.student_id)}
+              className="!h-7 !bg-[#b45309] !text-white hover:!bg-[#92400e]"
             >
-              Release Now
-            </button>
+              立即释放
+            </AppleButton>
           ) : null}
         </div>
       ) : reclaimNotice ? (
         <div
-          className="tb-takeover-banner"
-          style={{ background: "#eff6ff", borderBottomColor: "#bfdbfe", color: "#1e3a8a" }}
           role="status"
           data-testid="focus-takeover-reclaim-notice"
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[12.5px] font-medium ${LIVE_BANNER_TONE_CLASSES.blue}`}
         >
           <span>{reclaimNotice}</span>
-          <button
+          <AppleButton
             type="button"
-            className="tb-btn tb-btn-xs"
+            variant="ghost"
+            size="sm"
             onClick={() => setReclaimNotice(null)}
+            className="!h-7 !px-2.5 !text-[#0055b3] dark:!text-[#93c5fd]"
           >
-            Dismiss
-          </button>
+            知道了
+          </AppleButton>
         </div>
       ) : null}
 
-      <div className="tb-monaco-wrap">
+      <div className="flex min-h-[220px] flex-1 flex-col overflow-hidden bg-[#15171c] lg:min-h-0">
         <MonacoCodeEditor
           value={isMyTakeover ? draftCode : serverCode}
           language={editorLanguage}
@@ -613,51 +674,58 @@ export function FocusDrawer({
         />
       </div>
 
-      <div className="tb-annotation-bar" data-testid="focus-annotations-panel">
-        <div className="tb-annotation-form">
-          <strong style={{ fontSize: 12 }}>Annotate</strong>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
-            <span>L</span>
+      <div
+        data-testid="focus-annotations-panel"
+        className="flex max-h-[188px] shrink-0 flex-col gap-2 overflow-y-auto border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/55 px-4 py-2.5"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[var(--apple-ink)]">
+            <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <span>批注</span>
+          </span>
+          <label className="inline-flex items-center gap-1 text-[12px] text-[var(--apple-ink-secondary)]">
+            <span>第</span>
             <input
               type="number"
               min={1}
-              className="input"
-              style={{ width: 56, padding: "3px 6px", fontSize: 12 }}
               data-testid="focus-annotation-start-line"
               value={annoStartLine}
               onChange={(event) => setAnnoStartLine(event.target.value)}
+              className="apple-tabular h-7 w-14 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2 text-[12px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
             />
           </label>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
-            <span>to</span>
+          <label className="inline-flex items-center gap-1 text-[12px] text-[var(--apple-ink-secondary)]">
+            <span>至</span>
             <input
               type="number"
               min={1}
-              className="input"
-              style={{ width: 56, padding: "3px 6px", fontSize: 12 }}
               data-testid="focus-annotation-end-line"
               value={annoEndLine}
               onChange={(event) => setAnnoEndLine(event.target.value)}
+              className="apple-tabular h-7 w-14 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2 text-[12px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
             />
+            <span>行</span>
           </label>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <div className="inline-flex items-center gap-1">
             {ANNOTATION_COLORS.map((color) => (
               <button
                 key={color}
                 type="button"
-                aria-label={`Annotation color ${color}`}
+                aria-label={`批注颜色：${ANNOTATION_COLOR_LABELS_ZH[color]}`}
                 data-testid={`focus-annotation-color-${color}`}
-                className={`tb-color-swatch${annoColor === color ? " selected" : ""}`}
-                style={{ background: COLOR_HEX[color] }}
+                style={{ backgroundColor: ANNOTATION_COLOR_HEX[color] }}
                 onClick={() => setAnnoColor(color)}
+                className={`h-[18px] w-[18px] cursor-pointer rounded-full border-2 transition-transform ${
+                  annoColor === color
+                    ? "scale-110 border-[var(--apple-ink)] shadow-[0_0_0_1px_var(--apple-surface)_inset]"
+                    : "border-transparent hover:scale-105"
+                }`}
               />
             ))}
           </div>
           <input
             type="text"
-            className="input"
-            style={{ flex: 1, minWidth: 160, padding: "4px 8px", fontSize: 12 }}
-            placeholder="Write a line/range note..."
+            placeholder="输入行内批注内容..."
             data-testid="focus-annotation-message"
             value={annoMessage}
             onChange={(event) => setAnnoMessage(event.target.value)}
@@ -666,62 +734,59 @@ export function FocusDrawer({
                 handleAddAnnotation();
               }
             }}
+            className="h-8 min-w-[160px] flex-1 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[12.5px] text-[var(--apple-ink)] outline-none placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)]"
           />
-          <button
+          <AppleButton
             type="button"
-            className="tb-btn tb-btn-xs tb-btn-primary"
+            variant="primary"
+            size="sm"
             data-testid="focus-annotation-submit"
             disabled={!annoMessage.trim()}
             onClick={handleAddAnnotation}
           >
-            Add Note
-          </button>
+            添加批注
+          </AppleButton>
           {annotations.length > 0 ? (
-            <button
+            <AppleButton
               type="button"
-              className="tb-btn tb-btn-xs tb-btn-danger-soft"
+              variant="danger"
+              size="sm"
               data-testid="focus-annotation-clear-btn"
               onClick={() => wsClient?.sendAnnotationClear(student.student_id)}
+              className={LIVE_DANGER_SOFT_BUTTON_CLASS}
             >
-              Clear ({annotations.length})
-            </button>
+              清空（{annotations.length}）
+            </AppleButton>
           ) : null}
         </div>
 
         {annotations.length > 0 ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <div className="flex flex-col gap-1.5">
             {annotations.map((ann) => (
               <div
                 key={ann.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: "4px 8px",
-                  borderRadius: 6,
-                  background: "var(--bg-surface)",
-                  border: "1px solid var(--border)",
-                  borderLeft: `4px solid ${COLOR_HEX[ann.color]}`,
-                  fontSize: 12,
-                }}
+                style={{ borderLeftColor: ANNOTATION_COLOR_HEX[ann.color] }}
                 data-testid={`focus-annotation-item-${ann.id}`}
+                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--apple-glass-border)] border-l-4 bg-[var(--apple-surface)] px-3 py-1.5 text-[12.5px]"
               >
-                <span>
-                  <strong className="mono">
-                    L{ann.line}
-                    {ann.end_line > ann.line ? `–${ann.end_line}` : ""}
+                <span className="min-w-0 truncate">
+                  <strong className="apple-tabular font-mono font-semibold">
+                    第 {ann.line}
+                    {ann.end_line > ann.line ? `–${ann.end_line}` : ""} 行
                   </strong>{" "}
-                  ({ann.color}): {ann.message}
+                  （{ANNOTATION_COLOR_LABELS_ZH[ann.color]}）：{ann.message}
                 </span>
-                <button
+                <AppleButton
                   type="button"
-                  className="tb-btn tb-btn-xs"
+                  variant="ghost"
+                  size="sm"
                   data-testid={`focus-annotation-delete-${ann.id}`}
                   onClick={() => wsClient?.sendAnnotationDelete(student.student_id, ann.id)}
+                  className="!h-7 !px-2 text-[var(--apple-ink-secondary)] hover:text-[var(--apple-red)]"
                 >
-                  Delete
-                </button>
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>删除</span>
+                </AppleButton>
               </div>
             ))}
           </div>
@@ -729,94 +794,112 @@ export function FocusDrawer({
       </div>
 
       {customRunOpen ? (
-        <div className="tb-custom-run-panel" data-testid="focus-custom-run-panel">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <div className="tb-topbar-group">
-              <strong style={{ fontSize: 12.5 }}>Teacher Custom Run</strong>
-              <span className="tb-route-pill">judge:jobs:high · billed to teacher</span>
+        <div
+          data-testid="focus-custom-run-panel"
+          className="flex max-h-[260px] shrink-0 flex-col gap-2.5 overflow-y-auto border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-4 py-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <strong className="text-[13px] font-semibold text-[var(--apple-ink)]">
+                教师自测运行
+              </strong>
+              <LiveBadge tone="neutral">高优队列</LiveBadge>
               {runPhase.kind === "running" ? (
-                <span className="tb-badge tb-badge-local">{runPhase.status}...</span>
+                <LiveBadge tone="blue">
+                  {formatCustomRunPhaseStatusZh(runPhase.status)}...
+                </LiveBadge>
               ) : runPhase.kind === "done" ? (
-                <span
-                  className={`tb-badge ${runPhase.result.status === "OK" ? "tb-badge-ac" : "tb-badge-err"}`}
+                <LiveBadge
+                  tone={getCustomRunBadgeTone(runPhase.result.status)}
                   data-testid="focus-custom-run-status"
                 >
-                  {runPhase.result.status}
-                  {runPhase.result.time_ms !== null ? ` · ${runPhase.result.time_ms}ms` : ""}
-                  {runPhase.result.memory_kb !== null ? ` · ${runPhase.result.memory_kb}KB` : ""}
-                </span>
+                  {formatCustomRunStatusZh(runPhase.result.status)}
+                  {runPhase.result.time_ms !== null ? ` · ${runPhase.result.time_ms} ms` : ""}
+                  {runPhase.result.memory_kb !== null ? ` · ${runPhase.result.memory_kb} KB` : ""}
+                </LiveBadge>
               ) : null}
             </div>
-            <div className="tb-topbar-group">
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
                 <input
                   type="checkbox"
                   data-testid="focus-custom-run-broadcast-toggle"
                   checked={broadcastRunOutput}
                   onChange={(event) => setBroadcastRunOutput(event.target.checked)}
+                  className="h-3.5 w-3.5 accent-[var(--apple-blue)]"
                 />
-                <span>Broadcast Output to Stage</span>
+                <span>广播输出到舞台</span>
               </label>
-              <button
+              <AppleButton
                 type="button"
-                className="tb-btn tb-btn-xs tb-btn-primary"
+                variant="primary"
+                size="sm"
                 data-testid="focus-custom-run-btn"
                 disabled={runPhase.kind === "running"}
                 onClick={() => void handleTriggerTeacherCustomRun()}
               >
-                {runPhase.kind === "running" ? "Running..." : "Run Code"}
-              </button>
+                <Play className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>{runPhase.kind === "running" ? "运行中..." : "运行代码"}</span>
+              </AppleButton>
             </div>
           </div>
 
           {runPhase.kind === "error" ? (
-            <div className="alert alert-danger" role="alert" style={{ padding: "6px 10px", fontSize: 12 }}>
+            <div
+              role="alert"
+              className={`rounded-xl border px-3 py-2 text-[12.5px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
+            >
               {runPhase.message}
             </div>
           ) : null}
 
-          <div className="tb-custom-run-grid">
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
-              <span style={{ color: "var(--text-secondary)" }}>Custom stdin</span>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1.5 text-[12px]">
+              <span className="font-medium text-[var(--apple-ink-secondary)]">自定义输入</span>
               <textarea
                 rows={3}
-                className="input mono"
-                style={{ fontSize: 12, padding: 6 }}
                 data-testid="focus-custom-run-stdin"
-                placeholder="Enter test input..."
+                placeholder="输入测试数据..."
                 value={customStdin}
                 onChange={(event) => setCustomStdin(event.target.value)}
+                className="w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-2.5 font-mono text-[12px] text-[var(--apple-ink)] outline-none placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
               />
             </label>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <span style={{ color: "var(--text-secondary)" }}>Output (stdout / stderr)</span>
+            <div className="flex flex-col gap-1.5 text-[12px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-[var(--apple-ink-secondary)]">运行输出</span>
                 {runPhase.kind === "done" ? (
-                  <button
+                  <AppleButton
                     type="button"
-                    className="tb-btn tb-btn-xs tb-btn-broadcast-soft"
+                    variant="secondary"
+                    size="sm"
                     data-testid="focus-custom-run-broadcast-now-btn"
                     onClick={() => broadcastTerminalResult(runPhase.result)}
+                    className={`!h-6 !px-2.5 !text-[11.5px] ${LIVE_DANGER_SOFT_BUTTON_CLASS}`}
                   >
-                    Broadcast Output
-                  </button>
+                    推送到舞台
+                  </AppleButton>
                 ) : null}
               </div>
-              <pre className="tb-io-pre" data-testid="focus-custom-run-output">
+              <pre
+                data-testid="focus-custom-run-output"
+                className="m-0 max-h-[116px] min-h-[72px] overflow-auto rounded-xl border border-[var(--apple-glass-border)] bg-[#15171c] p-2.5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-words text-slate-200"
+              >
                 {runPhase.kind === "done"
                   ? [
                       runPhase.result.compile_output
-                        ? `[compile]\n${runPhase.result.compile_output}`
+                        ? `[编译输出]\n${runPhase.result.compile_output}`
                         : null,
-                      runPhase.result.stdout ? runPhase.result.stdout : "(empty stdout)",
-                      runPhase.result.stderr ? `[stderr]\n${runPhase.result.stderr}` : null,
+                      runPhase.result.stdout ? runPhase.result.stdout : "（无标准输出）",
+                      runPhase.result.stderr ? `[错误输出]\n${runPhase.result.stderr}` : null,
                     ]
                       .filter(Boolean)
                       .join("\n")
                   : runPhase.kind === "running"
-                    ? "Executing in sandbox..."
-                    : "Click Run Code to execute against student's snapshot."}
+                    ? "沙箱运行中..."
+                    : "点击「运行代码」对当前代码快照执行自测。"}
               </pre>
             </div>
           </div>
@@ -830,17 +913,28 @@ export function FocusDrawer({
   }
 
   return (
-    <div
-      className="tb-drawer-backdrop"
+    <motion.div
+      key="focus-drawer-backdrop"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
       role="dialog"
       aria-modal="true"
-      aria-label={`Focus Drawer for ${student.display_name}`}
+      aria-label={`巡视学生：${student.display_name}`}
       data-testid="focus-drawer"
       onClick={onClose}
+      className="fixed inset-0 z-50 flex justify-end bg-black/35 backdrop-blur-sm lg:absolute lg:inset-0 lg:z-30"
     >
-      <div className="tb-drawer" onClick={(event) => event.stopPropagation()}>
+      <motion.div
+        initial={{ x: "100%" }}
+        animate={{ x: 0 }}
+        exit={{ x: "100%" }}
+        transition={APPLE_SPRING_DEFAULT}
+        onClick={(event) => event.stopPropagation()}
+        className="flex h-full w-full max-w-[940px] flex-col overflow-hidden border-l border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-float)] md:w-[min(72%,940px)] md:min-w-[460px]"
+      >
         {inspectorBody}
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

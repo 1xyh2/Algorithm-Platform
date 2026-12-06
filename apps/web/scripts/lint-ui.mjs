@@ -7,6 +7,7 @@ import ts from "typescript";
 export const WEB_ROOT = path.resolve(import.meta.dirname, "..");
 export const SCAN_TARGETS = [
   path.join(WEB_ROOT, "src/components/ui"),
+  path.join(WEB_ROOT, "src/components/live"),
   path.join(WEB_ROOT, "src/components/AppShell.tsx"),
   path.join(WEB_ROOT, "src/components/LoginForm.tsx"),
   path.join(WEB_ROOT, "src/components/ChangePasswordForm.tsx"),
@@ -66,6 +67,10 @@ export const SCAN_TARGETS = [
   path.join(WEB_ROOT, "src/components/MonacoCodeEditor.tsx"),
   path.join(WEB_ROOT, "src/components/MarkdownLatexRenderer.tsx"),
   path.join(WEB_ROOT, "src/components/MarkdownLatexEditor.tsx"),
+  path.join(WEB_ROOT, "src/app/live/[sessionId]/page.tsx"),
+  path.join(WEB_ROOT, "src/app/teach/board/page.tsx"),
+  path.join(WEB_ROOT, "src/app/classes/[id]/whiteboard-snapshots/page.tsx"),
+  path.join(WEB_ROOT, "src/app/classes/[id]/whiteboard-snapshots/[snapshotId]/page.tsx"),
   path.join(WEB_ROOT, "src/app/teach/[section]/page.tsx"),
   path.join(WEB_ROOT, "src/app/teach/problems/import/page.tsx"),
   path.join(WEB_ROOT, "src/app/teach/problems/[id]/testdata/page.tsx"),
