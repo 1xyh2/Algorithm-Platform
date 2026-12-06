@@ -1,28 +1,59 @@
 "use client";
 
+import { motion } from "motion/react";
+import {
+  Building2,
+  ClipboardCheck,
+  GraduationCap,
+  Presentation,
+  UserCheck,
+  Users,
+} from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { HomeActivityCards } from "@/components/HomeActivityCards";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
-import { ApiClientError, fetchOrgMembers, isAbortError } from "@/lib/api-client";
+import { AppleBadge, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import { fetchOrgMembers, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import { fetchOrgHome } from "@/lib/attendance-api";
 import {
-  attendanceSessionBadgeClass,
-  attendanceSessionStatusLabel,
   formatAttendanceRate,
   formatUtcTimestamp,
+  type AttendanceSessionStatus,
   type OrgHomeResponse,
 } from "@/lib/attendance-types";
 import { isFeatureEnabled } from "@/lib/feature-flags";
-import { ROLE_LABELS, type UserSummary } from "@/lib/types";
-import "./attendance-home.css";
+import { ROLE_LABELS_ZH } from "@/lib/navigation-spaces";
+import type { UserSummary } from "@/lib/types";
 
 interface LoadedOrgHomeState {
   scopeKey: string;
   home: OrgHomeResponse;
   members: UserSummary[];
+}
+
+function attendanceSessionStatusMetaZh(
+  status: AttendanceSessionStatus,
+  isActiveWindow: boolean,
+): { label: string; tone: "green" | "orange" | "neutral" } {
+  if (status === "closed") {
+    return { label: "已结束", tone: "neutral" };
+  }
+  return isActiveWindow
+    ? { label: "进行中", tone: "green" }
+    : { label: "已截止", tone: "orange" };
+}
+
+function memberStatusMetaZh(status: UserSummary["status"]): {
+  label: string;
+  tone: "green" | "red";
+} {
+  return status === "active"
+    ? { label: "正常", tone: "green" }
+    : { label: "已停用", tone: "red" };
 }
 
 export function OrgHomeView() {
@@ -89,9 +120,7 @@ export function OrgHomeView() {
           return;
         }
         setLoaded(null);
-        setError(
-          err instanceof ApiClientError ? err.message : "Failed to load organization overview",
-        );
+        setError(getLocalizedApiError(err, "机构总览加载失败"));
       })
       .finally(() => {
         if (
@@ -121,228 +150,373 @@ export function OrgHomeView() {
       : null;
 
   return (
-    <div className="section-stack">
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">Organization Admin · Overview</h1>
-          <p className="page-subtitle">
-            Organization-wide classes, teacher and student rosters, and attendance overview.
-          </p>
-        </div>
-        <div className="row-actions">
-          <Link href="/teach" className="btn btn-primary btn-sm" data-testid="org-switch-teach-btn">
-            Switch to Teaching
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+          机构总览
+        </h1>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/teach"
+            data-testid="org-switch-teach-btn"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--apple-blue)] px-3.5 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.24)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+          >
+            <Presentation className="h-4 w-4" strokeWidth={1.8} />
+            <span>切换至教学空间</span>
           </Link>
-          <Link href="/org/classes" className="btn btn-sm">
-            Manage Classes
+          <Link
+            href="/org/classes"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+          >
+            <Users className="h-4 w-4" strokeWidth={1.8} />
+            <span>班级</span>
           </Link>
-          <Link href="/org/teachers" className="btn btn-sm">
-            Teachers
+          <Link
+            href="/org/teachers"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+          >
+            <GraduationCap className="h-4 w-4" strokeWidth={1.8} />
+            <span>教师</span>
           </Link>
-          <Link href="/org/students" className="btn btn-sm">
-            Students
+          <Link
+            href="/org/students"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+          >
+            <Users className="h-4 w-4" strokeWidth={1.8} />
+            <span>学生</span>
           </Link>
         </div>
       </div>
 
       {waitingForInitialOrg || switchingOrg ? (
-        <section className="card" data-testid="org-context-loading">
-          Loading organization overview...
-        </section>
+        <AppleCard
+          data-testid="org-context-loading"
+          className="text-[14px] text-[var(--apple-ink-secondary)]"
+        >
+          正在加载机构总览...
+        </AppleCard>
       ) : needsActingOrg ? (
-        <ActingOrgRequiredCard scopeLabel="organization administration" />
+        <ActingOrgRequiredCard />
       ) : error ? (
-        <div className="alert alert-danger" role="alert">
+        <div
+          role="alert"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+        >
           {error}
         </div>
       ) : currentData ? (
         <>
-          <HomeActivityCards key={scopeKey} orgOverview />
-          <div className="card-grid" style={{ marginBottom: 0 }}>
-            <section className="card">
-              <div className="stat-label">Organization</div>
-              <div className="stat-value" style={{ fontSize: 20 }}>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <AppleCard data-testid="org-identity-card">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
+                  当前机构
+                </span>
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <Building2 className="h-4 w-4" strokeWidth={1.8} />
+                </span>
+              </div>
+              <div className="truncate text-[20px] font-semibold text-[var(--apple-ink)]">
                 {currentData.home.organization.name}
               </div>
-              <div className="stat-meta">
-                ID: <span className="mono">{currentData.home.organization.id}</span> ·{" "}
-                <span className="mono">{currentData.home.organization.slug}</span> ·{" "}
-                {currentData.home.organization.timezone}
+              <div
+                data-ui-meta
+                className="apple-tabular mt-2.5 truncate font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                {currentData.home.organization.slug} · {currentData.home.organization.timezone}
               </div>
-            </section>
+            </AppleCard>
 
-            <section className="card" data-testid="org-classes-stat">
-              <div className="stat-label">Classes</div>
-              <div className="stat-value">{currentData.home.active_class_count}</div>
-              <div className="stat-meta">
-                {currentData.home.total_class_count} total classes in organization
+            <AppleCard data-testid="org-classes-stat">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
+                  活跃班级
+                </span>
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                  <Users className="h-4 w-4" strokeWidth={1.8} />
+                </span>
               </div>
-            </section>
+              <div className="apple-tabular text-[28px] font-semibold leading-tight text-[var(--apple-ink)]">
+                {currentData.home.active_class_count}
+              </div>
+              <div className="mt-2.5">
+                <AppleBadge tone="neutral">
+                  共 {currentData.home.total_class_count} 个班级
+                </AppleBadge>
+              </div>
+            </AppleCard>
 
-            <section className="card" data-testid="org-roster-stat">
-              <div className="stat-label">Teachers &amp; Students</div>
-              <div className="stat-value">
+            <AppleCard data-testid="org-roster-stat">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
+                  教师 / 学生
+                </span>
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <GraduationCap className="h-4 w-4" strokeWidth={1.8} />
+                </span>
+              </div>
+              <div className="apple-tabular text-[28px] font-semibold leading-tight text-[var(--apple-ink)]">
                 {currentData.home.active_teacher_count} / {currentData.home.active_student_count}
               </div>
-              <div className="stat-meta">
-                Active teachers / active students ({currentData.home.member_count} total members)
+              <div className="mt-2.5">
+                <AppleBadge tone="neutral">共 {currentData.home.member_count} 名成员</AppleBadge>
               </div>
-            </section>
+            </AppleCard>
 
-            <section className="card" data-testid="org-attendance-stat">
-              <div className="stat-label">Attendance Rate</div>
-              <div className="stat-value">
+            <AppleCard data-testid="org-attendance-stat">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
+                  课堂出勤率
+                </span>
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                  <UserCheck className="h-4 w-4" strokeWidth={1.8} />
+                </span>
+              </div>
+              <div className="apple-tabular text-[28px] font-semibold leading-tight text-[var(--apple-ink)]">
                 {formatAttendanceRate(currentData.home.attendance_summary.attendance_rate)}
               </div>
-              <div className="stat-meta">
-                {currentData.home.attendance_summary.total_sessions} sessions ·{" "}
-                {currentData.home.attendance_summary.sessions_today} today ·{" "}
-                {currentData.home.attendance_summary.open_sessions} open
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <AppleBadge
+                  tone={
+                    currentData.home.attendance_summary.open_sessions > 0 ? "green" : "neutral"
+                  }
+                >
+                  今日 {currentData.home.attendance_summary.sessions_today} · 进行中{" "}
+                  {currentData.home.attendance_summary.open_sessions}
+                </AppleBadge>
+                <span
+                  data-ui-meta
+                  className="apple-tabular text-[12px] text-[var(--apple-ink-secondary)]"
+                >
+                  共 {currentData.home.attendance_summary.total_sessions} 场
+                </span>
               </div>
-            </section>
+            </AppleCard>
           </div>
 
+          <HomeActivityCards key={scopeKey} orgOverview />
+
           {isFeatureEnabled("assignmentsAndContests") ? (
-            <section className="card" data-testid="org-phase2-summary-card">
-              <div className="card-header-row">
-                <div>
-                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                    Assignments &amp; Contests Summary
+            <AppleCard data-testid="org-phase2-summary-card">
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                    <ClipboardCheck className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                    作业与比赛概览
                   </h2>
-                  <p className="muted-note">
-                    Organization-wide published assignments and contest lifecycle counters.
-                  </p>
                 </div>
-                <Link href="/teach/assignments" className="btn btn-sm">
-                  Open Assignments &amp; Contests
+                <Link
+                  href="/teach/assignments"
+                  className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+                >
+                  查看作业与比赛
                 </Link>
               </div>
-              <div className="card-grid" style={{ marginBottom: 0 }}>
-                <div className="limit-chip">
-                  <span className="stat-label">Published Assignments</span>
-                  <strong data-testid="org-active-assignments-count">
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3.5">
+                  <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                    已发布作业
+                  </div>
+                  <div
+                    data-testid="org-active-assignments-count"
+                    className="apple-tabular mt-1.5 text-[24px] font-semibold text-[var(--apple-ink)]"
+                  >
                     {currentData.home.active_assignments_count ?? 0}
-                  </strong>
+                  </div>
                 </div>
-                <div className="limit-chip">
-                  <span className="stat-label">Active / Upcoming Contests</span>
-                  <strong data-testid="org-active-contests-count">
+                <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3.5">
+                  <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                    活跃比赛
+                  </div>
+                  <div
+                    data-testid="org-active-contests-count"
+                    className="apple-tabular mt-1.5 text-[24px] font-semibold text-[var(--apple-ink)]"
+                  >
                     {currentData.home.active_contests_count ?? 0}
-                  </strong>
+                  </div>
                 </div>
-                <div className="limit-chip">
-                  <span className="stat-label">Running Contests</span>
-                  <strong data-testid="org-running-contests-count">
+                <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3.5">
+                  <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                    进行中比赛
+                  </div>
+                  <div
+                    data-testid="org-running-contests-count"
+                    className="apple-tabular mt-1.5 text-[24px] font-semibold text-[var(--apple-green)]"
+                  >
                     {currentData.home.running_contests_count ?? 0}
-                  </strong>
+                  </div>
                 </div>
-                <div className="limit-chip">
-                  <span className="stat-label">Finalized Contests</span>
-                  <strong data-testid="org-finalized-contests-count">
+                <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3.5">
+                  <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                    已结束比赛
+                  </div>
+                  <div
+                    data-testid="org-finalized-contests-count"
+                    className="apple-tabular mt-1.5 text-[24px] font-semibold text-[var(--apple-ink)]"
+                  >
                     {currentData.home.finalized_contests_count ?? 0}
-                  </strong>
+                  </div>
                 </div>
               </div>
-            </section>
+            </AppleCard>
           ) : null}
 
-          <section className="card" data-testid="org-recent-attendance-card">
-            <div className="card-header-row">
-              <h2 className="section-heading" style={{ marginBottom: 0 }}>
-                Recent Organization Attendance Sessions
-              </h2>
-              <Link href="/teach/attendance" className="btn btn-sm">
-                Open Attendance Console
+          <AppleCard data-testid="org-recent-attendance-card">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <UserCheck className="h-4 w-4" strokeWidth={1.8} />
+                </span>
+                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                  近期课堂点名
+                </h2>
+              </div>
+              <Link
+                href="/teach/attendance"
+                className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+              >
+                打开点名台
               </Link>
             </div>
+
             {currentData.home.attendance_summary.recent_sessions.length === 0 ? (
-              <p className="muted-note">No attendance sessions recorded in this organization yet.</p>
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+              >
+                本机构暂无课堂点名记录
+              </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[13px]">
                   <thead>
-                    <tr>
-                      <th>Class</th>
-                      <th>Opened</th>
-                      <th>Status</th>
-                      <th>P / L / E / A</th>
+                    <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                      <th className="pb-2.5 pr-3 font-medium">班级</th>
+                      <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">发起时间</th>
+                      <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">状态</th>
+                      <th className="pb-2.5 font-medium whitespace-nowrap">
+                        出勤 / 迟到 / 请假 / 缺勤
+                      </th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {currentData.home.attendance_summary.recent_sessions.map((sess) => (
-                      <tr key={sess.id}>
-                        <td>
-                          <strong>{sess.class_name}</strong>
-                          {sess.title ? <div className="muted-note">{sess.title}</div> : null}
-                        </td>
-                        <td className="mono" style={{ fontSize: 12 }}>
-                          {formatUtcTimestamp(sess.opens_at, currentData.home.organization.timezone)}
-                        </td>
-                        <td>
-                          <span
-                            className={attendanceSessionBadgeClass(
-                              sess.status,
-                              sess.is_active_window,
-                            )}
-                          >
-                            {attendanceSessionStatusLabel(sess.status, sess.is_active_window)}
-                          </span>
-                        </td>
-                        <td className="mono">
-                          {sess.present_count} / {sess.late_count} / {sess.excused_count} /{" "}
-                          {sess.absent_count}
-                        </td>
-                      </tr>
-                    ))}
+                  <tbody className="divide-y divide-[var(--apple-glass-border)]">
+                    {currentData.home.attendance_summary.recent_sessions.map((sess) => {
+                      const statusMeta = attendanceSessionStatusMetaZh(
+                        sess.status,
+                        sess.is_active_window,
+                      );
+                      return (
+                        <tr key={sess.id}>
+                          <td className="py-3 pr-3 align-top">
+                            <div className="font-semibold text-[var(--apple-ink)]">
+                              {sess.class_name}
+                            </div>
+                            {sess.title ? (
+                              <div
+                                data-ui-meta
+                                className="mt-0.5 text-[12px] text-[var(--apple-ink-secondary)]"
+                              >
+                                {sess.title}
+                              </div>
+                            ) : null}
+                          </td>
+                          <td className="apple-tabular py-3 pr-3 align-top font-mono text-[12px] whitespace-nowrap text-[var(--apple-ink-secondary)]">
+                            {formatUtcTimestamp(sess.opens_at, currentData.home.organization.timezone)}
+                          </td>
+                          <td className="py-3 pr-3 align-top whitespace-nowrap">
+                            <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                          </td>
+                          <td className="apple-tabular py-3 align-top font-mono whitespace-nowrap text-[var(--apple-ink)]">
+                            {sess.present_count} / {sess.late_count} / {sess.excused_count} /{" "}
+                            {sess.absent_count}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
-          </section>
+          </AppleCard>
 
-          <section className="card">
-            <h2 className="section-heading">Organization Members ({currentData.members.length})</h2>
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Username</th>
-                    <th>Display Name</th>
-                    <th>Role</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {currentData.members.map((member) => (
-                    <tr key={member.id}>
-                      <td className="mono">{member.id}</td>
-                      <td className="mono">{member.username}</td>
-                      <td>{member.display_name}</td>
-                      <td>
-                        <span className="badge badge-accent">{ROLE_LABELS[member.role]}</span>
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            member.status === "active" ? "badge-success" : "badge-danger"
-                          }`}
-                        >
-                          {member.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <AppleCard>
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-surface-secondary)] text-[var(--apple-ink)]">
+                  <Users className="h-4 w-4" strokeWidth={1.8} />
+                </span>
+                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                  机构成员
+                </h2>
+              </div>
+              <AppleBadge tone="neutral">{currentData.members.length} 人</AppleBadge>
             </div>
-          </section>
+
+            {currentData.members.length === 0 ? (
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+              >
+                暂无机构成员
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                      <th className="pb-2.5 pr-3 font-medium">ID</th>
+                      <th className="pb-2.5 pr-3 font-medium">用户名</th>
+                      <th className="pb-2.5 pr-3 font-medium">姓名</th>
+                      <th className="pb-2.5 pr-3 font-medium">角色</th>
+                      <th className="pb-2.5 font-medium">状态</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--apple-glass-border)]">
+                    {currentData.members.map((member) => {
+                      const statusMeta = memberStatusMetaZh(member.status);
+                      return (
+                        <tr key={member.id}>
+                          <td className="apple-tabular py-3 pr-3 font-mono text-[var(--apple-ink-secondary)]">
+                            {member.id}
+                          </td>
+                          <td className="py-3 pr-3 font-mono text-[var(--apple-ink)]">
+                            {member.username}
+                          </td>
+                          <td className="py-3 pr-3 font-medium text-[var(--apple-ink)]">
+                            {member.display_name}
+                          </td>
+                          <td className="py-3 pr-3">
+                            <AppleBadge tone="blue">{ROLE_LABELS_ZH[member.role]}</AppleBadge>
+                          </td>
+                          <td className="py-3">
+                            <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </AppleCard>
         </>
       ) : (
-        <section className="card" data-testid="org-context-loading">
-          Loading organization overview...
-        </section>
+        <AppleCard
+          data-testid="org-context-loading"
+          className="text-[14px] text-[var(--apple-ink-secondary)]"
+        >
+          正在加载机构总览...
+        </AppleCard>
       )}
-    </div>
+    </motion.div>
   );
 }

@@ -209,7 +209,7 @@ test("super admin hides 学习空间, enters/switches/exits localized acting-org
 
     const alphaRow = tab1.getByTestId(`admin-org-row-${ENV.orgAlphaSlug}`);
     await expect(alphaRow).toBeVisible();
-    await alphaRow.getByRole("button", { name: "Enter Context" }).click();
+    await alphaRow.getByRole("button", { name: "进入机构视角" }).click();
 
     const banner = tab1.getByTestId("acting-org-banner");
     await expect(banner).toBeVisible();
@@ -227,7 +227,7 @@ test("super admin hides 学习空间, enters/switches/exits localized acting-org
 
     await switchActingOrg(tab1, { label: `${ENV.orgBetaName} (${ENV.orgBetaSlug})` });
     await expect(banner).toContainText(`当前视角：${ENV.orgBetaName}`);
-    await expect(tab1.locator(".card", { hasText: ENV.orgBetaName }).first()).toBeVisible();
+    await expect(tab1.getByTestId("org-identity-card")).toContainText(ENV.orgBetaName);
 
     const tab2 = await context.newPage();
     await tab2.goto("/admin");
@@ -267,7 +267,7 @@ test("switching acting org clears stale org data immediately and ignores slow pr
   await expect(betaRow).toBeVisible();
   const betaId = (await betaRow.locator("td").first().innerText()).trim();
 
-  await alphaRow.getByRole("button", { name: "Enter Context" }).click();
+  await alphaRow.getByRole("button", { name: "进入机构视角" }).click();
   const banner = page.getByTestId("acting-org-banner");
   await expect(banner).toContainText(ENV.orgAlphaName);
 
