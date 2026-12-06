@@ -122,14 +122,14 @@ test("Teacher triggers One-Click AI Translate, refines Chinese in split-preview,
   await expect(page.getByTestId("bilingual-translation-panel")).toHaveCount(0);
 
   const toggleBtn = page.getByTestId("toggle-original-statement-btn");
-  await expect(toggleBtn).toContainText("查看原题面 / View Original");
+  await expect(toggleBtn).toContainText("查看原题面");
   await toggleBtn.click();
 
   await expect(page.getByTestId("problem-detail-title")).toHaveText(origTitle);
   await expect(page.getByTestId("problem-description-section")).toContainText(
     "Compute the sum of two integers",
   );
-  await expect(toggleBtn).toContainText("返回中文译文 / Back to Chinese");
+  await expect(toggleBtn).toContainText("返回中文译文");
   await toggleBtn.click();
   await expect(page.getByTestId("problem-detail-title")).toHaveText(manualZhTitle);
 });

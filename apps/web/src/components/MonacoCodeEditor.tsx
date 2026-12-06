@@ -1,8 +1,10 @@
 "use client";
 
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
+import { Lock } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 
+import { useTheme } from "@/components/ui/ThemeProvider";
 import { WORKSPACE_LANGUAGES, type WorkspaceLanguage } from "@/lib/workspace-domain";
 import {
   DEFAULT_WORKSPACE_POLICY_HOOKS,
@@ -54,6 +56,7 @@ export function MonacoCodeEditor({
 }: MonacoCodeEditorProps) {
   ensureOfflineMonacoLoader();
 
+  const { resolvedTheme } = useTheme();
   const [ready, setReady] = useState(false);
   const [remoteLock, setRemoteLock] = useState<{ banner: string; frozenValue: string } | null>(
     null,
@@ -65,6 +68,7 @@ export function MonacoCodeEditor({
   const editorRef = useRef<MonacoEditorLike | null>(null);
   const insertSnippetPropRef = useRef(insertSnippetRef);
   const editorInstanceRef = useRef<Parameters<OnMount>[0] | null>(null);
+  const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
   const resolvedAdapter = useMemo(
     () => liveShareAdapter ?? createNoOpLiveShareAdapter(),
     [liveShareAdapter],
@@ -117,6 +121,7 @@ export function MonacoCodeEditor({
   useEffect(() => {
     return () => {
       editorRef.current = null;
+      monacoRef.current = null;
       for (const dispose of adapterCleanupRef.current) {
         dispose();
       }
@@ -129,27 +134,57 @@ export function MonacoCodeEditor({
   const effectiveReadOnlyRef = useRef(effectiveReadOnly);
   effectiveReadOnlyRef.current = effectiveReadOnly;
   const editorPropValue = remoteLock !== null ? remoteLock.frozenValue : value;
+  const activeMonacoTheme = ready
+    ? resolvedTheme === "dark"
+      ? "apple-dark"
+      : "apple-light"
+    : resolvedTheme === "dark"
+      ? "vs-dark"
+      : "vs";
 
   useEffect(() => {
     editorRef.current?.updateOptions({ readOnly: effectiveReadOnly });
   }, [effectiveReadOnly]);
 
+  useEffect(() => {
+    if (ready && monacoRef.current) {
+      monacoRef.current.editor.setTheme(resolvedTheme === "dark" ? "apple-dark" : "apple-light");
+    }
+  }, [ready, resolvedTheme]);
+
   const handleMount: OnMount = (editor, monaco) => {
     editorRef.current = editor as unknown as MonacoEditorLike;
-    monaco.editor.defineTheme("algo-dark", {
+    monacoRef.current = monaco;
+
+    monaco.editor.defineTheme("apple-light", {
+      base: "vs",
+      inherit: true,
+      rules: [],
+      colors: {
+        "editor.background": "#ffffff",
+        "editorGutter.background": "#ffffff",
+        "editorLineNumber.foreground": "#86868b",
+        "editorLineNumber.activeForeground": "#1d1d1f",
+        "editor.lineHighlightBackground": "#f5f5f7",
+        "editor.selectionBackground": "#0071e326",
+      },
+    });
+
+    monaco.editor.defineTheme("apple-dark", {
       base: "vs-dark",
       inherit: true,
       rules: [],
       colors: {
-        "editor.background": "#0f172a",
-        "editorGutter.background": "#0f172a",
-        "editorLineNumber.foreground": "#475569",
-        "editorLineNumber.activeForeground": "#94a3b8",
-        "editor.lineHighlightBackground": "#1e293b80",
-        "editor.selectionBackground": "#1d4ed855",
+        "editor.background": "#1c1c1e",
+        "editorGutter.background": "#1c1c1e",
+        "editorLineNumber.foreground": "#6e6e73",
+        "editorLineNumber.activeForeground": "#f5f5f7",
+        "editor.lineHighlightBackground": "#2c2c2e99",
+        "editor.selectionBackground": "#0a84ff3d",
       },
     });
-    monaco.editor.setTheme("algo-dark");
+
+    monaco.editor.setTheme(resolvedTheme === "dark" ? "apple-dark" : "apple-light");
 
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       onSaveShortcutRef.current?.();
@@ -209,52 +244,58 @@ export function MonacoCodeEditor({
 
   return (
     <div
-      className="ws-monaco-host"
       data-testid="monaco-code-editor"
       data-monaco-ready={ready ? "true" : "false"}
       data-monaco-language={monacoLanguage}
       data-tree-locked={policyHooks.isWorkspaceTreeLocked ? "true" : "false"}
+      className="relative flex min-h-[340px] min-w-0 flex-1 flex-col bg-[var(--apple-surface)] lg:min-h-[180px]"
     >
       {remoteLock !== null ? (
         <div
-          className="ws-remote-lock-banner"
           role="status"
           data-testid="monaco-remote-lock-banner"
+          className="flex items-center gap-2 border-b border-[var(--apple-purple)]/25 bg-[var(--apple-purple-soft)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--apple-purple)]"
         >
-          {remoteLock.banner}
+          <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+          <span>{remoteLock.banner}</span>
         </div>
       ) : null}
-      <Editor
-        height="100%"
-        path={modelPath}
-        language={monacoLanguage}
-        theme="algo-dark"
-        value={editorPropValue}
-        onChange={(nextValue) => onChange(nextValue ?? "")}
-        onMount={handleMount}
-        loading={
-          <div className="ws-monaco-loading" data-testid="monaco-loading">
-            Loading Monaco Editor...
-          </div>
-        }
-        options={{
-          readOnly: effectiveReadOnly,
-          glyphMargin: true,
-          fontSize: 14,
-          lineHeight: 22,
-          fontFamily:
-            'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-          minimap: { enabled: false },
-          scrollBeyondLastLine: false,
-          automaticLayout: true,
-          tabSize: 4,
-          insertSpaces: language !== "go",
-          smoothScrolling: true,
-          cursorBlinking: "smooth",
-          renderWhitespace: "selection",
-          padding: { top: 12, bottom: 16 },
-        }}
-      />
+      <div className="relative min-h-[340px] min-w-0 flex-1 overflow-hidden lg:min-h-0">
+        <Editor
+          height="100%"
+          path={modelPath}
+          language={monacoLanguage}
+          theme={activeMonacoTheme}
+          value={editorPropValue}
+          onChange={(nextValue) => onChange(nextValue ?? "")}
+          onMount={handleMount}
+          loading={
+            <div
+              data-testid="monaco-loading"
+              className="flex h-full min-h-[240px] items-center justify-center bg-[var(--apple-surface)] text-[13px] text-[var(--apple-ink-secondary)]"
+            >
+              正在加载代码编辑器...
+            </div>
+          }
+          options={{
+            readOnly: effectiveReadOnly,
+            glyphMargin: true,
+            fontSize: 14,
+            lineHeight: 22,
+            fontFamily:
+              'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+            minimap: { enabled: false },
+            scrollBeyondLastLine: false,
+            automaticLayout: true,
+            tabSize: 4,
+            insertSpaces: language !== "go",
+            smoothScrolling: true,
+            cursorBlinking: "smooth",
+            renderWhitespace: "selection",
+            padding: { top: 12, bottom: 16 },
+          }}
+        />
+      </div>
     </div>
   );
 }

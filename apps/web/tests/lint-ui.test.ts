@@ -42,12 +42,48 @@ test("lint:ui passes on valid Chinese UI with OI tokens, technical props, and co
           <button type="submit" aria-label="Luogu Father OI 提交">
             {actionLabel} · {count} ms · C++ / Python / Java / TLE / WA / PA
           </button>
+          <span>编译入口：Main.java · main.cpp · solution.py · main.go · helper.c</span>
         </section>
       );
     }
   `;
 
   assert.deepEqual(lintSourceText(validTsx, "sample.tsx"), []);
+});
+
+test("lint:ui allows technical source filenames in Chinese UI without weakening English prose detection", () => {
+  const cleanChineseFilenames = `
+    export function C() {
+      return (
+        <div>
+          <span>编译入口：Main.java</span>
+          <span>默认文件：main.cpp / main.py / solution.c / entry.go</span>
+        </div>
+      );
+    }
+  `;
+  const leakedEnglishWithFilename = `
+    export function C() {
+      return <span>Compiled as Main.java</span>;
+    }
+  `;
+  const leakedEnglishAroundCpp = `
+    export function C() {
+      return <span>Open main.cpp to edit</span>;
+    }
+  `;
+
+  assert.deepEqual(lintSourceText(cleanChineseFilenames, "filenames-ok.tsx"), []);
+  assert.ok(
+    lintSourceText(leakedEnglishWithFilename, "compiled-as.tsx").some((i) =>
+      i.includes("[no-leaked-english-ui]"),
+    ),
+  );
+  assert.ok(
+    lintSourceText(leakedEnglishAroundCpp, "open-cpp.tsx").some((i) =>
+      i.includes("[no-leaked-english-ui]"),
+    ),
+  );
 });
 
 test("lint:ui catches dynamic and conditional English UI strings inside JSX expressions", () => {
