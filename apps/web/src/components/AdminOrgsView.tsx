@@ -21,8 +21,14 @@ import {
   CredentialReceiptPanel,
   type ReceiptPayload,
 } from "@/components/CredentialReceiptPanel";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ICON_TONES,
+  consoleBadgeClass,
+} from "@/lib/console-contrast";
 import {
   createAdminOrgAdmin,
   createAdminOrgExport,
@@ -61,7 +67,7 @@ const TIMEZONE_PRESETS = [
 ] as const;
 
 const INPUT_CLASS =
-  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-secondary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
 
 function slugifyName(name: string): string {
   return name
@@ -633,13 +639,13 @@ export function AdminOrgsView() {
         <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
           机构管理
         </h1>
-        <AppleBadge tone="neutral">{orgRows.length} 个机构</AppleBadge>
+        <span className={consoleBadgeClass("neutral")}>{orgRows.length} 个机构</span>
       </div>
 
       {shellError || actionError ? (
         <div
           role="alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {actionError ?? shellError}
         </div>
@@ -648,7 +654,7 @@ export function AdminOrgsView() {
       {statusMessage ? (
         <div
           role="status"
-          className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
         >
           {statusMessage}
         </div>
@@ -660,7 +666,9 @@ export function AdminOrgsView() {
 
       <AppleCard data-testid="create-organization-card">
         <div className="mb-4 flex items-center gap-2.5">
-          <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+          <span
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+          >
             <Plus className="h-4 w-4" strokeWidth={1.8} />
           </span>
           <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -738,8 +746,8 @@ export function AdminOrgsView() {
                     onClick={() => setOrgTimezone(preset.value)}
                     className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
                       orgTimezone === preset.value
-                        ? "bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]"
-                        : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                        ? "bg-[#e8f2ff] text-[#0055b3] dark:bg-[#0d2847] dark:text-[#93c5fd]"
+                        : "bg-[#f2f2f7] text-[#3a3a3c] hover:text-[var(--apple-ink)] dark:bg-[#2c2c2e] dark:text-[#e5e5ea]"
                     }`}
                   >
                     {preset.label}
@@ -822,13 +830,15 @@ export function AdminOrgsView() {
       <AppleCard>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+            <span
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+            >
               <Building2 className="h-4 w-4" strokeWidth={1.8} />
             </span>
             <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
               机构列表
             </h2>
-            <AppleBadge tone="neutral">{orgRows.length}</AppleBadge>
+            <span className={consoleBadgeClass("neutral")}>{orgRows.length}</span>
           </div>
           <label className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[var(--apple-surface-secondary)] px-3 py-1.5 text-[13px] font-medium text-[var(--apple-ink)]">
             <input
@@ -906,12 +916,12 @@ export function AdminOrgsView() {
                         )}
                       </td>
                       <td className="px-3 py-3">
-                        <AppleBadge
-                          tone={statusMeta.tone}
+                        <span
+                          className={consoleBadgeClass(statusMeta.tone)}
                           data-testid={`admin-org-status-${org.slug}`}
                         >
                           {statusMeta.label}
-                        </AppleBadge>
+                        </span>
                       </td>
                       <td className="px-3 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -991,6 +1001,7 @@ export function AdminOrgsView() {
                             <AppleButton
                               variant="danger"
                               size="sm"
+                              className={CONSOLE_DANGER_BTN_CLASS}
                               disabled={submitting}
                               data-testid={`org-status-btn-${org.slug}-archived`}
                               onClick={() => void handleStatusTransition(org, "archived")}
@@ -1031,7 +1042,9 @@ export function AdminOrgsView() {
       <AppleCard>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+            <span
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+            >
               <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
             </span>
             <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -1063,7 +1076,7 @@ export function AdminOrgsView() {
 
         {orgRows.length > 0 ? (
           <form
-            className="mb-5 grid grid-cols-1 items-end gap-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/60 p-4 md:grid-cols-5"
+            className="mb-5 grid grid-cols-1 items-end gap-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 md:grid-cols-5"
             onSubmit={(e) => void handleCreateOrgAdmin(e)}
           >
             <div className="space-y-1.5">
@@ -1193,14 +1206,22 @@ export function AdminOrgsView() {
                         {admin.org_name ?? `#${admin.org_id}`}
                       </td>
                       <td className="px-3 py-3">
-                        <AppleBadge tone={admin.status === "active" ? "green" : "red"}>
+                        <span
+                          className={consoleBadgeClass(
+                            admin.status === "active" ? "green" : "red",
+                          )}
+                        >
                           {admin.status === "active" ? "正常" : "已停用"}
-                        </AppleBadge>
+                        </span>
                       </td>
                       <td className="px-3 py-3">
-                        <AppleBadge tone={admin.must_change_password ? "orange" : "neutral"}>
+                        <span
+                          className={consoleBadgeClass(
+                            admin.must_change_password ? "orange" : "neutral",
+                          )}
+                        >
                           {admin.must_change_password ? "待改密" : "已设置"}
-                        </AppleBadge>
+                        </span>
                       </td>
                       <td className="px-3 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1248,6 +1269,9 @@ export function AdminOrgsView() {
                           <AppleButton
                             variant={admin.status === "active" ? "danger" : "secondary"}
                             size="sm"
+                            className={
+                              admin.status === "active" ? CONSOLE_DANGER_BTN_CLASS : undefined
+                            }
                             disabled={submitting}
                             onClick={() => void handleToggleOrgAdminStatus(admin)}
                           >
@@ -1460,9 +1484,9 @@ export function AdminOrgsView() {
                   <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
                     数据导出 · {exportsModalOrg.name}
                   </h2>
-                  <AppleBadge tone={orgStatusMetaZh(exportsModalOrg.status).tone}>
+                  <span className={consoleBadgeClass(orgStatusMetaZh(exportsModalOrg.status).tone)}>
                     {orgStatusMetaZh(exportsModalOrg.status).label}
-                  </AppleBadge>
+                  </span>
                 </div>
                 <AppleButton variant="secondary" size="sm" onClick={() => setExportsModalOrg(null)}>
                   <X className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -1529,7 +1553,9 @@ export function AdminOrgsView() {
                               {exp.public_id.slice(0, 8)}
                             </td>
                             <td className="px-3 py-3">
-                              <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                              <span className={consoleBadgeClass(statusMeta.tone)}>
+                                {statusMeta.label}
+                              </span>
                             </td>
                             <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
                               {exp.size_bytes !== null ? formatBytesCompact(exp.size_bytes) : "—"}

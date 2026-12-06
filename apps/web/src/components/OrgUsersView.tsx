@@ -11,8 +11,15 @@ import {
   type ReceiptPayload,
 } from "@/components/CredentialReceiptPanel";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ICON_TONES,
+  CONSOLE_LINK_CLASS,
+  consoleBadgeClass,
+} from "@/lib/console-contrast";
 import {
   createOrgStudent,
   createOrgTeacher,
@@ -41,7 +48,7 @@ interface OrgUsersViewProps {
 }
 
 const INPUT_CLASS =
-  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-secondary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
 
 export function OrgUsersView({ role }: OrgUsersViewProps) {
   const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
@@ -346,7 +353,9 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
             {role === "teacher" ? "教师管理" : "学生管理"}
           </h1>
           {currentData ? (
-            <AppleBadge tone="blue">{currentData.context.organization.name}</AppleBadge>
+            <span className={consoleBadgeClass("blue")}>
+              {currentData.context.organization.name}
+            </span>
           ) : null}
         </div>
       </div>
@@ -358,7 +367,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
       ) : error ? (
         <div
           role="alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -367,7 +376,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
           {actionError ? (
             <div
               role="alert"
-              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
             >
               {actionError}
             </div>
@@ -376,7 +385,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
           {statusMessage ? (
             <div
               role="status"
-              className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
             >
               {statusMessage}
             </div>
@@ -388,7 +397,9 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
 
           <AppleCard>
             <div className="mb-4 flex items-center gap-2.5">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+              <span
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+              >
                 <UserPlus className="h-4 w-4" strokeWidth={1.8} />
               </span>
               <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -462,7 +473,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
                           key={cls.id}
                           className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-[13px] font-medium transition-colors ${
                             checked
-                              ? "border-[var(--apple-blue)]/40 bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]"
+                              ? "border-[#b6d4fe] bg-[#e8f2ff] text-[#0055b3] dark:border-[#1e4b7a] dark:bg-[#0d2847] dark:text-[#93c5fd]"
                               : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                           }`}
                         >
@@ -497,14 +508,16 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
           <AppleCard>
             <div className="mb-4 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                <span
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+                >
                   <Users className="h-4 w-4" strokeWidth={1.8} />
                 </span>
                 <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                   {roleLabel}列表
                 </h2>
               </div>
-              <AppleBadge tone="neutral">{currentData.users.length} 人</AppleBadge>
+              <span className={consoleBadgeClass("neutral")}>{currentData.users.length} 人</span>
             </div>
 
             {currentData.users.length === 0 ? (
@@ -539,7 +552,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
                           <td className="px-3 py-3 font-mono">
                             <Link
                               href={`/profile/${encodeURIComponent(member.username)}`}
-                              className="font-medium text-[var(--apple-blue)] hover:underline"
+                              className={CONSOLE_LINK_CLASS}
                             >
                               {member.username}
                             </Link>
@@ -564,25 +577,35 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
                             ) : (
                               <div className="flex flex-wrap gap-1.5">
                                 {member.classes.map((cls) => (
-                                  <AppleBadge
+                                  <span
                                     key={cls.id}
-                                    tone={cls.status === "archived" ? "orange" : "blue"}
+                                    className={consoleBadgeClass(
+                                      cls.status === "archived" ? "orange" : "blue",
+                                    )}
                                   >
                                     {cls.name}
-                                  </AppleBadge>
+                                  </span>
                                 ))}
                               </div>
                             )}
                           </td>
                           <td className="px-3 py-3">
-                            <AppleBadge tone={member.status === "active" ? "green" : "red"}>
+                            <span
+                              className={consoleBadgeClass(
+                                member.status === "active" ? "green" : "red",
+                              )}
+                            >
                               {member.status === "active" ? "正常" : "已停用"}
-                            </AppleBadge>
+                            </span>
                           </td>
                           <td className="px-3 py-3">
-                            <AppleBadge tone={member.must_change_password ? "orange" : "neutral"}>
+                            <span
+                              className={consoleBadgeClass(
+                                member.must_change_password ? "orange" : "neutral",
+                              )}
+                            >
                               {member.must_change_password ? "待改密" : "已设置"}
-                            </AppleBadge>
+                            </span>
                           </td>
                           <td className="px-3 py-3">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -631,6 +654,9 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
                               <AppleButton
                                 variant={member.status === "active" ? "danger" : "secondary"}
                                 size="sm"
+                                className={
+                                  member.status === "active" ? CONSOLE_DANGER_BTN_CLASS : undefined
+                                }
                                 disabled={submitting}
                                 onClick={() => void handleToggleStatus(member)}
                               >

@@ -4,8 +4,13 @@ import { motion } from "motion/react";
 import { Download, Filter, ScrollText } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_ICON_TONES,
+  consoleBadgeClass,
+} from "@/lib/console-contrast";
 import {
   buildAdminAuditLogsCsvUrl,
   fetchAdminAuditLogs,
@@ -20,7 +25,7 @@ import type { AuditLogItem, OrganizationSummary, UserRole } from "@/lib/types";
 const PAGE_SIZE = 25;
 
 const INPUT_CLASS =
-  "h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
+  "h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-secondary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
 
 function formatDateTime(raw: string | null): string {
   if (!raw) {
@@ -174,7 +179,7 @@ export function AdminAuditLogsView() {
           <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
             全局审计日志
           </h1>
-          <AppleBadge tone="neutral">只读账本</AppleBadge>
+          <span className={consoleBadgeClass("neutral")}>只读账本</span>
         </div>
         <a
           href={csvExportUrl}
@@ -189,7 +194,7 @@ export function AdminAuditLogsView() {
       {error ? (
         <div
           role="alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -197,7 +202,9 @@ export function AdminAuditLogsView() {
 
       <AppleCard>
         <div className="mb-4 flex items-center gap-2.5">
-          <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+          <span
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+          >
             <Filter className="h-4 w-4" strokeWidth={1.8} />
           </span>
           <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -340,13 +347,15 @@ export function AdminAuditLogsView() {
       <AppleCard>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+            <span
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+            >
               <ScrollText className="h-4 w-4" strokeWidth={1.8} />
             </span>
             <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
               审计事件
             </h2>
-            <AppleBadge tone="neutral">{total} 条</AppleBadge>
+            <span className={consoleBadgeClass("neutral")}>{total} 条</span>
           </div>
         </div>
 
@@ -396,9 +405,13 @@ export function AdminAuditLogsView() {
                           <span className="font-mono text-[var(--apple-ink)]">
                             {row.actor_username ?? `#${row.actor_user_id}`}
                           </span>
-                          <AppleBadge tone={row.actor_role === "super_admin" ? "orange" : "neutral"}>
+                          <span
+                            className={consoleBadgeClass(
+                              row.actor_role === "super_admin" ? "orange" : "neutral",
+                            )}
+                          >
                             {actorRoleLabelZh(row.actor_role)}
-                          </AppleBadge>
+                          </span>
                         </div>
                       </td>
                       <td className="px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
@@ -409,7 +422,7 @@ export function AdminAuditLogsView() {
                             `#${row.acting_org_id}`
                           )
                         ) : (
-                          <AppleBadge tone="blue">平台级</AppleBadge>
+                          <span className={consoleBadgeClass("blue")}>平台级</span>
                         )}
                       </td>
                       <td className="px-3 py-3 font-mono text-[12px] text-[var(--apple-ink)]">

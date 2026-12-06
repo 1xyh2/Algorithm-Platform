@@ -6,8 +6,13 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_ICON_TONES,
+  consoleBadgeClass,
+} from "@/lib/console-contrast";
 import {
   fetchAdminContext,
   fetchOrgContext,
@@ -50,7 +55,9 @@ export function ActingOrgRequiredCard({ scopeLabel: _scopeLabel }: { scopeLabel?
   return (
     <AppleCard data-testid="acting-org-required-card" className="max-w-[560px]">
       <div className="mb-4 flex items-center gap-3">
-        <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+        <span
+          className={`inline-flex h-10 w-10 items-center justify-center rounded-2xl ${CONSOLE_ICON_TONES.orange}`}
+        >
           <Building2 className="h-5 w-5" strokeWidth={1.8} />
         </span>
         <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
@@ -61,7 +68,7 @@ export function ActingOrgRequiredCard({ scopeLabel: _scopeLabel }: { scopeLabel?
       {error ? (
         <div
           role="alert"
-          className="mb-4 rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-red)]"
+          className={`mb-4 rounded-2xl px-4 py-3 text-[13px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {localizeApiError(error, "切换机构视角失败")}
         </div>
@@ -122,7 +129,7 @@ export function DashboardView() {
         <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
           {user.display_name} 的工作台
         </h1>
-        <AppleBadge tone="blue">{ROLE_LABELS_ZH[user.role]}</AppleBadge>
+        <span className={consoleBadgeClass("blue")}>{ROLE_LABELS_ZH[user.role]}</span>
       </div>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -276,7 +283,7 @@ export function TeachView({ section }: { section: string }) {
       ) : error ? (
         <div
           role="alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -397,7 +404,7 @@ export function OrgView({ section }: { section: string }) {
       ) : error ? (
         <div
           role="alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -433,7 +440,9 @@ export function OrgView({ section }: { section: string }) {
 
           <AppleCard>
             <div className="mb-4 flex items-center gap-2.5">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+              <span
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+              >
                 <Users className="h-4 w-4" strokeWidth={1.8} />
               </span>
               <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -467,10 +476,14 @@ export function OrgView({ section }: { section: string }) {
                         </td>
                         <td className="px-3 py-3 text-[var(--apple-ink)]">{member.display_name}</td>
                         <td className="px-3 py-3">
-                          <AppleBadge tone="blue">{ROLE_LABELS_ZH[member.role]}</AppleBadge>
+                          <span className={consoleBadgeClass("blue")}>
+                            {ROLE_LABELS_ZH[member.role]}
+                          </span>
                         </td>
                         <td className="px-3 py-3">
-                          <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                          <span className={consoleBadgeClass(statusMeta.tone)}>
+                            {statusMeta.label}
+                          </span>
                         </td>
                       </tr>
                     );
@@ -532,7 +545,7 @@ export function AdminView({ section }: { section: string }) {
       {error || ctxError ? (
         <div
           role="alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error ?? ctxError}
         </div>
@@ -563,7 +576,9 @@ export function AdminView({ section }: { section: string }) {
 
       <AppleCard>
         <div className="mb-4 flex items-center gap-2.5">
-          <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+          <span
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+          >
             <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
           </span>
           <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -611,12 +626,14 @@ export function AdminView({ section }: { section: string }) {
                       </td>
                       <td className="px-3 py-3 text-[var(--apple-ink-secondary)]">{org.timezone}</td>
                       <td className="px-3 py-3">
-                        <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                        <span className={consoleBadgeClass(statusMeta.tone)}>
+                          {statusMeta.label}
+                        </span>
                       </td>
                       <td className="px-3 py-3">
                         {isActive ? (
                           <div className="flex items-center gap-2">
-                            <AppleBadge tone="blue">当前视角</AppleBadge>
+                            <span className={consoleBadgeClass("blue")}>当前视角</span>
                             <AppleButton
                               variant="secondary"
                               size="sm"
@@ -661,7 +678,9 @@ export function ModuleShellView({ title }: { title: string; subtitle?: string })
       className="space-y-5"
     >
       <div className="flex items-center gap-2.5">
-        <span className="inline-flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+        <span
+          className={`inline-flex h-9 w-9 items-center justify-center rounded-2xl ${CONSOLE_ICON_TONES.blue}`}
+        >
           <Compass className="h-5 w-5" strokeWidth={1.8} />
         </span>
         <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">{title}</h1>
@@ -675,7 +694,7 @@ export function ModuleShellView({ title }: { title: string; subtitle?: string })
           </div>
           <div className="mt-1.5 flex items-center gap-2 text-[13px] text-[var(--apple-ink-secondary)]">
             <span className="font-mono">{user.username}</span>
-            <AppleBadge tone="blue">{ROLE_LABELS_ZH[user.role]}</AppleBadge>
+            <span className={consoleBadgeClass("blue")}>{ROLE_LABELS_ZH[user.role]}</span>
           </div>
         </AppleCard>
 

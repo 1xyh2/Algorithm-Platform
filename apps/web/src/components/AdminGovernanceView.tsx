@@ -5,8 +5,15 @@ import { FileCheck2, Flag, Globe, RefreshCw, Scale } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ICON_TONES,
+  CONSOLE_LINK_CLASS,
+  consoleBadgeClass,
+} from "@/lib/console-contrast";
 import {
   applyAdminEditProposal,
   approveAdminPromotionRequest,
@@ -66,7 +73,7 @@ const SELECT_CLASS =
   "h-9 cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]";
 
 const INLINE_INPUT_CLASS =
-  "h-8 w-44 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[12px] text-[var(--apple-ink)] outline-none placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]";
+  "h-8 w-44 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[12px] text-[var(--apple-ink)] outline-none placeholder:text-[var(--apple-ink-secondary)] focus:border-[var(--apple-blue)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]";
 
 function formatDateTime(raw: string | null): string {
   if (!raw) {
@@ -396,7 +403,7 @@ export function AdminGovernanceView() {
         <div
           role="alert"
           data-testid="governance-error"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -406,7 +413,7 @@ export function AdminGovernanceView() {
         <div
           role="status"
           data-testid="governance-feedback"
-          className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
         >
           {feedback}
         </div>
@@ -424,13 +431,15 @@ export function AdminGovernanceView() {
             <AppleCard data-testid="admin-promotions-queue">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <span
+                    className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+                  >
                     <Scale className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                     公开题库审核
                   </h2>
-                  <AppleBadge tone="neutral">{promoTotal} 条</AppleBadge>
+                  <span className={consoleBadgeClass("neutral")}>{promoTotal} 条</span>
                 </div>
                 <select
                   aria-label="按状态筛选公开题库审核"
@@ -489,7 +498,7 @@ export function AdminGovernanceView() {
                             <td className="px-3 py-3">
                               <Link
                                 href={`/problems/${req.problem_code}`}
-                                className="font-medium text-[var(--apple-blue)] hover:underline"
+                                className={CONSOLE_LINK_CLASS}
                               >
                                 <span className="font-mono">{req.problem_code}</span> ·{" "}
                                 {req.problem_title}
@@ -505,7 +514,9 @@ export function AdminGovernanceView() {
                               {req.request_note ?? "—"}
                             </td>
                             <td className="px-3 py-3">
-                              <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                              <span className={consoleBadgeClass(statusMeta.tone)}>
+                                {statusMeta.label}
+                              </span>
                             </td>
                             <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
                               {formatDateTime(req.created_at)}
@@ -532,6 +543,7 @@ export function AdminGovernanceView() {
                                   <AppleButton
                                     variant="danger"
                                     size="sm"
+                                    className={CONSOLE_DANGER_BTN_CLASS}
                                     disabled={busyKey === key}
                                     data-testid={`reject-promotion-${req.id}`}
                                     onClick={() => void handlePromotionDecision(req, "reject")}
@@ -557,13 +569,15 @@ export function AdminGovernanceView() {
             <AppleCard data-testid="admin-proposals-queue">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                  <span
+                    className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+                  >
                     <FileCheck2 className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                     题目修改建议
                   </h2>
-                  <AppleBadge tone="neutral">{proposalTotal} 条</AppleBadge>
+                  <span className={consoleBadgeClass("neutral")}>{proposalTotal} 条</span>
                 </div>
                 <select
                   aria-label="按状态筛选修改建议"
@@ -610,15 +624,17 @@ export function AdminGovernanceView() {
                             </span>
                             <Link
                               href={`/problems/${prop.problem_code}`}
-                              className="text-[14px] font-medium text-[var(--apple-blue)] hover:underline"
+                              className={`text-[14px] ${CONSOLE_LINK_CLASS}`}
                             >
                               <span className="font-mono">{prop.problem_code}</span> ·{" "}
                               {prop.problem_title}
                             </Link>
-                            <AppleBadge tone="blue">
+                            <span className={consoleBadgeClass("blue")}>
                               {EDIT_PROPOSAL_TYPE_ZH[prop.proposal_type]}
-                            </AppleBadge>
-                            <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                            </span>
+                            <span className={consoleBadgeClass(statusMeta.tone)}>
+                              {statusMeta.label}
+                            </span>
                           </div>
                           <span className="apple-tabular text-[12px] text-[var(--apple-ink-secondary)]">
                             {prop.origin_org_name ?? `机构 #${prop.origin_org_id}`} ·{" "}
@@ -659,6 +675,7 @@ export function AdminGovernanceView() {
                             <AppleButton
                               variant="danger"
                               size="sm"
+                              className={CONSOLE_DANGER_BTN_CLASS}
                               disabled={busyKey === key}
                               data-testid={`reject-proposal-${prop.id}`}
                               onClick={() => void handleProposalDecision(prop, "reject")}
@@ -685,13 +702,15 @@ export function AdminGovernanceView() {
             <AppleCard data-testid="admin-reports-queue">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                  <span
+                    className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.orange}`}
+                  >
                     <Flag className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                     数据报错
                   </h2>
-                  <AppleBadge tone="neutral">{reportTotal} 条</AppleBadge>
+                  <span className={consoleBadgeClass("neutral")}>{reportTotal} 条</span>
                 </div>
                 <select
                   aria-label="按状态筛选数据报错"
@@ -750,18 +769,18 @@ export function AdminGovernanceView() {
                             <td className="px-3 py-3">
                               <Link
                                 href={`/problems/${rep.problem_code}`}
-                                className="font-medium text-[var(--apple-blue)] hover:underline"
+                                className={CONSOLE_LINK_CLASS}
                               >
                                 <span className="font-mono">{rep.problem_code}</span> ·{" "}
                                 {rep.problem_title}
                               </Link>
                               <div className="mt-1.5 flex flex-wrap gap-1.5">
-                                <AppleBadge tone="neutral">
+                                <span className={consoleBadgeClass("neutral")}>
                                   {problemStatusLabelZh(rep.problem_status)}
-                                </AppleBadge>
-                                <AppleBadge tone="neutral">
+                                </span>
+                                <span className={consoleBadgeClass("neutral")}>
                                   {visibilityLabelZh(rep.problem_visibility)}
-                                </AppleBadge>
+                                </span>
                               </div>
                             </td>
                             <td className="px-3 py-3 font-mono text-[12px]">
@@ -771,12 +790,12 @@ export function AdminGovernanceView() {
                               </div>
                               <div className="mt-1.5 flex flex-wrap gap-1.5">
                                 {rep.bundle_provenance ? (
-                                  <AppleBadge tone="neutral">
+                                  <span className={consoleBadgeClass("neutral")}>
                                     {provenanceLabelZh(rep.bundle_provenance)}
-                                  </AppleBadge>
+                                  </span>
                                 ) : null}
                                 {rep.bundle_verified ? (
-                                  <AppleBadge tone="green">已校验</AppleBadge>
+                                  <span className={consoleBadgeClass("green")}>已校验</span>
                                 ) : null}
                               </div>
                             </td>
@@ -790,15 +809,17 @@ export function AdminGovernanceView() {
                               ({reporterRoleLabelZh(rep.reporter_role)})
                             </td>
                             <td className="max-w-[260px] px-3 py-3">
-                              <AppleBadge tone="orange" className="mb-1.5">
+                              <span className={consoleBadgeClass("orange", "mb-1.5")}>
                                 {DATA_ISSUE_REASON_ZH[rep.reason_category]}
-                              </AppleBadge>
+                              </span>
                               <div className="text-[13px] text-[var(--apple-ink)]">
                                 {rep.description}
                               </div>
                             </td>
                             <td className="px-3 py-3">
-                              <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                              <span className={consoleBadgeClass(statusMeta.tone)}>
+                                {statusMeta.label}
+                              </span>
                             </td>
                             <td className="px-3 py-3">
                               {rep.status === "open" ? (
@@ -813,6 +834,7 @@ export function AdminGovernanceView() {
                                   <AppleButton
                                     variant="danger"
                                     size="sm"
+                                    className={CONSOLE_DANGER_BTN_CLASS}
                                     disabled={busyKey === key}
                                     data-testid={`downgrade-report-${rep.id}`}
                                     onClick={() => void handleReportTriage(rep, "downgrade")}
@@ -855,13 +877,15 @@ export function AdminGovernanceView() {
           ) : (
             <AppleCard data-testid="admin-stewardship-section">
               <div className="mb-4 flex items-center gap-2.5">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                <span
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+                >
                   <Globe className="h-4 w-4" strokeWidth={1.8} />
                 </span>
                 <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                   平台公共题目
                 </h2>
-                <AppleBadge tone="neutral">{publicTotal} 题</AppleBadge>
+                <span className={consoleBadgeClass("neutral")}>{publicTotal} 题</span>
               </div>
 
               {loading ? (
@@ -904,15 +928,19 @@ export function AdminGovernanceView() {
                             <td className="px-3 py-3">
                               <Link
                                 href={`/problems/${prob.problem_code}`}
-                                className="font-medium text-[var(--apple-blue)] hover:underline"
+                                className={CONSOLE_LINK_CLASS}
                               >
                                 {prob.title}
                               </Link>
                             </td>
                             <td className="px-3 py-3">
-                              <AppleBadge tone={prob.status === "published" ? "green" : "orange"}>
+                              <span
+                                className={consoleBadgeClass(
+                                  prob.status === "published" ? "green" : "orange",
+                                )}
+                              >
                                 {problemStatusLabelZh(prob.status)}
-                              </AppleBadge>
+                              </span>
                             </td>
                             <td className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                               {prob.origin_org_id !== null ? `机构 #${prob.origin_org_id}` : "平台"}
@@ -935,6 +963,7 @@ export function AdminGovernanceView() {
                                   <AppleButton
                                     variant="danger"
                                     size="sm"
+                                    className={CONSOLE_DANGER_BTN_CLASS}
                                     disabled={busyKey === demoteKey}
                                     data-testid={`gov-demote-${prob.problem_code}`}
                                     onClick={() => void handleDemoteProblem(prob)}

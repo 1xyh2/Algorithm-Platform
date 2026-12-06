@@ -4,8 +4,9 @@ import { motion } from "motion/react";
 import { Check, Copy, Download, KeyRound, X } from "lucide-react";
 import { useState } from "react";
 
-import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
+import { AppleButton } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { consoleBadgeClass } from "@/lib/console-contrast";
 import { ROLE_LABELS_ZH } from "@/lib/navigation-spaces";
 import type { CredentialReceiptItem } from "@/lib/types";
 
@@ -55,11 +56,11 @@ export function CredentialReceiptPanel({ receipt, onDismiss }: CredentialReceipt
       role="status"
       aria-live="polite"
       data-testid="credential-receipt-panel"
-      className="rounded-[22px] border border-[var(--apple-orange)]/30 bg-[var(--apple-orange-soft)] p-5 shadow-[var(--apple-shadow-card)]"
+      className="rounded-[22px] border border-[#fed7aa] bg-[#fff3e0] p-5 shadow-[var(--apple-shadow-card)] dark:border-[#7c2d12] dark:bg-[#3d230a]"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[var(--apple-surface)] text-[var(--apple-orange)] shadow-[var(--apple-shadow-sm)]">
+          <span className="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[var(--apple-surface)] text-[#9a3412] shadow-[var(--apple-shadow-sm)] dark:text-[#fdba74]">
             <KeyRound className="h-4 w-4" strokeWidth={1.8} />
           </span>
           <div className="space-y-1">
@@ -67,9 +68,11 @@ export function CredentialReceiptPanel({ receipt, onDismiss }: CredentialReceipt
               <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                 {receipt.title}
               </h2>
-              <AppleBadge tone="orange">仅展示一次</AppleBadge>
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#fed7aa] bg-white px-2.5 py-0.5 text-[12px] font-medium whitespace-nowrap text-[#9a3412] dark:border-[#7c2d12] dark:bg-[#1c1c1e] dark:text-[#fdba74]">
+                仅展示一次
+              </span>
             </div>
-            <p className="text-[13px] font-medium text-[var(--apple-orange)]">
+            <p className="text-[13px] font-medium text-[#9a3412] dark:text-[#fdba74]">
               {receipt.subtitle ?? "请立即保存或导出临时密码，关闭后无法再次查看明文。"}
             </p>
           </div>
@@ -83,7 +86,7 @@ export function CredentialReceiptPanel({ receipt, onDismiss }: CredentialReceipt
             data-testid="receipt-copy-btn"
           >
             {copied ? (
-              <Check className="h-3.5 w-3.5 text-[var(--apple-green)]" strokeWidth={1.8} />
+              <Check className="h-3.5 w-3.5 text-[#146c2e] dark:text-[#6ee7b7]" strokeWidth={1.8} />
             ) : (
               <Copy className="h-3.5 w-3.5" strokeWidth={1.8} />
             )}
@@ -101,6 +104,7 @@ export function CredentialReceiptPanel({ receipt, onDismiss }: CredentialReceipt
           <AppleButton
             variant="ghost"
             size="sm"
+            className="text-[#3a3a3c]! hover:bg-black/5! dark:text-[#e5e5ea]! dark:hover:bg-white/10!"
             onClick={onDismiss}
             data-testid="receipt-dismiss-btn"
           >
@@ -133,7 +137,7 @@ export function CredentialReceiptPanel({ receipt, onDismiss }: CredentialReceipt
                 </td>
                 <td className="px-3.5 py-3 text-[var(--apple-ink)]">{item.display_name}</td>
                 <td className="px-3.5 py-3">
-                  <AppleBadge tone="blue">{ROLE_LABELS_ZH[item.role]}</AppleBadge>
+                  <span className={consoleBadgeClass("blue")}>{ROLE_LABELS_ZH[item.role]}</span>
                 </td>
                 <td
                   className="apple-tabular select-all px-3.5 py-3 font-mono font-semibold text-[var(--apple-ink)]"
@@ -142,7 +146,7 @@ export function CredentialReceiptPanel({ receipt, onDismiss }: CredentialReceipt
                   {item.temporary_password}
                 </td>
                 <td className="px-3.5 py-3">
-                  <AppleBadge tone="orange">须修改密码</AppleBadge>
+                  <span className={consoleBadgeClass("orange")}>须修改密码</span>
                 </td>
               </tr>
             ))}

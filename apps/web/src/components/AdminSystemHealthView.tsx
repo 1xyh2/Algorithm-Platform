@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   ApiClientError,
@@ -24,9 +24,20 @@ import {
   isAbortError,
   sendAdminTestWebhook,
 } from "@/lib/api-client";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_ERROR_TEXT_CLASS,
+  CONSOLE_ICON_TONES,
+  consoleBadgeClass,
+} from "@/lib/console-contrast";
 import { localizeApiError } from "@/lib/error-messages-zh";
 import {
   formatBytesCompact,
+  localizeBackupErrorZh,
+  localizeSystemAlertSummaryZh,
+  localizeSystemAlertTitleZh,
+  localizeSystemAlertValueZh,
+  localizeWebhookFormatZh,
   progressBarTone,
   sortSystemAlerts,
 } from "@/lib/system-health-domain";
@@ -84,7 +95,7 @@ function backupMetaZh(backup: BackupFreshnessSummary): {
     return {
       label: "无效",
       tone: "red",
-      headline: backup.error || "备份状态文件无效",
+      headline: localizeBackupErrorZh(backup.error),
     };
   }
   if (backup.status === "stale") {
@@ -214,9 +225,12 @@ export function AdminSystemHealthView() {
             系统健康
           </h1>
           {overallStatus ? (
-            <AppleBadge tone={overallStatus.tone} data-testid="system-overall-status">
+            <span
+              className={consoleBadgeClass(overallStatus.tone)}
+              data-testid="system-overall-status"
+            >
               {overallStatus.label}
-            </AppleBadge>
+            </span>
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -247,7 +261,7 @@ export function AdminSystemHealthView() {
         <div
           role="alert"
           data-testid="system-health-error"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -259,10 +273,10 @@ export function AdminSystemHealthView() {
           data-testid="system-webhook-feedback"
           className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${
             webhookFeedback.tone === "success"
-              ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
+              ? CONSOLE_BANNER_TONES.green
               : webhookFeedback.tone === "warning"
-                ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
-                : "bg-[var(--apple-red-soft)] text-[var(--apple-red)]"
+                ? CONSOLE_BANNER_TONES.orange
+                : CONSOLE_BANNER_TONES.red
           }`}
         >
           {webhookFeedback.text}
@@ -279,14 +293,16 @@ export function AdminSystemHealthView() {
             <AppleCard data-testid="health-card-mysql">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <span
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${CONSOLE_ICON_TONES.blue}`}
+                  >
                     <Database className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <span className="text-[13px] font-semibold text-[var(--apple-ink)]">主数据库</span>
                 </div>
-                <AppleBadge tone={subsystemMetaZh(health.subsystems.mysql.status).tone}>
+                <span className={consoleBadgeClass(subsystemMetaZh(health.subsystems.mysql.status).tone)}>
                   {subsystemMetaZh(health.subsystems.mysql.status).label}
-                </AppleBadge>
+                </span>
               </div>
               <div className="apple-tabular mt-3 font-mono text-[26px] font-semibold text-[var(--apple-ink)]">
                 {health.subsystems.mysql.connection_usage_pct !== null
@@ -314,8 +330,8 @@ export function AdminSystemHealthView() {
                 </div>
               ) : null}
               {health.subsystems.mysql.error ? (
-                <div role="alert" className="mt-2 text-[12px] font-medium text-[var(--apple-red)]">
-                  {health.subsystems.mysql.error}
+                <div role="alert" className={`mt-2 text-[12px] font-medium ${CONSOLE_ERROR_TEXT_CLASS}`}>
+                  {localizeApiError(health.subsystems.mysql.error, "主数据库连接异常")}
                 </div>
               ) : null}
             </AppleCard>
@@ -323,14 +339,20 @@ export function AdminSystemHealthView() {
             <AppleCard data-testid="health-card-redis-cache">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                  <span
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${CONSOLE_ICON_TONES.orange}`}
+                  >
                     <Zap className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <span className="text-[13px] font-semibold text-[var(--apple-ink)]">缓存服务</span>
                 </div>
-                <AppleBadge tone={subsystemMetaZh(health.subsystems.redis_cache.status).tone}>
+                <span
+                  className={consoleBadgeClass(
+                    subsystemMetaZh(health.subsystems.redis_cache.status).tone,
+                  )}
+                >
                   {subsystemMetaZh(health.subsystems.redis_cache.status).label}
-                </AppleBadge>
+                </span>
               </div>
               <div className="apple-tabular mt-3 font-mono text-[26px] font-semibold text-[var(--apple-ink)]">
                 {formatBytesCompact(health.subsystems.redis_cache.used_memory_bytes)}
@@ -352,8 +374,8 @@ export function AdminSystemHealthView() {
                 延迟 {health.subsystems.redis_cache.latency_ms ?? "—"} ms
               </div>
               {health.subsystems.redis_cache.error ? (
-                <div role="alert" className="mt-2 text-[12px] font-medium text-[var(--apple-red)]">
-                  {health.subsystems.redis_cache.error}
+                <div role="alert" className={`mt-2 text-[12px] font-medium ${CONSOLE_ERROR_TEXT_CLASS}`}>
+                  {localizeApiError(health.subsystems.redis_cache.error, "缓存服务连接异常")}
                 </div>
               ) : null}
             </AppleCard>
@@ -361,14 +383,20 @@ export function AdminSystemHealthView() {
             <AppleCard data-testid="health-card-redis-mq">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                  <span
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${CONSOLE_ICON_TONES.purple}`}
+                  >
                     <Layers className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <span className="text-[13px] font-semibold text-[var(--apple-ink)]">消息队列</span>
                 </div>
-                <AppleBadge tone={subsystemMetaZh(health.subsystems.redis_mq.status).tone}>
+                <span
+                  className={consoleBadgeClass(
+                    subsystemMetaZh(health.subsystems.redis_mq.status).tone,
+                  )}
+                >
                   {subsystemMetaZh(health.subsystems.redis_mq.status).label}
-                </AppleBadge>
+                </span>
               </div>
               <div className="apple-tabular mt-3 font-mono text-[26px] font-semibold text-[var(--apple-ink)]">
                 {health.subsystems.redis_mq.memory_usage_pct !== null
@@ -396,8 +424,8 @@ export function AdminSystemHealthView() {
                 {health.subsystems.redis_mq.streams.low?.backlog ?? 0}
               </div>
               {health.subsystems.redis_mq.error ? (
-                <div role="alert" className="mt-2 text-[12px] font-medium text-[var(--apple-red)]">
-                  {health.subsystems.redis_mq.error}
+                <div role="alert" className={`mt-2 text-[12px] font-medium ${CONSOLE_ERROR_TEXT_CLASS}`}>
+                  {localizeApiError(health.subsystems.redis_mq.error, "消息队列连接异常")}
                 </div>
               ) : null}
             </AppleCard>
@@ -405,14 +433,20 @@ export function AdminSystemHealthView() {
             <AppleCard data-testid="health-card-judge-engine">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                  <span
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${CONSOLE_ICON_TONES.green}`}
+                  >
                     <Cpu className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <span className="text-[13px] font-semibold text-[var(--apple-ink)]">评测引擎</span>
                 </div>
-                <AppleBadge tone={subsystemMetaZh(health.subsystems.judge_engine.status).tone}>
+                <span
+                  className={consoleBadgeClass(
+                    subsystemMetaZh(health.subsystems.judge_engine.status).tone,
+                  )}
+                >
                   {subsystemMetaZh(health.subsystems.judge_engine.status).label}
-                </AppleBadge>
+                </span>
               </div>
               <div className="mt-3 text-[26px] font-semibold text-[var(--apple-ink)]">
                 {health.subsystems.judge_engine.ready ? "就绪" : "未就绪"}
@@ -428,17 +462,17 @@ export function AdminSystemHealthView() {
               <div className="mt-3 flex flex-wrap gap-1.5">
                 {health.subsystems.judge_engine.languages.length > 0 ? (
                   health.subsystems.judge_engine.languages.map((lang) => (
-                    <AppleBadge key={lang.id} tone="neutral" className="font-mono">
+                    <span key={lang.id} className={consoleBadgeClass("neutral", "font-mono")}>
                       {lang.id}
-                    </AppleBadge>
+                    </span>
                   ))
                 ) : (
                   <span className="text-[12px] text-[var(--apple-ink-secondary)]">暂无可用语言</span>
                 )}
               </div>
               {health.subsystems.judge_engine.error ? (
-                <div role="alert" className="mt-2 text-[12px] font-medium text-[var(--apple-red)]">
-                  {health.subsystems.judge_engine.error}
+                <div role="alert" className={`mt-2 text-[12px] font-medium ${CONSOLE_ERROR_TEXT_CLASS}`}>
+                  {localizeApiError(health.subsystems.judge_engine.error, "评测引擎状态异常")}
                 </div>
               ) : null}
             </AppleCard>
@@ -446,16 +480,22 @@ export function AdminSystemHealthView() {
             <AppleCard data-testid="health-card-api-worker">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <span
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${CONSOLE_ICON_TONES.blue}`}
+                  >
                     <Activity className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <span className="text-[13px] font-semibold text-[var(--apple-ink)]">
                     后台任务进程
                   </span>
                 </div>
-                <AppleBadge tone={subsystemMetaZh(health.subsystems.api_worker.status).tone}>
+                <span
+                  className={consoleBadgeClass(
+                    subsystemMetaZh(health.subsystems.api_worker.status).tone,
+                  )}
+                >
                   {subsystemMetaZh(health.subsystems.api_worker.status).label}
-                </AppleBadge>
+                </span>
               </div>
               <div className="apple-tabular mt-3 font-mono text-[26px] font-semibold text-[var(--apple-ink)]">
                 {health.subsystems.api_worker.heartbeat_age_seconds !== null
@@ -478,8 +518,8 @@ export function AdminSystemHealthView() {
                 最近心跳 {formatDateTime(health.subsystems.api_worker.last_heartbeat_at)}
               </div>
               {health.subsystems.api_worker.error ? (
-                <div role="alert" className="mt-2 text-[12px] font-medium text-[var(--apple-red)]">
-                  {health.subsystems.api_worker.error}
+                <div role="alert" className={`mt-2 text-[12px] font-medium ${CONSOLE_ERROR_TEXT_CLASS}`}>
+                  {localizeApiError(health.subsystems.api_worker.error, "后台任务进程心跳异常")}
                 </div>
               ) : null}
             </AppleCard>
@@ -487,14 +527,18 @@ export function AdminSystemHealthView() {
             <AppleCard data-testid="health-card-disk">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                  <span
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${CONSOLE_ICON_TONES.green}`}
+                  >
                     <HardDrive className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <span className="text-[13px] font-semibold text-[var(--apple-ink)]">数据磁盘</span>
                 </div>
-                <AppleBadge tone={subsystemMetaZh(health.subsystems.disk.status).tone}>
+                <span
+                  className={consoleBadgeClass(subsystemMetaZh(health.subsystems.disk.status).tone)}
+                >
                   {subsystemMetaZh(health.subsystems.disk.status).label}
-                </AppleBadge>
+                </span>
               </div>
               <div className="apple-tabular mt-3 font-mono text-[26px] font-semibold text-[var(--apple-ink)]">
                 {health.subsystems.disk.usage_pct.toFixed(1)}%
@@ -516,7 +560,8 @@ export function AdminSystemHealthView() {
               </div>
               <div
                 data-ui-meta
-                className="mt-0.5 truncate font-mono text-[11px] text-[var(--apple-ink-tertiary)]"
+                data-testid="disk-mount-path"
+                className="mt-0.5 truncate font-mono text-[12px] text-[var(--apple-ink-secondary)]"
               >
                 {health.subsystems.disk.path}
               </div>
@@ -525,24 +570,29 @@ export function AdminSystemHealthView() {
 
           <AppleCard data-testid="health-card-backup">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+                >
                   <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
                 </span>
                 <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                   备份与告警通道
                 </h2>
-                <AppleBadge tone="neutral">
+                <span className={consoleBadgeClass("neutral")}>
                   阈值 {health.backup.max_age_hours} 小时
-                </AppleBadge>
-                <AppleBadge tone={health.backup.alert_enabled ? "blue" : "neutral"}>
+                </span>
+                <span className={consoleBadgeClass(health.backup.alert_enabled ? "blue" : "neutral")}>
                   {health.backup.alert_enabled ? "备份告警已启用" : "备份告警未启用"}
-                </AppleBadge>
+                </span>
               </div>
               {backupView ? (
-                <AppleBadge tone={backupView.tone} data-testid="backup-status-badge">
+                <span
+                  className={consoleBadgeClass(backupView.tone)}
+                  data-testid="backup-status-badge"
+                >
                   {backupView.label}
-                </AppleBadge>
+                </span>
               ) : null}
             </div>
 
@@ -579,7 +629,9 @@ export function AdminSystemHealthView() {
                   告警通知通道
                 </div>
                 <div className="mt-1.5 font-mono text-[13px] font-semibold text-[var(--apple-ink)]">
-                  {health.webhook.configured ? `已配置 (${health.webhook.format})` : "未配置"}
+                  {health.webhook.configured
+                    ? `已配置 (${localizeWebhookFormatZh(health.webhook.format)})`
+                    : "未配置"}
                 </div>
               </div>
             </div>
@@ -588,18 +640,20 @@ export function AdminSystemHealthView() {
           <AppleCard data-testid="system-alerts-panel">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                <span
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.orange}`}
+                >
                   <Bell className="h-4 w-4" strokeWidth={1.8} />
                 </span>
                 <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                   告警规则与评估状态
                 </h2>
-                <AppleBadge tone={health.alerts.firing_critical > 0 ? "red" : "neutral"}>
+                <span className={consoleBadgeClass(health.alerts.firing_critical > 0 ? "red" : "neutral")}>
                   {health.alerts.firing_critical} 项严重
-                </AppleBadge>
-                <AppleBadge tone={health.alerts.firing_warn > 0 ? "orange" : "neutral"}>
+                </span>
+                <span className={consoleBadgeClass(health.alerts.firing_warn > 0 ? "orange" : "neutral")}>
                   {health.alerts.firing_warn} 项告警
-                </AppleBadge>
+                </span>
               </div>
               <div
                 data-ui-meta
@@ -638,15 +692,21 @@ export function AdminSystemHealthView() {
                         className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                       >
                         <td className="px-3 py-3">
-                          <AppleBadge tone={sevMeta.tone}>{sevMeta.label}</AppleBadge>
+                          <span className={consoleBadgeClass(sevMeta.tone)}>{sevMeta.label}</span>
                         </td>
                         <td className="px-3 py-3">
-                          <AppleBadge tone={item.status === "firing" ? sevMeta.tone : "green"}>
+                          <span
+                            className={consoleBadgeClass(
+                              item.status === "firing" ? sevMeta.tone : "green",
+                            )}
+                          >
                             {item.status === "firing" ? "触发中" : "正常"}
-                          </AppleBadge>
+                          </span>
                         </td>
                         <td className="px-3 py-3">
-                          <div className="font-semibold text-[var(--apple-ink)]">{item.title}</div>
+                          <div className="font-semibold text-[var(--apple-ink)]">
+                            {localizeSystemAlertTitleZh(item.rule, item.title)}
+                          </div>
                           <div
                             data-ui-meta
                             className="mt-0.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
@@ -654,9 +714,11 @@ export function AdminSystemHealthView() {
                             {item.rule}
                           </div>
                         </td>
-                        <td className="px-3 py-3 text-[var(--apple-ink)]">{item.summary}</td>
+                        <td className="px-3 py-3 text-[var(--apple-ink)]">
+                          {localizeSystemAlertSummaryZh(item.summary, item.rule)}
+                        </td>
                         <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)]">
-                          {item.value}
+                          {localizeSystemAlertValueZh(item.value)}
                         </td>
                         <td className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                           {item.cooldown_active

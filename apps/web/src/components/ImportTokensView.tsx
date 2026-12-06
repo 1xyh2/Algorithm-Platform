@@ -6,8 +6,14 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 
 import { useActingOrg } from "@/components/AppShell";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ICON_TONES,
+  consoleBadgeClass,
+} from "@/lib/console-contrast";
 import {
   createAdminImportToken,
   createOrgImportToken,
@@ -93,7 +99,7 @@ function tokenStatusMetaZh(status: string): { label: string; tone: "green" | "or
 }
 
 const INPUT_CLASS =
-  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] disabled:cursor-not-allowed disabled:opacity-60";
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-secondary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] disabled:cursor-not-allowed disabled:opacity-60";
 
 export function ImportTokensView({ mode }: ImportTokensViewProps) {
   const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
@@ -358,15 +364,15 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={APPLE_SPRING_DEFAULT}
-      className="space-y-5"
+      className="min-w-0 max-w-full space-y-5"
       data-testid={`import-tokens-${mode}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
           <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
             导入令牌
           </h1>
-          <AppleBadge tone="blue">{scopeBadgeText}</AppleBadge>
+          <span className={consoleBadgeClass("blue", "max-w-full truncate")}>{scopeBadgeText}</span>
         </div>
       </div>
 
@@ -377,7 +383,7 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
       ) : error ? (
         <div
           role="alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`min-w-0 max-w-full break-words rounded-2xl px-4 py-3 text-[14px] font-medium [overflow-wrap:anywhere] ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -387,7 +393,7 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
             <div
               role="alert"
               data-testid="import-tokens-error"
-              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+              className={`min-w-0 max-w-full break-words rounded-2xl px-4 py-3 text-[14px] font-medium [overflow-wrap:anywhere] ${CONSOLE_BANNER_TONES.red}`}
             >
               {actionError}
             </div>
@@ -397,28 +403,30 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
             <div
               role="status"
               data-testid="import-tokens-status"
-              className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+              className={`min-w-0 max-w-full break-all rounded-2xl px-4 py-3 text-[14px] font-medium [overflow-wrap:anywhere] ${CONSOLE_BANNER_TONES.green}`}
             >
               {statusMessage}
             </div>
           ) : null}
 
-          <AppleCard>
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <AppleCard className="min-w-0 max-w-full">
+            <div className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                <span
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+                >
                   <Plus className="h-4 w-4" strokeWidth={1.8} />
                 </span>
                 <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                   签发导入令牌
                 </h2>
               </div>
-              <AppleBadge tone="purple">题目导入 API 专用</AppleBadge>
+              <span className={consoleBadgeClass("purple")}>题目导入 API 专用</span>
             </div>
 
-            <form className="space-y-4" onSubmit={(e) => void handleCreate(e)}>
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <div className="space-y-1.5">
+            <form className="min-w-0 space-y-4" onSubmit={(e) => void handleCreate(e)}>
+              <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-3">
+                <div className="min-w-0 space-y-1.5">
                   <label
                     htmlFor="import-token-name"
                     className="block text-[13px] font-medium text-[var(--apple-ink)]"
@@ -524,17 +532,19 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
             </form>
           </AppleCard>
 
-          <AppleCard>
-            <div className="mb-4 flex items-center justify-between gap-3">
+          <AppleCard className="min-w-0 max-w-full">
+            <div className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                <span
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+                >
                   <KeyRound className="h-4 w-4" strokeWidth={1.8} />
                 </span>
                 <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                   已签发令牌
                 </h2>
               </div>
-              <AppleBadge tone="neutral">{currentData.items.length} 个</AppleBadge>
+              <span className={consoleBadgeClass("neutral")}>{currentData.items.length} 个</span>
             </div>
 
             {currentData.items.length === 0 ? (
@@ -546,7 +556,7 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
                 暂未签发导入令牌
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="min-w-0 max-w-full overflow-x-auto">
                 <table
                   className="w-full border-collapse text-left text-[13px]"
                   data-testid="import-tokens-table"
@@ -571,46 +581,48 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
                           data-testid={`import-token-row-${item.id}`}
                           className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                         >
-                          <td className="px-3 py-3">
-                            <div className="font-semibold text-[var(--apple-ink)]">{item.name}</div>
+                          <td className="max-w-[220px] px-3 py-3 sm:max-w-[300px]">
+                            <div className="min-w-0 max-w-full break-all font-semibold text-[var(--apple-ink)] [overflow-wrap:anywhere]">
+                              {item.name}
+                            </div>
                             {item.created_by_username ? (
                               <div
                                 data-ui-meta
-                                className="mt-0.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+                                className="mt-0.5 break-all font-mono text-[12px] text-[var(--apple-ink-secondary)] [overflow-wrap:anywhere]"
                               >
                                 {item.created_by_username}
                               </div>
                             ) : null}
                           </td>
                           <td
-                            className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)]"
+                            className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)] whitespace-nowrap"
                             data-testid={`import-token-prefix-${item.id}`}
                           >
                             {item.token_prefix}...
                           </td>
                           <td className="px-3 py-3">
-                            <AppleBadge tone="neutral">
+                            <span className={consoleBadgeClass("neutral")}>
                               {visibilityLabelZh(item.default_visibility)}
-                            </AppleBadge>
+                            </span>
                           </td>
                           <td className="px-3 py-3">
-                            <AppleBadge
-                              tone={statusMeta.tone}
+                            <span
+                              className={consoleBadgeClass(statusMeta.tone)}
                               data-testid={`import-token-status-${item.id}`}
                             >
                               {statusMeta.label}
-                            </AppleBadge>
+                            </span>
                           </td>
-                          <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                          <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
                             <div data-ui-meta>创建 {formatDateTime(item.created_at)}</div>
                             <div data-ui-meta className="mt-0.5">
                               过期 {item.expires_at ? formatDateTime(item.expires_at) : "永不过期"}
                             </div>
                           </td>
-                          <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                          <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
                             {item.last_used_at ? formatDateTime(item.last_used_at) : "尚未使用"}
                           </td>
-                          <td className="px-3 py-3">
+                          <td className="px-3 py-3 whitespace-nowrap">
                             {item.revoked_at ? (
                               <span className="apple-tabular text-[12px] text-[var(--apple-ink-secondary)]">
                                 {formatDateTime(item.revoked_at)}
@@ -619,6 +631,7 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
                               <AppleButton
                                 variant="danger"
                                 size="sm"
+                                className={CONSOLE_DANGER_BTN_CLASS}
                                 disabled={revokingId === item.id || submitting}
                                 data-testid={`revoke-import-token-${item.id}`}
                                 onClick={() => void handleRevoke(item)}
@@ -652,18 +665,21 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
             aria-modal="true"
             aria-labelledby="import-token-modal-title"
             data-testid="import-token-created-modal"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-center justify-center overflow-x-hidden overflow-y-auto bg-black/40 p-4 backdrop-blur-sm"
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.96, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.97, y: 6 }}
               transition={APPLE_SPRING_SNAPPY}
-              className="apple-glass-thick w-full max-w-[580px] rounded-[28px] border p-6 shadow-[var(--apple-shadow-float)]"
+              data-testid="import-token-created-modal-card"
+              className="apple-glass-thick my-auto max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-[min(580px,calc(100vw-2rem))] overflow-x-hidden overflow-y-auto rounded-[28px] border p-5 shadow-[var(--apple-shadow-float)] sm:p-6"
             >
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <span className="inline-flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+              <div className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl ${CONSOLE_ICON_TONES.orange}`}
+                  >
                     <ShieldAlert className="h-5 w-5" strokeWidth={1.8} />
                   </span>
                   <h2
@@ -673,27 +689,32 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
                     保存新的导入令牌
                   </h2>
                 </div>
-                <AppleBadge tone="orange">仅展示一次</AppleBadge>
+                <span className={consoleBadgeClass("orange")}>仅展示一次</span>
               </div>
 
               <div
                 role="status"
-                className="mb-4 rounded-2xl border border-[var(--apple-orange)]/25 bg-[var(--apple-orange-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-orange)]"
+                className={`mb-4 min-w-0 max-w-full break-words rounded-2xl px-4 py-3 text-[13px] font-medium [overflow-wrap:anywhere] ${CONSOLE_BANNER_TONES.orange}`}
               >
                 请立即复制并保存该明文令牌，关闭窗口后服务端不再展示完整内容。
               </div>
 
-              <div className="mb-5 space-y-2">
-                <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[var(--apple-ink)]">
-                  <span>{createdToken.name}</span>
-                  <AppleBadge tone="neutral">
+              <div className="mb-5 min-w-0 max-w-full space-y-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-start gap-2 text-[13px] font-medium text-[var(--apple-ink)]">
+                  <span
+                    data-testid="import-token-created-name"
+                    className="min-w-0 max-w-full break-all [overflow-wrap:anywhere]"
+                  >
+                    {createdToken.name}
+                  </span>
+                  <span className={consoleBadgeClass("neutral")}>
                     {visibilityLabelZh(createdToken.default_visibility)}
-                  </AppleBadge>
+                  </span>
                 </div>
-                <div className="rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4">
+                <div className="min-w-0 max-w-full overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4">
                   <code
                     data-testid="import-token-plaintext"
-                    className="block break-all font-mono text-[13px] font-semibold text-[var(--apple-ink)] select-all"
+                    className="block max-w-full break-all font-mono text-[13px] font-semibold text-[var(--apple-ink)] select-all [overflow-wrap:anywhere]"
                   >
                     {createdToken.token}
                   </code>
@@ -708,7 +729,10 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
                   onClick={() => void handleCopyPlaintext()}
                 >
                   {copied ? (
-                    <Check className="h-4 w-4 text-[var(--apple-green)]" strokeWidth={1.8} />
+                    <Check
+                      className="h-4 w-4 text-[#146c2e] dark:text-[#6ee7b7]"
+                      strokeWidth={1.8}
+                    />
                   ) : (
                     <Copy className="h-4 w-4" strokeWidth={1.8} />
                   )}

@@ -6,8 +6,14 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 
 import { useActingOrg } from "@/components/AppShell";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ICON_TONES,
+  consoleBadgeClass,
+} from "@/lib/console-contrast";
 import {
   archiveOrgClass,
   assignOrgClassTeacher,
@@ -34,7 +40,7 @@ interface LoadedClassesState {
 }
 
 const INPUT_CLASS =
-  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-secondary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
 
 export function OrgClassesView() {
   const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
@@ -482,7 +488,9 @@ export function OrgClassesView() {
           班级管理
         </h1>
         {currentData ? (
-          <AppleBadge tone="blue">{currentData.context.organization.name}</AppleBadge>
+          <span className={consoleBadgeClass("blue")}>
+            {currentData.context.organization.name}
+          </span>
         ) : null}
       </div>
 
@@ -493,7 +501,7 @@ export function OrgClassesView() {
       ) : error ? (
         <div
           role="alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -502,7 +510,7 @@ export function OrgClassesView() {
           {actionError ? (
             <div
               role="alert"
-              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
             >
               {actionError}
             </div>
@@ -511,7 +519,7 @@ export function OrgClassesView() {
           {statusMessage ? (
             <div
               role="status"
-              className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
             >
               {statusMessage}
             </div>
@@ -519,7 +527,9 @@ export function OrgClassesView() {
 
           <AppleCard data-testid="create-class-card">
             <div className="mb-4 flex items-center gap-2.5">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+              <span
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+              >
                 <Plus className="h-4 w-4" strokeWidth={1.8} />
               </span>
               <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -591,7 +601,7 @@ export function OrgClassesView() {
                 <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                   班级列表
                 </h2>
-                <AppleBadge tone="neutral">{classes.length} 个</AppleBadge>
+                <span className={consoleBadgeClass("neutral")}>{classes.length} 个</span>
               </div>
               {classes.length === 0 ? (
                 <div
@@ -612,7 +622,7 @@ export function OrgClassesView() {
                         data-testid={`org-class-item-${cls.id}`}
                         className={`w-full cursor-pointer rounded-2xl border p-3.5 text-left transition-colors ${
                           active
-                            ? "border-[var(--apple-blue)]/40 bg-[var(--apple-blue-soft)]"
+                            ? "border-[#b6d4fe] bg-[#e8f2ff] dark:border-[#1e4b7a] dark:bg-[#0d2847]"
                             : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
                         }`}
                       >
@@ -620,13 +630,21 @@ export function OrgClassesView() {
                           <strong className="truncate text-[14px] font-semibold text-[var(--apple-ink)]">
                             {cls.name}
                           </strong>
-                          <AppleBadge tone={cls.status === "active" ? "green" : "orange"}>
+                          <span
+                            className={consoleBadgeClass(
+                              cls.status === "active" ? "green" : "orange",
+                            )}
+                          >
                             {cls.status === "active" ? "活跃" : "已归档"}
-                          </AppleBadge>
+                          </span>
                         </div>
                         <div
                           data-ui-meta
-                          className="apple-tabular mt-1.5 text-[12px] text-[var(--apple-ink-secondary)]"
+                          className={`apple-tabular mt-1.5 text-[12px] ${
+                            active
+                              ? "text-[#3a3a3c] dark:text-[#e5e5ea]"
+                              : "text-[var(--apple-ink-secondary)]"
+                          }`}
                         >
                           {cls.teacher_count} 位教师 · {cls.student_count} 名学生
                         </div>
@@ -645,13 +663,20 @@ export function OrgClassesView() {
                       <h2 className="apple-heading text-[20px] font-semibold text-[var(--apple-ink)]">
                         {selectedClass.name}
                       </h2>
-                      <AppleBadge tone={selectedClass.status === "active" ? "green" : "orange"}>
+                      <span
+                        className={consoleBadgeClass(
+                          selectedClass.status === "active" ? "green" : "orange",
+                        )}
+                      >
                         {selectedClass.status === "active" ? "活跃" : "已归档"}
-                      </AppleBadge>
+                      </span>
                     </div>
                     <AppleButton
                       variant={selectedClass.status === "active" ? "danger" : "primary"}
                       size="sm"
+                      className={
+                        selectedClass.status === "active" ? CONSOLE_DANGER_BTN_CLASS : undefined
+                      }
                       disabled={submitting}
                       onClick={() => void handleToggleArchive(selectedClass)}
                       data-testid="toggle-class-archive-btn"
@@ -691,14 +716,18 @@ export function OrgClassesView() {
                 <AppleCard>
                   <div className="mb-4 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
-                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                      <span
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+                      >
                         <GraduationCap className="h-4 w-4" strokeWidth={1.8} />
                       </span>
                       <h3 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
                         授课教师
                       </h3>
                     </div>
-                    <AppleBadge tone="neutral">{selectedClass.teachers.length} 位</AppleBadge>
+                    <span className={consoleBadgeClass("neutral")}>
+                      {selectedClass.teachers.length} 位
+                    </span>
                   </div>
 
                   {selectedClass.status === "active" ? (
@@ -775,9 +804,9 @@ export function OrgClassesView() {
                                 {ROLE_LABELS_ZH[t.role]}
                               </td>
                               <td className="px-3 py-3">
-                                <AppleBadge tone={t.is_lead ? "blue" : "neutral"}>
+                                <span className={consoleBadgeClass(t.is_lead ? "blue" : "neutral")}>
                                   {t.is_lead ? "主讲教师" : "助教"}
-                                </AppleBadge>
+                                </span>
                               </td>
                               <td className="px-3 py-3">
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -794,6 +823,7 @@ export function OrgClassesView() {
                                   <AppleButton
                                     variant="danger"
                                     size="sm"
+                                    className={CONSOLE_DANGER_BTN_CLASS}
                                     disabled={submitting}
                                     onClick={() => void handleRemoveTeacher(t.user_id)}
                                   >
@@ -812,14 +842,18 @@ export function OrgClassesView() {
                 <AppleCard>
                   <div className="mb-4 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
-                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                      <span
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+                      >
                         <Users className="h-4 w-4" strokeWidth={1.8} />
                       </span>
                       <h3 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
                         班级学生
                       </h3>
                     </div>
-                    <AppleBadge tone="neutral">{selectedClass.students.length} 人</AppleBadge>
+                    <span className={consoleBadgeClass("neutral")}>
+                      {selectedClass.students.length} 人
+                    </span>
                   </div>
 
                   {selectedClass.status === "active" ? (
@@ -882,14 +916,19 @@ export function OrgClassesView() {
                                 {s.display_name}
                               </td>
                               <td className="px-3 py-3">
-                                <AppleBadge tone={s.status === "active" ? "green" : "red"}>
+                                <span
+                                  className={consoleBadgeClass(
+                                    s.status === "active" ? "green" : "red",
+                                  )}
+                                >
                                   {s.status === "active" ? "正常" : "已停用"}
-                                </AppleBadge>
+                                </span>
                               </td>
                               <td className="px-3 py-3">
                                 <AppleButton
                                   variant="danger"
                                   size="sm"
+                                  className={CONSOLE_DANGER_BTN_CLASS}
                                   disabled={submitting}
                                   onClick={() => void handleRemoveStudent(s.user_id)}
                                 >
