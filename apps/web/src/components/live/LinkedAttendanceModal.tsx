@@ -5,8 +5,12 @@ import { ArrowUpRight, ClipboardCheck, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
-import { formatAttendanceStatusZh } from "@/components/live/live-labels";
-import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
+import { LiveBadge } from "@/components/live/LiveBadge";
+import {
+  LIVE_BANNER_TONE_CLASSES,
+  formatAttendanceStatusZh,
+} from "@/components/live/live-labels";
+import { AppleButton } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
 import { getLocalizedApiError } from "@/lib/api-client";
 import { fetchTeachAttendanceSessionDetail } from "@/lib/attendance-api";
@@ -155,7 +159,7 @@ export function LinkedAttendanceModal({
             {error ? (
               <div
                 role="alert"
-                className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-red)]"
+                className={`rounded-2xl border px-4 py-3 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
               >
                 {error}
               </div>
@@ -174,27 +178,27 @@ export function LinkedAttendanceModal({
                   <strong className="truncate text-[14px] font-semibold text-[var(--apple-ink)]">
                     {attendance.title || `点名 #${attendance.id}`}
                   </strong>
-                  <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                  <LiveBadge tone={statusMeta.tone}>{statusMeta.label}</LiveBadge>
                 </div>
 
-                <div className="flex items-baseline justify-between gap-3 rounded-xl bg-[var(--apple-surface)] px-3.5 py-2.5 border border-[var(--apple-glass-border)]">
+                <div className="flex items-baseline justify-between gap-3 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 py-2.5">
                   <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
                     签到码
                   </span>
                   <strong
                     data-testid="linked-attendance-code"
-                    className="apple-tabular font-mono text-[22px] font-bold tracking-[0.18em] text-[var(--apple-blue)]"
+                    className="apple-tabular font-mono text-[22px] font-bold tracking-[0.18em] text-[#0055b3] dark:text-[#93c5fd]"
                   >
                     {attendance.checkin_code}
                   </strong>
                 </div>
 
                 <div className="apple-tabular flex flex-wrap items-center gap-2 text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
-                  <AppleBadge tone="green">出勤 {attendance.counts.present}</AppleBadge>
-                  <AppleBadge tone="orange">迟到 {attendance.counts.late}</AppleBadge>
-                  <AppleBadge tone="blue">请假 {attendance.counts.excused}</AppleBadge>
-                  <AppleBadge tone="red">缺勤 {attendance.counts.absent}</AppleBadge>
-                  <AppleBadge tone="neutral">共 {attendance.counts.total_students} 人</AppleBadge>
+                  <LiveBadge tone="green">出勤 {attendance.counts.present}</LiveBadge>
+                  <LiveBadge tone="orange">迟到 {attendance.counts.late}</LiveBadge>
+                  <LiveBadge tone="blue">请假 {attendance.counts.excused}</LiveBadge>
+                  <LiveBadge tone="red">缺勤 {attendance.counts.absent}</LiveBadge>
+                  <LiveBadge tone="neutral">共 {attendance.counts.total_students} 人</LiveBadge>
                 </div>
 
                 <div>

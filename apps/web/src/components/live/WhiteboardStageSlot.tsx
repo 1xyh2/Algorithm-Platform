@@ -5,7 +5,10 @@ import { Loader2, PenTool, Plus, Radio, Square, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { WhiteboardCanvas } from "@/components/live/WhiteboardCanvas";
-import { formatWhiteboardPageTitleZh } from "@/components/live/live-labels";
+import {
+  LIVE_BANNER_TONE_CLASSES,
+  formatWhiteboardPageTitleZh,
+} from "@/components/live/live-labels";
 import { AppleButton } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_SNAPPY, APPLE_TAP_SCALE } from "@/components/ui/motion-presets";
 import type {
@@ -95,12 +98,12 @@ function WhiteboardPage({
     <section
       style={mode === "grid" ? { display: "none" } : undefined}
       inert={mode === "grid"}
-      className="flex min-h-[380px] min-w-0 flex-1 flex-col bg-[var(--apple-canvas)] lg:min-h-0"
+      className="flex min-h-[380px] min-w-0 flex-1 flex-col bg-[var(--apple-canvas)] lg:h-full lg:min-h-0 lg:overflow-hidden"
       data-testid="whiteboard-stage-slot"
       data-wb-mode={mode}
       data-session-public-id={sessionPublicId}
     >
-      <div className="apple-glass-thick flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-glass-border)] px-3.5 py-2">
+      <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--apple-ink)]">
             <PenTool className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
@@ -175,7 +178,7 @@ function WhiteboardPage({
               onClick={onToggleBroadcastWhiteboard}
               className={
                 isOnAir
-                  ? "!bg-[#e11d48] !text-white hover:!bg-[#be123c] shadow-[0_2px_10px_rgba(225,29,72,0.28)]"
+                  ? "!bg-[#be123c] !text-white hover:!bg-[#9f1239] shadow-[0_2px_10px_rgba(190,18,60,0.28)]"
                   : ""
               }
             >
@@ -193,7 +196,7 @@ function WhiteboardPage({
       {error ? (
         <div
           role="alert"
-          className="border-b border-[var(--apple-red)]/20 bg-[var(--apple-red-soft)] px-4 py-2 text-[13px] font-medium text-[var(--apple-red)]"
+          className={`shrink-0 border-b px-4 py-1.5 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
         >
           {error}
         </div>
@@ -202,7 +205,7 @@ function WhiteboardPage({
       {pendingCommand && delayed === pendingCommand ? (
         <div
           role="alert"
-          className="border-b border-[var(--apple-orange)]/25 bg-[var(--apple-orange-soft)] px-4 py-2 text-[13px] font-medium text-[var(--apple-orange)]"
+          className={`shrink-0 border-b px-4 py-1.5 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.orange}`}
         >
           等待服务器响应超时，请刷新看板查看当前页面。
         </div>
@@ -211,7 +214,7 @@ function WhiteboardPage({
       {changing ? (
         <div
           role="status"
-          className="flex items-center gap-2 border-b border-[var(--apple-blue)]/20 bg-[var(--apple-blue-soft)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--apple-blue)]"
+          className={`flex shrink-0 items-center gap-2 border-b px-4 py-1.5 text-[12.5px] font-medium ${LIVE_BANNER_TONE_CLASSES.blue}`}
         >
           <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
           <span>正在同步页面变更…</span>

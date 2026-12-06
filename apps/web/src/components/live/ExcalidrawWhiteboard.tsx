@@ -21,6 +21,7 @@ import type {
   Zoom,
 } from "@excalidraw/excalidraw/types";
 
+import { LIVE_BANNER_TONE_CLASSES } from "@/components/live/live-labels";
 import { AppleButton } from "@/components/ui/ApplePrimitives";
 import { useTheme } from "@/components/ui/ThemeProvider";
 import { readActingOrgId } from "@/lib/acting-org";
@@ -323,18 +324,21 @@ export function ExcalidrawWhiteboard({
   }
 
   return (
-    <div className="flex min-h-[280px] min-w-0 flex-1 flex-col" inert={changingPage}>
+    <div
+      className="flex min-h-[280px] min-w-0 flex-1 flex-col lg:min-h-0 lg:overflow-hidden"
+      inert={changingPage}
+    >
       {error ? (
         <div
           role="alert"
-          className="border-b border-[var(--apple-red)]/20 bg-[var(--apple-red-soft)] px-4 py-2 text-[13px] font-medium text-[var(--apple-red)]"
+          className={`shrink-0 border-b px-4 py-1.5 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
         >
           {error}
         </div>
       ) : null}
 
       {save ? (
-        <div className="flex flex-wrap items-center gap-2.5 border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 py-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 py-1.5">
           <div className="inline-flex items-center gap-1.5">
             <Shapes className="h-3.5 w-3.5 text-[var(--apple-ink-secondary)]" strokeWidth={1.8} />
             <select
@@ -429,8 +433,10 @@ export function ExcalidrawWhiteboard({
       ) : null}
 
       {!client && !review && !following ? (
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--apple-blue)]/20 bg-[var(--apple-blue-soft)] px-3.5 py-1.5">
-          <span className="text-[12.5px] font-medium text-[var(--apple-blue)]">
+        <div
+          className={`flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-1.5 ${LIVE_BANNER_TONE_CLASSES.blue}`}
+        >
+          <span className="text-[12.5px] font-medium">
             已切换为自由浏览视角
           </span>
           <AppleButton
@@ -446,7 +452,7 @@ export function ExcalidrawWhiteboard({
       ) : null}
 
       <div
-        className="relative flex min-h-[240px] min-w-0 flex-1 flex-col overflow-hidden [&>.excalidraw]:absolute [&>.excalidraw]:inset-0"
+        className="relative flex min-h-[240px] min-w-0 flex-1 flex-col overflow-hidden lg:min-h-0 [&>.excalidraw]:absolute [&>.excalidraw]:inset-0"
         onPasteCapture={(event) => {
           if (event.clipboardData.files.length) return;
           const html = event.clipboardData.getData("text/html");
@@ -476,6 +482,7 @@ export function ExcalidrawWhiteboard({
           excalidrawAPI={(instance) => {
             editor.current = instance;
           }}
+          langCode="zh-CN"
           theme={resolvedTheme}
           viewModeEnabled={!client}
           validateEmbeddable={false}

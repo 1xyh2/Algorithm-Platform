@@ -99,7 +99,7 @@ test("students check in to a live class from their dashboard", async ({ teacher,
   await select.selectOption({ label: await classroom.innerText() });
   await teacher.getByTestId("live-session-title-input").fill(title);
   await teacher.getByTestId("start-live-session-btn").click();
-  await expect(teacher.getByTestId("tb-ws-status")).toHaveText("connected");
+  await expect(teacher.getByTestId("tb-ws-status")).toHaveText("已连接");
   const session = await teacher.getByTestId("tb-session-public-id").innerText();
   try {
     await teacher.getByTestId("open-attendance-modal-btn").click();
@@ -119,7 +119,7 @@ test("students check in to a live class from their dashboard", async ({ teacher,
     await student.getByRole("link", { name: `进入 OI Live Class A · ${title}` }).click();
     await expect(student).toHaveURL(new RegExp(`/live/${session}$`));
     await expect(student.getByTestId("student-live-view")).toHaveAttribute("data-ws-status", "connected");
-    await teacher.getByTestId("linked-attendance-modal").getByRole("button", { name: "Close" }).click();
+    await teacher.getByTestId("linked-attendance-modal").getByRole("button", { name: "关闭" }).click();
     await teacher.getByTestId("end-live-session-btn").click();
     await expect(student.getByTestId("student-session-ended")).toBeVisible();
   } catch (error) {

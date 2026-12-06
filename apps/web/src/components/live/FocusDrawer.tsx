@@ -18,12 +18,18 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { MonacoCodeEditor } from "@/components/MonacoCodeEditor";
+import { LiveBadge } from "@/components/live/LiveBadge";
 import {
   ANNOTATION_COLOR_HEX,
   ANNOTATION_COLOR_LABELS_ZH,
+  LIVE_BANNER_TONE_CLASSES,
+  LIVE_DANGER_SOFT_BUTTON_CLASS,
+  LIVE_ORANGE_SOFT_BUTTON_CLASS,
   formatCustomRunPhaseStatusZh,
+  formatCustomRunStatusZh,
+  getCustomRunBadgeTone,
 } from "@/components/live/live-labels";
-import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
+import { AppleButton } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import { getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
@@ -439,9 +445,9 @@ export function FocusDrawer({
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--apple-surface)] text-[var(--apple-ink)]"
       data-testid={inline ? "split-focus-inspector" : "focus-drawer-inner"}
     >
-      <div className="apple-glass-thick flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-glass-border)] px-4 py-3">
+      <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-3.5 py-2">
         <div className="flex flex-wrap items-center gap-2">
-          <AppleBadge tone="blue">私密巡视</AppleBadge>
+          <LiveBadge tone="blue">私密巡视</LiveBadge>
           <strong className="text-[14px] font-semibold text-[var(--apple-ink)]" data-testid="focus-student-name">
             {student.display_name}
           </strong>
@@ -449,14 +455,14 @@ export function FocusDrawer({
             {student.username} · {student.file_name ?? editorLanguage}
           </span>
           {student.problem_code ? (
-            <AppleBadge tone="purple">{student.problem_code}</AppleBadge>
+            <LiveBadge tone="purple">{student.problem_code}</LiveBadge>
           ) : null}
-          <AppleBadge tone="neutral">{FOCUSED_SHARE_CADENCE_MS} ms</AppleBadge>
+          <LiveBadge tone="neutral">{FOCUSED_SHARE_CADENCE_MS} ms</LiveBadge>
           {isOnAir ? (
-            <AppleBadge tone="red" className="!bg-[#e11d48] !text-white">
+            <LiveBadge tone="onair">
               <Radio className="h-3 w-3" strokeWidth={2} />
               <span>广播中{stage.anonymous ? "（匿名）" : ""}</span>
-            </AppleBadge>
+            </LiveBadge>
           ) : null}
         </div>
 
@@ -495,7 +501,7 @@ export function FocusDrawer({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/65 px-4 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/65 px-3.5 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
           {isMyTakeover ? (
             <AppleButton
@@ -504,7 +510,7 @@ export function FocusDrawer({
               size="sm"
               data-testid="focus-takeover-release-btn"
               onClick={() => wsClient?.sendTakeoverRelease(student.student_id)}
-              className="!bg-[#d97706] !text-white hover:!bg-[#b45309] shadow-[0_2px_8px_rgba(217,119,6,0.28)]"
+              className="!bg-[#b45309] !text-white hover:!bg-[#92400e] shadow-[0_2px_8px_rgba(180,83,9,0.28)]"
             >
               <Unlock className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>释放控制权</span>
@@ -520,7 +526,7 @@ export function FocusDrawer({
                 setReclaimNotice(null);
                 wsClient?.sendTakeoverAcquire(student.student_id);
               }}
-              className="!border-[var(--apple-orange)]/30 !bg-[var(--apple-orange-soft)] !text-[var(--apple-orange)]"
+              className={LIVE_ORANGE_SOFT_BUTTON_CLASS}
             >
               <Hand className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>
@@ -556,8 +562,8 @@ export function FocusDrawer({
             }
             className={
               isOnAir && stage.mode === "showcase_code" && stage.anonymous
-                ? "!border-transparent !bg-[#e11d48] !text-white shadow-[0_2px_8px_rgba(225,29,72,0.28)]"
-                : "!border-[#e11d48]/25 !bg-[var(--apple-red-soft)] !text-[var(--apple-red)]"
+                ? "!border-transparent !bg-[#be123c] !text-white hover:!bg-[#9f1239] shadow-[0_2px_8px_rgba(190,18,60,0.28)]"
+                : LIVE_DANGER_SOFT_BUTTON_CLASS
             }
           >
             <EyeOff className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -576,7 +582,7 @@ export function FocusDrawer({
             }
             className={
               isOnAir && stage.mode === "showcase_code" && !stage.anonymous
-                ? "!border-transparent !bg-[#e11d48] !text-white shadow-[0_2px_8px_rgba(225,29,72,0.28)]"
+                ? "!border-transparent !bg-[#be123c] !text-white hover:!bg-[#9f1239] shadow-[0_2px_8px_rgba(190,18,60,0.28)]"
                 : ""
             }
           >
@@ -597,7 +603,7 @@ export function FocusDrawer({
             }}
             className={
               isOnAir && stage.mode === "split"
-                ? "!border-transparent !bg-[#e11d48] !text-white shadow-[0_2px_8px_rgba(225,29,72,0.28)]"
+                ? "!border-transparent !bg-[#be123c] !text-white hover:!bg-[#9f1239] shadow-[0_2px_8px_rgba(190,18,60,0.28)]"
                 : ""
             }
           >
@@ -611,7 +617,7 @@ export function FocusDrawer({
         <div
           role="status"
           data-testid="focus-takeover-banner"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-orange)]/25 bg-[var(--apple-orange-soft)] px-4 py-2 text-[12.5px] font-medium text-[var(--apple-orange)]"
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[12.5px] font-medium ${LIVE_BANNER_TONE_CLASSES.orange}`}
         >
           <span className="flex flex-wrap items-center gap-1.5">
             <ShieldCheck className="h-4 w-4 shrink-0" strokeWidth={1.8} />
@@ -632,7 +638,7 @@ export function FocusDrawer({
               variant="primary"
               size="sm"
               onClick={() => wsClient?.sendTakeoverRelease(student.student_id)}
-              className="!h-7 !bg-[#d97706] !text-white hover:!bg-[#b45309]"
+              className="!h-7 !bg-[#b45309] !text-white hover:!bg-[#92400e]"
             >
               立即释放
             </AppleButton>
@@ -642,7 +648,7 @@ export function FocusDrawer({
         <div
           role="status"
           data-testid="focus-takeover-reclaim-notice"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)] px-4 py-2 text-[12.5px] font-medium text-[var(--apple-blue)]"
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[12.5px] font-medium ${LIVE_BANNER_TONE_CLASSES.blue}`}
         >
           <span>{reclaimNotice}</span>
           <AppleButton
@@ -650,14 +656,14 @@ export function FocusDrawer({
             variant="ghost"
             size="sm"
             onClick={() => setReclaimNotice(null)}
-            className="!h-7 !px-2.5"
+            className="!h-7 !px-2.5 !text-[#0055b3] dark:!text-[#93c5fd]"
           >
             知道了
           </AppleButton>
         </div>
       ) : null}
 
-      <div className="flex min-h-[220px] flex-1 flex-col overflow-hidden bg-[#15171c]">
+      <div className="flex min-h-[220px] flex-1 flex-col overflow-hidden bg-[#15171c] lg:min-h-0">
         <MonacoCodeEditor
           value={isMyTakeover ? draftCode : serverCode}
           language={editorLanguage}
@@ -747,6 +753,7 @@ export function FocusDrawer({
               size="sm"
               data-testid="focus-annotation-clear-btn"
               onClick={() => wsClient?.sendAnnotationClear(student.student_id)}
+              className={LIVE_DANGER_SOFT_BUTTON_CLASS}
             >
               清空（{annotations.length}）
             </AppleButton>
@@ -796,20 +803,20 @@ export function FocusDrawer({
               <strong className="text-[13px] font-semibold text-[var(--apple-ink)]">
                 教师自测运行
               </strong>
-              <AppleBadge tone="neutral">高优队列</AppleBadge>
+              <LiveBadge tone="neutral">高优队列</LiveBadge>
               {runPhase.kind === "running" ? (
-                <AppleBadge tone="blue">
+                <LiveBadge tone="blue">
                   {formatCustomRunPhaseStatusZh(runPhase.status)}...
-                </AppleBadge>
+                </LiveBadge>
               ) : runPhase.kind === "done" ? (
-                <AppleBadge
-                  tone={runPhase.result.status === "OK" ? "green" : "red"}
+                <LiveBadge
+                  tone={getCustomRunBadgeTone(runPhase.result.status)}
                   data-testid="focus-custom-run-status"
                 >
-                  {runPhase.result.status}
+                  {formatCustomRunStatusZh(runPhase.result.status)}
                   {runPhase.result.time_ms !== null ? ` · ${runPhase.result.time_ms} ms` : ""}
                   {runPhase.result.memory_kb !== null ? ` · ${runPhase.result.memory_kb} KB` : ""}
-                </AppleBadge>
+                </LiveBadge>
               ) : null}
             </div>
 
@@ -841,7 +848,7 @@ export function FocusDrawer({
           {runPhase.kind === "error" ? (
             <div
               role="alert"
-              className="rounded-xl bg-[var(--apple-red-soft)] px-3 py-2 text-[12.5px] font-medium text-[var(--apple-red)]"
+              className={`rounded-xl border px-3 py-2 text-[12.5px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
             >
               {runPhase.message}
             </div>
@@ -870,7 +877,7 @@ export function FocusDrawer({
                     size="sm"
                     data-testid="focus-custom-run-broadcast-now-btn"
                     onClick={() => broadcastTerminalResult(runPhase.result)}
-                    className="!h-6 !px-2.5 !text-[11.5px] !border-[#e11d48]/25 !bg-[var(--apple-red-soft)] !text-[var(--apple-red)]"
+                    className={`!h-6 !px-2.5 !text-[11.5px] ${LIVE_DANGER_SOFT_BUTTON_CLASS}`}
                   >
                     推送到舞台
                   </AppleButton>

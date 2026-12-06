@@ -154,7 +154,7 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await expect(viewer).toContainText("第 2 页");
     await teacher
       .locator("label")
-      .filter({ has: teacher.getByRole("radio", { name: "Rectangle", exact: true }) })
+      .filter({ has: teacher.getByRole("radio", { name: "矩形", exact: true }) })
       .click();
     const box = (await drawing.boundingBox())!;
     const x = box.x + box.width / 2,
@@ -166,7 +166,7 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("1 个元素");
     await teacher.getByLabel("插入算法图元").selectOption({ label: "1D array" });
     await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("6 个元素");
-    await expect(student.getByRole("radio", { name: "Rectangle", exact: true })).toHaveCount(0);
+    await expect(student.getByRole("radio", { name: "矩形", exact: true })).toHaveCount(0);
     await teacher.getByTestId("main-menu-trigger").click();
     await teacher.getByText("激光笔", { exact: true }).click();
     await teacher.mouse.move(x, y);
@@ -176,14 +176,14 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await teacher.mouse.up();
     const teacherZoom = teacher.locator(".reset-zoom-button");
     const studentZoom = student.locator(".reset-zoom-button");
-    await teacher.getByRole("button", { name: "Zoom in", exact: true }).click();
+    await teacher.getByRole("button", { name: "放大", exact: true }).click();
     const firstZoom = (await teacherZoom.innerText()).trim();
     await expect(studentZoom).toHaveText(firstZoom);
     await viewing.hover();
     await student.mouse.wheel(0, 150);
     const follow = student.getByRole("button", { name: "回到教师视角" });
     await expect(follow).toBeVisible();
-    await teacher.getByRole("button", { name: "Zoom in", exact: true }).click();
+    await teacher.getByRole("button", { name: "放大", exact: true }).click();
     const nextZoom = (await teacherZoom.innerText()).trim();
     expect(nextZoom).not.toBe(firstZoom);
     await expect(studentZoom).toHaveText(firstZoom);

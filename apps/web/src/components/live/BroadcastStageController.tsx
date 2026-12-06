@@ -127,7 +127,7 @@ export function BroadcastStageController({
         onClick={() => setOpen((prev) => !prev)}
         className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium whitespace-nowrap transition-colors ${
           isOnAir
-            ? "border-[#e11d48] bg-[#e11d48] text-white shadow-[0_2px_10px_rgba(225,29,72,0.3)] hover:bg-[#be123c]"
+            ? "border-[#be123c] bg-[#be123c] text-white shadow-[0_2px_10px_rgba(190,18,60,0.3)] hover:bg-[#9f1239]"
             : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
         }`}
       >
@@ -164,7 +164,7 @@ export function BroadcastStageController({
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--apple-ink)]">
-                <Radio className="h-4 w-4 text-[#e11d48]" strokeWidth={1.8} />
+                <Radio className="h-4 w-4 text-[#be123c] dark:text-[#fb7185]" strokeWidth={1.8} />
                 <span>广播舞台（全班视图）</span>
               </div>
               <AppleButton
@@ -209,7 +209,7 @@ export function BroadcastStageController({
                       active
                         ? mode === "idle"
                           ? "border-transparent bg-[var(--apple-blue-solid)] text-white shadow-[0_2px_8px_rgba(0,113,227,0.25)] hover:bg-[var(--apple-blue-solid-hover)]"
-                          : "border-transparent bg-[#e11d48] text-white shadow-[0_2px_8px_rgba(225,29,72,0.28)]"
+                          : "border-transparent bg-[#be123c] text-white shadow-[0_2px_8px_rgba(190,18,60,0.28)] hover:bg-[#9f1239]"
                         : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                     }`}
                   >

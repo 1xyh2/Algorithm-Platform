@@ -3,9 +3,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { AppShell } from "@/components/AppShell";
+import { LiveBadge } from "@/components/live/LiveBadge";
 import { SnapshotBoard } from "@/components/live/SnapshotBoard";
 import { formatSnapshotTypeZh } from "@/components/live/live-labels";
-import { AppleBadge } from "@/components/ui/ApplePrimitives";
 import type { WhiteboardSnapshotDetail } from "@/lib/live-session-api";
 import { requirePageAuth } from "@/lib/server-auth";
 import { readSnapshotResource } from "@/lib/server-whiteboard";
@@ -37,7 +37,7 @@ export default async function Snapshot({
           <div className="space-y-2">
             <Link
               href={listPath}
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#0055b3] hover:underline dark:text-[#60a5fa]"
             >
               <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>返回白板快照列表</span>
@@ -46,18 +46,18 @@ export default async function Snapshot({
               <h1 className="apple-display text-[26px] font-semibold text-[var(--apple-ink)]">
                 {title}
               </h1>
-              <AppleBadge tone={typeMeta.tone}>{typeMeta.label}</AppleBadge>
-              <AppleBadge tone="neutral">
+              <LiveBadge tone={typeMeta.tone}>{typeMeta.label}</LiveBadge>
+              <LiveBadge tone="neutral">
                 <Layers className="h-3 w-3" strokeWidth={1.8} />
                 <span>{snapshot.page_count} 页</span>
-              </AppleBadge>
+              </LiveBadge>
             </div>
           </div>
 
-          <AppleBadge tone="neutral">
+          <LiveBadge tone="neutral">
             <Calendar className="h-3 w-3" strokeWidth={1.8} />
             <span>{new Date(snapshot.created_at).toLocaleString("zh-CN")}</span>
-          </AppleBadge>
+          </LiveBadge>
         </div>
 
         <SnapshotBoard scene={snapshot.scene} />

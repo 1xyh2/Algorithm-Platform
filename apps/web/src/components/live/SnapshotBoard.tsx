@@ -3,9 +3,9 @@
 import { Layers } from "lucide-react";
 import { useState } from "react";
 
+import { LiveBadge } from "@/components/live/LiveBadge";
 import { WhiteboardCanvas } from "@/components/live/WhiteboardCanvas";
 import { formatWhiteboardPageTitleZh } from "@/components/live/live-labels";
-import { AppleBadge } from "@/components/ui/ApplePrimitives";
 import { parseWhiteboardState } from "@/lib/live-session-domain";
 
 export function SnapshotBoard({ scene }: { scene: Record<string, unknown> }) {
@@ -27,7 +27,7 @@ export function SnapshotBoard({ scene }: { scene: Record<string, unknown> }) {
       data-testid="snapshot-board"
       className="flex h-[min(74dvh,760px)] min-h-[420px] flex-col overflow-hidden rounded-[22px] border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-card)]"
     >
-      <div className="apple-glass-thick flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-glass-border)] px-4 py-2.5">
+      <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-glass-border)] px-4 py-2.5">
         <nav aria-label="快照页面" className="flex flex-wrap items-center gap-1.5">
           <span className="mr-1 inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--apple-ink-secondary)]">
             <Layers className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
@@ -52,7 +52,7 @@ export function SnapshotBoard({ scene }: { scene: Record<string, unknown> }) {
             );
           })}
         </nav>
-        <AppleBadge tone="neutral">{board.elements.length} 个元素</AppleBadge>
+        <LiveBadge tone="neutral">{board.elements.length} 个元素</LiveBadge>
       </div>
       <WhiteboardCanvas key={page} board={board} review />
     </section>

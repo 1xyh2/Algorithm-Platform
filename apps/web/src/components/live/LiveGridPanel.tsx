@@ -16,8 +16,14 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import { CodeHighlightLines } from "@/components/live/CodeHighlightLines";
-import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
+import { LiveBadge } from "@/components/live/LiveBadge";
+import { LIVE_DANGER_SOFT_BUTTON_CLASS } from "@/components/live/live-labels";
+import { AppleButton } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import {
+  formatSubmissionStatusZh,
+  getSubmissionBadgeTone,
+} from "@/lib/submission-status";
 import type {
   GridFilterMode,
   GridViewResult,
@@ -153,7 +159,7 @@ export function LiveGridPanel({
               );
             })}
           </div>
-          <AppleBadge tone="neutral">已订阅 {gridView.visibleStudentIds.length}/12</AppleBadge>
+          <LiveBadge tone="neutral">已订阅 {gridView.visibleStudentIds.length}/12</LiveBadge>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -368,32 +374,32 @@ export function LiveGridPanel({
                         {student.username}
                       </span>
                       {isOnStage ? (
-                        <AppleBadge tone="red" className="!bg-[#e11d48] !text-white">
+                        <LiveBadge tone="onair">
                           <Radio className="h-3 w-3" strokeWidth={2} />
                           <span>广播中{stage.anonymous ? "（匿名）" : ""}</span>
-                        </AppleBadge>
+                        </LiveBadge>
                       ) : null}
                       {student.takeover ? (
-                        <AppleBadge tone="orange">
+                        <LiveBadge tone="orange">
                           接管：{student.takeover.teacher_name}
-                        </AppleBadge>
+                        </LiveBadge>
                       ) : null}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1">
                       {student.latest_verdict ? (
-                        <AppleBadge tone={student.latest_verdict === "AC" ? "green" : "red"}>
-                          {student.latest_verdict}
-                        </AppleBadge>
+                        <LiveBadge tone={getSubmissionBadgeTone(student.latest_verdict)}>
+                          {formatSubmissionStatusZh(student.latest_verdict)}
+                        </LiveBadge>
                       ) : null}
                       {student.hand_raised ? (
-                        <AppleBadge tone="red">
+                        <LiveBadge tone="red">
                           <Hand className="h-3 w-3" strokeWidth={2} />
                           <span>已举手</span>
-                        </AppleBadge>
+                        </LiveBadge>
                       ) : null}
                       {isReconnecting ? (
-                        <AppleBadge tone="neutral">重连中</AppleBadge>
+                        <LiveBadge tone="neutral">重连中</LiveBadge>
                       ) : null}
                     </div>
                   </div>
@@ -444,7 +450,7 @@ export function LiveGridPanel({
                         size="sm"
                         data-testid={`card-showcase-anon-btn-${student.student_id}`}
                         onClick={() => onShowcaseStudent(student.student_id, true)}
-                        className="!h-7 !px-2.5 !text-[12px] !border-[#e11d48]/25 !bg-[var(--apple-red-soft)] !text-[var(--apple-red)]"
+                        className={`!h-7 !px-2.5 !text-[12px] ${LIVE_DANGER_SOFT_BUTTON_CLASS}`}
                       >
                         <EyeOff className="h-3 w-3" strokeWidth={1.8} />
                         <span>匿名上台</span>
@@ -455,7 +461,7 @@ export function LiveGridPanel({
                         size="sm"
                         data-testid={`card-force-stop-btn-${student.student_id}`}
                         onClick={() => onForceStopStudent(student.student_id)}
-                        className="!h-7 !px-2.5 !text-[12px]"
+                        className={`!h-7 !px-2.5 !text-[12px] ${LIVE_DANGER_SOFT_BUTTON_CLASS}`}
                       >
                         <Square className="h-3 w-3" strokeWidth={2} />
                         <span>停止共享</span>

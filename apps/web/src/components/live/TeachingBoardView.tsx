@@ -22,9 +22,12 @@ import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { BroadcastStageController } from "@/components/live/BroadcastStageController";
 import { FocusDrawer } from "@/components/live/FocusDrawer";
 import { LinkedAttendanceModal } from "@/components/live/LinkedAttendanceModal";
+import { LiveBadge } from "@/components/live/LiveBadge";
 import { LiveGridPanel } from "@/components/live/LiveGridPanel";
 import { WhiteboardStageSlot } from "@/components/live/WhiteboardStageSlot";
 import {
+  LIVE_BANNER_TONE_CLASSES,
+  LIVE_DANGER_SOFT_BUTTON_CLASS,
   formatEndReasonZh,
   formatSnapshotTypeZh,
   formatStageAuthorLabelZh,
@@ -32,7 +35,7 @@ import {
   formatWorkspaceModeZh,
   formatWsStatusZh,
 } from "@/components/live/live-labels";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import {
   ApiClientError,
   fetchTeachClasses,
@@ -519,7 +522,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
       {activeSession ? (
         <div
           data-testid="teaching-board-state-ribbon"
-          className="apple-glass-thick flex flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-4 py-1.5 text-[12px]"
+          className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-3.5 py-1 text-[12px]"
         >
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5">
@@ -558,7 +561,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                 data-testid="tb-broadcast-state"
                 className={`font-semibold ${
                   liveState.stage.mode !== "idle"
-                    ? "text-[#e11d48]"
+                    ? "text-[#be123c] dark:text-[#fda4af]"
                     : "text-[var(--apple-ink)]"
                 }`}
               >
@@ -592,8 +595,8 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
         </div>
       ) : null}
 
-      <div className="apple-glass-thick relative z-20 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-glass-border)] px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-2.5">
+      <div className="apple-glass-thick relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-3.5 py-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <span
             aria-hidden="true"
             className={`h-2.5 w-2.5 shrink-0 rounded-full ${
@@ -612,7 +615,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                 setSelectedClassId(nextId);
               }
             }}
-            className="h-9 min-w-[200px] cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] outline-none focus:border-[var(--apple-blue)]"
+            className="h-8 min-w-[160px] max-w-[240px] cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] outline-none focus:border-[var(--apple-blue)]"
           >
             {selectedClassId === null && classes.length > 0 ? (
               <option value="" disabled>
@@ -714,6 +717,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                 data-testid="end-live-session-btn"
                 disabled={endingSession}
                 onClick={() => void handleEndSession()}
+                className={LIVE_DANGER_SOFT_BUTTON_CLASS}
               >
                 <Power className="h-3.5 w-3.5" strokeWidth={1.8} />
                 <span>{endingSession ? "正在结束..." : "结束课堂"}</span>
@@ -743,7 +747,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
         <div
           role="alert"
           data-testid="teaching-board-error"
-          className="mx-4 mt-3 rounded-2xl bg-[var(--apple-red-soft)] px-4 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
+          className={`mx-4 mt-2 shrink-0 rounded-2xl border px-4 py-2 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
         >
           {pageError}
         </div>
@@ -753,7 +757,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
         <div
           role="alert"
           data-testid="teaching-board-ws-error"
-          className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--apple-red-soft)] px-4 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
+          className={`mx-4 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
         >
           <span>
             {localizeApiError(liveState.lastError.message, "实时同步出现异常", liveState.lastError.code)}
@@ -763,7 +767,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
             variant="ghost"
             size="sm"
             onClick={() => dispatch({ kind: "local.clear_error" })}
-            className="!h-7 !px-2.5 text-[var(--apple-red)]"
+            className="!h-7 !px-2.5 !text-[#b31412] dark:!text-[#fca5a5]"
           >
             <X className="h-3.5 w-3.5" strokeWidth={1.8} />
             <span>关闭</span>
@@ -775,7 +779,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
         <div
           role="status"
           data-testid="teaching-board-notice"
-          className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--apple-green-soft)] px-4 py-2.5 text-[13px] font-medium text-[var(--apple-green)]"
+          className={`mx-4 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.green}`}
         >
           <span>{statusNotice}</span>
           <AppleButton
@@ -783,7 +787,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
             variant="ghost"
             size="sm"
             onClick={() => setStatusNotice(null)}
-            className="!h-7 !px-2.5 text-[var(--apple-green)]"
+            className="!h-7 !px-2.5 !text-[#146c2e] dark:!text-[#6ee7b7]"
           >
             <X className="h-3.5 w-3.5" strokeWidth={1.8} />
             <span>关闭</span>
@@ -808,7 +812,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                 </h1>
               </div>
               {selectedClass ? (
-                <AppleBadge tone="blue">{selectedClass.student_count} 名学生</AppleBadge>
+                <LiveBadge tone="blue">{selectedClass.student_count} 名学生</LiveBadge>
               ) : null}
             </div>
 
@@ -853,7 +857,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                     <div>
                       <Link
                         href={`/classes/${selectedClassId}/whiteboard-snapshots`}
-                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0055b3] hover:underline dark:text-[#60a5fa]"
                       >
                         <span>查看班级白板快照（{snapshots.length}）</span>
                         <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -938,13 +942,13 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
         <div
           className={
             workspaceMode === "split"
-              ? "grid flex-1 grid-cols-1 lg:min-h-0 lg:grid-cols-2 lg:overflow-hidden"
-              : "relative flex flex-1 flex-col lg:min-h-0 lg:overflow-hidden"
+              ? "grid flex-1 grid-cols-1 lg:h-full lg:min-h-0 lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden"
+              : "relative flex flex-1 flex-col lg:h-full lg:min-h-0 lg:overflow-hidden"
           }
           data-testid={workspaceMode === "split" ? "board-split-view" : undefined}
         >
           {workspaceMode === "split" ? (
-            <div className="flex min-h-[360px] min-w-0 flex-col border-b border-[var(--apple-glass-border)] lg:min-h-0 lg:border-r lg:border-b-0">
+            <div className="flex min-h-[360px] min-w-0 flex-col border-b border-[var(--apple-glass-border)] lg:h-full lg:min-h-0 lg:overflow-hidden lg:border-r lg:border-b-0">
               {splitTargetStudent ? (
                 <FocusDrawer
                   inline

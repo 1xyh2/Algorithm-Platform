@@ -2,8 +2,9 @@ import { ArrowLeft, ArrowUpRight, Calendar, Layers } from "lucide-react";
 import Link from "next/link";
 
 import { AppShell } from "@/components/AppShell";
+import { LiveBadge } from "@/components/live/LiveBadge";
 import { formatSnapshotTypeZh } from "@/components/live/live-labels";
-import { AppleBadge, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleCard } from "@/components/ui/ApplePrimitives";
 import type { WhiteboardSnapshotSummary } from "@/lib/live-session-api";
 import { requirePageAuth } from "@/lib/server-auth";
 import { readSnapshotResource } from "@/lib/server-whiteboard";
@@ -26,7 +27,7 @@ export default async function Snapshots({ params }: { params: Promise<{ id: stri
           <div className="space-y-2">
             <Link
               href={backHref}
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#0055b3] hover:underline dark:text-[#60a5fa]"
             >
               <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>{backLabel}</span>
@@ -35,8 +36,8 @@ export default async function Snapshots({ params }: { params: Promise<{ id: stri
               <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
                 白板快照
               </h1>
-              <AppleBadge tone="blue">共 {snapshots.length} 份</AppleBadge>
-              <AppleBadge tone="neutral">保留 30 天</AppleBadge>
+              <LiveBadge tone="blue">共 {snapshots.length} 份</LiveBadge>
+              <LiveBadge tone="neutral">保留 30 天</LiveBadge>
             </div>
           </div>
         </div>
@@ -64,7 +65,7 @@ export default async function Snapshots({ params }: { params: Promise<{ id: stri
                         className="h-full w-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
                       />
                     ) : (
-                      <div className="flex flex-col items-center gap-2 text-[var(--apple-ink-tertiary)]">
+                      <div className="flex flex-col items-center gap-2 text-[var(--apple-ink-secondary)]">
                         <Layers className="h-7 w-7" strokeWidth={1.6} />
                         <span className="text-[12px] font-medium">共 {snapshot.page_count} 页</span>
                       </div>
@@ -74,11 +75,11 @@ export default async function Snapshots({ params }: { params: Promise<{ id: stri
                   <div className="flex items-start justify-between gap-2">
                     <Link
                       href={`${path}/${snapshot.id}`}
-                      className="min-w-0 truncate text-[15px] font-semibold text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
+                      className="min-w-0 truncate text-[15px] font-semibold text-[var(--apple-ink)] transition-colors hover:text-[#0055b3] dark:hover:text-[#60a5fa]"
                     >
                       {title}
                     </Link>
-                    <AppleBadge tone={typeMeta.tone}>{typeMeta.label}</AppleBadge>
+                    <LiveBadge tone={typeMeta.tone}>{typeMeta.label}</LiveBadge>
                   </div>
 
                   <div

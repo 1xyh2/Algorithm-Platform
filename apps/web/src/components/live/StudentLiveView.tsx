@@ -15,14 +15,17 @@ import { useEffect, useReducer, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { CodeHighlightLines } from "@/components/live/CodeHighlightLines";
+import { LiveBadge } from "@/components/live/LiveBadge";
 import { WhiteboardViewerSlot } from "@/components/live/WhiteboardViewerSlot";
 import {
+  formatCustomRunStatusZh,
   formatEndReasonZh,
   formatStageAuthorLabelZh,
   formatStageModeShortZh,
   formatWsStatusZh,
+  getCustomRunBadgeTone,
 } from "@/components/live/live-labels";
-import { AppleBadge, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleCard } from "@/components/ui/ApplePrimitives";
 import { ApiClientError, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   buildLiveSessionWsUrl,
@@ -148,10 +151,10 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
           variant="glass"
           className="flex w-full max-w-[500px] flex-col items-start gap-4 !rounded-[26px] !p-8"
         >
-          <AppleBadge tone="red">
+          <LiveBadge tone="red">
             <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.8} />
             <span>考试模式限制</span>
-          </AppleBadge>
+          </LiveBadge>
           <h1 className="apple-display text-[24px] font-semibold text-[var(--apple-ink)]">
             考试进行中，直播课堂暂不可用
           </h1>
@@ -210,10 +213,10 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
       >
         <div className="apple-glass-thick flex flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <AppleBadge tone="red" className="!bg-[#e11d48] !text-white">
+            <LiveBadge tone="onair">
               <Radio className="h-3 w-3" strokeWidth={2} />
               <span>代码演示</span>
-            </AppleBadge>
+            </LiveBadge>
             <strong
               className="text-[14px] font-semibold text-[var(--apple-ink)]"
               data-testid="student-stage-author-label"
@@ -221,20 +224,20 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
               {displayLabel}
             </strong>
             {stage.anonymous ? (
-              <AppleBadge tone="purple" data-testid="student-stage-anonymous-badge">
+              <LiveBadge tone="purple" data-testid="student-stage-anonymous-badge">
                 <EyeOff className="h-3 w-3" strokeWidth={1.8} />
                 <span>匿名演示</span>
-              </AppleBadge>
+              </LiveBadge>
             ) : null}
             {visibleFileName ? (
-              <AppleBadge tone="neutral" data-testid="student-stage-file-name">
+              <LiveBadge tone="neutral" data-testid="student-stage-file-name">
                 {visibleFileName}
-              </AppleBadge>
+              </LiveBadge>
             ) : null}
-            {snap?.language ? <AppleBadge tone="neutral">{snap.language}</AppleBadge> : null}
-            {snap?.problem_code ? <AppleBadge tone="blue">{snap.problem_code}</AppleBadge> : null}
+            {snap?.language ? <LiveBadge tone="neutral">{snap.language}</LiveBadge> : null}
+            {snap?.problem_code ? <LiveBadge tone="blue">{snap.problem_code}</LiveBadge> : null}
           </div>
-          <AppleBadge tone="neutral">{stage.annotations.length} 条教师批注</AppleBadge>
+          <LiveBadge tone="neutral">{stage.annotations.length} 条教师批注</LiveBadge>
         </div>
 
         <div
@@ -264,16 +267,16 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
                 <strong className="text-[13px] font-semibold text-[var(--apple-ink)]">
                   教师自测输出
                 </strong>
-                <AppleBadge
-                  tone={run.status === "OK" ? "green" : "red"}
+                <LiveBadge
+                  tone={getCustomRunBadgeTone(run.status)}
                   data-testid="student-stage-custom-run-status"
                 >
-                  {run.status}
+                  {formatCustomRunStatusZh(run.status)}
                   {run.time_ms !== null ? ` · ${run.time_ms} ms` : ""}
                   {run.memory_kb !== null ? ` · ${run.memory_kb} KB` : ""}
-                </AppleBadge>
+                </LiveBadge>
               </div>
-              {run.language ? <AppleBadge tone="neutral">{run.language}</AppleBadge> : null}
+              {run.language ? <LiveBadge tone="neutral">{run.language}</LiveBadge> : null}
             </div>
             <pre
               className="m-0 max-h-[120px] overflow-auto rounded-xl border border-[var(--apple-glass-border)] bg-[#15171c] p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-words text-slate-200"
@@ -316,24 +319,23 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
           {detail.title ? (
             <span className="text-[13.5px] text-[var(--apple-ink-secondary)]">· {detail.title}</span>
           ) : null}
-          <AppleBadge
-            tone={stage.mode !== "idle" ? "red" : "neutral"}
+          <LiveBadge
+            tone={stage.mode !== "idle" ? "onair" : "neutral"}
             data-testid="student-stage-mode-badge"
-            className={stage.mode !== "idle" ? "!bg-[#e11d48] !text-white" : ""}
           >
             广播舞台：{formatStageModeShortZh(stage.mode)}
-          </AppleBadge>
+          </LiveBadge>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <AppleBadge
+          <LiveBadge
             tone={sessionEnded ? "orange" : liveState.connectionStatus === "connected" ? "green" : "neutral"}
             data-testid="student-ws-status"
           >
             {sessionEnded
               ? formatEndReasonZh(liveState.endReason ?? detail.end_reason)
               : formatWsStatusZh(liveState.connectionStatus)}
-          </AppleBadge>
+          </LiveBadge>
           <Link
             href="/workspace"
             className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
@@ -354,9 +356,9 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
               variant="glass"
               className="flex w-full max-w-[480px] flex-col items-center gap-4 !rounded-[26px] !p-8 text-center"
             >
-              <AppleBadge tone="orange">
+              <LiveBadge tone="orange">
                 {formatEndReasonZh(liveState.endReason ?? detail.end_reason)}
-              </AppleBadge>
+              </LiveBadge>
               <h1 className="apple-display text-[22px] font-semibold text-[var(--apple-ink)]">
                 本次直播课堂已结束
               </h1>
@@ -393,7 +395,7 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
               <h1 className="apple-display text-[22px] font-semibold text-[var(--apple-ink)]">
                 已接入 {detail.class_name}
               </h1>
-              <AppleBadge tone="neutral">广播舞台待机中</AppleBadge>
+              <LiveBadge tone="neutral">广播舞台待机中</LiveBadge>
               <Link
                 href="/workspace"
                 className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
@@ -413,10 +415,10 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
           renderCodeStage()
         ) : (
           <div
-            className="grid flex-1 grid-cols-1 lg:min-h-0 lg:grid-cols-2 lg:overflow-hidden"
+            className="grid flex-1 grid-cols-1 lg:h-full lg:min-h-0 lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden"
             data-testid="student-stage-split"
           >
-            <div className="flex min-h-[320px] min-w-0 flex-col border-b border-[var(--apple-glass-border)] lg:min-h-0 lg:border-r lg:border-b-0">
+            <div className="flex min-h-[320px] min-w-0 flex-col border-b border-[var(--apple-glass-border)] lg:h-full lg:min-h-0 lg:overflow-hidden lg:border-r lg:border-b-0">
               {renderCodeStage()}
             </div>
             <WhiteboardViewerSlot

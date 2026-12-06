@@ -4,8 +4,41 @@ import {
   type LiveBroadcastStage,
   type StageMode,
   type WsConnectionStatus,
-} from "@/lib/live-session-domain";
-import type { AnnotationColor } from "@/lib/workspace-seams";
+} from "../../lib/live-session-domain.ts";
+import {
+  formatSubmissionStatusZh,
+  getSubmissionBadgeTone,
+} from "../../lib/submission-status.ts";
+import type { AnnotationColor } from "../../lib/workspace-seams.ts";
+
+export type LiveBadgeTone = "neutral" | "blue" | "green" | "orange" | "red" | "purple" | "onair";
+
+export const LIVE_BADGE_TONE_CLASSES: Record<LiveBadgeTone, string> = {
+  green: "bg-[#e6f6ec] text-[#146c2e] dark:bg-[#10351d] dark:text-[#6ee7b7]",
+  blue: "bg-[#e8f2ff] text-[#0055b3] dark:bg-[#0d2847] dark:text-[#93c5fd]",
+  orange: "bg-[#fff3e0] text-[#9a3412] dark:bg-[#3d230a] dark:text-[#fdba74]",
+  red: "bg-[#fdecec] text-[#b31412] dark:bg-[#3f1417] dark:text-[#fca5a5]",
+  purple: "bg-[#f3e8ff] text-[#6b21a8] dark:bg-[#2e1065] dark:text-[#d8b4fe]",
+  neutral: "bg-[#f2f2f7] text-[#3a3a3c] dark:bg-[#2c2c2e] dark:text-[#e5e5ea]",
+  onair: "bg-[#be123c] text-white",
+};
+
+export const LIVE_BANNER_TONE_CLASSES: Record<"green" | "blue" | "orange" | "red", string> = {
+  green:
+    "border-[#b7e4c7] bg-[#e6f6ec] text-[#146c2e] dark:border-[#1f5c35] dark:bg-[#10351d] dark:text-[#6ee7b7]",
+  blue:
+    "border-[#b6d4fe] bg-[#e8f2ff] text-[#0055b3] dark:border-[#1e4b7a] dark:bg-[#0d2847] dark:text-[#93c5fd]",
+  orange:
+    "border-[#fed7aa] bg-[#fff3e0] text-[#9a3412] dark:border-[#7c2d12] dark:bg-[#3d230a] dark:text-[#fdba74]",
+  red:
+    "border-[#f5c2c7] bg-[#fdecec] text-[#b31412] dark:border-[#6e2228] dark:bg-[#3f1417] dark:text-[#fca5a5]",
+};
+
+export const LIVE_DANGER_SOFT_BUTTON_CLASS =
+  "!border-[#f5c2c7] !bg-[#fdecec] !text-[#b31412] hover:!bg-[#fad7d7] dark:!border-[#6e2228] dark:!bg-[#3f1417] dark:!text-[#fca5a5] dark:hover:!bg-[#521a1e]";
+
+export const LIVE_ORANGE_SOFT_BUTTON_CLASS =
+  "!border-[#fed7aa] !bg-[#fff3e0] !text-[#9a3412] hover:!bg-[#ffe7c2] dark:!border-[#7c2d12] dark:!bg-[#3d230a] dark:!text-[#fdba74] dark:hover:!bg-[#4e2d0e]";
 
 export const STAGE_MODE_LABELS_ZH: Record<StageMode, string> = {
   idle: "待机（等待发布）",
@@ -151,13 +184,27 @@ export function formatAttendanceStatusZh(status: string): {
   return { label: "点名中", tone: "orange" };
 }
 
+export function formatCustomRunStatusZh(status: string | null | undefined): string {
+  const normalized = (status ?? "").trim();
+  if (!normalized) {
+    return formatSubmissionStatusZh(null, status);
+  }
+  if (normalized.toUpperCase() === "OK") {
+    return "OK";
+  }
+  return formatSubmissionStatusZh(null, normalized);
+}
+
+export function getCustomRunBadgeTone(status: string | null | undefined): LiveBadgeTone {
+  const normalized = (status ?? "").trim().toUpperCase();
+  if (normalized === "OK") {
+    return "green";
+  }
+  return getSubmissionBadgeTone(null, normalized);
+}
+
 export function formatCustomRunPhaseStatusZh(status: string): string {
-  const normalized = status.toLowerCase();
-  if (normalized === "queued" || normalized === "pending") return "排队中";
-  if (normalized === "compiling") return "编译中";
-  if (normalized === "running") return "运行中";
-  if (normalized === "completed") return "已完成";
-  return status;
+  return formatCustomRunStatusZh(status);
 }
 
 export function formatSnapshotTypeZh(snapshotType: "manual" | "auto_end"): {

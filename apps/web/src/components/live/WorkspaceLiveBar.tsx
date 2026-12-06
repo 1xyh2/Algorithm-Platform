@@ -14,12 +14,15 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
+import { LiveBadge } from "@/components/live/LiveBadge";
 import {
+  LIVE_BANNER_TONE_CLASSES,
+  LIVE_DANGER_SOFT_BUTTON_CLASS,
   formatForceStopReasonZh,
   formatStageModeShortZh,
   formatWsStatusZh,
 } from "@/components/live/live-labels";
-import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
+import { AppleButton } from "@/components/ui/ApplePrimitives";
 import { ApiClientError, isAbortError } from "@/lib/api-client";
 import {
   buildLiveSessionWsUrl,
@@ -650,7 +653,7 @@ export function WorkspaceLiveBar({
             </span>
           )}
 
-          <AppleBadge
+          <LiveBadge
             tone={
               studentSelf.under_takeover
                 ? "orange"
@@ -669,17 +672,13 @@ export function WorkspaceLiveBar({
                 : liveState.connectionStatus === "connected"
                   ? "已连接 · 未共享"
                   : formatWsStatusZh(liveState.connectionStatus)}
-          </AppleBadge>
+          </LiveBadge>
 
           {liveState.stage.mode !== "idle" ? (
-            <AppleBadge
-              tone="red"
-              data-testid="live-bar-stage-pill"
-              className="!bg-[#e11d48] !text-white"
-            >
+            <LiveBadge tone="onair" data-testid="live-bar-stage-pill">
               <Radio className="h-3 w-3" strokeWidth={2} />
               <span>广播中：{formatStageModeShortZh(liveState.stage.mode)}</span>
-            </AppleBadge>
+            </LiveBadge>
           ) : null}
         </div>
 
@@ -703,7 +702,7 @@ export function WorkspaceLiveBar({
               size="sm"
               data-testid="live-stop-sharing-btn"
               onClick={handleStopSharing}
-              className="!bg-[var(--apple-red)] !text-white hover:opacity-90"
+              className="!bg-[#c81e1e] !text-white hover:!bg-[#9b1c1c]"
             >
               <Square className="h-3 w-3" strokeWidth={2} />
               <span>停止共享</span>
@@ -717,11 +716,7 @@ export function WorkspaceLiveBar({
             data-testid="live-raise-hand-btn"
             disabled={liveState.connectionStatus !== "connected"}
             onClick={handleToggleRaiseHand}
-            className={
-              studentSelf.hand_raised
-                ? "!border-[var(--apple-red)]/35 !bg-[var(--apple-red-soft)] !text-[var(--apple-red)]"
-                : ""
-            }
+            className={studentSelf.hand_raised ? LIVE_DANGER_SOFT_BUTTON_CLASS : ""}
           >
             <Hand className="h-3.5 w-3.5" strokeWidth={1.8} />
             <span>{studentSelf.hand_raised ? "取消举手" : "举手提问"}</span>
@@ -742,7 +737,7 @@ export function WorkspaceLiveBar({
         <div
           role="alert"
           data-testid="live-takeover-lock-banner"
-          className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-orange)]/40 bg-[var(--apple-orange-soft)] px-4 py-2.5 text-[13px] font-medium text-[var(--apple-orange)]"
+          className={`flex flex-wrap items-center justify-between gap-2.5 border-b px-4 py-2.5 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.orange}`}
         >
           <span className="flex items-center gap-2">
             <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={1.8} />
@@ -758,7 +753,7 @@ export function WorkspaceLiveBar({
               size="sm"
               data-testid="live-reclaim-control-btn"
               onClick={() => handleReclaim(false)}
-              className="!bg-[var(--apple-red)] !text-white"
+              className="!bg-[#c81e1e] !text-white hover:!bg-[#9b1c1c]"
             >
               收回控制权
             </AppleButton>
@@ -819,7 +814,7 @@ export function WorkspaceLiveBar({
         <div
           role="status"
           data-testid="live-force-stop-banner"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-4 py-2 text-[12.5px] font-medium text-[var(--apple-red)]"
+          className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[12.5px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
         >
           <span>
             共享已由 <strong>{studentSelf.last_force_stop.teacher_name}</strong> 停止（
@@ -833,7 +828,7 @@ export function WorkspaceLiveBar({
           data-testid="live-bar-annotations"
           className="flex flex-wrap items-center gap-2 border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-4 py-2 text-[12px]"
         >
-          <span className="inline-flex items-center gap-1 font-semibold text-[var(--apple-blue)]">
+          <span className="inline-flex items-center gap-1 font-semibold text-[#0055b3] dark:text-[#93c5fd]">
             <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.8} />
             <span>教师批注（{studentSelf.annotations.length}）</span>
           </span>
