@@ -46,6 +46,7 @@ import {
   formatSubmissionMemoryKb,
   type SubmissionDetail,
 } from "@/lib/submission-api";
+import { formatSubmissionStatusZh, getSubmissionBadgeTone } from "@/lib/submission-status";
 
 interface LoadedDashboardState {
   scopeKey: string;
@@ -68,15 +69,6 @@ function attendanceStatusZh(status: string): {
   if (status === "late") return { label: "迟到", tone: "orange" };
   if (status === "excused") return { label: "请假", tone: "blue" };
   return { label: "待签到", tone: "red" };
-}
-
-function verdictTone(verdict: string | null | undefined): "green" | "red" | "orange" | "blue" | "neutral" {
-  const v = (verdict ?? "").toUpperCase();
-  if (v === "AC") return "green";
-  if (v === "WA" || v === "RE" || v === "SE") return "red";
-  if (v === "TLE" || v === "MLE" || v === "OLE" || v === "PE" || v === "CE") return "orange";
-  if (v === "PENDING" || v === "JUDGING" || v === "COMPILING") return "blue";
-  return "neutral";
 }
 
 export function DashboardHomeView() {
@@ -844,8 +836,8 @@ export function DashboardHomeView() {
                             </div>
 
                             <div className="flex shrink-0 items-center gap-2.5">
-                              <AppleBadge tone={verdictTone(sub.verdict ?? sub.status)}>
-                                {sub.verdict ?? sub.status}
+                              <AppleBadge tone={getSubmissionBadgeTone(sub.verdict, sub.status)}>
+                                {formatSubmissionStatusZh(sub.verdict, sub.status)}
                               </AppleBadge>
                               <span className="apple-tabular hidden font-mono text-[12px] text-[var(--apple-ink-secondary)] sm:inline">
                                 {sub.time_ms !== null ? `${sub.time_ms} ms` : "—"} ·{" "}

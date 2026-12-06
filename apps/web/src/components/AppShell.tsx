@@ -583,14 +583,16 @@ export function AppShell({ user, children, fullBleed = false, bare = false }: Ap
     <ActingOrgContext.Provider value={contextValue}>
       <div
         className={`apple-surface-root flex ${
-          fullBleed ? "h-screen max-h-screen overflow-hidden" : "min-h-screen"
+          fullBleed
+            ? "min-h-dvh lg:h-dvh lg:max-h-dvh lg:overflow-hidden"
+            : "min-h-screen"
         }`}
       >
         <motion.aside
           animate={{ width: sidebarCollapsed ? 76 : 244 }}
           transition={APPLE_SPRING_DEFAULT}
           data-testid="app-sidebar"
-          className="apple-glass-thick sticky top-0 hidden h-screen shrink-0 flex-col border-r p-3 md:flex"
+          className="apple-glass-thick sticky top-0 hidden h-dvh shrink-0 flex-col border-r p-3 md:flex"
         >
           <div className="flex h-11 items-center justify-between px-2">
             {!sidebarCollapsed ? (
@@ -696,7 +698,7 @@ export function AppShell({ user, children, fullBleed = false, bare = false }: Ap
 
         <div
           className={`flex min-w-0 flex-1 flex-col ${
-            fullBleed ? "min-h-0 overflow-hidden" : ""
+            fullBleed ? "lg:min-h-0 lg:overflow-hidden" : ""
           }`}
         >
           <header className="apple-glass-thick sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between border-b px-4 sm:px-6">
@@ -732,7 +734,7 @@ export function AppShell({ user, children, fullBleed = false, bare = false }: Ap
           <ActingOrgCapsule compact={fullBleed} />
 
           {fullBleed ? (
-            <main className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
+            <main className="flex w-full flex-1 flex-col lg:min-h-0 lg:overflow-hidden">
               {children}
             </main>
           ) : (

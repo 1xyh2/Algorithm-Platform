@@ -970,9 +970,80 @@ select {
 }
 
 .md-content ul,
-.md-content ol {
+.md-content ol,
+.markdown-body ul,
+.markdown-body ol,
+.statement-markdown ul,
+.statement-markdown ol {
   margin: 0 0 10px;
-  padding-left: 22px;
+  padding-left: 1.5em;
+}
+
+.md-content ul,
+.markdown-body ul,
+.statement-markdown ul {
+  list-style-type: disc;
+  list-style-position: outside;
+}
+
+.md-content ol,
+.markdown-body ol,
+.statement-markdown ol {
+  list-style-type: decimal;
+  list-style-position: outside;
+}
+
+.md-content ul ul,
+.markdown-body ul ul,
+.statement-markdown ul ul {
+  list-style-type: circle;
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.md-content ul ul ul,
+.markdown-body ul ul ul,
+.statement-markdown ul ul ul {
+  list-style-type: square;
+}
+
+.md-content ol ol,
+.markdown-body ol ol,
+.statement-markdown ol ol {
+  list-style-type: lower-alpha;
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.md-content ol ol ol,
+.markdown-body ol ol ol,
+.statement-markdown ol ol ol {
+  list-style-type: lower-roman;
+}
+
+.md-content li,
+.markdown-body li,
+.statement-markdown li {
+  margin: 2px 0;
+}
+
+.md-content li > p,
+.markdown-body li > p,
+.statement-markdown li > p {
+  margin: 0 0 6px;
+}
+
+.md-content li > p:last-child,
+.markdown-body li > p:last-child,
+.statement-markdown li > p:last-child {
+  margin-bottom: 0;
+}
+
+.md-content ul.contains-task-list,
+.markdown-body ul.contains-task-list,
+.statement-markdown ul.contains-task-list {
+  list-style-type: none;
+  padding-left: 0;
 }
 
 .md-content a {

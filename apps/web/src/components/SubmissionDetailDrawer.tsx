@@ -8,6 +8,7 @@ import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import { localizeApiError } from "@/lib/error-messages-zh";
 import { formatSubmissionMemoryKb, type SubmissionDetail } from "@/lib/submission-api";
+import { formatSubmissionStatusZh, getSubmissionBadgeTone } from "@/lib/submission-status";
 
 export interface SubmissionDetailDrawerProps {
   submission: SubmissionDetail | null;
@@ -17,17 +18,8 @@ export interface SubmissionDetailDrawerProps {
   onReportDataIssue?: (submission: SubmissionDetail) => void;
 }
 
-function verdictTone(verdict: string | null | undefined): "green" | "red" | "orange" | "blue" | "neutral" {
-  const v = (verdict ?? "").toUpperCase();
-  if (v === "AC") return "green";
-  if (v === "WA" || v === "RE" || v === "SE") return "red";
-  if (v === "TLE" || v === "MLE" || v === "OLE" || v === "PE" || v === "CE") return "orange";
-  if (v === "PENDING" || v === "JUDGING" || v === "COMPILING") return "blue";
-  return "neutral";
-}
-
 function caseTileStyle(verdict: string): string {
-  const tone = verdictTone(verdict);
+  const tone = getSubmissionBadgeTone(verdict);
   if (tone === "green") return "border-[var(--apple-green)]/25 bg-[var(--apple-green-soft)]";
   if (tone === "red") return "border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)]";
   if (tone === "orange") return "border-[var(--apple-orange)]/25 bg-[var(--apple-orange-soft)]";
@@ -105,12 +97,16 @@ export function SubmissionDetailDrawer({
                 </h2>
                 {submission ? (
                   <AppleBadge
-                    tone={submission.blind_masked ? "blue" : verdictTone(submission.verdict ?? submission.status)}
+                    tone={
+                      submission.blind_masked
+                        ? "blue"
+                        : getSubmissionBadgeTone(submission.verdict, submission.status)
+                    }
                     data-testid="submission-detail-verdict"
                   >
                     {submission.blind_masked
                       ? "OI 赛制隐藏"
-                      : (submission.verdict ?? submission.status)}
+                      : formatSubmissionStatusZh(submission.verdict, submission.status)}
                   </AppleBadge>
                 ) : null}
                 {submission?.raw_score !== null &&
@@ -268,7 +264,9 @@ export function SubmissionDetailDrawer({
                                   {tc.subtask_id}
                                 </span>
                               ) : null}
-                              <strong className="text-[var(--apple-ink)]">{tc.verdict}</strong>
+                              <strong className="text-[var(--apple-ink)]">
+                                {formatSubmissionStatusZh(tc.verdict)}
+                              </strong>
                             </div>
                             <div className="apple-tabular mt-1.5 flex items-center justify-between font-mono text-[11px] text-[var(--apple-ink-secondary)]">
                               <span>{tc.time_ms} ms</span>
