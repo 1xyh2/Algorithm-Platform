@@ -153,7 +153,7 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
     await teacher1Page.getByTestId("live-session-title-input").fill("S8.2 Option A Live Lab");
     await teacher1Page.getByTestId("start-live-session-btn").click();
 
-    await expect(teacher1Page.getByTestId("tb-ws-status")).toHaveText("connected", {
+    await expect(teacher1Page.getByTestId("tb-ws-status")).toHaveText("已连接", {
       timeout: 15_000,
     });
     const sessionPublicId = (
@@ -171,20 +171,20 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
       await teacher1Page.getByTestId("linked-attendance-code").innerText()
     ).trim();
     expect(checkinCode).toMatch(/^[A-Z0-9]{4,12}$/);
-    await teacher1Page.getByTestId("linked-attendance-modal").getByRole("button", { name: "Close" }).click();
+    await teacher1Page.getByTestId("linked-attendance-modal").getByRole("button", { name: "关闭" }).click();
 
     await loginViaUi(teacher2Page, TEACHER2_USERNAME, DEFAULT_PASSWORD);
     await expect(teacher2Page).toHaveURL(/\/teach$/, { timeout: 15_000 });
     await teacher2Page.goto("/teach/board");
-    await expect(teacher2Page.getByTestId("tb-ws-status")).toHaveText("connected", {
+    await expect(teacher2Page.getByTestId("tb-ws-status")).toHaveText("已连接", {
       timeout: 15_000,
     });
     await expect(teacher2Page.getByTestId("tb-session-public-id")).toHaveText(sessionPublicId);
 
     await teacher2Page.getByTestId("board-mode-whiteboard").click();
     await expect(teacher2Page.getByTestId("whiteboard-stage-slot")).toBeVisible();
-    await expect(teacher2Page.getByTestId("tb-local-view")).toContainText("whiteboard");
-    await expect(teacher1Page.getByTestId("tb-local-view")).toContainText("grid");
+    await expect(teacher2Page.getByTestId("tb-local-view")).toContainText("互动白板");
+    await expect(teacher1Page.getByTestId("tb-local-view")).toContainText("代码网格");
     await expect(teacher1Page.getByTestId("broadcast-stage-pill")).toHaveAttribute(
       "data-stage-mode",
       "idle",
@@ -194,7 +194,7 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
     await expect(student1Page).toHaveURL(/\/dashboard$/, { timeout: 15_000 });
     await student1Page.goto("/workspace");
     await expect(student1Page.getByTestId("workspace-live-bar")).toBeVisible({ timeout: 15_000 });
-    await expect(student1Page.getByTestId("live-bar-status")).toContainText("not sharing");
+    await expect(student1Page.getByTestId("live-bar-status")).toContainText("未共享");
 
     await student1Page.getByTestId("workspace-new-file-btn").click();
     await student1Page.getByTestId("ws-modal-name-input").fill("live_sum.cpp");
@@ -237,7 +237,7 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
 
     await teacher1Page.getByTestId("focus-takeover-acquire-btn").click();
     await expect(teacher1Page.getByTestId("focus-takeover-banner")).toContainText(
-      "Floor Control Active (You)",
+      "你已获得控制权",
       { timeout: 10_000 },
     );
     await expect(student1Page.getByTestId("live-takeover-lock-banner")).toBeVisible({
@@ -247,8 +247,11 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
     await teacher2Page.getByTestId("board-mode-grid").click();
     await teacher2Page.getByTestId(`live-grid-card-${STU1_ID}`).click();
     await expect(teacher2Page.getByTestId("focus-takeover-banner")).toContainText(
-      "Floor Control Held by",
+      "接管编辑中",
       { timeout: 10_000 },
+    );
+    await expect(teacher2Page.getByTestId("focus-takeover-banner")).not.toContainText(
+      "你已获得控制权",
     );
     await expect(teacher2Page.getByTestId("focus-takeover-acquire-btn")).toBeDisabled();
     await teacher2Page.getByTestId("focus-drawer-close-btn").click();
@@ -317,7 +320,7 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
     const authorLabel = (
       await student2Page.getByTestId("student-stage-author-label").innerText()
     ).trim();
-    expect(authorLabel).toMatch(/^Student #\d+$/);
+    expect(authorLabel).toMatch(/^匿名学生 #\d+$/);
     const liveViewerBody = await student2Page.locator("body").innerText();
     expect(liveViewerBody).not.toContain(STU1_USERNAME);
     expect(liveViewerBody).not.toContain(STU1_DISPLAY_NAME);
@@ -339,6 +342,18 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
     ).toBeVisible();
     expect(await student2Page.locator("body").innerText()).not.toContain("live_sum.cpp");
 
+    await student2Page.setViewportSize({ width: 390, height: 500 });
+    const mobileScroll = await student2Page.evaluate(() => {
+      window.scrollTo(0, 240);
+      return {
+        scrollHeight: document.documentElement.scrollHeight,
+        scrollY: window.scrollY,
+      };
+    });
+    expect(mobileScroll.scrollHeight).toBeGreaterThan(500);
+    expect(mobileScroll.scrollY).toBeGreaterThan(0);
+    await student2Page.setViewportSize({ width: 1280, height: 720 });
+
     await teacher1Page.getByTestId("focus-takeover-acquire-btn").click();
     await expect(student1Page.getByTestId("live-takeover-lock-banner")).toBeVisible({
       timeout: 10_000,
@@ -350,8 +365,8 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
     await expect(student1Page.getByTestId("live-start-sharing-btn")).toBeVisible({
       timeout: 10_000,
     });
-    await expect(student1Page.getByTestId("live-bar-status")).toContainText("not sharing");
-    await expect(student2Page.getByTestId("student-stage-mode-badge")).toContainText("whiteboard", {
+    await expect(student1Page.getByTestId("live-bar-status")).toContainText("未共享");
+    await expect(student2Page.getByTestId("student-stage-mode-badge")).toContainText("互动白板", {
       timeout: 10_000,
     });
 
@@ -367,7 +382,7 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
     await waitForMonacoReady(teacher1Page);
     await teacher1Page.getByTestId("focus-takeover-acquire-btn").click();
     await expect(teacher1Page.getByTestId("focus-takeover-banner")).toContainText(
-      "Floor Control Active (You)",
+      "你已获得控制权",
       { timeout: 10_000 },
     );
     await expect(student1Page.getByTestId("live-takeover-lock-banner")).toBeVisible({
@@ -387,7 +402,7 @@ test("S8.2 Option A Teaching Board, multi-teacher sync, Focus Drawer, Takeover +
     await expect(student1Page.getByTestId("live-start-sharing-btn")).toBeVisible({
       timeout: 10_000,
     });
-    await expect(student1Page.getByTestId("live-bar-status")).toContainText("not sharing");
+    await expect(student1Page.getByTestId("live-bar-status")).toContainText("未共享");
     await expect(studentCard).toHaveCount(0, { timeout: 10_000 });
     await expect(teacher1Page.getByTestId("focus-drawer")).toHaveCount(0, { timeout: 10_000 });
     expect(teacher1FocusSetFrames).toBeGreaterThanOrEqual(2);

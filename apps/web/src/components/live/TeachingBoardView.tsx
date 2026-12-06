@@ -1,5 +1,19 @@
 "use client";
 
+import { AnimatePresence } from "motion/react";
+import {
+  ArrowUpRight,
+  ClipboardCheck,
+  Columns2,
+  LayoutGrid,
+  Monitor,
+  PenTool,
+  Play,
+  Power,
+  Radio,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
@@ -8,10 +22,28 @@ import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { BroadcastStageController } from "@/components/live/BroadcastStageController";
 import { FocusDrawer } from "@/components/live/FocusDrawer";
 import { LinkedAttendanceModal } from "@/components/live/LinkedAttendanceModal";
+import { LiveBadge } from "@/components/live/LiveBadge";
 import { LiveGridPanel } from "@/components/live/LiveGridPanel";
 import { WhiteboardStageSlot } from "@/components/live/WhiteboardStageSlot";
-import { ApiClientError, fetchTeachClasses, isAbortError } from "@/lib/api-client";
+import {
+  LIVE_BANNER_TONE_CLASSES,
+  LIVE_DANGER_SOFT_BUTTON_CLASS,
+  formatEndReasonZh,
+  formatSnapshotTypeZh,
+  formatStageAuthorLabelZh,
+  formatStageModeShortZh,
+  formatWorkspaceModeZh,
+  formatWsStatusZh,
+} from "@/components/live/live-labels";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import {
+  ApiClientError,
+  fetchTeachClasses,
+  getLocalizedApiError,
+  isAbortError,
+} from "@/lib/api-client";
 import type { AttendanceSessionDetail } from "@/lib/attendance-types";
+import { localizeApiError } from "@/lib/error-messages-zh";
 import {
   buildLiveSessionWsUrl,
   createLiveSession,
@@ -27,21 +59,18 @@ import {
   computeGridSubscribeStudentIds,
   createInitialLiveSessionState,
   filterAndPaginateRoster,
-  formatStageDisplayLabel,
   reduceLiveSessionState,
   shouldSendFocusSet,
   type BoardWorkspaceMode,
-  type WhiteboardPageCommand,
   type FocusSyncKey,
   type GridFilterMode,
   type LiveSessionAction,
   type LiveSessionClientState,
   type StageMode,
+  type WhiteboardPageCommand,
 } from "@/lib/live-session-domain";
 import { LiveSessionWsClient } from "@/lib/live-ws-client";
 import type { ClassDetail } from "@/lib/types";
-
-import "./live.css";
 
 function sessionReducer(
   state: LiveSessionClientState,
@@ -129,11 +158,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
         if (signal?.aborted || isAbortError(err)) {
           return;
         }
-        setPageError(
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Failed to load teaching classes and live sessions",
-        );
+        setPageError(getLocalizedApiError(err, "加载授课班级与直播课堂失败"));
         setLoading(false);
       }
     },
@@ -217,7 +242,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
   useEffect(() => {
     if (liveState.ended && activePublicId) {
       setActiveSessions((prev) => prev.filter((s) => s.public_id !== activePublicId));
-      setStatusNotice(`Live session ended (${liveState.endReason ?? "manual"}).`);
+      setStatusNotice(`直播课堂已结束（${formatEndReasonZh(liveState.endReason)}）。`);
     }
   }, [activePublicId, liveState.endReason, liveState.ended]);
 
@@ -397,17 +422,13 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
       }
       setStartTitle("");
       setResumeSnapshotId("");
-      setStatusNotice(`Live session started for ${created.class_name}.`);
+      setStatusNotice(`已为 ${created.class_name} 开启直播课堂。`);
     } catch (err: unknown) {
       if (err instanceof ApiClientError && err.code === "LIVE_SESSION_ALREADY_ACTIVE") {
         await loadClassesAndSessions();
-        setStatusNotice("Joined existing active live session for this class.");
+        setStatusNotice("已接入该班级当前进行中的直播课堂。");
       } else {
-        setPageError(
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Failed to start live session",
-        );
+        setPageError(getLocalizedApiError(err, "开启直播课堂失败"));
       }
     } finally {
       setStartingSession(false);
@@ -423,13 +444,9 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
     try {
       await endLiveSession(activeSession.public_id, targetOrgId);
       setActiveSessions((prev) => prev.filter((s) => s.public_id !== activeSession.public_id));
-      setStatusNotice("Live session ended cleanly.");
+      setStatusNotice("直播课堂已结束。");
     } catch (err: unknown) {
-      setPageError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to end live session",
-      );
+      setPageError(getLocalizedApiError(err, "结束直播课堂失败"));
     } finally {
       setEndingSession(false);
     }
@@ -446,13 +463,9 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
         { label: label ?? null, preview_asset_id: preview },
         targetOrgId,
       );
-      setStatusNotice(`Saved whiteboard snapshot #${snap.id} (${snap.page_count} page(s)).`);
+      setStatusNotice(`已保存白板快照 #${snap.id}（共 ${snap.page_count} 页）。`);
     } catch (err: unknown) {
-      setPageError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to save whiteboard snapshot",
-      );
+      setPageError(getLocalizedApiError(err, "保存白板快照失败"));
       throw err;
     }
   };
@@ -466,18 +479,23 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
 
   if (needsActingOrg) {
     return (
-      <div className="app-main">
-        <ActingOrgRequiredCard scopeLabel="Teaching Board" />
+      <div className="mx-auto w-full max-w-[1280px] px-4 py-8 sm:px-7">
+        <ActingOrgRequiredCard scopeLabel="教学看板" />
       </div>
     );
   }
 
   if (loading) {
     return (
-      <div className="app-main" data-testid="teaching-board-view">
-        <div className="card">
-          <p className="muted-note">Loading Teaching Board...</p>
-        </div>
+      <div
+        className="flex flex-1 items-center justify-center p-6"
+        data-testid="teaching-board-view"
+      >
+        <AppleCard variant="glass" className="w-full max-w-[400px] text-center">
+          <div className="text-[14px] font-medium text-[var(--apple-ink-secondary)]">
+            正在加载教学看板...
+          </div>
+        </AppleCard>
       </div>
     );
   }
@@ -496,62 +514,99 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
     null;
 
   return (
-    <div className="tb-root" data-testid="teaching-board-view">
+    <div
+      className="relative flex flex-1 flex-col bg-[var(--apple-canvas)] text-[var(--apple-ink)] lg:min-h-0 lg:overflow-hidden"
+      data-testid="teaching-board-view"
+      data-ws-status={liveState.connectionStatus}
+    >
       {activeSession ? (
-        <div className="tb-state-ribbon" data-testid="teaching-board-state-ribbon">
-          <div className="tb-ribbon-group">
-            <span className="tb-kv">
-              <span className="tb-kv-k">ws:</span>
-              <span className="tb-kv-v" data-testid="tb-ws-status">
-                {liveState.connectionStatus}
-              </span>
-            </span>
-            <span className="tb-kv">
-              <span className="tb-kv-k">local_view:</span>
-              <span className="tb-kv-v" data-testid="tb-local-view">
-                {workspaceMode}
-                {focusedStudent ? ` · focus:${focusedStudent.username}` : ""}
-              </span>
-            </span>
-            <span className="tb-kv">
-              <span className="tb-kv-k">broadcast_stage:</span>
+        <div
+          data-testid="teaching-board-state-ribbon"
+          className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-3.5 py-1 text-[12px]"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5">
               <span
-                className={`tb-kv-v${liveState.stage.mode !== "idle" ? " onair" : ""}`}
-                data-testid="tb-broadcast-state"
+                className={`h-2 w-2 rounded-full ${
+                  liveState.connectionStatus === "connected"
+                    ? "bg-[var(--apple-green)] shadow-[0_0_0_2px_rgba(36,138,61,0.22)]"
+                    : "bg-[var(--apple-orange)]"
+                }`}
+              />
+              <span className="text-[var(--apple-ink-secondary)]">连接</span>
+              <strong
+                data-testid="tb-ws-status"
+                data-ws-status={liveState.connectionStatus}
+                className="font-semibold text-[var(--apple-ink)]"
               >
-                {liveState.stage.mode}
-                {liveState.stage.mode === "showcase_code" || liveState.stage.mode === "split"
-                  ? ` (${formatStageDisplayLabel(liveState.stage)}${liveState.stage.anonymous ? ", anon" : ""})`
-                  : ""}
-              </span>
+                {formatWsStatusZh(liveState.connectionStatus)}
+              </strong>
             </span>
-            <span className="tb-kv">
-              <span className="tb-kv-k">sharing:</span>
-              <span className="tb-kv-v" data-testid="tb-sharing-count">
+
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-[var(--apple-ink-secondary)]">本地视图</span>
+              <strong
+                data-testid="tb-local-view"
+                data-workspace-mode={workspaceMode}
+                className="font-semibold text-[var(--apple-ink)]"
+              >
+                {formatWorkspaceModeZh(workspaceMode)}
+                {focusedStudent ? ` · 巡视：${focusedStudent.display_name}` : ""}
+              </strong>
+            </span>
+
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-[var(--apple-ink-secondary)]">广播舞台</span>
+              <strong
+                data-testid="tb-broadcast-state"
+                className={`font-semibold ${
+                  liveState.stage.mode !== "idle"
+                    ? "text-[#be123c] dark:text-[#fda4af]"
+                    : "text-[var(--apple-ink)]"
+                }`}
+              >
+                {formatStageModeShortZh(liveState.stage.mode)}
+                {liveState.stage.mode === "showcase_code" || liveState.stage.mode === "split"
+                  ? `（${formatStageAuthorLabelZh(liveState.stage)}${liveState.stage.anonymous ? "，匿名" : ""}）`
+                  : ""}
+              </strong>
+            </span>
+
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-[var(--apple-ink-secondary)]">共享人数</span>
+              <strong
+                data-testid="tb-sharing-count"
+                className="apple-tabular font-semibold text-[var(--apple-ink)]"
+              >
                 {rosterList.length}
-              </span>
+              </strong>
             </span>
           </div>
-          <div className="tb-ribbon-group">
-            <span className="tb-kv">
-              <span className="tb-kv-k">session:</span>
-              <span className="tb-kv-v" data-testid="tb-session-public-id">
-                {activeSession.public_id}
-              </span>
-            </span>
+
+          <div className="inline-flex items-center gap-1.5">
+            <span className="text-[var(--apple-ink-secondary)]">课堂 ID</span>
+            <code
+              data-testid="tb-session-public-id"
+              className="rounded-md bg-[var(--apple-surface-secondary)] px-1.5 py-0.5 font-mono text-[11.5px] font-medium text-[var(--apple-ink)]"
+            >
+              {activeSession.public_id}
+            </code>
           </div>
         </div>
       ) : null}
 
-      <div className="tb-topbar">
-        <div className="tb-topbar-group">
+      <div className="apple-glass-thick relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-3.5 py-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`tb-dot ${activeSession ? "tb-dot-live" : "tb-dot-warn"}`}
             aria-hidden="true"
+            className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+              activeSession
+                ? "bg-[var(--apple-green)] shadow-[0_0_0_3px_rgba(36,138,61,0.2)]"
+                : "bg-[var(--apple-orange)]"
+            }`}
           />
           <select
-            aria-label="Select teaching class"
-            className="select"
+            aria-label="选择授课班级"
             data-testid="teach-board-class-select"
             value={selectedClassId !== null ? String(selectedClassId) : ""}
             onChange={(event) => {
@@ -560,10 +615,15 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                 setSelectedClassId(nextId);
               }
             }}
+            className="h-8 min-w-[160px] max-w-[240px] cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] outline-none focus:border-[var(--apple-blue)]"
           >
-            {selectedClassId === null && classes.length > 0 && <option value="" disabled>Select a class</option>}
+            {selectedClassId === null && classes.length > 0 ? (
+              <option value="" disabled>
+                请选择班级
+              </option>
+            ) : null}
             {classes.length === 0 ? (
-              <option value="">No active classes</option>
+              <option value="">暂无可用班级</option>
             ) : (
               classes.map((cls) => {
                 const isLive = activeSessions.some(
@@ -571,74 +631,97 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                 );
                 return (
                   <option key={cls.id} value={String(cls.id)}>
-                    {cls.name} ({cls.student_count} students){isLive ? " · LIVE" : ""}
+                    {cls.name} ({cls.student_count} 名学生){isLive ? " · 直播中" : ""}
                   </option>
                 );
               })
             )}
           </select>
-          <span className="tb-route-pill">/teach/board</span>
         </div>
 
         {activeSession ? (
-          <div className="tb-topbar-group">
-            <div className="tb-segmented" role="tablist" aria-label="Teaching board workspace mode">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workspaceMode === "grid"}
-                className={workspaceMode === "grid" ? "active" : ""}
-                data-testid="board-mode-grid"
-                onClick={() => setWorkspaceMode("grid")}
-              >
-                Grid ({rosterList.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workspaceMode === "whiteboard"}
-                className={workspaceMode === "whiteboard" ? "active" : ""}
-                data-testid="board-mode-whiteboard"
-                onClick={() => setWorkspaceMode("whiteboard")}
-              >
-                Whiteboard
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workspaceMode === "split"}
-                className={workspaceMode === "split" ? "active" : ""}
-                data-testid="board-mode-split"
-                onClick={() => setWorkspaceMode("split")}
-              >
-                Split
-              </button>
-            </div>
+          <div
+            role="tablist"
+            aria-label="教学看板视图模式"
+            className="inline-flex items-center gap-0.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceMode === "grid"}
+              data-testid="board-mode-grid"
+              onClick={() => setWorkspaceMode("grid")}
+              className={`apple-tabular inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                workspaceMode === "grid"
+                  ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
+                  : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>代码网格（{rosterList.length}）</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceMode === "whiteboard"}
+              data-testid="board-mode-whiteboard"
+              onClick={() => setWorkspaceMode("whiteboard")}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                workspaceMode === "whiteboard"
+                  ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
+                  : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+              }`}
+            >
+              <PenTool className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>互动白板</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceMode === "split"}
+              data-testid="board-mode-split"
+              onClick={() => setWorkspaceMode("split")}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                workspaceMode === "split"
+                  ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
+                  : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+              }`}
+            >
+              <Columns2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>分屏</span>
+            </button>
           </div>
         ) : null}
 
-        <div className="tb-topbar-group">
+        <div className="flex flex-wrap items-center gap-2">
           {activeSession ? (
             <>
-              <button
+              <AppleButton
                 type="button"
-                className="tb-btn"
+                variant="secondary"
+                size="sm"
                 data-testid="open-attendance-modal-btn"
                 onClick={() => setLinkedAttendanceOpen(true)}
               >
-                {effectiveLinkedAttendanceId !== null
-                  ? `Attendance #${effectiveLinkedAttendanceId}`
-                  : "Start Attendance"}
-              </button>
-              <button
+                <ClipboardCheck className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>
+                  {effectiveLinkedAttendanceId !== null
+                    ? `课堂点名 #${effectiveLinkedAttendanceId}`
+                    : "发起点名"}
+                </span>
+              </AppleButton>
+              <AppleButton
                 type="button"
-                className="tb-btn tb-btn-danger-soft"
+                variant="danger"
+                size="sm"
                 data-testid="end-live-session-btn"
                 disabled={endingSession}
                 onClick={() => void handleEndSession()}
+                className={LIVE_DANGER_SOFT_BUTTON_CLASS}
               >
-                {endingSession ? "Ending..." : "End Session"}
-              </button>
+                <Power className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>{endingSession ? "正在结束..." : "结束课堂"}</span>
+              </AppleButton>
               <BroadcastStageController
                 stage={liveState.stage}
                 roster={rosterList}
@@ -647,23 +730,24 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
               />
             </>
           ) : (
-            <button
+            <AppleButton
               type="button"
-              className="tb-btn"
+              variant="secondary"
+              size="sm"
               onClick={() => void loadClassesAndSessions()}
             >
-              Refresh
-            </button>
+              <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>刷新</span>
+            </AppleButton>
           )}
         </div>
       </div>
 
       {pageError ? (
         <div
-          className="alert alert-danger"
           role="alert"
-          style={{ margin: "10px 14px 0" }}
           data-testid="teaching-board-error"
+          className={`mx-4 mt-2 shrink-0 rounded-2xl border px-4 py-2 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
         >
           {pageError}
         </div>
@@ -671,196 +755,232 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
 
       {liveState.lastError ? (
         <div
-          className="alert alert-danger"
           role="alert"
-          style={{
-            margin: "10px 14px 0",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
           data-testid="teaching-board-ws-error"
+          className={`mx-4 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
         >
           <span>
-            <strong>{liveState.lastError.code}:</strong> {liveState.lastError.message}
+            {localizeApiError(liveState.lastError.message, "实时同步出现异常", liveState.lastError.code)}
           </span>
-          <button
+          <AppleButton
             type="button"
-            className="tb-btn tb-btn-xs"
+            variant="ghost"
+            size="sm"
             onClick={() => dispatch({ kind: "local.clear_error" })}
+            className="!h-7 !px-2.5 !text-[#b31412] dark:!text-[#fca5a5]"
           >
-            Dismiss
-          </button>
+            <X className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>关闭</span>
+          </AppleButton>
         </div>
       ) : null}
 
       {statusNotice ? (
         <div
-          className="alert alert-success"
           role="status"
-          style={{
-            margin: "10px 14px 0",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
           data-testid="teaching-board-notice"
+          className={`mx-4 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.green}`}
         >
           <span>{statusNotice}</span>
-          <button
+          <AppleButton
             type="button"
-            className="tb-btn tb-btn-xs"
+            variant="ghost"
+            size="sm"
             onClick={() => setStatusNotice(null)}
+            className="!h-7 !px-2.5 !text-[#146c2e] dark:!text-[#6ee7b7]"
           >
-            Dismiss
-          </button>
+            <X className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>关闭</span>
+          </AppleButton>
         </div>
       ) : null}
 
       {!activeSession ? (
-        <div className="tb-launch-wrap">
-          <div className="tb-launch-card" data-testid="start-live-session-panel">
-            <div>
-              <h1 style={{ margin: "0 0 4px", fontSize: 19 }}>Start Live Teaching Session</h1>
-              <p className="muted-note" style={{ margin: 0 }}>
-                Monitor 1–60 opt-in students, inspect and annotate code privately, run teacher
-                Custom Run diagnostics, and publish a decoupled Broadcast Stage to{" "}
-                <span className="mono">/live/[sessionId]</span>.
-              </p>
+        <div className="flex flex-1 items-start justify-center overflow-y-auto px-4 py-8 sm:py-12">
+          <AppleCard
+            variant="glass"
+            data-testid="start-live-session-panel"
+            className="flex w-full max-w-[580px] flex-col gap-5 !rounded-[26px] !p-6 sm:!p-8"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <Radio className="h-5 w-5" strokeWidth={1.8} />
+                </span>
+                <h1 className="apple-display text-[22px] font-semibold text-[var(--apple-ink)]">
+                  开启直播课堂
+                </h1>
+              </div>
+              {selectedClass ? (
+                <LiveBadge tone="blue">{selectedClass.student_count} 名学生</LiveBadge>
+              ) : null}
             </div>
 
             {selectedClass ? (
-              <>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
-                  <span>Session Title (optional)</span>
+              <div className="flex flex-col gap-4">
+                <label className="flex flex-col gap-1.5 text-[13px]">
+                  <span className="font-medium text-[var(--apple-ink-secondary)]">
+                    课堂标题（可选）
+                  </span>
                   <input
                     type="text"
-                    className="input"
                     data-testid="live-session-title-input"
-                    placeholder={`e.g. ${selectedClass.name} Live Lab`}
+                    placeholder={`例如：${selectedClass.name} 算法实训课`}
                     value={startTitle}
                     onChange={(event) => setStartTitle(event.target.value)}
+                    className="h-11 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
                   />
                 </label>
 
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
-                  <span>Resume Whiteboard Snapshot (optional, last 30 days)</span>
-                  <select
-                    className="select"
-                    data-testid="live-session-resume-snapshot-select"
-                    value={resumeSnapshotId}
-                    onChange={(event) => setResumeSnapshotId(event.target.value)}
-                  >
-                    <option value="">Start with a blank whiteboard</option>
-                    {snapshots.map((snap) => (
-                      <option key={snap.id} value={String(snap.id)}>
-                        #{snap.id} · {snap.label || snap.snapshot_type} ({snap.page_count}p ·{" "}
-                        {new Date(snap.created_at).toLocaleString()})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {selectedClassId && snapshots.length > 0 && <Link href={`/classes/${selectedClassId}/whiteboard-snapshots`}>Review whiteboard snapshots</Link>}
+                <div className="flex flex-col gap-2">
+                  <label className="flex flex-col gap-1.5 text-[13px]">
+                    <span className="font-medium text-[var(--apple-ink-secondary)]">
+                      恢复白板快照（近 30 天，可选）
+                    </span>
+                    <select
+                      data-testid="live-session-resume-snapshot-select"
+                      value={resumeSnapshotId}
+                      onChange={(event) => setResumeSnapshotId(event.target.value)}
+                      className="h-11 w-full cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
+                    >
+                      <option value="">从空白白板开始</option>
+                      {snapshots.map((snap) => (
+                        <option key={snap.id} value={String(snap.id)}>
+                          #{snap.id} · {snap.label || formatSnapshotTypeZh(snap.snapshot_type).label}（
+                          {snap.page_count} 页 · {new Date(snap.created_at).toLocaleString("zh-CN")}）
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-                <div
-                  style={{
-                    border: "1px solid var(--border)",
-                    borderRadius: 8,
-                    padding: 12,
-                    background: "var(--bg-subtle)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                  }}
-                >
-                  <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                  {selectedClassId && snapshots.length > 0 ? (
+                    <div>
+                      <Link
+                        href={`/classes/${selectedClassId}/whiteboard-snapshots`}
+                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0055b3] hover:underline dark:text-[#60a5fa]"
+                      >
+                        <span>查看班级白板快照（{snapshots.length}）</span>
+                        <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                      </Link>
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-col gap-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4">
+                  <label className="flex cursor-pointer items-center gap-2.5 text-[13.5px] font-semibold text-[var(--apple-ink)]">
                     <input
                       type="checkbox"
                       data-testid="start-with-attendance-checkbox"
                       checked={startWithAttendance}
                       onChange={(event) => setStartWithAttendance(event.target.checked)}
+                      className="h-4 w-4 accent-[var(--apple-blue)]"
                     />
-                    <strong>Also start linked Attendance Session</strong>
+                    <span>同步发起课堂点名</span>
                   </label>
+
                   {startWithAttendance ? (
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                      <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                        <span>Duration (minutes)</span>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="flex flex-col gap-1.5 text-[12.5px]">
+                        <span className="font-medium text-[var(--apple-ink-secondary)]">
+                          有效时长（分钟）
+                        </span>
                         <input
                           type="number"
-                          className="input"
                           min={1}
                           max={240}
                           value={startAttendanceDuration}
                           onChange={(event) => setStartAttendanceDuration(event.target.value)}
+                          className="apple-tabular h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                         />
                       </label>
-                      <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                        <span>Late grace (minutes)</span>
+                      <label className="flex flex-col gap-1.5 text-[12.5px]">
+                        <span className="font-medium text-[var(--apple-ink-secondary)]">
+                          迟到宽限（分钟）
+                        </span>
                         <input
                           type="number"
-                          className="input"
                           min={0}
                           max={120}
                           value={startAttendanceGrace}
                           onChange={(event) => setStartAttendanceGrace(event.target.value)}
+                          className="apple-tabular h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                         />
                       </label>
                     </div>
                   ) : null}
                 </div>
 
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-                  <button
+                <div className="flex justify-end pt-1">
+                  <AppleButton
                     type="button"
-                    className="tb-btn tb-btn-primary"
+                    variant="primary"
+                    size="lg"
                     data-testid="start-live-session-btn"
                     disabled={startingSession}
                     onClick={() => void handleStartSession()}
                   >
-                    {startingSession ? "Starting..." : `Start Live Session for ${selectedClass.name}`}
-                  </button>
+                    <Play className="h-4 w-4" strokeWidth={2} />
+                    <span>
+                      {startingSession ? "正在开启..." : `开启 ${selectedClass.name} 直播课堂`}
+                    </span>
+                  </AppleButton>
                 </div>
-              </>
+              </div>
             ) : (
-              <p className="muted-note">
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+              >
                 {initialClassId !== undefined
-                  ? "The requested class is unavailable."
-                  : "You are not assigned to any active class yet. Create or assign a class first."}
-              </p>
+                  ? "所选班级不可用"
+                  : "当前尚未分配可用授课班级，请先创建或加入班级"}
+              </div>
             )}
-          </div>
+          </AppleCard>
         </div>
       ) : (
         <div
-          className={workspaceMode === "split" ? "tb-split-panes" : "tb-workspace-body"}
+          className={
+            workspaceMode === "split"
+              ? "grid flex-1 grid-cols-1 lg:h-full lg:min-h-0 lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden"
+              : "relative flex flex-1 flex-col lg:h-full lg:min-h-0 lg:overflow-hidden"
+          }
           data-testid={workspaceMode === "split" ? "board-split-view" : undefined}
         >
-          {workspaceMode === "split" && (splitTargetStudent ? (
-            <FocusDrawer
-              inline
-              sessionPublicId={activeSession.public_id}
-              student={splitTargetStudent}
-              snapshot={liveState.codeByStudentId[splitTargetStudent.student_id] ?? null}
-              annotations={liveState.annotationsByStudentId[splitTargetStudent.student_id] ?? []}
-              stage={liveState.stage}
-              myConnId={liveState.teacherSelf.conn_id}
-              myUserId={user.id}
-              actingOrgId={targetOrgId}
-              wsClient={wsClientRef.current}
-              roster={rosterList}
-              onSwitchStudent={(sid) => setFocusedStudentId(sid)}
-              onPromoteStage={(mode, opts) => handleSetStage(mode, opts)}
-            />
-          ) : (
-            <div className="tb-wb-canvas-placeholder">
-              <strong>No sharing student selected</strong>
-              <p style={{ margin: 0, fontSize: 13 }}>
-                Once a student opts in to share code, their Focus Editor appears here side-by-side
-                with the Live Whiteboard.
-              </p>
+          {workspaceMode === "split" ? (
+            <div className="flex min-h-[360px] min-w-0 flex-col border-b border-[var(--apple-glass-border)] lg:h-full lg:min-h-0 lg:overflow-hidden lg:border-r lg:border-b-0">
+              {splitTargetStudent ? (
+                <FocusDrawer
+                  inline
+                  sessionPublicId={activeSession.public_id}
+                  student={splitTargetStudent}
+                  snapshot={liveState.codeByStudentId[splitTargetStudent.student_id] ?? null}
+                  annotations={liveState.annotationsByStudentId[splitTargetStudent.student_id] ?? []}
+                  stage={liveState.stage}
+                  myConnId={liveState.teacherSelf.conn_id}
+                  myUserId={user.id}
+                  actingOrgId={targetOrgId}
+                  wsClient={wsClientRef.current}
+                  roster={rosterList}
+                  onSwitchStudent={(sid) => setFocusedStudentId(sid)}
+                  onPromoteStage={(mode, opts) => handleSetStage(mode, opts)}
+                />
+              ) : (
+                <div
+                  data-ui-state="empty"
+                  className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center"
+                >
+                  <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)]">
+                    <Monitor className="h-5 w-5" strokeWidth={1.8} />
+                  </span>
+                  <strong className="text-[15px] font-semibold text-[var(--apple-ink)]">
+                    暂无共享代码的学生
+                  </strong>
+                </div>
+              )}
             </div>
-          ))}
+          ) : null}
+
           <WhiteboardStageSlot
             key={`${activeSession.public_id}:${liveState.stateSyncGeneration}`}
             sessionPublicId={activeSession.public_id}
@@ -877,7 +997,8 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
               handleSetStage(liveState.stage.mode === "whiteboard" ? "idle" : "whiteboard")
             }
           />
-          {workspaceMode === "grid" && (
+
+          {workspaceMode === "grid" ? (
             <>
               <LiveGridPanel
                 gridView={gridView}
@@ -900,24 +1021,27 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                 onInviteStudent={(sid, msg) => wsClientRef.current?.sendShareInvite(sid, msg)}
               />
 
-              {focusedStudent ? (
-                <FocusDrawer
-                  sessionPublicId={activeSession.public_id}
-                  student={focusedStudent}
-                  snapshot={liveState.codeByStudentId[focusedStudent.student_id] ?? null}
-                  annotations={liveState.annotationsByStudentId[focusedStudent.student_id] ?? []}
-                  stage={liveState.stage}
-                  myConnId={liveState.teacherSelf.conn_id}
-                  myUserId={user.id}
-                  actingOrgId={targetOrgId}
-                  wsClient={wsClientRef.current}
-                  onClose={() => setFocusedStudentId(null)}
-                  onPromoteStage={(mode, opts) => handleSetStage(mode, opts)}
-                  onEnterSplitMode={() => setWorkspaceMode("split")}
-                />
-              ) : null}
+              <AnimatePresence>
+                {focusedStudent ? (
+                  <FocusDrawer
+                    key={focusedStudent.student_id}
+                    sessionPublicId={activeSession.public_id}
+                    student={focusedStudent}
+                    snapshot={liveState.codeByStudentId[focusedStudent.student_id] ?? null}
+                    annotations={liveState.annotationsByStudentId[focusedStudent.student_id] ?? []}
+                    stage={liveState.stage}
+                    myConnId={liveState.teacherSelf.conn_id}
+                    myUserId={user.id}
+                    actingOrgId={targetOrgId}
+                    wsClient={wsClientRef.current}
+                    onClose={() => setFocusedStudentId(null)}
+                    onPromoteStage={(mode, opts) => handleSetStage(mode, opts)}
+                    onEnterSplitMode={() => setWorkspaceMode("split")}
+                  />
+                ) : null}
+              </AnimatePresence>
             </>
-          )}
+          ) : null}
         </div>
       )}
 
@@ -940,7 +1064,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                   : sess,
               ),
             );
-            setStatusNotice(`Linked attendance session #${detail.id} started (code: ${detail.checkin_code}).`);
+            setStatusNotice(`已开启课堂点名 #${detail.id}（签到码：${detail.checkin_code}）。`);
           }}
         />
       ) : null}
