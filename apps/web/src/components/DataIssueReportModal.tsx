@@ -1,10 +1,14 @@
 "use client";
 
+import { AnimatePresence, motion } from "motion/react";
+import { Flag, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
-import { ApiClientError, createDataIssueReport } from "@/lib/api-client";
-import { DATA_ISSUE_REASON_LABELS } from "@/lib/governance-domain";
+import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import { createDataIssueReport, getLocalizedApiError } from "@/lib/api-client";
 import type { SubmissionSummary } from "@/lib/submission-api";
+import { formatSubmissionStatusZh } from "@/lib/submission-status";
 import type { DataIssueReasonCategory, DataIssueReportCreateResponse } from "@/lib/types";
 
 export interface DataIssueReportModalProps {
@@ -18,13 +22,21 @@ export interface DataIssueReportModalProps {
   onSubmitted?: (result: DataIssueReportCreateResponse) => void;
 }
 
-const REASON_OPTIONS: DataIssueReasonCategory[] = [
+const REASON_OPTIONS: readonly DataIssueReasonCategory[] = [
   "wrong_output",
   "invalid_input",
   "time_limit",
   "spj_needed",
   "other",
 ];
+
+const REASON_LABELS_ZH: Readonly<Record<DataIssueReasonCategory, string>> = {
+  wrong_output: "标准输出有误",
+  invalid_input: "输入数据不合法",
+  time_limit: "时间限制过紧",
+  spj_needed: "需要 SPJ 自定义评测",
+  other: "其他数据问题",
+};
 
 export function DataIssueReportModal({
   open,
@@ -61,20 +73,29 @@ export function DataIssueReportModal({
     }
   }, [open, submissionIdInput, submissions]);
 
-  if (!open) {
-    return null;
-  }
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, submitting, onClose]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const parsedSubId = Number.parseInt(submissionIdInput.trim(), 10);
     if (!Number.isInteger(parsedSubId) || parsedSubId <= 0) {
-      setError("Select or enter a valid submission ID for this problem.");
+      setError("请选择或输入有效的提交 ID");
       return;
     }
     const cleanedDesc = description.trim();
     if (!cleanedDesc) {
-      setError("Describe the suspected test data issue.");
+      setError("请描述发现的测试数据问题");
       return;
     }
 
@@ -93,131 +114,175 @@ export function DataIssueReportModal({
       onSubmitted?.(created);
       onClose();
     } catch (err: unknown) {
-      setError(
-        err instanceof ApiClientError
-          ? `${err.message} (${err.code})`
-          : "Failed to submit data issue report",
-      );
+      setError(getLocalizedApiError(err, "提交数据报错失败，请稍后重试"));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Report Test Data Issue"
-      data-testid="data-issue-report-modal"
-      onClick={(event) => {
-        if (event.target === event.currentTarget && !submitting) {
-          onClose();
-        }
-      }}
-    >
-      <div className="modal-card" style={{ maxWidth: 520 }}>
-        <div className="card-header-row" style={{ marginBottom: 12 }}>
-          <div>
-            <h2 className="section-heading" style={{ marginBottom: 2 }}>
-              Report Test Data Issue
-            </h2>
-            <p className="muted-note" style={{ margin: 0 }}>
-              {problemCode} · {problemTitle}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={submitting}
-            onClick={onClose}
+    <AnimatePresence>
+      {open ? (
+        <motion.div
+          key="data-issue-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="数据报错"
+          data-testid="data-issue-report-modal"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !submitting) {
+              onClose();
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={APPLE_SPRING_DEFAULT}
+            onClick={(event) => event.stopPropagation()}
+            className="apple-glass-thick w-full max-w-[540px] overflow-hidden rounded-[24px] border shadow-[var(--apple-shadow-float)]"
           >
-            Close
-          </button>
-        </div>
-
-        {error ? (
-          <div className="alert alert-danger" role="alert" style={{ marginBottom: 12 }}>
-            {error}
-          </div>
-        ) : null}
-
-        <form className="form-stack" onSubmit={(event) => void handleSubmit(event)}>
-          <div className="field">
-            <label htmlFor="data-issue-submission-id">Reference Submission</label>
-            {submissions.length > 0 ? (
-              <select
-                id="data-issue-submission-id"
-                className="select mono"
-                data-testid="data-issue-submission-select"
-                value={submissionIdInput}
-                onChange={(event) => setSubmissionIdInput(event.target.value)}
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--apple-glass-border)] px-6 py-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Flag className="h-4 w-4 text-[var(--apple-orange)]" strokeWidth={1.8} />
+                  <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
+                    数据报错
+                  </h2>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <AppleBadge tone="blue" className="font-mono">
+                    {problemCode}
+                  </AppleBadge>
+                  <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
+                    {problemTitle}
+                  </span>
+                </div>
+              </div>
+              <AppleButton
+                variant="secondary"
+                size="sm"
+                disabled={submitting}
+                aria-label="关闭数据报错窗口"
+                onClick={onClose}
               >
-                {submissions.map((sub) => (
-                  <option key={sub.id} value={String(sub.id)}>
-                    #{sub.id} · {sub.verdict ?? sub.status} · {sub.language} (bundle v
-                    {sub.bundle_version})
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                id="data-issue-submission-id"
-                className="input mono"
-                inputMode="numeric"
-                placeholder="Enter your submission ID"
-                data-testid="data-issue-submission-input"
-                value={submissionIdInput}
-                onChange={(event) => setSubmissionIdInput(event.target.value)}
-              />
-            )}
-          </div>
+                <X className="h-4 w-4" strokeWidth={1.8} />
+                <span>关闭</span>
+              </AppleButton>
+            </div>
 
-          <div className="field">
-            <label htmlFor="data-issue-reason">Issue Category</label>
-            <select
-              id="data-issue-reason"
-              className="select"
-              data-testid="data-issue-reason-select"
-              value={reasonCategory}
-              onChange={(event) => setReasonCategory(event.target.value as DataIssueReasonCategory)}
+            <form
+              className="space-y-4 px-6 py-5"
+              onSubmit={(event) => void handleSubmit(event)}
             >
-              {REASON_OPTIONS.map((cat) => (
-                <option key={cat} value={cat}>
-                  {DATA_ISSUE_REASON_LABELS[cat]}
-                </option>
-              ))}
-            </select>
-          </div>
+              {error ? (
+                <div
+                  role="alert"
+                  className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-red)]"
+                >
+                  {error}
+                </div>
+              ) : null}
 
-          <div className="field">
-            <label htmlFor="data-issue-description">Details</label>
-            <textarea
-              id="data-issue-description"
-              className="md-textarea"
-              rows={4}
-              placeholder="Explain which case or constraint appears inconsistent with the statement."
-              data-testid="data-issue-description-input"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-            />
-          </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="data-issue-submission-id"
+                  className="block text-[13px] font-semibold text-[var(--apple-ink)]"
+                >
+                  关联提交记录
+                </label>
+                {submissions.length > 0 ? (
+                  <select
+                    id="data-issue-submission-id"
+                    data-testid="data-issue-submission-select"
+                    value={submissionIdInput}
+                    onChange={(event) => setSubmissionIdInput(event.target.value)}
+                    className="h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 font-mono text-[13px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]"
+                  >
+                    {submissions.map((sub) => (
+                      <option key={sub.id} value={String(sub.id)}>
+                        #{sub.id} · {formatSubmissionStatusZh(sub.verdict, sub.status)} ·{" "}
+                        {sub.language}（数据包 v{sub.bundle_version}）
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id="data-issue-submission-id"
+                    inputMode="numeric"
+                    placeholder="请输入关联的提交 ID"
+                    data-testid="data-issue-submission-input"
+                    value={submissionIdInput}
+                    onChange={(event) => setSubmissionIdInput(event.target.value)}
+                    className="h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 font-mono text-[13px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]"
+                  />
+                )}
+              </div>
 
-          <div className="row-actions" style={{ justifyContent: "flex-end" }}>
-            <button type="button" className="btn" disabled={submitting} onClick={onClose}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={submitting}
-              data-testid="data-issue-submit-btn"
-            >
-              {submitting ? "Submitting..." : "Submit Report"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="data-issue-reason"
+                  className="block text-[13px] font-semibold text-[var(--apple-ink)]"
+                >
+                  问题类型
+                </label>
+                <select
+                  id="data-issue-reason"
+                  data-testid="data-issue-reason-select"
+                  value={reasonCategory}
+                  onChange={(event) =>
+                    setReasonCategory(event.target.value as DataIssueReasonCategory)
+                  }
+                  className="h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]"
+                >
+                  {REASON_OPTIONS.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {REASON_LABELS_ZH[cat]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="data-issue-description"
+                  className="block text-[13px] font-semibold text-[var(--apple-ink)]"
+                >
+                  详细说明
+                </label>
+                <textarea
+                  id="data-issue-description"
+                  rows={4}
+                  placeholder="请说明异常测试点、数据范围冲突或预期输出差异"
+                  data-testid="data-issue-description-input"
+                  value={description}
+                  onChange={(event) => setDescription(event.target.value)}
+                  className="w-full resize-y rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <AppleButton variant="secondary" disabled={submitting} onClick={onClose}>
+                  取消
+                </AppleButton>
+                <AppleButton
+                  type="submit"
+                  variant="primary"
+                  disabled={submitting}
+                  data-testid="data-issue-submit-btn"
+                >
+                  {submitting ? "正在提交..." : "提交报错"}
+                </AppleButton>
+              </div>
+            </form>
+          </motion.div>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
   );
 }

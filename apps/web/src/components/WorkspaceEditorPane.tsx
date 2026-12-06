@@ -1,5 +1,14 @@
 "use client";
 
+import { AnimatePresence, motion } from "motion/react";
+import {
+  AlertTriangle,
+  BookMarked,
+  Play,
+  RotateCcw,
+  Save,
+  Send,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -17,7 +26,9 @@ import {
   SubmissionStatusPanel,
   type SubmissionPhase,
 } from "@/components/SubmissionStatusPanel";
-import { ApiClientError, isAbortError } from "@/lib/api-client";
+import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import { ApiClientError, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   createCustomRun,
   customRunEventsUrl,
@@ -428,7 +439,7 @@ export function WorkspaceEditorPane({
     if (utf8ByteLength(snapshotContent) > WORKSPACE_MAX_FILE_BYTES) {
       updateSaveState({
         kind: "error",
-        message: `File size exceeds maximum ${formatByteSize(WORKSPACE_MAX_FILE_BYTES)}.`,
+        message: `文件大小超过上限 ${formatByteSize(WORKSPACE_MAX_FILE_BYTES)}`,
       });
       return null;
     }
@@ -523,11 +534,10 @@ export function WorkspaceEditorPane({
           updateSaveState({ kind: "conflict", serverState: conflict });
           return null;
         }
-        const message =
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Failed to save file";
-        updateSaveState({ kind: "error", message });
+        updateSaveState({
+          kind: "error",
+          message: getLocalizedApiError(err, "保存文件失败"),
+        });
         return null;
       } finally {
         inFlightPromiseRef.current = null;
@@ -733,11 +743,7 @@ export function WorkspaceEditorPane({
       setRecoverableDraft(null);
       onFileUpdatedRef.current?.(saved);
     } catch (err: unknown) {
-      setActionError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Force overwrite failed",
-      );
+      setActionError(getLocalizedApiError(err, "强制覆盖失败"));
     } finally {
       setActionBusy(false);
     }
@@ -781,15 +787,11 @@ export function WorkspaceEditorPane({
       }
       onFileMaterializedRef.current?.(copy);
     } catch (err: unknown) {
-      setActionError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to save conflict copy",
-      );
+      setActionError(getLocalizedApiError(err, "另存副本失败"));
     } finally {
       setActionBusy(false);
     }
-  }, [saveState, scheduleAutoSave, updateSaveState, userId]);
+  }, [saveState, updateSaveState, userId]);
 
   const applySameFamilyLanguage = useCallback(
     async (targetLang: WorkspaceLanguage) => {
@@ -819,11 +821,7 @@ export function WorkspaceEditorPane({
         fileRef.current = { ...currentFile, node: updatedNode };
         onNodePatchedRef.current?.(updatedNode);
       } catch (err: unknown) {
-        setActionError(
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Failed to switch language",
-        );
+        setActionError(getLocalizedApiError(err, "切换语言失败"));
       } finally {
         setActionBusy(false);
       }
@@ -889,11 +887,7 @@ export function WorkspaceEditorPane({
       setPendingLanguageSwitch(null);
       onNodePatchedRef.current?.(updatedNode);
     } catch (err: unknown) {
-      setActionError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to rename file extension",
-      );
+      setActionError(getLocalizedApiError(err, "修改扩展名并切换语言失败"));
     } finally {
       setActionBusy(false);
     }
@@ -945,11 +939,7 @@ export function WorkspaceEditorPane({
       setPendingLanguageSwitch(null);
       onFileMaterializedRef.current?.(created);
     } catch (err: unknown) {
-      setActionError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to create file for target language",
-      );
+      setActionError(getLocalizedApiError(err, "创建目标语言文件失败"));
     } finally {
       setActionBusy(false);
     }
@@ -1168,7 +1158,10 @@ export function WorkspaceEditorPane({
             return;
           }
           if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
-            setRunPhase({ kind: "error", message: err.message });
+            setRunPhase({
+              kind: "error",
+              message: getLocalizedApiError(err, "获取自测运行结果失败"),
+            });
             return;
           }
         }
@@ -1178,7 +1171,7 @@ export function WorkspaceEditorPane({
         if (Date.now() - startedAt >= POLL_FALLBACK_MAX_MS) {
           setRunPhase({
             kind: "error",
-            message: "Timed out waiting for custom run result. Try running again.",
+            message: "等待自测运行结果超时，请重试。",
           });
           return;
         }
@@ -1203,7 +1196,7 @@ export function WorkspaceEditorPane({
 
     const readSaveState = (): WorkspaceSaveState => saveStateRef.current;
     const conflictMessage =
-      "Version conflict detected. Resolve the conflict (Load Latest, Force Overwrite, or Save as Copy) before running.";
+      "检测到版本冲突，请先处理冲突（加载最新版本、强制覆盖或另存为副本）后再自测运行。";
 
     const preRunSaveState = readSaveState();
     if (preRunSaveState.kind === "conflict") {
@@ -1234,12 +1227,10 @@ export function WorkspaceEditorPane({
       }
       if (saved === null || postSaveState.kind === "error") {
         const reason =
-          postSaveState.kind === "error"
-            ? postSaveState.message
-            : "Workspace changes could not be saved.";
+          postSaveState.kind === "error" ? postSaveState.message : "工作区变更未能保存";
         setRunPhase({
           kind: "error",
-          message: `Cannot run until changes are saved: ${reason}`,
+          message: `保存未完成，无法自测运行：${reason}`,
         });
         return;
       }
@@ -1247,7 +1238,10 @@ export function WorkspaceEditorPane({
     }
 
     const activeProblemId =
-      savedSnapshot?.node.problem_id ?? fileRef.current?.node.problem_id ?? lazyProblemRef.current?.id ?? null;
+      savedSnapshot?.node.problem_id ??
+      fileRef.current?.node.problem_id ??
+      lazyProblemRef.current?.id ??
+      null;
     const runSourceCode = savedSnapshot ? savedSnapshot.content : contentRef.current;
     const runLanguage = savedSnapshot
       ? normalizeWorkspaceLanguage(savedSnapshot.node.language)
@@ -1355,16 +1349,16 @@ export function WorkspaceEditorPane({
       runAbortRef.current = null;
       if (err instanceof ApiClientError) {
         const suffix =
-          err.status === 429 && err.retryAfter ? ` (retry after ${err.retryAfter}s)` : "";
+          err.status === 429 && err.retryAfter ? `（请 ${err.retryAfter} 秒后重试）` : "";
         setRunPhase({
           kind: "error",
-          message: `${err.message}${suffix}`,
+          message: `${getLocalizedApiError(err, "发起自测运行失败")}${suffix}`,
           retryAfterSeconds: err.retryAfter,
         });
       } else {
         setRunPhase({
           kind: "error",
-          message: err instanceof Error ? err.message : "Failed to start custom run",
+          message: getLocalizedApiError(err, "发起自测运行失败"),
         });
       }
     }
@@ -1435,7 +1429,10 @@ export function WorkspaceEditorPane({
             return;
           }
           if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
-            setSubmissionPhase({ kind: "error", message: err.message });
+            setSubmissionPhase({
+              kind: "error",
+              message: getLocalizedApiError(err, "获取提交评测状态失败"),
+            });
             return;
           }
         }
@@ -1445,7 +1442,7 @@ export function WorkspaceEditorPane({
         if (Date.now() - startedAt >= SUBMISSION_POLL_MAX_MS) {
           setSubmissionPhase({
             kind: "error",
-            message: "Timed out waiting for submission verdict. Check submission history.",
+            message: "等待评测结果超时，请在提交记录中查看进度。",
           });
           return;
         }
@@ -1473,7 +1470,7 @@ export function WorkspaceEditorPane({
 
     const readSaveState = (): WorkspaceSaveState => saveStateRef.current;
     const conflictMessage =
-      "Version conflict detected. Resolve the conflict (Load Latest, Force Overwrite, or Save as Copy) before submitting.";
+      "检测到版本冲突，请先处理冲突（加载最新版本、强制覆盖或另存为副本）后再提交评测。";
 
     const preSubmitSaveState = readSaveState();
     if (preSubmitSaveState.kind === "conflict") {
@@ -1508,12 +1505,10 @@ export function WorkspaceEditorPane({
       }
       if (saved === null || postSaveState.kind === "error") {
         const reason =
-          postSaveState.kind === "error"
-            ? postSaveState.message
-            : "Workspace changes could not be saved.";
+          postSaveState.kind === "error" ? postSaveState.message : "工作区变更未能保存";
         setSubmissionPhase({
           kind: "error",
-          message: `Cannot submit until changes are saved: ${reason}`,
+          message: `保存未完成，无法提交评测：${reason}`,
         });
         return;
       }
@@ -1653,16 +1648,16 @@ export function WorkspaceEditorPane({
       subAbortRef.current = null;
       if (err instanceof ApiClientError) {
         const suffix =
-          err.status === 429 && err.retryAfter ? ` (retry after ${err.retryAfter}s)` : "";
+          err.status === 429 && err.retryAfter ? `（请 ${err.retryAfter} 秒后重试）` : "";
         setSubmissionPhase({
           kind: "error",
-          message: `${err.message}${suffix}`,
+          message: `${getLocalizedApiError(err, "提交代码失败")}${suffix}`,
           retryAfterSeconds: err.retryAfter,
         });
       } else {
         setSubmissionPhase({
           kind: "error",
-          message: err instanceof Error ? err.message : "Failed to submit solution",
+          message: getLocalizedApiError(err, "提交代码失败"),
         });
       }
     }
@@ -1678,7 +1673,7 @@ export function WorkspaceEditorPane({
   const displayPath = file
     ? file.node.path
     : lazyProblem
-      ? `Problems/${buildProblemSolutionFilename(lazyProblem.problem_code, language)}`
+      ? buildProblemSolutionFilename(lazyProblem.problem_code, language)
       : "";
 
   const modelPath = file
@@ -1690,15 +1685,24 @@ export function WorkspaceEditorPane({
   const saveIndicatorText =
     saveState.kind === "saved"
       ? file
-        ? "Saved"
-        : "Not saved yet"
+        ? "已保存"
+        : "尚未保存"
       : saveState.kind === "unsaved"
-        ? "Unsaved changes"
+        ? "未保存"
         : saveState.kind === "saving"
-          ? "Saving..."
+          ? "保存中..."
           : saveState.kind === "conflict"
-            ? "Conflict"
-            : "Save failed";
+            ? "版本冲突"
+            : "保存失败";
+
+  const saveBadgeTone =
+    saveState.kind === "saved"
+      ? "green"
+      : saveState.kind === "unsaved"
+        ? "orange"
+        : saveState.kind === "saving"
+          ? "blue"
+          : "red";
 
   const monacoInsertRef = useRef<((snippet: string) => boolean) | null>(null);
 
@@ -1723,23 +1727,30 @@ export function WorkspaceEditorPane({
   const showTemplateHook = shouldShowTemplateInsertButton(policyHooks);
 
   return (
-    <div className="ws-editor-column" data-testid="workspace-editor-pane">
-      <div className="ws-editor-toolbar">
-        <div className="ws-editor-toolbar-group">
+    <div
+      data-testid="workspace-editor-pane"
+      className="flex min-h-[480px] flex-1 flex-col bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden"
+    >
+      <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {headerLeftSlot}
           {!headerLeftSlot && displayPath ? (
-            <span className="ws-file-crumb" title={displayPath} data-testid="editor-file-path">
+            <span
+              title={displayPath}
+              data-testid="editor-file-path"
+              className="max-w-[280px] truncate font-mono text-[12.5px] font-semibold text-[var(--apple-ink)]"
+            >
               {displayPath}
             </span>
           ) : null}
 
           <select
-            aria-label="Editor language"
+            aria-label="选择编程语言"
             data-testid="workspace-language-select"
-            className="ws-select"
             value={language}
             disabled={actionBusy}
             onChange={(event) => handleLanguageSelect(event.target.value as WorkspaceLanguage)}
+            className="h-8 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[12.5px] font-medium text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)]"
           >
             {WORKSPACE_LANGUAGE_ORDER.map((langId) => (
               <option key={langId} value={langId}>
@@ -1749,22 +1760,34 @@ export function WorkspaceEditorPane({
           </select>
 
           {isCpp ? (
-            <div className="ws-pill-group" role="group" aria-label="C++ standard">
+            <div
+              role="group"
+              aria-label="C++ 标准"
+              className="inline-flex items-center rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
+            >
               <button
                 type="button"
-                className={`ws-pill-btn${language === "cpp17" ? " active" : ""}`}
                 data-testid="cpp-std-cpp17"
                 disabled={actionBusy}
                 onClick={() => handleLanguageSelect("cpp17")}
+                className={`cursor-pointer rounded-md px-2 py-0.5 text-[11.5px] font-semibold transition-colors ${
+                  language === "cpp17"
+                    ? "bg-[var(--apple-blue)] text-white"
+                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                }`}
               >
                 C++17
               </button>
               <button
                 type="button"
-                className={`ws-pill-btn${language === "cpp20" ? " active" : ""}`}
                 data-testid="cpp-std-cpp20"
                 disabled={actionBusy}
                 onClick={() => handleLanguageSelect("cpp20")}
+                className={`cursor-pointer rounded-md px-2 py-0.5 text-[11.5px] font-semibold transition-colors ${
+                  language === "cpp20"
+                    ? "bg-[var(--apple-blue)] text-white"
+                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                }`}
               >
                 C++20
               </button>
@@ -1772,15 +1795,15 @@ export function WorkspaceEditorPane({
           ) : null}
 
           {langSpec.filenameHint ? (
-            <span className="ws-hint-chip" data-testid="java-filename-hint">
-              {langSpec.filenameHint}
-            </span>
+            <AppleBadge tone="blue" data-testid="java-filename-hint" className="font-mono">
+              编译入口：Java 主类
+            </AppleBadge>
           ) : null}
 
           {showTemplateHook ? (
-            <button
-              type="button"
-              className="ws-btn"
+            <AppleButton
+              variant="secondary"
+              size="sm"
               data-testid="workspace-insert-template-btn"
               onClick={() => {
                 if (policyHooks.isInActiveExam || policyHooks.isWorkspaceTreeLocked) {
@@ -1788,124 +1811,166 @@ export function WorkspaceEditorPane({
                 }
                 policyHooks.onInsertTemplate?.(contentRef.current);
               }}
+              className="!h-8 !rounded-lg !px-2.5 !text-[12px]"
             >
-              Insert Template
-            </button>
+              <BookMarked className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
+              <span>插入模板</span>
+            </AppleButton>
           ) : null}
         </div>
 
-        <div className="ws-editor-toolbar-group">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span
-            className={`ws-save-badge ${saveState.kind}`}
             data-testid="workspace-save-indicator"
             data-save-state={saveState.kind}
+            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold whitespace-nowrap ${
+              saveBadgeTone === "green"
+                ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
+                : saveBadgeTone === "orange"
+                  ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
+                  : saveBadgeTone === "blue"
+                    ? "bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]"
+                    : "bg-[var(--apple-red-soft)] text-[var(--apple-red)]"
+            }`}
           >
             {saveIndicatorText}
           </span>
-          <button
-            type="button"
-            className="ws-btn ws-btn-primary"
+
+          <AppleButton
+            variant="secondary"
+            size="sm"
             data-testid="workspace-save-btn"
             disabled={actionBusy || saveState.kind === "saving" || saveState.kind === "conflict"}
             onClick={() => void handleExplicitSave()}
+            className="!h-8 !rounded-lg !px-2.5 !text-[12px]"
           >
-            Save
-          </button>
-          <button
-            type="button"
-            className="ws-btn ws-btn-run"
+            <Save className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>保存</span>
+          </AppleButton>
+
+          <AppleButton
+            variant="primary"
+            size="sm"
             data-testid="custom-run-btn"
             disabled={actionBusy || isCustomRunning || (!file && !lazyProblem)}
             onClick={() => void handleCustomRun()}
+            className="!h-8 !rounded-lg !bg-[var(--apple-green)] !px-3 !text-[12px] !shadow-none hover:!opacity-90"
           >
-            {isCustomRunning ? "Running..." : "Run"}
-          </button>
+            <Play className="h-3 w-3 fill-current" strokeWidth={2} />
+            <span>{isCustomRunning ? "运行中..." : "自测运行"}</span>
+          </AppleButton>
+
           {boundProblemCode ? (
-            <button
-              type="button"
-              className="ws-btn ws-btn-submit"
+            <AppleButton
+              variant="primary"
+              size="sm"
               data-testid="problem-submit-btn"
               disabled={actionBusy || isSubmittingSolution || saveState.kind === "conflict"}
               onClick={() => void handleSubmitSolution()}
+              className="!h-8 !rounded-lg !px-3 !text-[12px]"
             >
-              {isSubmittingSolution ? "Judging..." : "Submit"}
-            </button>
+              <Send className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>{isSubmittingSolution ? "评测中..." : "提交评测"}</span>
+            </AppleButton>
           ) : null}
+
           {headerRightSlot}
         </div>
       </div>
 
       {saveState.kind === "conflict" ? (
-        <div className="ws-conflict-bar" role="alert" data-testid="workspace-conflict-bar">
-          <div>
-            <strong>Version conflict detected.</strong> Another tab updated this file to version{" "}
-            <span className="mono">v{saveState.serverState.version}</span>. Your local edits are
-            preserved below.
+        <div
+          role="alert"
+          data-testid="workspace-conflict-bar"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-orange)]/30 bg-[var(--apple-orange-soft)] px-4 py-2.5 text-[12.5px] text-[var(--apple-orange)]"
+        >
+          <div className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.8} />
+            <span>
+              检测到版本冲突：其他标签页已将该文件更新至{" "}
+              <span className="font-mono font-semibold">v{saveState.serverState.version}</span>
+              ，你的本地修改仍保留在编辑器中。
+            </span>
           </div>
-          <div className="ws-editor-toolbar-group">
-            <button
-              type="button"
-              className="ws-btn"
+          <div className="flex flex-wrap items-center gap-1.5">
+            <AppleButton
+              variant="secondary"
+              size="sm"
               data-testid="conflict-load-latest-btn"
               disabled={actionBusy}
               onClick={handleConflictLoadLatest}
+              className="!h-7 !text-[12px]"
             >
-              Load Latest
-            </button>
-            <button
-              type="button"
-              className="ws-btn ws-btn-warning"
+              加载最新版本
+            </AppleButton>
+            <AppleButton
+              variant="danger"
+              size="sm"
               data-testid="conflict-force-overwrite-btn"
               disabled={actionBusy}
               onClick={() => void handleConflictForceOverwrite()}
+              className="!h-7 !text-[12px]"
             >
-              Force Overwrite
-            </button>
-            <button
-              type="button"
-              className="ws-btn ws-btn-primary"
+              强制覆盖
+            </AppleButton>
+            <AppleButton
+              variant="primary"
+              size="sm"
               data-testid="conflict-save-copy-btn"
               disabled={actionBusy}
               onClick={() => void handleConflictSaveAsCopy()}
+              className="!h-7 !text-[12px]"
             >
-              Save as Copy
-            </button>
+              另存为副本
+            </AppleButton>
           </div>
         </div>
       ) : null}
 
       {recoverableDraft && saveState.kind !== "conflict" ? (
-        <div className="ws-draft-bar" role="status" data-testid="workspace-draft-recovery-bar">
-          <span>
-            Unsaved offline draft found in this browser (
-            {new Date(recoverableDraft.updatedAt).toLocaleString()}).
-            {file && recoverableDraft.baseVersion !== file.version
-              ? ` Draft is based on v${recoverableDraft.baseVersion}; server is at v${file.version}.`
-              : ""}
+        <div
+          role="status"
+          data-testid="workspace-draft-recovery-bar"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)] px-4 py-2 text-[12.5px] font-medium text-[var(--apple-blue)]"
+        >
+          <span className="flex items-center gap-2">
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+            <span>
+              检测到未保存的本地草稿（{new Date(recoverableDraft.updatedAt).toLocaleString("zh-CN")}）
+              {file && recoverableDraft.baseVersion !== file.version
+                ? `，基于 v${recoverableDraft.baseVersion}，服务端当前为 v${file.version}`
+                : ""}
+            </span>
           </span>
-          <div className="ws-editor-toolbar-group">
-            <button
-              type="button"
-              className="ws-btn ws-btn-primary"
+          <div className="flex flex-wrap items-center gap-1.5">
+            <AppleButton
+              variant="primary"
+              size="sm"
               data-testid="draft-apply-btn"
               onClick={handleApplyDraft}
+              className="!h-7 !text-[12px]"
             >
-              Apply Local Draft
-            </button>
-            <button
-              type="button"
-              className="ws-btn"
+              恢复本地草稿
+            </AppleButton>
+            <AppleButton
+              variant="secondary"
+              size="sm"
               data-testid="draft-discard-btn"
               onClick={handleDiscardDraft}
+              className="!h-7 !text-[12px]"
             >
-              Discard Draft
-            </button>
+              丢弃草稿
+            </AppleButton>
           </div>
         </div>
       ) : null}
 
       {saveState.kind === "error" || actionError ? (
-        <div className="ws-error-bar" role="alert" data-testid="workspace-editor-error">
+        <div
+          role="alert"
+          data-testid="workspace-editor-error"
+          className="shrink-0 border-b border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-4 py-2 text-[12.5px] font-medium text-[var(--apple-red)]"
+        >
           {actionError ?? (saveState.kind === "error" ? saveState.message : "")}
         </div>
       ) : null}
@@ -1963,61 +2028,100 @@ export function WorkspaceEditorPane({
         />
       ) : null}
 
-      <div className="ws-footer" data-testid="workspace-action-footer">
-        <div className="ws-editor-toolbar-group">
-          <span className="mono">{displayPath}</span>
-          {file ? <span className="mono">v{file.version}</span> : <span>Lazy draft</span>}
-          <span className="mono">
+      <div
+        data-testid="workspace-action-footer"
+        className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-3.5 py-1.5 text-[12px] text-[var(--apple-ink-secondary)]"
+      >
+        <div className="apple-tabular flex flex-wrap items-center gap-3">
+          <span className="max-w-[240px] truncate font-mono">{displayPath}</span>
+          {file ? <span className="font-mono">v{file.version}</span> : <span>待创建草稿</span>}
+          <span className="font-mono">
             {formatByteSize(contentBytes)} / {formatByteSize(WORKSPACE_MAX_FILE_BYTES)}
           </span>
         </div>
-        <div className="ws-editor-toolbar-group">
-          <span>Ctrl/Cmd+S to save</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span>⌘S 保存</span>
           {footerActionSlot}
         </div>
       </div>
 
-      {pendingLanguageSwitch && file ? (
-        <div className="ws-modal-backdrop" role="dialog" aria-modal="true" data-testid="language-switch-modal">
-          <div className="ws-modal">
-            <h2>Switch language family?</h2>
-            <p>
-              <strong>{file.node.name}</strong> uses{" "}
-              <span className="mono">{WORKSPACE_LANGUAGES[language].extension}</span>. Switching to{" "}
-              <strong>{WORKSPACE_LANGUAGES[pendingLanguageSwitch].label}</strong> requires{" "}
-              <span className="mono">{WORKSPACE_LANGUAGES[pendingLanguageSwitch].extension}</span>.
-            </p>
-            <div className="ws-modal-actions">
-              <button
-                type="button"
-                className="ws-btn"
-                disabled={actionBusy}
-                onClick={() => setPendingLanguageSwitch(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="ws-btn"
-                data-testid="lang-switch-new-file-btn"
-                disabled={actionBusy}
-                onClick={() => void handleConfirmCreateNewLangFile()}
-              >
-                Create new file
-              </button>
-              <button
-                type="button"
-                className="ws-btn ws-btn-primary"
-                data-testid="lang-switch-rename-btn"
-                disabled={actionBusy}
-                onClick={() => void handleConfirmRenameAndSwitch()}
-              >
-                Rename extension &amp; switch
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <AnimatePresence>
+        {pendingLanguageSwitch && file ? (
+          <motion.div
+            key="language-switch-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="切换编程语言"
+            data-testid="language-switch-modal"
+            onClick={(event) => {
+              if (event.target === event.currentTarget && !actionBusy) {
+                setPendingLanguageSwitch(null);
+              }
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={APPLE_SPRING_DEFAULT}
+              onClick={(event) => event.stopPropagation()}
+              className="apple-glass-thick w-full max-w-[460px] space-y-4 rounded-[22px] border p-5 shadow-[var(--apple-shadow-float)]"
+            >
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                切换编程语言？
+              </h2>
+              <p className="text-[13.5px] leading-relaxed text-[var(--apple-ink-secondary)]">
+                当前文件 <strong className="text-[var(--apple-ink)]">{file.node.name}</strong>{" "}
+                使用扩展名{" "}
+                <span className="font-mono text-[var(--apple-ink)]">
+                  {WORKSPACE_LANGUAGES[language].extension}
+                </span>
+                ，切换至{" "}
+                <strong className="text-[var(--apple-ink)]">
+                  {WORKSPACE_LANGUAGES[pendingLanguageSwitch].label}
+                </strong>{" "}
+                需使用{" "}
+                <span className="font-mono text-[var(--apple-ink)]">
+                  {WORKSPACE_LANGUAGES[pendingLanguageSwitch].extension}
+                </span>
+                。
+              </p>
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
+                  disabled={actionBusy}
+                  onClick={() => setPendingLanguageSwitch(null)}
+                >
+                  取消
+                </AppleButton>
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
+                  data-testid="lang-switch-new-file-btn"
+                  disabled={actionBusy}
+                  onClick={() => void handleConfirmCreateNewLangFile()}
+                >
+                  新建目标语言文件
+                </AppleButton>
+                <AppleButton
+                  variant="primary"
+                  size="sm"
+                  data-testid="lang-switch-rename-btn"
+                  disabled={actionBusy}
+                  onClick={() => void handleConfirmRenameAndSwitch()}
+                >
+                  修改扩展名并切换
+                </AppleButton>
+              </div>
+            </motion.div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 }

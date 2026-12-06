@@ -63,11 +63,11 @@ test("Lazy problem workspace creation on /problems/[id], offline Monaco, and jum
   await expect(page.getByTestId("problem-statement-panel")).toBeVisible();
   await waitForMonacoReady(page);
   await expect(page.getByTestId("problem-lazy-file-label")).toContainText(
-    `Problems/${targetProblem.problem_code}_solution`,
+    `${targetProblem.problem_code}_solution`,
   );
 
   await page.getByTestId("workspace-language-select").selectOption("java21");
-  await expect(page.getByTestId("java-filename-hint")).toContainText("Compiled as Main.java");
+  await expect(page.getByTestId("java-filename-hint")).toContainText("Java 主类");
   await page.getByTestId("workspace-language-select").selectOption("cpp20");
 
   const browseTree = (await (await page.request.get("/api/v1/workspace/tree")).json()) as {
@@ -78,9 +78,9 @@ test("Lazy problem workspace creation on /problems/[id], offline Monaco, and jum
 
   const marker = `// lazy-e2e-${Date.now()}`;
   await typeInMonaco(page, marker);
-  await expect(page.getByTestId("workspace-save-indicator")).toContainText(/Unsaved|Saving|Saved/);
+  await expect(page.getByTestId("workspace-save-indicator")).toContainText(/未保存|保存中|已保存/);
   await page.getByTestId("workspace-save-btn").click();
-  await expect(page.getByTestId("workspace-save-indicator")).toHaveText("Saved", { timeout: 10000 });
+  await expect(page.getByTestId("workspace-save-indicator")).toHaveText("已保存", { timeout: 10000 });
 
   const afterTree = (await (await page.request.get("/api/v1/workspace/tree")).json()) as {
     nodes: Array<{ id: number; problem_id: number | null; path: string; name: string }>;
@@ -91,7 +91,7 @@ test("Lazy problem workspace creation on /problems/[id], offline Monaco, and jum
 
   await page.getByTestId("problem-open-in-workspace-link").click();
   await expect(page).toHaveURL(new RegExp(`/workspace\\?file=${bound[0].id}$`));
-  await expect(page.getByRole("heading", { name: "Coding Workspace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "在线编程" })).toBeVisible();
   await waitForMonacoReady(page);
 
   await page.getByTestId("workspace-toggle-problem-drawer").click();
@@ -115,7 +115,7 @@ test("Workspace tree CRUD, language family switch prompt, and Trash restore/purg
   await expect(page).toHaveURL(/\/dashboard$/);
 
   await page.goto("/workspace");
-  await expect(page.getByRole("heading", { name: "Coding Workspace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "在线编程" })).toBeVisible();
 
   await page.getByTestId("workspace-new-folder-btn").click();
   await page.getByTestId("ws-modal-name-input").fill(folderName);
@@ -201,7 +201,7 @@ test("Multi-tab optimistic-lock 409 Conflict bar resolves non-destructively via 
 
     await typeInMonaco(tab1, "// saved from tab1 v2");
     await tab1.getByTestId("workspace-save-btn").click();
-    await expect(tab1.getByTestId("workspace-save-indicator")).toHaveText("Saved", { timeout: 10000 });
+    await expect(tab1.getByTestId("workspace-save-indicator")).toHaveText("已保存", { timeout: 10000 });
 
     await typeInMonaco(tab2, "// preserved local edit from tab2");
     await tab2.getByTestId("workspace-save-btn").click();
@@ -239,7 +239,7 @@ test("Multi-tab optimistic-lock 409 Conflict bar resolves non-destructively via 
 
     await typeInMonaco(tab1, "// saved from tab1 v3");
     await tab1.getByTestId("workspace-save-btn").click();
-    await expect(tab1.getByTestId("workspace-save-indicator")).toHaveText("Saved", { timeout: 10000 });
+    await expect(tab1.getByTestId("workspace-save-indicator")).toHaveText("已保存", { timeout: 10000 });
 
     await typeInMonaco(tab2, "// discarded tab2 edit");
     await tab2.getByTestId("workspace-save-btn").click();
@@ -247,7 +247,7 @@ test("Multi-tab optimistic-lock 409 Conflict bar resolves non-destructively via 
 
     await tab2.getByTestId("conflict-load-latest-btn").click();
     await expect(tab2.getByTestId("workspace-conflict-bar")).toHaveCount(0);
-    await expect(tab2.getByTestId("workspace-save-indicator")).toHaveText("Saved");
+    await expect(tab2.getByTestId("workspace-save-indicator")).toHaveText("已保存");
   } finally {
     await context.close();
   }
@@ -377,12 +377,12 @@ test("Typing during an in-flight PUT save is preserved in Monaco and auto-saves 
   await firstPutStarted;
 
   await typeInMonaco(page, "// second-edit-while-saving");
-  await expect(page.getByTestId("workspace-save-indicator")).toHaveText("Unsaved changes");
+  await expect(page.getByTestId("workspace-save-indicator")).toHaveText("未保存");
 
   releaseFirstPut();
 
   await expect.poll(() => putCount, { timeout: 12000 }).toBeGreaterThanOrEqual(2);
-  await expect(page.getByTestId("workspace-save-indicator")).toHaveText("Saved", { timeout: 12000 });
+  await expect(page.getByTestId("workspace-save-indicator")).toHaveText("已保存", { timeout: 12000 });
   await expect(page.locator('[data-testid="monaco-code-editor"] .view-lines')).toContainText(
     "second-edit-while-saving",
     { timeout: 10000 },
@@ -432,7 +432,7 @@ test("Folder Duplicate clones nested subtree recursively from Workspace tree UI"
   expect(fileRes.status()).toBe(201);
 
   await page.goto("/workspace");
-  await expect(page.getByRole("heading", { name: "Coding Workspace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "在线编程" })).toBeVisible();
   await expect(page.locator(`[data-testid="ws-node-${rootId}"]`)).toBeVisible();
 
   await page.getByTestId(`ws-action-duplicate-${rootId}`).click();

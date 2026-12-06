@@ -1,13 +1,17 @@
 "use client";
 
+import { AnimatePresence, motion } from "motion/react";
+import { ChevronDown, ChevronUp, ClipboardCheck, Eye, Flag, X } from "lucide-react";
+
+import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   formatSubmissionMemoryKb,
-  formatSubmissionStageLabel,
-  verdictToneClass,
   type SubmissionCaseResult,
   type SubmissionDetail,
   type SubmissionStatus,
 } from "@/lib/submission-api";
+import { formatSubmissionStatusZh, getSubmissionBadgeTone } from "@/lib/submission-status";
 
 export type SubmissionPhase =
   | { kind: "idle" }
@@ -42,6 +46,27 @@ export interface SubmissionStatusPanelProps {
   onReportDataIssue?: (detail: SubmissionDetail) => void;
 }
 
+function formatStageProgressZh(
+  status: SubmissionStatus,
+  judgedCases: number,
+  totalCases: number,
+): string {
+  const base = formatSubmissionStatusZh(null, status);
+  if (status === "judging" && totalCases > 0) {
+    return `${base} (${judgedCases}/${totalCases})`;
+  }
+  return base;
+}
+
+function caseTileStyle(verdict: string): string {
+  const tone = getSubmissionBadgeTone(verdict);
+  if (tone === "green") return "border-[var(--apple-green)]/25 bg-[var(--apple-green-soft)]";
+  if (tone === "red") return "border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)]";
+  if (tone === "orange") return "border-[var(--apple-orange)]/25 bg-[var(--apple-orange-soft)]";
+  if (tone === "blue") return "border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)]";
+  return "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]";
+}
+
 export function SubmissionStatusPanel({
   phase,
   open,
@@ -65,231 +90,293 @@ export function SubmissionStatusPanel({
 
   return (
     <section
-      className={`ws-sub-panel${open ? " open" : ""}`}
-      aria-label="Submission status"
+      aria-label="提交评测状态"
       data-testid="submission-status-panel"
+      className={`apple-glass-thick flex shrink-0 flex-col border-t ${open ? "lg:max-h-[44%]" : ""}`}
     >
-      <div className="ws-sub-panel-header">
-        <div className="ws-editor-toolbar-group">
-          <button
-            type="button"
-            className="ws-btn"
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <AppleButton
+            variant="secondary"
+            size="sm"
             data-testid="submission-panel-toggle"
-            aria-expanded={open}
+            aria-label={open ? "收起提交状态" : "展开提交状态"}
             onClick={onToggleOpen}
+            className="!h-7 !px-2.5 !text-[12px]"
           >
-            {open ? "Submission ▾" : "Submission ▴"}
-          </button>
+            <ClipboardCheck className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <span>提交状态</span>
+            {open ? (
+              <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.8} />
+            ) : (
+              <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.8} />
+            )}
+          </AppleButton>
 
           {phase.kind === "submitting" ? (
             <span
-              className="ws-verdict-pill pending"
               data-testid="submission-stage-badge"
               data-status="submitting"
+              className="inline-flex items-center rounded-full bg-[var(--apple-blue-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--apple-blue)]"
             >
-              Submitting...
+              提交中...
             </span>
           ) : phase.kind === "waiting" ? (
             <>
-              <span className="mono ws-console-chip" data-testid="submission-active-id">
+              <span
+                data-testid="submission-active-id"
+                className="rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2 py-0.5 font-mono text-[11.5px] font-semibold text-[var(--apple-ink)]"
+              >
                 #{phase.submissionId}
               </span>
               <span
-                className="ws-verdict-pill pending"
                 data-testid="submission-stage-badge"
                 data-status={phase.status}
+                className="apple-tabular inline-flex items-center rounded-full bg-[var(--apple-blue-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--apple-blue)]"
               >
-                {formatSubmissionStageLabel(
-                  phase.status,
-                  phase.judgedCases,
-                  phase.totalCases,
-                )}
+                {formatStageProgressZh(phase.status, phase.judgedCases, phase.totalCases)}
               </span>
               <span
-                className="ws-console-chip mono"
                 data-testid="submission-transport"
                 data-transport={phase.transport}
+                className="rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--apple-ink-secondary)]"
               >
-                {phase.transport === "sse" ? "SSE" : "Polling"}
+                {phase.transport === "sse" ? "实时推送" : "轮询更新"}
               </span>
             </>
           ) : phase.kind === "finished" ? (
             <>
-              <span className="mono ws-console-chip" data-testid="submission-active-id">
+              <span
+                data-testid="submission-active-id"
+                className="rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2 py-0.5 font-mono text-[11.5px] font-semibold text-[var(--apple-ink)]"
+              >
                 #{phase.result.id}
               </span>
               {isBlindMasked ? (
                 <span
-                  className="ws-verdict-pill pending"
                   data-testid="submission-blind-badge"
                   data-blind-masked="true"
+                  className="inline-flex items-center rounded-full bg-[var(--apple-blue-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--apple-blue)]"
                 >
-                  Recorded (OI Blind)
+                  已记录（OI 赛制隐藏）
                 </span>
               ) : (
                 <>
                   <span
-                    className={`ws-verdict-pill ${verdictToneClass(phase.result.verdict)}`}
                     data-testid="submission-verdict-badge"
                     data-verdict={phase.result.verdict ?? ""}
+                    className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${
+                      getSubmissionBadgeTone(phase.result.verdict, phase.result.status) === "green"
+                        ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
+                        : getSubmissionBadgeTone(phase.result.verdict, phase.result.status) ===
+                            "red"
+                          ? "bg-[var(--apple-red-soft)] text-[var(--apple-red)]"
+                          : getSubmissionBadgeTone(phase.result.verdict, phase.result.status) ===
+                              "orange"
+                            ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
+                            : "bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]"
+                    }`}
                   >
-                    {phase.result.verdict ?? "SE"}
+                    {formatSubmissionStatusZh(phase.result.verdict, phase.result.status)}
                   </span>
                   {phase.result.raw_score !== null && phase.result.max_score !== null ? (
-                    <span className="ws-console-chip mono" data-testid="submission-score">
+                    <AppleBadge tone="neutral" data-testid="submission-score" className="font-mono">
                       {phase.result.raw_score} / {phase.result.max_score}
-                    </span>
+                    </AppleBadge>
                   ) : null}
                 </>
               )}
               <span
-                className="ws-console-chip mono"
                 data-testid="submission-transport"
                 data-transport={phase.transport}
+                className="rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--apple-ink-secondary)]"
               >
-                {phase.transport === "sse" ? "SSE" : "Polling"}
+                {phase.transport === "sse" ? "实时推送" : "轮询更新"}
               </span>
               {!isBlindMasked ? (
-                <div className="ws-console-metrics mono">
+                <div className="apple-tabular flex flex-wrap items-center gap-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                   <span data-testid="submission-time-ms">
-                    {phase.result.time_ms !== null ? `${phase.result.time_ms} ms` : "-"}
+                    {phase.result.time_ms !== null ? `${phase.result.time_ms} ms` : "—"}
                   </span>
                   <span data-testid="submission-memory-kb">
                     {formatSubmissionMemoryKb(phase.result.memory_kb)}
                   </span>
                   <span data-testid="submission-cases-ratio">
-                    {phase.result.passed_cases ?? 0}/{phase.result.total_cases} cases
+                    {phase.result.passed_cases ?? 0}/{phase.result.total_cases} 通过
                   </span>
                 </div>
               ) : null}
             </>
           ) : (
             <span
-              className="ws-verdict-pill err"
               data-testid="submission-stage-badge"
               data-status="error"
+              className="inline-flex items-center rounded-full bg-[var(--apple-red-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--apple-red)]"
             >
-              Error
+              提交失败
             </span>
           )}
         </div>
 
-        <div className="ws-editor-toolbar-group">
+        <div className="flex items-center gap-1.5">
           {finished && onReportDataIssue ? (
-            <button
-              type="button"
-              className="ws-btn ws-btn-subtle"
+            <AppleButton
+              variant="secondary"
+              size="sm"
               data-testid="submission-panel-report-btn"
               onClick={() => onReportDataIssue(finished)}
+              className="!h-7 !px-2.5 !text-[12px]"
             >
-              Report Data Issue
-            </button>
+              <Flag className="h-3.5 w-3.5 text-[var(--apple-orange)]" strokeWidth={1.8} />
+              <span>数据报错</span>
+            </AppleButton>
           ) : null}
           {finished && onInspectDetail ? (
-            <button
-              type="button"
-              className="ws-btn ws-btn-subtle"
+            <AppleButton
+              variant="secondary"
+              size="sm"
               data-testid="submission-open-detail-btn"
               onClick={() => onInspectDetail(finished)}
+              className="!h-7 !px-2.5 !text-[12px]"
             >
-              View Details
-            </button>
+              <Eye className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>查看详情</span>
+            </AppleButton>
           ) : null}
-          <button
-            type="button"
-            className="ws-btn ws-btn-subtle"
+          <AppleButton
+            variant="ghost"
+            size="sm"
             data-testid="submission-panel-dismiss"
+            aria-label="关闭提交状态面板"
             onClick={onDismiss}
+            className="!h-7 !px-2 !text-[12px]"
           >
-            Close
-          </button>
+            <X className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>关闭</span>
+          </AppleButton>
         </div>
       </div>
 
-      {open ? (
-        <div className="ws-sub-panel-body">
-          {phase.kind === "error" ? (
-            <div className="ws-console-alert" role="alert" data-testid="submission-error">
-              {phase.message}
-            </div>
-          ) : null}
+      <AnimatePresence initial={false}>
+        {open ? (
+          <motion.div
+            key="submission-panel-body"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={APPLE_SPRING_DEFAULT}
+            className="overflow-hidden border-t border-[var(--apple-glass-border)]"
+          >
+            <div className="max-h-[280px] space-y-3 overflow-y-auto bg-[var(--apple-canvas)]/70 p-3.5">
+              {phase.kind === "error" ? (
+                <div
+                  role="alert"
+                  data-testid="submission-error"
+                  className="rounded-xl border border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--apple-red)]"
+                >
+                  {phase.message}
+                </div>
+              ) : null}
 
-          {phase.kind === "submitting" ? (
-            <div className="ws-console-placeholder" data-testid="submission-waiting">
-              Saving workspace and submitting solution for judging...
-            </div>
-          ) : null}
+              {phase.kind === "submitting" ? (
+                <div
+                  data-testid="submission-waiting"
+                  className="rounded-xl border border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-blue)]"
+                >
+                  正在保存工作区代码并提交评测...
+                </div>
+              ) : null}
 
-          {phase.kind === "waiting" && casesToShow.length === 0 ? (
-            <div className="ws-console-placeholder" data-testid="submission-waiting">
-              Submission #{phase.submissionId} is{" "}
-              {formatSubmissionStageLabel(
-                phase.status,
-                phase.judgedCases,
-                phase.totalCases,
-              ).toLowerCase()}{" "}
-              via {phase.transport.toUpperCase()}...
-            </div>
-          ) : null}
+              {phase.kind === "waiting" && casesToShow.length === 0 ? (
+                <div
+                  data-testid="submission-waiting"
+                  className="rounded-xl border border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-blue)]"
+                >
+                  提交 #{phase.submissionId}{" "}
+                  {formatStageProgressZh(phase.status, phase.judgedCases, phase.totalCases)}...
+                </div>
+              ) : null}
 
-          {finished && isBlindMasked ? (
-            <div className="ws-console-placeholder" data-testid="submission-blind-notice">
-              OI blind mode active. Your submission has been recorded and judged in the background;
-              verdict and score remain hidden until the contest ends. Only your last submission counts.
-            </div>
-          ) : null}
+              {finished && isBlindMasked ? (
+                <div
+                  data-testid="submission-blind-notice"
+                  className="rounded-xl border border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-blue)]"
+                >
+                  本场 OI 比赛处于盲测模式，提交已记录并在后台评测，比赛结束前隐藏结果与得分，仅以最后一次提交计分。
+                </div>
+              ) : null}
 
-          {finished?.error_message ? (
-            <div className="ws-console-alert" role="alert" data-testid="submission-system-error">
-              {finished.error_message}
-            </div>
-          ) : null}
+              {finished?.error_message ? (
+                <div
+                  role="alert"
+                  data-testid="submission-system-error"
+                  className="rounded-xl border border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--apple-red)]"
+                >
+                  {finished.error_message}
+                </div>
+              ) : null}
 
-          {finished?.compile_output ? (
-            <div className="ws-console-block">
-              <div className="ws-console-block-head">
-                <span className="ws-console-label">Compiler Output</span>
-              </div>
-              <pre className="ws-console-pre mono" data-testid="submission-compile-output">
-                {finished.compile_output}
-              </pre>
-            </div>
-          ) : null}
-
-          {casesToShow.length > 0 ? (
-            <div className="ws-console-block">
-              <div className="ws-console-block-head">
-                <span className="ws-console-label">Test Cases</span>
-              </div>
-              <div className="ws-case-grid" data-testid="submission-case-grid">
-                {casesToShow.map((tc) => (
-                  <div
-                    key={tc.case_id}
-                    className={`ws-case-tile ${verdictToneClass(tc.verdict)}`}
-                    data-testid={`submission-case-${tc.case_id}`}
-                    title={tc.checker_message || undefined}
-                  >
-                    <div className="ws-case-tile-top">
-                      <span className="mono">#{tc.case_id}</span>
-                      {tc.subtask_id ? (
-                        <span className="ws-case-subtask mono">{tc.subtask_id}</span>
-                      ) : null}
-                      <strong>{tc.verdict}</strong>
-                    </div>
-                    <div className="ws-case-tile-meta mono">
-                      <span>{tc.time_ms} ms</span>
-                      <span>{formatSubmissionMemoryKb(tc.memory_kb)}</span>
-                    </div>
-                    {tc.checker_message ? (
-                      <div className="ws-case-tile-msg">{tc.checker_message}</div>
-                    ) : null}
+              {finished?.compile_output ? (
+                <div className="space-y-1">
+                  <div className="text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                    编译输出
                   </div>
-                ))}
-              </div>
+                  <pre
+                    data-testid="submission-compile-output"
+                    className="m-0 max-h-40 overflow-auto rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 py-2 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-words text-[var(--apple-ink)]"
+                  >
+                    {finished.compile_output}
+                  </pre>
+                </div>
+              ) : null}
+
+              {casesToShow.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                    测试点详情
+                  </div>
+                  <div
+                    data-testid="submission-case-grid"
+                    className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4"
+                  >
+                    {casesToShow.map((tc) => (
+                      <div
+                        key={tc.case_id}
+                        data-testid={`submission-case-${tc.case_id}`}
+                        title={tc.checker_message || undefined}
+                        className={`rounded-xl border px-3 py-2 ${caseTileStyle(tc.verdict)}`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5 font-mono text-[12px]">
+                          <span className="font-medium text-[var(--apple-ink-secondary)]">
+                            #{tc.case_id}
+                          </span>
+                          {tc.subtask_id ? (
+                            <span className="rounded bg-[var(--apple-surface)]/80 px-1.5 py-0.5 text-[10px] text-[var(--apple-ink-secondary)]">
+                              {tc.subtask_id}
+                            </span>
+                          ) : null}
+                          <strong className="text-[var(--apple-ink)]">
+                            {formatSubmissionStatusZh(tc.verdict)}
+                          </strong>
+                        </div>
+                        <div className="apple-tabular mt-1 flex items-center justify-between font-mono text-[11px] text-[var(--apple-ink-secondary)]">
+                          <span>{tc.time_ms} ms</span>
+                          <span>{formatSubmissionMemoryKb(tc.memory_kb)}</span>
+                        </div>
+                        {tc.checker_message ? (
+                          <div className="mt-1 truncate text-[11px] text-[var(--apple-ink-secondary)]">
+                            {tc.checker_message}
+                          </div>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
-          ) : null}
-        </div>
-      ) : null}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </section>
   );
 }

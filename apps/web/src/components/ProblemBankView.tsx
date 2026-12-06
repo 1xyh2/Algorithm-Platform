@@ -1,13 +1,25 @@
 "use client";
 
+import {
+  BookOpen,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  CircleDot,
+  RotateCcw,
+  Search,
+  Settings2,
+  ShieldCheck,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import {
-  ApiClientError,
   fetchProblems,
   fetchTopicTags,
+  getLocalizedApiError,
   isAbortError,
 } from "@/lib/api-client";
 import {
@@ -18,16 +30,31 @@ import {
   type TopicTagSummary,
 } from "@/lib/types";
 
-const DIFFICULTY_BADGE: Record<ProblemDifficulty, { label: string; cls: string }> = {
-  easy: { label: "Easy", cls: "badge-success" },
-  medium: { label: "Medium", cls: "badge-warning" },
-  hard: { label: "Hard", cls: "badge-danger" },
+type UserSolveFilter = "" | "ac" | "attempted" | "unattempted";
+
+const DIFFICULTY_META: Record<
+  ProblemDifficulty,
+  { label: string; tone: "green" | "orange" | "red" }
+> = {
+  easy: { label: "简单", tone: "green" },
+  medium: { label: "中等", tone: "orange" },
+  hard: { label: "困难", tone: "red" },
 };
 
-const VISIBILITY_LABEL: Record<string, string> = {
-  platform_public: "Public",
-  org_only: "Org Only",
-  private: "Private",
+const VISIBILITY_META: Record<
+  string,
+  { label: string; tone: "blue" | "purple" | "neutral" }
+> = {
+  platform_public: { label: "公开题库", tone: "blue" },
+  org_only: { label: "机构题库", tone: "purple" },
+  private: { label: "私有", tone: "neutral" },
+};
+
+const SOURCE_PLATFORM_LABEL: Record<string, string> = {
+  local: "本地",
+  luogu: "洛谷",
+  codeforces: "CF",
+  atcoder: "AT",
 };
 
 interface LoadedProblemBankState {
@@ -45,6 +72,7 @@ export function ProblemBankView() {
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [difficulty, setDifficulty] = useState<ProblemDifficulty | "">("");
+  const [solveStatus, setSolveStatus] = useState<UserSolveFilter>("");
   const [selectedTagId, setSelectedTagId] = useState<string>("");
   const [contestSeries, setContestSeries] = useState("");
   const [contestYear, setContestYear] = useState("");
@@ -181,11 +209,7 @@ export function ProblemBankView() {
         return;
       }
       setLoaded(null);
-      setError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to load problems",
-      );
+      setError(getLocalizedApiError(err, "加载题目列表失败"));
       setLoading(false);
     }
   }, [
@@ -213,6 +237,14 @@ export function ProblemBankView() {
   const result =
     !waitingForInitialOrg && !switchingOrg && loaded?.scopeKey === scopeKey ? loaded.data : null;
 
+  const visibleItems = useMemo(() => {
+    const items = result?.items ?? [];
+    if (!solveStatus) {
+      return items;
+    }
+    return items.filter((item) => (item.user_status ?? "unattempted") === solveStatus);
+  }, [result, solveStatus]);
+
   const handleSearchSubmit = (event: FormEvent) => {
     event.preventDefault();
     setPage(1);
@@ -223,6 +255,7 @@ export function ProblemBankView() {
     setSearchInput("");
     setAppliedSearch("");
     setDifficulty("");
+    setSolveStatus("");
     setSelectedTagId("");
     setContestSeries("");
     setContestYear("");
@@ -231,279 +264,439 @@ export function ProblemBankView() {
   };
 
   const totalPages = result ? Math.max(1, Math.ceil(result.total / result.page_size)) : 1;
+  const hasActiveFilters = Boolean(
+    appliedSearch ||
+      difficulty ||
+      solveStatus ||
+      selectedTagId ||
+      contestSeries.trim() ||
+      contestYear.trim() ||
+      sourcePlatform,
+  );
 
   return (
-    <div className="section-stack" data-testid="problem-bank-view">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Problems</h1>
-          <p className="page-subtitle">
-            Published problem bank visible to your organization. Search by code, external ID, or
-            Chinese/English title.
-          </p>
+    <div className="space-y-5" data-testid="problem-bank-view">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">题库</h1>
+          {result ? (
+            <AppleBadge tone="blue" className="apple-tabular">
+              共 {result.total} 题
+            </AppleBadge>
+          ) : null}
         </div>
+
         {isTeacherOrAbove ? (
-          <div className="row-actions">
-            <Link href="/teach/problems" className="btn btn-primary">
-              Manage Org Problems
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/teach/problems"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+            >
+              <Settings2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>管理机构题库</span>
             </Link>
             {isSuperAdmin ? (
-              <Link href="/admin/problems" className="btn">
-                Manage Public Bank
+              <Link
+                href="/admin/problems"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-4 text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
+                <span>管理公开题库</span>
               </Link>
             ) : null}
           </div>
         ) : null}
       </div>
 
-      <section className="card">
-        <form className="problem-filter-bar" onSubmit={handleSearchSubmit}>
-          <div className="field" style={{ flex: "2 1 240px" }}>
-            <label htmlFor="problem-search-input">Search</label>
-            <input
-              id="problem-search-input"
-              className="input"
-              value={searchInput}
-              placeholder="P1001, CF1000A, 线段树, Segment Tree..."
-              data-testid="problem-search-input"
-              onChange={(e) => setSearchInput(e.target.value)}
-            />
+      <AppleCard variant="elevated">
+        <form className="space-y-3.5" onSubmit={handleSearchSubmit}>
+          <div className="flex flex-col gap-2.5 sm:flex-row">
+            <div className="relative flex-1">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--apple-ink-tertiary)]"
+                strokeWidth={1.8}
+              />
+              <input
+                id="problem-search-input"
+                aria-label="搜索题目"
+                value={searchInput}
+                placeholder="搜索题号、外站 ID 或标题（如 P1001、线段树）"
+                data-testid="problem-search-input"
+                onChange={(e) => setSearchInput(e.target.value)}
+                className="h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] pr-3.5 pl-10 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]"
+              />
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <AppleButton
+                type="submit"
+                variant="primary"
+                size="md"
+                data-testid="problem-search-submit"
+              >
+                <Search className="h-4 w-4" strokeWidth={1.8} />
+                <span>搜索</span>
+              </AppleButton>
+              <AppleButton
+                type="button"
+                variant="secondary"
+                size="md"
+                onClick={handleResetFilters}
+              >
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>重置</span>
+              </AppleButton>
+            </div>
           </div>
 
-          <div className="field" style={{ flex: "1 1 130px" }}>
-            <label htmlFor="problem-filter-difficulty">Difficulty</label>
-            <select
-              id="problem-filter-difficulty"
-              className="select"
-              value={difficulty}
-              data-testid="problem-filter-difficulty"
-              onChange={(e) => {
-                setDifficulty(e.target.value as ProblemDifficulty | "");
-                setPage(1);
-              }}
-            >
-              <option value="">All</option>
-              <option value="easy">Easy</option>
-              <option value="medium">Medium</option>
-              <option value="hard">Hard</option>
-            </select>
-          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="space-y-1">
+              <label
+                htmlFor="problem-filter-difficulty"
+                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+              >
+                难度
+              </label>
+              <select
+                id="problem-filter-difficulty"
+                value={difficulty}
+                data-testid="problem-filter-difficulty"
+                onChange={(e) => {
+                  setDifficulty(e.target.value as ProblemDifficulty | "");
+                  setPage(1);
+                }}
+                className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
+              >
+                <option value="">全部难度</option>
+                <option value="easy">简单</option>
+                <option value="medium">中等</option>
+                <option value="hard">困难</option>
+              </select>
+            </div>
 
-          <div className="field" style={{ flex: "1 1 180px" }}>
-            <label htmlFor="problem-filter-tag">Topic Tag</label>
-            <select
-              id="problem-filter-tag"
-              className="select"
-              value={selectedTagId}
-              data-testid="problem-filter-tag"
-              onChange={(e) => {
-                setSelectedTagId(e.target.value);
-                setPage(1);
-              }}
-            >
-              <option value="">All Topics</option>
-              {tagGroups.map(({ category, children }) => (
-                <optgroup key={category.id} label={category.name}>
-                  <option value={String(category.id)}>{category.name} (All)</option>
-                  {children.map((child) => (
-                    <option key={child.id} value={String(child.id)}>
-                      {child.name}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-          </div>
+            <div className="space-y-1">
+              <label
+                htmlFor="problem-filter-status"
+                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+              >
+                做题状态
+              </label>
+              <select
+                id="problem-filter-status"
+                value={solveStatus}
+                data-testid="problem-filter-status"
+                onChange={(e) => setSolveStatus(e.target.value as UserSolveFilter)}
+                className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
+              >
+                <option value="">全部状态</option>
+                <option value="ac">已通过 (AC)</option>
+                <option value="attempted">尝试中</option>
+                <option value="unattempted">未尝试</option>
+              </select>
+            </div>
 
-          <div className="field" style={{ flex: "1 1 130px" }}>
-            <label htmlFor="problem-filter-platform">Platform</label>
-            <select
-              id="problem-filter-platform"
-              className="select"
-              value={sourcePlatform}
-              onChange={(e) => {
-                setSourcePlatform(e.target.value as SourcePlatform | "");
-                setPage(1);
-              }}
-            >
-              <option value="">All</option>
-              <option value="local">Local</option>
-              <option value="luogu">Luogu</option>
-              <option value="codeforces">Codeforces</option>
-              <option value="atcoder">AtCoder</option>
-            </select>
-          </div>
+            <div className="space-y-1">
+              <label
+                htmlFor="problem-filter-tag"
+                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+              >
+                算法标签
+              </label>
+              <select
+                id="problem-filter-tag"
+                value={selectedTagId}
+                data-testid="problem-filter-tag"
+                onChange={(e) => {
+                  setSelectedTagId(e.target.value);
+                  setPage(1);
+                }}
+                className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
+              >
+                <option value="">全部标签</option>
+                {tagGroups.map(({ category, children }) => (
+                  <optgroup key={category.id} label={category.name}>
+                    <option value={String(category.id)}>{category.name}（全部）</option>
+                    {children.map((child) => (
+                      <option key={child.id} value={String(child.id)}>
+                        {child.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
 
-          <div className="field" style={{ flex: "1 1 130px" }}>
-            <label htmlFor="problem-filter-series">Contest Series</label>
-            <input
-              id="problem-filter-series"
-              className="input"
-              value={contestSeries}
-              placeholder="NOIP / CSP-S"
-              onChange={(e) => {
-                setContestSeries(e.target.value);
-                setPage(1);
-              }}
-            />
-          </div>
+            <div className="space-y-1">
+              <label
+                htmlFor="problem-filter-platform"
+                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+              >
+                来源平台
+              </label>
+              <select
+                id="problem-filter-platform"
+                value={sourcePlatform}
+                onChange={(e) => {
+                  setSourcePlatform(e.target.value as SourcePlatform | "");
+                  setPage(1);
+                }}
+                className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
+              >
+                <option value="">全部平台</option>
+                <option value="local">本地自建</option>
+                <option value="luogu">洛谷</option>
+                <option value="codeforces">CF</option>
+                <option value="atcoder">AT</option>
+              </select>
+            </div>
 
-          <div className="field" style={{ flex: "0 1 100px" }}>
-            <label htmlFor="problem-filter-year">Year</label>
-            <input
-              id="problem-filter-year"
-              className="input"
-              value={contestYear}
-              placeholder="2025"
-              onChange={(e) => {
-                setContestYear(e.target.value);
-                setPage(1);
-              }}
-            />
-          </div>
+            <div className="space-y-1">
+              <label
+                htmlFor="problem-filter-series"
+                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+              >
+                赛事系列
+              </label>
+              <input
+                id="problem-filter-series"
+                value={contestSeries}
+                placeholder="输入赛事系列"
+                onChange={(e) => {
+                  setContestSeries(e.target.value);
+                  setPage(1);
+                }}
+                className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
+              />
+            </div>
 
-          <div className="row-actions" style={{ alignSelf: "flex-end" }}>
-            <button type="submit" className="btn btn-primary" data-testid="problem-search-submit">
-              Search
-            </button>
-            <button type="button" className="btn" onClick={handleResetFilters}>
-              Reset
-            </button>
+            <div className="space-y-1">
+              <label
+                htmlFor="problem-filter-year"
+                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+              >
+                赛事年份
+              </label>
+              <input
+                id="problem-filter-year"
+                inputMode="numeric"
+                value={contestYear}
+                placeholder="如 2025"
+                onChange={(e) => {
+                  setContestYear(e.target.value);
+                  setPage(1);
+                }}
+                className="apple-tabular h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
+              />
+            </div>
           </div>
         </form>
-      </section>
+      </AppleCard>
 
       {error ? (
-        <div className="alert alert-danger" role="alert">
+        <div
+          role="alert"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+        >
           {error}
         </div>
       ) : null}
 
-      <section className="card">
-        <div className="card-header-row">
-          <h2 className="section-heading" style={{ margin: 0 }}>
-            Catalog {result ? `(${result.total})` : ""}
-          </h2>
+      <AppleCard variant="elevated" className="!p-0 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--apple-glass-border)] px-5 py-4">
+          <div className="flex items-center gap-2">
+            <BookOpen className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+              题目列表
+            </h2>
+            {result ? (
+              <span
+                data-ui-meta
+                className="apple-tabular text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+              >
+                {solveStatus ? `当前页 ${visibleItems.length} 题` : `共 ${result.total} 题`}
+              </span>
+            ) : null}
+          </div>
+
           {result && totalPages > 1 ? (
-            <div className="row-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
+            <div className="flex items-center gap-2">
+              <AppleButton
+                variant="secondary"
+                size="sm"
                 disabled={page <= 1 || loading}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
-                Previous
-              </button>
-              <span className="muted-note">
-                Page {page} / {totalPages}
+                <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>上一页</span>
+              </AppleButton>
+              <span
+                data-ui-meta
+                className="apple-tabular px-1.5 text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+              >
+                第 {page} / {totalPages} 页
               </span>
-              <button
-                type="button"
-                className="btn btn-sm"
+              <AppleButton
+                variant="secondary"
+                size="sm"
                 disabled={page >= totalPages || loading}
                 onClick={() => setPage((p) => p + 1)}
               >
-                Next
-              </button>
+                <span>下一页</span>
+                <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+              </AppleButton>
             </div>
           ) : null}
         </div>
 
         {loading && !result ? (
-          <p className="muted-note">Loading problems...</p>
-        ) : result && result.items.length === 0 ? (
-          <p className="muted-note" data-testid="problem-bank-empty">
-            No published problems match the current filters.
-          </p>
+          <div className="px-5 py-12 text-center text-[14px] text-[var(--apple-ink-secondary)]">
+            正在加载题库...
+          </div>
+        ) : result && visibleItems.length === 0 ? (
+          <div
+            data-testid="problem-bank-empty"
+            data-ui-state="empty"
+            className="flex flex-col items-center justify-center gap-3 px-5 py-14 text-center"
+          >
+            <div className="text-[14px] font-medium text-[var(--apple-ink-secondary)]">
+              暂无符合当前筛选条件的已发布题目
+            </div>
+            {hasActiveFilters ? (
+              <AppleButton variant="secondary" size="sm" onClick={handleResetFilters}>
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>清除筛选条件</span>
+              </AppleButton>
+            ) : null}
+          </div>
         ) : (
-          <div className="table-wrap">
-            <table className="data-table">
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left">
               <thead>
-                <tr>
-                  <th>Status</th>
-                  <th>Code</th>
-                  <th>Title</th>
-                  <th>Difficulty</th>
-                  <th>Topic Tags</th>
-                  <th>Source / Contest</th>
-                  <th>Scope</th>
-                  <th>Acceptance</th>
+                <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/55 text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                  <th className="py-3 pr-3 pl-5 whitespace-nowrap">状态</th>
+                  <th className="px-3 py-3 whitespace-nowrap">题号</th>
+                  <th className="px-3 py-3">题目名称</th>
+                  <th className="px-3 py-3 whitespace-nowrap">难度</th>
+                  <th className="px-3 py-3 whitespace-nowrap">算法标签</th>
+                  <th className="px-3 py-3 whitespace-nowrap">来源 / 赛事</th>
+                  <th className="px-3 py-3 whitespace-nowrap">范围</th>
+                  <th className="py-3 pr-5 pl-3 text-right whitespace-nowrap">通过率</th>
                 </tr>
               </thead>
-              <tbody>
-                {(result?.items ?? []).map((item) => {
-                  const diff = DIFFICULTY_BADGE[item.difficulty];
+              <tbody className="divide-y divide-[var(--apple-glass-border)] text-[14px]">
+                {visibleItems.map((item) => {
+                  const diff = DIFFICULTY_META[item.difficulty];
+                  const vis = VISIBILITY_META[item.visibility] ?? {
+                    label: item.visibility,
+                    tone: "neutral" as const,
+                  };
                   const userStatus = item.user_status ?? "unattempted";
-                  const statusMeta =
-                    userStatus === "ac"
-                      ? { label: "AC", cls: "badge-success" }
-                      : userStatus === "attempted"
-                        ? { label: "Attempted", cls: "badge-warning" }
-                        : { label: "Unattempted", cls: "" };
-                  const rate =
+                  const ratePct =
                     item.submission_count > 0
-                      ? `${Math.round((item.accepted_count / item.submission_count) * 100)}% (${item.accepted_count}/${item.submission_count})`
-                      : "—";
+                      ? `${Math.round((item.accepted_count / item.submission_count) * 100)}%`
+                      : null;
+                  const platformName = item.source_platform
+                    ? (SOURCE_PLATFORM_LABEL[item.source_platform] ?? item.source_platform)
+                    : null;
+                  const sourceMeta = [
+                    item.contest_series
+                      ? `${item.contest_series}${item.contest_year ? ` ${item.contest_year}` : ""}`
+                      : null,
+                    platformName && item.external_id
+                      ? `${platformName} · ${item.external_id}`
+                      : platformName,
+                  ]
+                    .filter(Boolean)
+                    .join(" / ");
+
                   return (
-                    <tr key={item.id} data-testid={`problem-row-${item.problem_code}`}>
-                      <td>
+                    <tr
+                      key={item.id}
+                      data-testid={`problem-row-${item.problem_code}`}
+                      className="transition-colors hover:bg-[var(--apple-surface-secondary)]/50"
+                    >
+                      <td className="py-3.5 pr-3 pl-5 whitespace-nowrap">
                         <span
-                          className={`badge ${statusMeta.cls}`}
                           data-testid={`problem-status-${item.problem_code}`}
                           data-user-status={userStatus}
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium whitespace-nowrap ${
+                            userStatus === "ac"
+                              ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
+                              : userStatus === "attempted"
+                                ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
+                                : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)]"
+                          }`}
                         >
-                          {statusMeta.label}
+                          {userStatus === "ac" ? (
+                            <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
+                          ) : userStatus === "attempted" ? (
+                            <CircleDot className="h-3.5 w-3.5" strokeWidth={2} />
+                          ) : null}
+                          {userStatus === "ac"
+                            ? "AC"
+                            : userStatus === "attempted"
+                              ? "尝试中"
+                              : "未尝试"}
                         </span>
                       </td>
-                      <td className="mono" style={{ fontWeight: 700 }}>
-                        <Link href={`/problems/${item.problem_code}`} className="text-link">
+
+                      <td className="px-3 py-3.5 font-mono text-[13.5px] font-semibold whitespace-nowrap">
+                        <Link
+                          href={`/problems/${item.problem_code}`}
+                          className="text-[var(--apple-blue)] transition-colors hover:underline"
+                        >
                           {item.problem_code}
                         </Link>
                       </td>
-                      <td>
-                        <Link
-                          href={`/problems/${item.problem_code}`}
-                          className="text-link"
-                          style={{ fontWeight: 600 }}
-                        >
-                          {item.title}
-                        </Link>
-                        {item.available_langs.length > 1 ? (
-                          <span className="badge" style={{ marginLeft: 8 }}>
-                            {item.available_langs.join(" / ").toUpperCase()}
-                          </span>
-                        ) : null}
+
+                      <td className="min-w-[200px] px-3 py-3.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            href={`/problems/${item.problem_code}`}
+                            className="font-medium text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
+                          >
+                            {item.title}
+                          </Link>
+                          {item.available_langs.length > 1 ? (
+                            <AppleBadge tone="neutral">双语</AppleBadge>
+                          ) : null}
+                        </div>
                       </td>
-                      <td>
-                        <span className={`badge ${diff.cls}`}>{diff.label}</span>
+
+                      <td className="px-3 py-3.5 whitespace-nowrap">
+                        <AppleBadge tone={diff.tone}>{diff.label}</AppleBadge>
                       </td>
-                      <td>
-                        <div className="row-actions" style={{ gap: 4 }}>
+
+                      <td className="px-3 py-3.5">
+                        <div className="flex flex-wrap items-center gap-1">
                           {item.tags.slice(0, 4).map((tag) => (
-                            <span key={tag.id} className="badge">
+                            <AppleBadge key={tag.id} tone="neutral">
                               {tag.name}
-                            </span>
+                            </AppleBadge>
                           ))}
                         </div>
                       </td>
-                      <td className="muted-note">
-                        {[
-                          item.contest_series
-                            ? `${item.contest_series}${item.contest_year ? ` ${item.contest_year}` : ""}`
-                            : null,
-                          item.source_platform && item.external_id
-                            ? `${item.source_platform}:${item.external_id}`
-                            : item.source_platform,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || "—"}
+
+                      <td className="apple-tabular px-3 py-3.5 text-[13px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
+                        {sourceMeta || "—"}
                       </td>
-                      <td>
-                        <span className="badge">
-                          {VISIBILITY_LABEL[item.visibility] ?? item.visibility}
-                        </span>
+
+                      <td className="px-3 py-3.5 whitespace-nowrap">
+                        <AppleBadge tone={vis.tone}>{vis.label}</AppleBadge>
                       </td>
-                      <td className="mono">{rate}</td>
+
+                      <td className="apple-tabular py-3.5 pr-5 pl-3 text-right font-mono text-[13px] whitespace-nowrap">
+                        {ratePct ? (
+                          <span className="inline-flex items-baseline gap-1.5">
+                            <span className="font-semibold text-[var(--apple-ink)]">{ratePct}</span>
+                            <span className="text-[12px] text-[var(--apple-ink-secondary)]">
+                              ({item.accepted_count}/{item.submission_count})
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-[var(--apple-ink-tertiary)]">—</span>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
@@ -511,7 +704,7 @@ export function ProblemBankView() {
             </table>
           </div>
         )}
-      </section>
+      </AppleCard>
     </div>
   );
 }
