@@ -23,8 +23,8 @@ test("students publish, revise and import a template before a teacher demotes it
   const rev = student.getByTestId("template-detail-rev");
   await expect(rev).toHaveText("r1");
   await student.getByTestId("template-edit-btn").click();
-  await student.getByLabel(/Source Code/).fill("int segmentsentinel = 2;");
-  await student.getByRole("button", { name: "Save New Revision" }).click();
+  await student.getByLabel(/模板源码/).fill("int segmentsentinel = 2;");
+  await student.getByRole("button", { name: "保存新版本" }).click();
   await expect(rev).toHaveText("r2");
   await expect(student.getByTestId("template-code-viewer")).toContainText("= 2;");
   await student.getByTestId("template-tab-revisions").click();
@@ -35,7 +35,7 @@ test("students publish, revise and import a template before a teacher demotes it
 
   await teacher.goto(url);
   await teacher.getByTestId("template-verify-btn").click();
-  await expect(teacher.getByTestId("template-detail-badge")).toHaveText("Teacher Verified");
+  await expect(teacher.getByTestId("template-detail-badge")).toHaveText("教师认证");
   await peer.goto("/templates");
   const card = peer.getByTestId(`template-card-${id}`);
   for (const query of ["segmentsentinel", "线段树", "Dijkstra"]) {
@@ -47,7 +47,7 @@ test("students publish, revise and import a template before a teacher demotes it
     if (query === "segmentsentinel") {
       await expect(peer.getByTestId("templates-empty-state")).toBeVisible();
     } else {
-      await expect(card).toContainText("Teacher Verified");
+      await expect(card).toContainText("教师认证");
     }
   }
 
@@ -67,7 +67,7 @@ test("students publish, revise and import a template before a teacher demotes it
   await peer.keyboard.press("Control+End");
   await peer.keyboard.insertText(" // localcopy");
   await peer.getByTestId("workspace-save-btn").click();
-  await expect(peer.getByTestId("workspace-save-indicator")).toHaveText("Saved");
+  await expect(peer.getByTestId("workspace-save-indicator")).toHaveText("已保存");
   await teacher.reload();
   await expect(teacher.getByTestId("template-code-viewer").locator("code")).toHaveText(code);
   await expect(teacher.getByTestId("template-detail-rev")).toHaveText("r3");
@@ -75,9 +75,9 @@ test("students publish, revise and import a template before a teacher demotes it
   await teacher.getByTestId("template-demote-btn").click();
   await teacher.getByTestId("template-demote-reason-input").fill("Author review requested");
   await teacher.getByTestId("template-demote-confirm-btn").click();
-  await expect(teacher.getByTestId("template-detail-badge")).toHaveText("Private");
+  await expect(teacher.getByTestId("template-detail-badge")).toHaveText("私有");
   await student.reload();
-  await expect(student.getByTestId("template-detail-badge")).toHaveText("Private");
+  await expect(student.getByTestId("template-detail-badge")).toHaveText("私有");
   await expect(student.getByTestId("template-code-viewer")).toContainText(code);
   const privateTemplate = await student.request.get(`/api/v1/templates/${id}`);
   await expect(privateTemplate).toBeOK();
@@ -143,7 +143,7 @@ test("a problem discussion retains its image, math and accepted reply through lo
         return url.pathname === "/api/v1/discussions" && url.searchParams.get("q") === query &&
           Number(url.searchParams.get("page")) === nextPage;
       });
-      await peer.getByRole("button", { name: "Next", exact: true }).click();
+      await peer.getByRole("button", { name: "下一页", exact: true }).click();
       const response = await next;
       expect(response.ok()).toBeTruthy();
       matches = await response.json();
@@ -163,7 +163,7 @@ test("a problem discussion retains its image, math and accepted reply through lo
   await student.reload();
   const root = student.getByTestId(/^reply-card-/).filter({ hasText: "Use path compression." });
   await root.getByTestId(/^reply-upvote-/).click();
-  await expect(root.getByTestId(/^reply-upvote-/)).toHaveText("▲ 1");
+  await expect(root.getByTestId(/^reply-upvote-/)).toHaveText("1");
   await root.getByTestId(/^reply-accept-btn-/).click();
   await expect(root.getByTestId(/^reply-accepted-badge-/)).toBeVisible();
   await root.getByTestId(/^reply-to-btn-/).click();
@@ -196,9 +196,9 @@ test("a problem discussion retains its image, math and accepted reply through lo
   await expect(content).toBeVisible({ timeout: 50_000 });
 
   await teacher.getByTestId("detail-pin-btn").click();
-  await expect(teacher.getByTestId("detail-pin-btn")).toHaveText("Unpin");
+  await expect(teacher.getByTestId("detail-pin-btn")).toHaveText("取消置顶");
   await teacher.getByTestId("detail-lock-btn").click();
-  await expect(teacher.getByTestId("detail-lock-btn")).toHaveText("Unlock");
+  await expect(teacher.getByTestId("detail-lock-btn")).toHaveText("解锁");
   await student.reload();
   await expect(student.getByTestId("thread-locked-notice")).toBeVisible();
   await expect(student.getByTestId("reply-composer-form")).toHaveCount(0);
@@ -209,18 +209,18 @@ test("a problem discussion retains its image, math and accepted reply through lo
   await admin.goto("/discussions");
   await admin.getByTestId("open-moderation-logs-btn").click();
   const rows = admin.getByTestId(/^moderation-log-row-/).filter({
-    has: admin.getByText(`discussion_thread #${id}`, { exact: true }),
+    has: admin.getByText(`讨论区 #${id}`, { exact: true }),
   });
-  for (const action of ["Pinned Thread", "Locked Thread", "Deleted Thread"]) {
+  for (const action of ["置顶讨论", "锁定讨论", "删除讨论"]) {
     await expect(rows.filter({ hasText: action })).toContainText("Coach Alpha");
   }
-  await rows.filter({ hasText: `Review ${token}` }).getByRole("button", { name: "Restore" }).click();
-  await expect(rows.filter({ hasText: "Restored Thread" })).toContainText("Live Org Admin");
+  await rows.filter({ hasText: `Review ${token}` }).getByRole("button", { name: "恢复" }).click();
+  await expect(rows.filter({ hasText: "恢复讨论" })).toContainText("Live Org Admin");
   await student.reload();
   await expect(content.getByAltText("diagram")).toHaveJSProperty("naturalWidth", 1);
   await expect(student.getByTestId(/^reply-accepted-badge-/)).toBeVisible();
   await expect(student.getByTestId(/^reply-children-/)).toContainText("That explains the bound.");
   await teacher.reload();
   await teacher.getByTestId("detail-pin-btn").click();
-  await expect(teacher.getByTestId("detail-pin-btn")).toHaveText("Pin");
+  await expect(teacher.getByTestId("detail-pin-btn")).toHaveText("置顶");
 });
