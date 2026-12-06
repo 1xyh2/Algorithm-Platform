@@ -734,7 +734,7 @@ export function AppShell({ user, children, fullBleed = false, bare = false }: Ap
           <ActingOrgCapsule compact={fullBleed} />
 
           {fullBleed ? (
-            <main className="flex w-full flex-1 flex-col lg:min-h-0 lg:overflow-hidden">
+            <main className="flex min-w-0 w-full flex-1 flex-col lg:min-h-0 lg:overflow-hidden">
               {children}
             </main>
           ) : (

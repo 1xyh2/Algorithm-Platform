@@ -129,7 +129,7 @@ test("Promotion request -> Super Admin approve -> Teacher edit proposal -> Super
 
       if (idx < 2) {
         await expect(stuPage.getByTestId("problem-governance-banner")).toContainText(
-          "Maintainers have been notified",
+          "已通知维护者处理",
           { timeout: 15000 },
         );
       } else {

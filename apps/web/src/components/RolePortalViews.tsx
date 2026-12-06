@@ -151,7 +151,7 @@ export function DashboardView() {
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Link
               href="/problems"
-              className="inline-flex h-8 items-center rounded-full bg-[var(--apple-blue)] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)] dark:bg-[#0066cc] dark:hover:bg-[#0071e3]"
+              className="inline-flex h-8 items-center rounded-full bg-[var(--apple-blue-solid)] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               题库
             </Link>

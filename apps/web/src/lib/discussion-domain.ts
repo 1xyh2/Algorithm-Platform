@@ -22,10 +22,10 @@ export const DISCUSSION_CATEGORY_META: Record<
   DiscussionCategory,
   { label: string; tone: "qa" | "solution" | "share" | "announcement" }
 > = {
-  qa: { label: "Q&A", tone: "qa" },
-  solution: { label: "Solution", tone: "solution" },
-  share: { label: "Share", tone: "share" },
-  announcement: { label: "Announcement", tone: "announcement" },
+  qa: { label: "问答", tone: "qa" },
+  solution: { label: "题解", tone: "solution" },
+  share: { label: "分享", tone: "share" },
+  announcement: { label: "公告", tone: "announcement" },
 };
 
 export const DISCUSSION_CATEGORY_ORDER: readonly DiscussionCategory[] = [
@@ -36,23 +36,23 @@ export const DISCUSSION_CATEGORY_ORDER: readonly DiscussionCategory[] = [
 ];
 
 export const MODERATION_ACTION_LABELS: Record<string, string> = {
-  delete_thread: "Deleted Thread",
-  restore_thread: "Restored Thread",
-  lock_thread: "Locked Thread",
-  unlock_thread: "Unlocked Thread",
-  pin_thread: "Pinned Thread",
-  unpin_thread: "Unpinned Thread",
-  accept_reply: "Accepted Answer",
-  clear_accepted_reply: "Cleared Accepted Answer",
-  delete_reply: "Deleted Reply",
-  restore_reply: "Restored Reply",
-  delete_template: "Deleted Template",
-  restore_template: "Restored Template",
-  verify_template: "Verified Template",
-  unverify_template: "Unverified Template",
-  demote_template_private: "Demoted Template to Private",
-  delete_template_comment: "Deleted Template Comment",
-  restore_template_comment: "Restored Template Comment",
+  delete_thread: "删除讨论",
+  restore_thread: "恢复讨论",
+  lock_thread: "锁定讨论",
+  unlock_thread: "解锁讨论",
+  pin_thread: "置顶讨论",
+  unpin_thread: "取消置顶",
+  accept_reply: "采纳回复",
+  clear_accepted_reply: "取消采纳",
+  delete_reply: "删除回复",
+  restore_reply: "恢复回复",
+  delete_template: "删除模板",
+  restore_template: "恢复模板",
+  verify_template: "认证模板",
+  unverify_template: "取消认证",
+  demote_template_private: "降为私有",
+  delete_template_comment: "删除模板评论",
+  restore_template_comment: "恢复模板评论",
 };
 
 export interface DiscussionAuthorSummary {
@@ -302,30 +302,30 @@ export function validateDiscussionThreadInput(input: {
   const title = input.title.trim();
   const content = normalizePreservingIndent(input.content);
   if (!title) {
-    return { title, content, error: "Discussion title is required." };
+    return { title, content, error: "请填写讨论标题。" };
   }
   if (title.length > DISCUSSION_MAX_TITLE_LENGTH) {
     return {
       title,
       content,
-      error: `Discussion title must be at most ${DISCUSSION_MAX_TITLE_LENGTH} characters.`,
+      error: `讨论标题不能超过 ${DISCUSSION_MAX_TITLE_LENGTH} 个字符。`,
     };
   }
   if (!input.content.trim()) {
-    return { title, content, error: "Discussion content is required." };
+    return { title, content, error: "请填写讨论内容。" };
   }
   if (utf8ByteLength(content) > DISCUSSION_MAX_CONTENT_BYTES) {
     return {
       title,
       content,
-      error: "Discussion content exceeds the 64 KiB UTF-8 limit.",
+      error: "讨论内容大小超过 64 KiB 限制。",
     };
   }
   if (input.category === "announcement" && !input.isTeacherOrAbove) {
     return {
       title,
       content,
-      error: "Only Teachers or Admins may post announcements.",
+      error: "仅教师或管理员可发布公告。",
     };
   }
   if (
@@ -336,7 +336,7 @@ export function validateDiscussionThreadInput(input: {
     return {
       title,
       content,
-      error: "Problem code is required for a Problem Discussion.",
+      error: "题目讨论必须填写题目编号。",
     };
   }
   return { title, content, error: null };
@@ -347,13 +347,13 @@ export function validateDiscussionReplyInput(rawContent: string): {
   error: string | null;
 } {
   if (!rawContent.trim()) {
-    return { content: "", error: "Reply content is required." };
+    return { content: "", error: "请填写回复内容。" };
   }
   const content = normalizePreservingIndent(rawContent);
   if (utf8ByteLength(content) > DISCUSSION_MAX_REPLY_BYTES) {
     return {
       content,
-      error: "Reply content exceeds the 16 KiB UTF-8 limit.",
+      error: "回复内容大小超过 16 KiB 限制。",
     };
   }
   return { content, error: null };

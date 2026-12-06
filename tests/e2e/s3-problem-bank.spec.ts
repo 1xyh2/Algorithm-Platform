@@ -154,7 +154,7 @@ test("Teacher authors bilingual problem with uploaded PNG, LaTeX, and XSS payloa
   expect((assetResponse.headers()["vary"] || "").toLowerCase()).toContain("cookie");
   expect((assetResponse.headers()["x-content-type-options"] || "").toLowerCase()).toBe("nosniff");
 
-  await page.getByRole("button", { name: "Language Limits" }).click();
+  await page.getByRole("button", { name: "各语言限制" }).click();
   await expect(page.getByTestId("problem-statement-panel")).toContainText("4500 ms");
   await expect(page.getByTestId("problem-statement-panel")).toContainText("512 MiB");
 
@@ -220,7 +220,7 @@ test("Student browses published Problem Bank with Chinese/English ngram search a
   await expect(page).toHaveURL(/\/dashboard$/);
 
   await page.goto("/problems");
-  await expect(page.getByRole("heading", { name: "Problems" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "题库" })).toBeVisible();
 
   await expect(page.locator("body")).toContainText("线段树区间求和模板");
   await expect(page.locator("body")).not.toContainText("Beta Secret Graph");

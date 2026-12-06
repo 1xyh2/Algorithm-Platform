@@ -295,7 +295,7 @@ export function normalizeFreeTagsInput(raw: string | readonly string[]): {
     if (cleaned.length > TEMPLATE_MAX_FREE_TAG_LENGTH) {
       return {
         tags,
-        error: `Each free tag must be at most ${TEMPLATE_MAX_FREE_TAG_LENGTH} characters.`,
+        error: `每个自定义标签不能超过 ${TEMPLATE_MAX_FREE_TAG_LENGTH} 个字符。`,
       };
     }
     const lower = cleaned.toLowerCase();
@@ -308,13 +308,13 @@ export function normalizeFreeTagsInput(raw: string | readonly string[]): {
   if (tags.length > TEMPLATE_MAX_FREE_TAGS) {
     return {
       tags: tags.slice(0, TEMPLATE_MAX_FREE_TAGS),
-      error: `At most ${TEMPLATE_MAX_FREE_TAGS} free tags are allowed.`,
+      error: `最多允许添加 ${TEMPLATE_MAX_FREE_TAGS} 个自定义标签。`,
     };
   }
   if (tags.join(" ").length > TEMPLATE_MAX_FREE_TAGS_TEXT_LENGTH) {
     return {
       tags,
-      error: `Combined free tags must be at most ${TEMPLATE_MAX_FREE_TAGS_TEXT_LENGTH} characters.`,
+      error: `自定义标签总长度不能超过 ${TEMPLATE_MAX_FREE_TAGS_TEXT_LENGTH} 个字符。`,
     };
   }
   return { tags, error: null };
@@ -329,23 +329,23 @@ export function validateTemplateFormInput(input: {
 }): string | null {
   const title = input.title.trim();
   if (!title) {
-    return "Template title is required.";
+    return "请填写模板标题。";
   }
   if (title.length > TEMPLATE_MAX_TITLE_LENGTH) {
-    return `Template title must be at most ${TEMPLATE_MAX_TITLE_LENGTH} characters.`;
+    return `模板标题不能超过 ${TEMPLATE_MAX_TITLE_LENGTH} 个字符。`;
   }
   if (!isWorkspaceLanguage(input.language)) {
-    return "Please select a supported programming language.";
+    return "请选择支持的编程语言。";
   }
   if (!input.code.trim()) {
-    return "Template source code is required.";
+    return "请填写模板源码。";
   }
   if (utf8ByteLength(input.code) > TEMPLATE_MAX_CODE_BYTES) {
-    return "Template source code exceeds the 128 KiB UTF-8 limit.";
+    return "模板源码大小超过 128 KiB 限制。";
   }
   const uniqueTags = new Set(input.topicTagIds);
   if (uniqueTags.size < TEMPLATE_MIN_TOPIC_TAGS || uniqueTags.size > TEMPLATE_MAX_TOPIC_TAGS) {
-    return `Select between ${TEMPLATE_MIN_TOPIC_TAGS} and ${TEMPLATE_MAX_TOPIC_TAGS} topic tags.`;
+    return `请选择 ${TEMPLATE_MIN_TOPIC_TAGS} 至 ${TEMPLATE_MAX_TOPIC_TAGS} 个算法标签。`;
   }
   const freeTagCheck = normalizeFreeTagsInput(input.freeTagsRaw);
   if (freeTagCheck.error) {
@@ -382,12 +382,12 @@ export function getTemplateBadgeLabel(template: {
   is_verified: boolean;
 }): { label: string; tone: "verified" | "community" | "private" } {
   if (template.visibility === "private") {
-    return { label: "Private", tone: "private" };
+    return { label: "私有", tone: "private" };
   }
   if (template.is_verified) {
-    return { label: "Teacher Verified", tone: "verified" };
+    return { label: "教师认证", tone: "verified" };
   }
-  return { label: "Member Contribution", tone: "community" };
+  return { label: "成员共享", tone: "community" };
 }
 
 export function formatTemplateLanguageLabel(language: WorkspaceLanguage): string {

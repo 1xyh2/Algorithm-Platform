@@ -179,7 +179,7 @@ export function AdminAuditLogsView() {
         <a
           href={csvExportUrl}
           data-testid="admin-audit-export-csv"
-          className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-hover)] dark:bg-[#0066cc] dark:hover:bg-[#0071e3]"
+          className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
         >
           <Download className="h-4 w-4" strokeWidth={1.8} />
           <span>导出表格</span>

@@ -1,8 +1,22 @@
 "use client";
 
+import { AnimatePresence, motion } from "motion/react";
+import {
+  Check,
+  Clock,
+  Copy,
+  ExternalLink,
+  Globe,
+  HardDrive,
+  Languages,
+  SlidersHorizontal,
+  Trophy,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { MarkdownLatexRenderer } from "@/components/MarkdownLatexRenderer";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import {
   findChineseStatement,
@@ -13,16 +27,29 @@ import {
 } from "@/lib/translation-domain";
 import type { ProblemDetail } from "@/lib/types";
 
-const DIFFICULTY_META: Record<string, { label: string; badgeClass: string }> = {
-  easy: { label: "Easy", badgeClass: "badge-success" },
-  medium: { label: "Medium", badgeClass: "badge-warning" },
-  hard: { label: "Hard", badgeClass: "badge-danger" },
+const DIFFICULTY_META: Record<
+  string,
+  { label: string; tone: "green" | "orange" | "red" | "neutral" }
+> = {
+  easy: { label: "简单", tone: "green" },
+  medium: { label: "中等", tone: "orange" },
+  hard: { label: "困难", tone: "red" },
 };
 
-const VISIBILITY_LABELS: Record<string, string> = {
-  private: "Private",
-  org_only: "Org Only",
-  platform_public: "Platform Public",
+const VISIBILITY_META: Record<
+  string,
+  { label: string; tone: "blue" | "purple" | "neutral" }
+> = {
+  private: { label: "私有", tone: "neutral" },
+  org_only: { label: "机构题库", tone: "purple" },
+  platform_public: { label: "公开题库", tone: "blue" },
+};
+
+const SOURCE_PLATFORM_LABEL: Record<string, string> = {
+  local: "本地自建",
+  luogu: "洛谷",
+  codeforces: "CF",
+  atcoder: "AT",
 };
 
 const LANGUAGE_LABELS: Record<string, string> = {
@@ -40,20 +67,20 @@ function formatLangTabLabel(lang: string, allLangs: string[]): string {
       return "中文译文";
     }
     if (lower === "en") {
-      return "Original (EN)";
+      return "原题面 (EN)";
     }
     if (lower === "ja") {
-      return "Original (JA)";
+      return "原题面 (JA)";
     }
   }
   if (lower === "zh" || lower === "zh-cn") {
     return "中文";
   }
   if (lower === "en") {
-    return "English";
+    return "英文 (EN)";
   }
   if (lower === "ja") {
-    return "日本語";
+    return "日文 (JA)";
   }
   return lang.toUpperCase();
 }
@@ -104,247 +131,339 @@ export function ProblemStatementPanel({ problem }: ProblemStatementPanelProps) {
 
   const diff = DIFFICULTY_META[problem.difficulty] ?? {
     label: problem.difficulty,
-    badgeClass: "",
+    tone: "neutral" as const,
   };
+  const vis = VISIBILITY_META[problem.visibility] ?? {
+    label: problem.visibility,
+    tone: "neutral" as const,
+  };
+  const sourceLabel = problem.source_platform
+    ? (SOURCE_PLATFORM_LABEL[problem.source_platform] ?? problem.source_platform)
+    : null;
 
   const handleCopy = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedIdx(key);
-      setTimeout(() => setCopiedIdx((prev) => (prev === key ? null : prev)), 1500);
+      window.setTimeout(() => setCopiedIdx((prev) => (prev === key ? null : prev)), 1500);
     } catch {
       setCopiedIdx(null);
     }
   };
 
   return (
-    <article className="problem-statement-panel" data-testid="problem-statement-panel">
-      <div className="card">
-        <div className="problem-detail-top">
-          <div>
-            <div className="row-actions" style={{ marginBottom: 8 }}>
-              <span className="badge badge-accent mono" data-testid="problem-code-badge">
+    <article className="space-y-4" data-testid="problem-statement-panel">
+      <AppleCard variant="elevated" className="space-y-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <AppleBadge tone="blue" className="font-mono" data-testid="problem-code-badge">
                 {problem.problem_code}
-              </span>
+              </AppleBadge>
               {problem.user_status === "ac" ? (
-                <span className="badge badge-success" data-testid="problem-detail-user-status">
+                <AppleBadge tone="green" data-testid="problem-detail-user-status">
                   AC
-                </span>
+                </AppleBadge>
               ) : problem.user_status === "attempted" ? (
-                <span className="badge badge-warning" data-testid="problem-detail-user-status">
-                  Attempted
-                </span>
+                <AppleBadge tone="orange" data-testid="problem-detail-user-status">
+                  尝试中
+                </AppleBadge>
               ) : null}
-              <span className={`badge ${diff.badgeClass}`}>{diff.label}</span>
-              <span className="badge">{VISIBILITY_LABELS[problem.visibility] ?? problem.visibility}</span>
+              <AppleBadge tone={diff.tone}>{diff.label}</AppleBadge>
+              <AppleBadge tone={vis.tone}>{vis.label}</AppleBadge>
               {problem.status !== "published" ? (
-                <span className="badge badge-warning">
-                  {problem.status === "draft" ? "Draft" : "Archived"}
-                </span>
+                <AppleBadge tone="orange">
+                  {problem.status === "draft" ? "草稿" : "已归档"}
+                </AppleBadge>
               ) : null}
               {!problem.has_test_bundle ? (
-                <span className="badge badge-danger" data-testid="missing-test-data-badge">
-                  Missing Test Data
-                </span>
+                <AppleBadge tone="red" data-testid="missing-test-data-badge">
+                  缺少测试数据
+                </AppleBadge>
               ) : null}
               {showDualOriginalToggle && activeStatement ? (
                 viewingChinese ? (
-                  <span className="badge badge-accent" data-testid="statement-translation-badge">
+                  <AppleBadge tone="blue" data-testid="statement-translation-badge">
                     {activeStatement.translation_source === "manual"
                       ? "中文译文 · 人工精修"
                       : "中文译文 · AI"}
-                  </span>
+                  </AppleBadge>
                 ) : (
-                  <span className="badge" data-testid="statement-original-badge">
+                  <AppleBadge tone="neutral" data-testid="statement-original-badge">
                     原题面 ({activeStatement.lang.toUpperCase()})
-                  </span>
+                  </AppleBadge>
                 )
               ) : null}
               {showDualOriginalToggle && viewingChinese && activeStatement?.is_stale ? (
-                <span className="badge badge-warning" data-testid="statement-stale-reader-badge">
+                <AppleBadge tone="orange" data-testid="statement-stale-reader-badge">
                   原题面已更新
-                </span>
+                </AppleBadge>
               ) : null}
             </div>
-            <h1 className="page-title" data-testid="problem-detail-title">
+
+            <h1
+              data-testid="problem-detail-title"
+              className="apple-heading text-[22px] font-semibold text-[var(--apple-ink)]"
+            >
               {activeStatement ? activeStatement.title : problem.title}
             </h1>
           </div>
 
           {problem.statements.length > 1 ? (
-            <div className="row-actions" style={{ alignItems: "center" }}>
+            <div className="flex flex-wrap items-center gap-2">
               {showDualOriginalToggle && originalStatement && zhStatement ? (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
+                <AppleButton
+                  variant="primary"
+                  size="sm"
                   data-testid="toggle-original-statement-btn"
                   onClick={() =>
                     setSelectedLang(viewingChinese ? originalStatement.lang : zhStatement.lang)
                   }
                 >
-                  {viewingChinese
-                    ? "查看原题面 / View Original"
-                    : "返回中文译文 / Back to Chinese"}
-                </button>
+                  <Languages className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>{viewingChinese ? "查看原题面" : "返回中文译文"}</span>
+                </AppleButton>
               ) : null}
               <div
-                className="lang-toggle-group"
                 role="tablist"
-                aria-label="Statement language"
+                aria-label="题面语言切换"
                 data-testid="statement-lang-toggle"
+                className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
               >
-                {problem.statements.map((stmt) => (
-                  <button
-                    key={stmt.lang}
-                    type="button"
-                    role="tab"
-                    aria-selected={stmt.lang === activeStatement?.lang}
-                    data-testid={`statement-lang-tab-${stmt.lang}`}
-                    className={`btn btn-sm ${
-                      stmt.lang === activeStatement?.lang ? "btn-primary" : ""
-                    }`}
-                    onClick={() => setSelectedLang(stmt.lang)}
-                  >
-                    {formatLangTabLabel(stmt.lang, langs)}
-                  </button>
-                ))}
+                {problem.statements.map((stmt) => {
+                  const active = stmt.lang === activeStatement?.lang;
+                  return (
+                    <button
+                      key={stmt.lang}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`statement-lang-tab-${stmt.lang}`}
+                      onClick={() => setSelectedLang(stmt.lang)}
+                      className={`cursor-pointer rounded-full px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
+                          : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                      }`}
+                    >
+                      {formatLangTabLabel(stmt.lang, langs)}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ) : null}
         </div>
 
-        <div className="problem-meta-strip">
-          <span>
-            <strong>Time Limit:</strong> {problem.time_limit_ms} ms
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--apple-glass-border)] pt-3 text-[13px] text-[var(--apple-ink-secondary)]">
+          <span className="apple-tabular inline-flex items-center gap-1.5">
+            <Clock className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <span>时间限制</span>
+            <strong className="font-mono font-semibold text-[var(--apple-ink)]">
+              {problem.time_limit_ms} ms
+            </strong>
           </span>
-          <span>
-            <strong>Memory Limit:</strong> {formatMemoryMb(problem.memory_limit_kb)}
+
+          <span className="apple-tabular inline-flex items-center gap-1.5">
+            <HardDrive className="h-3.5 w-3.5 text-[var(--apple-purple)]" strokeWidth={1.8} />
+            <span>内存限制</span>
+            <strong className="font-mono font-semibold text-[var(--apple-ink)]">
+              {formatMemoryMb(problem.memory_limit_kb)}
+            </strong>
           </span>
-          {problem.strict_limits ? <span className="badge">Strict 1x Limits</span> : null}
+
+          {problem.strict_limits ? <AppleBadge tone="orange">严格 1x 限制</AppleBadge> : null}
+
           {problem.contest_series ? (
-            <span>
-              <strong>Contest:</strong> {problem.contest_series}
-              {problem.contest_year ? ` ${problem.contest_year}` : ""}
+            <span className="apple-tabular inline-flex items-center gap-1.5">
+              <Trophy className="h-3.5 w-3.5 text-[var(--apple-orange)]" strokeWidth={1.8} />
+              <strong className="font-medium text-[var(--apple-ink)]">
+                {problem.contest_series}
+                {problem.contest_year ? ` ${problem.contest_year}` : ""}
+              </strong>
             </span>
           ) : null}
-          {problem.source_platform ? (
-            <span>
-              <strong>Source:</strong> {problem.source_platform}
-              {problem.external_id ? ` · ${problem.external_id}` : ""}
+
+          {sourceLabel ? (
+            <span className="inline-flex items-center gap-1.5">
+              <Globe className="h-3.5 w-3.5 text-[var(--apple-ink-tertiary)]" strokeWidth={1.8} />
+              <span>
+                {sourceLabel}
+                {problem.external_id ? ` · ${problem.external_id}` : ""}
+              </span>
             </span>
           ) : null}
+
           {problem.source_difficulty ? (
-            <span>
-              <strong>Source Rating:</strong> {problem.source_difficulty}
+            <span className="apple-tabular">
+              原站难度{" "}
+              <strong className="font-mono text-[var(--apple-ink)]">
+                {problem.source_difficulty}
+              </strong>
             </span>
           ) : null}
+
           {problem.source_url ? (
             <a
               href={problem.source_url}
               target="_blank"
               rel="noopener noreferrer nofollow"
-              className="text-link"
+              className="inline-flex items-center gap-1 font-medium text-[var(--apple-blue)] hover:underline"
             >
-              External Link
+              <span>原题链接</span>
+              <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.8} />
             </a>
           ) : null}
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
+
+          <AppleButton
+            variant="ghost"
+            size="sm"
             onClick={() => setShowLimitsDetail((v) => !v)}
+            className="!h-7 !px-2.5 !text-[12px]"
           >
-            {showLimitsDetail ? "Hide Language Limits" : "Language Limits"}
-          </button>
+            <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>{showLimitsDetail ? "收起各语言限制" : "各语言限制"}</span>
+          </AppleButton>
         </div>
 
-        {showLimitsDetail ? (
-          <div className="limits-grid">
-            {Object.entries(problem.effective_limits).map(([lang, lim]) => (
-              <div key={lang} className="limit-chip">
-                <span className="mono" style={{ fontWeight: 700 }}>
-                  {LANGUAGE_LABELS[lang] ?? lang}
-                </span>
-                <span>
-                  {lim.time_limit_ms} ms / {formatMemoryMb(lim.memory_limit_kb)}
-                </span>
+        <AnimatePresence initial={false}>
+          {showLimitsDetail ? (
+            <motion.div
+              key="limits-detail"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={APPLE_SPRING_SNAPPY}
+              className="overflow-hidden"
+            >
+              <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
+                {Object.entries(problem.effective_limits).map(([lang, lim]) => (
+                  <div
+                    key={lang}
+                    className="flex items-center justify-between rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-2 text-[12.5px]"
+                  >
+                    <span className="font-mono font-semibold text-[var(--apple-ink)]">
+                      {LANGUAGE_LABELS[lang] ?? lang}
+                    </span>
+                    <span className="apple-tabular font-mono text-[var(--apple-ink-secondary)]">
+                      {lim.time_limit_ms} ms / {formatMemoryMb(lim.memory_limit_kb)}
+                    </span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        ) : null}
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
 
         {problem.tags.length > 0 ? (
-          <div className="row-actions" style={{ marginTop: 12 }}>
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             {problem.tags.map((tag) => (
-              <span key={tag.id} className="badge">
+              <AppleBadge key={tag.id} tone="neutral">
                 {tag.name}
-              </span>
+              </AppleBadge>
             ))}
           </div>
         ) : null}
-      </div>
+      </AppleCard>
 
       {activeStatement ? (
-        <div className="section-stack" style={{ marginTop: 16 }}>
-          <section className="card" data-testid="problem-description-section">
-            <h2 className="section-heading">Problem Description</h2>
+        <div className="space-y-4">
+          <AppleCard variant="elevated" data-testid="problem-description-section" className="space-y-3">
+            <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+              题目描述
+            </h2>
             <MarkdownLatexRenderer
               content={activeStatement.description_md}
-              emptyText="No description provided."
+              emptyText="暂无题目描述"
             />
-          </section>
+          </AppleCard>
 
           {activeStatement.input_format_md.trim() ? (
-            <section className="card">
-              <h2 className="section-heading">Input Format</h2>
+            <AppleCard variant="elevated" className="space-y-3">
+              <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+                输入格式
+              </h2>
               <MarkdownLatexRenderer content={activeStatement.input_format_md} />
-            </section>
+            </AppleCard>
           ) : null}
 
           {activeStatement.output_format_md.trim() ? (
-            <section className="card">
-              <h2 className="section-heading">Output Format</h2>
+            <AppleCard variant="elevated" className="space-y-3">
+              <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+                输出格式
+              </h2>
               <MarkdownLatexRenderer content={activeStatement.output_format_md} />
-            </section>
+            </AppleCard>
           ) : null}
 
           {activeStatement.samples.length > 0 ? (
-            <section className="card">
-              <h2 className="section-heading">Samples</h2>
-              <div className="section-stack" style={{ gap: 14 }}>
+            <AppleCard variant="elevated" className="space-y-3.5">
+              <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+                输入输出样例
+              </h2>
+              <div className="space-y-4">
                 {activeStatement.samples.map((sample, idx) => (
-                  <div key={idx} className="sample-block">
-                    <div className="sample-grid">
-                      <div className="sample-box">
-                        <div className="sample-box-header">
-                          <span>Sample Input #{idx + 1}</span>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
+                  <div
+                    key={idx}
+                    className="space-y-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/55 p-3.5"
+                  >
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="apple-tabular text-[12.5px] font-semibold text-[var(--apple-ink)]">
+                            样例输入 #{idx + 1}
+                          </span>
+                          <AppleButton
+                            variant="ghost"
+                            size="sm"
+                            className="!h-7 !px-2.5 !text-[12px]"
                             onClick={() => void handleCopy(`in-${idx}`, sample.input)}
                           >
-                            {copiedIdx === `in-${idx}` ? "Copied" : "Copy"}
-                          </button>
+                            {copiedIdx === `in-${idx}` ? (
+                              <Check className="h-3.5 w-3.5 text-[var(--apple-green)]" strokeWidth={2} />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            )}
+                            <span>{copiedIdx === `in-${idx}` ? "已复制" : "复制"}</span>
+                          </AppleButton>
                         </div>
-                        <pre className="sample-pre mono">{sample.input}</pre>
+                        <pre className="m-0 max-h-60 overflow-auto rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-[var(--apple-ink)]">
+                          {sample.input}
+                        </pre>
                       </div>
-                      <div className="sample-box">
-                        <div className="sample-box-header">
-                          <span>Sample Output #{idx + 1}</span>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="apple-tabular text-[12.5px] font-semibold text-[var(--apple-ink)]">
+                            样例输出 #{idx + 1}
+                          </span>
+                          <AppleButton
+                            variant="ghost"
+                            size="sm"
+                            className="!h-7 !px-2.5 !text-[12px]"
                             onClick={() => void handleCopy(`out-${idx}`, sample.output)}
                           >
-                            {copiedIdx === `out-${idx}` ? "Copied" : "Copy"}
-                          </button>
+                            {copiedIdx === `out-${idx}` ? (
+                              <Check className="h-3.5 w-3.5 text-[var(--apple-green)]" strokeWidth={2} />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            )}
+                            <span>{copiedIdx === `out-${idx}` ? "已复制" : "复制"}</span>
+                          </AppleButton>
                         </div>
-                        <pre className="sample-pre mono">{sample.output}</pre>
+                        <pre className="m-0 max-h-60 overflow-auto rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-[var(--apple-ink)]">
+                          {sample.output}
+                        </pre>
                       </div>
                     </div>
+
                     {sample.explanation && sample.explanation.trim() ? (
-                      <div className="sample-explanation">
-                        <div className="muted-note" style={{ marginBottom: 4, fontWeight: 600 }}>
-                          Explanation
+                      <div className="space-y-1.5 border-t border-[var(--apple-glass-border)] pt-2.5">
+                        <div
+                          data-ui-meta
+                          className="text-[12px] font-semibold text-[var(--apple-ink-secondary)]"
+                        >
+                          样例说明
                         </div>
                         <MarkdownLatexRenderer content={sample.explanation} />
                       </div>
@@ -352,14 +471,16 @@ export function ProblemStatementPanel({ problem }: ProblemStatementPanelProps) {
                   </div>
                 ))}
               </div>
-            </section>
+            </AppleCard>
           ) : null}
 
           {activeStatement.constraints_and_hints_md.trim() ? (
-            <section className="card">
-              <h2 className="section-heading">Constraints & Hints</h2>
+            <AppleCard variant="elevated" className="space-y-3">
+              <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+                数据范围与提示
+              </h2>
               <MarkdownLatexRenderer content={activeStatement.constraints_and_hints_md} />
-            </section>
+            </AppleCard>
           ) : null}
         </div>
       ) : null}

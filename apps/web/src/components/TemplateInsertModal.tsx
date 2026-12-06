@@ -1,8 +1,12 @@
 "use client";
 
+import { motion } from "motion/react";
+import { BadgeCheck, FileCode2, FilePlus2, Import, Search, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiClientError, isAbortError } from "@/lib/api-client";
+import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import { ApiClientError, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import { fetchCodeTemplateDetail, fetchCodeTemplates } from "@/lib/template-api";
 import {
   buildTemplateWorkspaceFilename,
@@ -18,8 +22,6 @@ import {
 } from "@/lib/workspace-domain";
 import { reconcileTemplateImportState } from "@/lib/workspace-seams";
 
-import "./templates.css";
-
 interface TemplateInsertModalProps {
   mode: "picker" | "direct";
   initialTemplateId?: number | null;
@@ -34,6 +36,17 @@ interface TemplateInsertModalProps {
     template: CodeTemplateDetail,
     filename: string,
   ) => Promise<boolean | void>;
+}
+
+const INPUT_CLASS =
+  "h-9 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:outline-none transition-colors";
+
+function badgeToneForTemplate(
+  tone: "verified" | "community" | "private",
+): "green" | "blue" | "neutral" {
+  if (tone === "verified") return "green";
+  if (tone === "community") return "blue";
+  return "neutral";
 }
 
 export function TemplateInsertModal({
@@ -84,6 +97,16 @@ export function TemplateInsertModal({
     onClose();
   }, [clearTemplateState, inActiveExam, onClose]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
+
   const loadList = useCallback(async () => {
     if (mode !== "picker" || inActiveExam) {
       return;
@@ -127,11 +150,7 @@ export function TemplateInsertModal({
         onClose();
         return;
       }
-      setError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to load code templates",
-      );
+      setError(getLocalizedApiError(err, "加载代码模板失败"));
     } finally {
       if (!controller.signal.aborted) {
         setLoadingList(false);
@@ -190,11 +209,7 @@ export function TemplateInsertModal({
           return;
         }
         setDetail(null);
-        setError(
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Failed to load template details",
-        );
+        setError(getLocalizedApiError(err, "加载模板详情失败"));
       })
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -233,11 +248,7 @@ export function TemplateInsertModal({
         onClose();
       }
     } catch (err: unknown) {
-      setError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to create workspace file from template",
-      );
+      setError(getLocalizedApiError(err, "从模板创建文件失败"));
     } finally {
       setBusy(false);
     }
@@ -260,20 +271,14 @@ export function TemplateInsertModal({
           clearTemplateState();
           onClose();
         } else {
-          setError(
-            "Unable to insert template while the editor is read-only or under teacher takeover. Reclaim control or create a new file instead.",
-          );
+          setError("当前编辑器处于只读或教师接管状态，请先恢复编辑权限或新建文件导入。");
         }
         return;
       }
       clearTemplateState();
       onClose();
     } catch (err: unknown) {
-      setError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to insert template",
-      );
+      setError(getLocalizedApiError(err, "插入模板代码失败"));
     } finally {
       setBusy(false);
     }
@@ -286,166 +291,231 @@ export function TemplateInsertModal({
   const badge = effectiveDetail ? getTemplateBadgeLabel(effectiveDetail) : null;
 
   return (
-    <div
-      className="ws-modal-backdrop"
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
       role="dialog"
       aria-modal="true"
+      aria-label={mode === "direct" ? "导入代码模板" : "插入代码模板"}
       data-testid="template-insert-modal"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !busy) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
     >
-      <div className="tpl-ws-modal">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 16 }}>
-              {mode === "direct" ? "Import Code Template" : "Insert Code Template"}
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={APPLE_SPRING_DEFAULT}
+        onClick={(e) => e.stopPropagation()}
+        className="apple-glass-thick flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-[26px] border shadow-[var(--apple-shadow-float)]"
+      >
+        <div className="flex items-center justify-between border-b border-[var(--apple-glass-border)] px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+              <FileCode2 className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              {mode === "direct" ? "导入代码模板" : "插入代码模板"}
             </h2>
-            <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 2 }}>
-              Read-only copy into your Coding Workspace. Source templates are never modified.
-            </div>
           </div>
-          <button type="button" className="ws-btn" disabled={busy} onClick={onClose}>
-            Close
-          </button>
+          <AppleButton
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            aria-label="关闭模板弹窗"
+            onClick={onClose}
+          >
+            <X className="h-4 w-4" strokeWidth={1.8} />
+            <span>关闭</span>
+          </AppleButton>
         </div>
 
-        {mode === "picker" ? (
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <input
-              type="text"
-              className="ws-input"
-              style={{ flex: 1, minWidth: 200 }}
-              data-testid="template-picker-search"
-              placeholder="Search templates by title, notes, or tag..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            <select
-              className="ws-select"
-              data-testid="template-picker-language"
-              value={languageFilter}
-              onChange={(e) => setLanguageFilter(e.target.value as WorkspaceLanguage | "")}
-            >
-              <option value="">All Languages</option>
-              {WORKSPACE_LANGUAGE_ORDER.map((langId) => (
-                <option key={langId} value={langId}>
-                  {WORKSPACE_LANGUAGES[langId].label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="ws-btn"
-              onClick={() => void loadList()}
-            >
-              Search
-            </button>
-          </div>
-        ) : null}
-
-        {error ? (
-          <div className="ws-error-bar" role="alert" data-testid="template-insert-error">
-            {error}
-          </div>
-        ) : null}
-
-        {mode === "picker" ? (
-          loadingList ? (
-            <div style={{ fontSize: 12.5, color: "#94a3b8" }}>Loading templates...</div>
-          ) : items.length === 0 ? (
-            <div style={{ fontSize: 12.5, color: "#94a3b8" }} data-testid="template-picker-empty">
-              No matching code templates found.
-            </div>
-          ) : (
-            <div className="tpl-ws-list" data-testid="template-picker-list">
-              {items.map((item) => {
-                const itemBadge = getTemplateBadgeLabel(item);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`tpl-ws-item${selectedId === item.id ? " selected" : ""}`}
-                    data-testid={`template-picker-item-${item.id}`}
-                    onClick={() => setSelectedId(item.id)}
-                  >
-                    <span>
-                      <strong>{item.title}</strong>{" "}
-                      <span style={{ fontSize: 11.5, color: "#94a3b8" }}>
-                        · {item.author.display_name} · r{item.current_revision_no}
-                      </span>
-                    </span>
-                    <span style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 11.5 }}>
-                      <span className="mono">{formatTemplateLanguageLabel(item.language)}</span>
-                      <span>{itemBadge.label}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )
-        ) : null}
-
-        {loadingDetail ? (
-          <div style={{ fontSize: 12.5, color: "#94a3b8" }}>Loading template source...</div>
-        ) : effectiveDetail ? (
-          <>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 8,
-                flexWrap: "wrap",
-                fontSize: 12.5,
-              }}
-            >
-              <div>
-                <strong data-testid="template-import-title">{effectiveDetail.title}</strong> ·{" "}
-                <span className="mono">{formatTemplateLanguageLabel(effectiveDetail.language)}</span> ·{" "}
-                <span>{badge?.label}</span> · by {effectiveDetail.author.display_name} (r
-                {effectiveDetail.current_revision_no})
+        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-4">
+          {mode === "picker" ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[200px] flex-1">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--apple-ink-tertiary)]"
+                  strokeWidth={1.8}
+                />
+                <input
+                  type="text"
+                  className={`${INPUT_CLASS} w-full pl-8`}
+                  data-testid="template-picker-search"
+                  placeholder="搜索标题、说明或标签..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
               </div>
-            </div>
-
-            <pre className="tpl-ws-preview" data-testid="template-import-preview">
-              {effectiveDetail.code}
-            </pre>
-
-            <label className="ws-modal-field">
-              <span>New file name (if creating a new file)</span>
-              <input
-                type="text"
-                className="ws-input"
-                data-testid="template-import-filename"
-                value={newFilename}
-                onChange={(e) => setNewFilename(e.target.value)}
-              />
-            </label>
-
-            <div className="ws-modal-actions">
-              <button type="button" className="ws-btn" disabled={busy} onClick={onClose}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="ws-btn"
-                disabled={busy || !hasActiveFile || inActiveExam}
-                data-testid="template-insert-active-btn"
-                onClick={() => void handleInsert()}
+              <select
+                className={INPUT_CLASS}
+                data-testid="template-picker-language"
+                value={languageFilter}
+                onChange={(e) => setLanguageFilter(e.target.value as WorkspaceLanguage | "")}
               >
-                Insert into Active File
-              </button>
-              <button
-                type="button"
-                className="ws-btn ws-btn-primary"
-                disabled={busy || inActiveExam}
-                data-testid="template-create-file-btn"
-                onClick={() => void handleCreateFile()}
-              >
-                {busy ? "Creating..." : "Create New File from Template"}
-              </button>
+                <option value="">全部语言</option>
+                {WORKSPACE_LANGUAGE_ORDER.map((langId) => (
+                  <option key={langId} value={langId}>
+                    {WORKSPACE_LANGUAGES[langId].label}
+                  </option>
+                ))}
+              </select>
+              <AppleButton variant="secondary" size="sm" onClick={() => void loadList()}>
+                搜索
+              </AppleButton>
             </div>
-          </>
+          ) : null}
+
+          {error ? (
+            <div
+              role="alert"
+              data-testid="template-insert-error"
+              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
+            >
+              {error}
+            </div>
+          ) : null}
+
+          {mode === "picker" ? (
+            loadingList ? (
+              <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[13px] text-[var(--apple-ink-secondary)]">
+                正在加载代码模板...
+              </div>
+            ) : items.length === 0 ? (
+              <div
+                data-ui-state="empty"
+                data-testid="template-picker-empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[13px] text-[var(--apple-ink-secondary)]"
+              >
+                未找到匹配的代码模板
+              </div>
+            ) : (
+              <div
+                className="max-h-48 space-y-1.5 overflow-y-auto pr-1"
+                data-testid="template-picker-list"
+              >
+                {items.map((item) => {
+                  const itemBadge = getTemplateBadgeLabel(item);
+                  const selected = selectedId === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`template-picker-item-${item.id}`}
+                      onClick={() => setSelectedId(item.id)}
+                      className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-colors ${
+                        selected
+                          ? "border-[var(--apple-blue)] bg-[var(--apple-blue-soft)]"
+                          : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
+                      }`}
+                    >
+                      <span className="min-w-0 truncate text-[13px]">
+                        <strong className="font-semibold text-[var(--apple-ink)]">
+                          {item.title}
+                        </strong>{" "}
+                        <span className="apple-tabular text-[var(--apple-ink-secondary)]">
+                          · {item.author.display_name} · r{item.current_revision_no}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <AppleBadge tone="neutral" className="font-mono">
+                          {formatTemplateLanguageLabel(item.language)}
+                        </AppleBadge>
+                        <AppleBadge tone={badgeToneForTemplate(itemBadge.tone)}>
+                          {itemBadge.label}
+                        </AppleBadge>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )
+          ) : null}
+
+          {loadingDetail ? (
+            <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[13px] text-[var(--apple-ink-secondary)]">
+              正在加载模板源码...
+            </div>
+          ) : effectiveDetail ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                <strong
+                  className="font-semibold text-[var(--apple-ink)]"
+                  data-testid="template-import-title"
+                >
+                  {effectiveDetail.title}
+                </strong>
+                <AppleBadge tone="neutral" className="font-mono">
+                  {formatTemplateLanguageLabel(effectiveDetail.language)}
+                </AppleBadge>
+                {badge ? (
+                  <AppleBadge tone={badgeToneForTemplate(badge.tone)}>
+                    {badge.tone === "verified" ? (
+                      <BadgeCheck className="h-3 w-3" strokeWidth={2} />
+                    ) : null}
+                    <span>{badge.label}</span>
+                  </AppleBadge>
+                ) : null}
+                <span className="apple-tabular text-[var(--apple-ink-secondary)]">
+                  {effectiveDetail.author.display_name} · r{effectiveDetail.current_revision_no}
+                </span>
+              </div>
+
+              <pre
+                data-testid="template-import-preview"
+                className="max-h-56 overflow-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 font-mono text-[12.5px] leading-relaxed text-[var(--apple-ink)]"
+              >
+                {effectiveDetail.code}
+              </pre>
+
+              <label className="block space-y-1.5">
+                <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                  新建文件名
+                </span>
+                <input
+                  type="text"
+                  className={`${INPUT_CLASS} w-full font-mono`}
+                  data-testid="template-import-filename"
+                  value={newFilename}
+                  onChange={(e) => setNewFilename(e.target.value)}
+                />
+              </label>
+            </div>
+          ) : null}
+        </div>
+
+        {effectiveDetail ? (
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--apple-glass-border)] px-6 py-4">
+            <AppleButton variant="secondary" size="sm" disabled={busy} onClick={onClose}>
+              取消
+            </AppleButton>
+            <AppleButton
+              variant="secondary"
+              size="sm"
+              disabled={busy || !hasActiveFile || inActiveExam}
+              data-testid="template-insert-active-btn"
+              onClick={() => void handleInsert()}
+            >
+              <Import className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>插入当前文件</span>
+            </AppleButton>
+            <AppleButton
+              variant="primary"
+              size="sm"
+              disabled={busy || inActiveExam}
+              data-testid="template-create-file-btn"
+              onClick={() => void handleCreateFile()}
+            >
+              <FilePlus2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>{busy ? "正在创建..." : "新建文件并导入"}</span>
+            </AppleButton>
+          </div>
         ) : null}
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

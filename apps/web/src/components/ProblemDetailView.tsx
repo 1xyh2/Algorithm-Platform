@@ -1,5 +1,14 @@
 "use client";
 
+import {
+  ArrowLeft,
+  ExternalLink,
+  FilePenLine,
+  FilePlus2,
+  Flag,
+  RefreshCw,
+  Settings2,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -12,16 +21,22 @@ import { ProblemRelatedTemplatesPanel } from "@/components/ProblemRelatedTemplat
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { WorkspaceEditorPane } from "@/components/WorkspaceEditorPane";
-import { ApiClientError, fetchProblemDetail, isAbortError } from "@/lib/api-client";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import {
+  ApiClientError,
+  fetchProblemDetail,
+  getLocalizedApiError,
+  isAbortError,
+} from "@/lib/api-client";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import {
   fetchProblemSubmissions,
   fetchSubmissionDetail,
   formatSubmissionMemoryKb,
-  verdictToneClass,
   type SubmissionDetail,
   type SubmissionSummary,
 } from "@/lib/submission-api";
+import { formatSubmissionStatusZh, getSubmissionBadgeTone } from "@/lib/submission-status";
 import { hasRoleAtLeast, type ProblemDetail } from "@/lib/types";
 import {
   ensureProblemWorkspaceFile,
@@ -30,6 +45,7 @@ import {
 } from "@/lib/workspace-api";
 import {
   WORKSPACE_LANGUAGES,
+  buildProblemSolutionFilename,
   normalizeWorkspaceLanguage,
   type WorkspaceFileDetail,
   type WorkspaceNodeSummary,
@@ -136,10 +152,8 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
         }
         const message =
           err instanceof ApiClientError && err.status === 404
-            ? "Problem not found or unavailable in your organization."
-            : err instanceof Error
-              ? err.message
-              : "Failed to load problem";
+            ? "题目不存在，或当前机构暂无访问权限。"
+            : getLocalizedApiError(err, "题目加载失败");
         setLoaded(null);
         setError(message);
         setLoading(false);
@@ -218,11 +232,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
         if (controller.signal.aborted || isAbortError(err)) {
           return;
         }
-        setWorkspaceError(
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Failed to load bound workspace files",
-        );
+        setWorkspaceError(getLocalizedApiError(err, "加载题目关联文件失败"));
         setLoadingWorkspace(false);
       });
 
@@ -254,11 +264,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
         if (controller.signal.aborted || isAbortError(err)) {
           return;
         }
-        setSubmissionsError(
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Failed to load submission history",
-        );
+        setSubmissionsError(getLocalizedApiError(err, "加载提交记录失败"));
         setLoadingSubmissions(false);
       });
 
@@ -289,11 +295,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
         }
       } catch (err: unknown) {
         if (seq === detailReqSeqRef.current) {
-          setSubmissionDetailError(
-            err instanceof ApiClientError || err instanceof Error
-              ? err.message
-              : "Failed to load submission detail",
-          );
+          setSubmissionDetailError(getLocalizedApiError(err, "加载提交详情失败"));
         }
       } finally {
         if (seq === detailReqSeqRef.current) {
@@ -352,7 +354,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
       setActiveFile(detail);
       setFileReloadToken((n) => n + 1);
     } catch (err: unknown) {
-      setWorkspaceError(err instanceof Error ? err.message : "Failed to load selected file");
+      setWorkspaceError(getLocalizedApiError(err, "加载所选文件失败"));
     } finally {
       setLoadingWorkspace(false);
     }
@@ -401,7 +403,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
       );
       handleFileMaterialized(created);
     } catch (err: unknown) {
-      setWorkspaceError(err instanceof Error ? err.message : "Failed to create bound file");
+      setWorkspaceError(getLocalizedApiError(err, "新建关联文件失败"));
     } finally {
       setCreatingFile(false);
     }
@@ -429,28 +431,37 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
 
   if (loading) {
     return (
-      <div className="app-main" data-testid="problem-detail-view">
-        <div className="card">
-          <p className="muted-note">Loading problem statement...</p>
-        </div>
+      <div className="mx-auto w-full max-w-[1160px] p-5" data-testid="problem-detail-view">
+        <AppleCard variant="elevated" className="py-12 text-center">
+          <span className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载题目详情...</span>
+        </AppleCard>
       </div>
     );
   }
 
   if (error || !problem) {
     return (
-      <div className="app-main" data-testid="problem-detail-view">
-        <div className="card error-card" data-testid="problem-not-found-card">
-          <h1 className="page-title" style={{ marginBottom: 8 }}>
-            Problem Unavailable
+      <div className="mx-auto w-full max-w-[720px] p-5" data-testid="problem-detail-view">
+        <AppleCard variant="elevated" data-testid="problem-not-found-card" className="space-y-4">
+          <h1 className="apple-heading text-[22px] font-semibold text-[var(--apple-ink)]">
+            题目暂不可用
           </h1>
-          <p className="page-subtitle" style={{ marginBottom: 16 }}>
-            {error ?? "Problem not found."}
-          </p>
-          <Link href="/problems" className="btn btn-primary">
-            Return to Problem Bank
-          </Link>
-        </div>
+          <div
+            role="alert"
+            className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          >
+            {error ?? "未找到该题目。"}
+          </div>
+          <div>
+            <Link
+              href="/problems"
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+            >
+              <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
+              <span>返回题库</span>
+            </Link>
+          </div>
+        </AppleCard>
       </div>
     );
   }
@@ -463,79 +474,109 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
     effectiveOrgId !== null &&
     problem.origin_org_id === effectiveOrgId;
 
+  const lazyFileName = buildProblemSolutionFilename(problem.problem_code, preferredLanguage);
+
   return (
-    <div className="problem-split-shell" data-testid="problem-detail-view">
-      <section className="problem-split-left" aria-label="Problem statement">
-        <div
-          className="row-actions"
-          style={{ justifyContent: "space-between", marginBottom: 12 }}
-        >
-          <div className="row-actions">
-            <Link href="/problems" className="btn btn-sm">
-              Back to Problems
+    <div
+      data-testid="problem-detail-view"
+      className="grid min-w-0 w-full flex-1 grid-cols-1 bg-[var(--apple-canvas)] lg:h-full lg:min-h-0 lg:grid-cols-[minmax(300px,45%)_minmax(0,1fr)] lg:overflow-hidden"
+    >
+      <section
+        aria-label="题目详情"
+        className="flex min-w-0 flex-col gap-3.5 bg-[var(--apple-canvas)] px-4 pt-4 pb-8 sm:px-5 lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:border-r lg:border-[var(--apple-glass-border)]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/problems"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>返回题库</span>
             </Link>
-            <div className="problem-left-tabs" role="tablist" aria-label="Problem panel view">
+
+            <div
+              role="tablist"
+              aria-label="题目视图切换"
+              className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
+            >
               <button
                 type="button"
                 role="tab"
                 aria-selected={leftTab === "statement"}
                 data-testid="problem-tab-statement"
-                className={`btn btn-sm ${leftTab === "statement" ? "btn-primary" : ""}`}
                 onClick={() => setLeftTab("statement")}
+                className={`cursor-pointer rounded-full px-3 py-1 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                  leftTab === "statement"
+                    ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
+                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                }`}
               >
-                Statement
+                题面
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={leftTab === "submissions"}
                 data-testid="problem-tab-submissions"
-                className={`btn btn-sm ${leftTab === "submissions" ? "btn-primary" : ""}`}
                 onClick={() => setLeftTab("submissions")}
+                className={`apple-tabular cursor-pointer rounded-full px-3 py-1 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                  leftTab === "submissions"
+                    ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
+                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                }`}
               >
-                Submissions{submissionsTotal > 0 ? ` (${submissionsTotal})` : ""}
+                提交记录{submissionsTotal > 0 ? ` (${submissionsTotal})` : ""}
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={leftTab === "discussion"}
                 data-testid="problem-tab-discussion"
-                className={`btn btn-sm ${leftTab === "discussion" ? "btn-primary" : ""}`}
                 onClick={() => setLeftTab("discussion")}
+                className={`cursor-pointer rounded-full px-3 py-1 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                  leftTab === "discussion"
+                    ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
+                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                }`}
               >
-                Discussion
+                讨论区
               </button>
             </div>
           </div>
-          <div className="row-actions">
+
+          <div className="flex flex-wrap items-center gap-1.5">
             {governanceEnabled && problem.has_test_bundle ? (
-              <button
-                type="button"
-                className="btn btn-sm"
+              <AppleButton
+                variant="secondary"
+                size="sm"
                 data-testid="report-data-issue-btn"
                 onClick={() => handleOpenReportModal(null)}
               >
-                Report Data Issue
-              </button>
+                <Flag className="h-3.5 w-3.5 text-[var(--apple-orange)]" strokeWidth={1.8} />
+                <span>数据报错</span>
+              </AppleButton>
             ) : null}
             {canProposeEdit ? (
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
+              <AppleButton
+                variant="primary"
+                size="sm"
                 data-testid="propose-edit-btn"
                 onClick={() => setEditProposalModalOpen(true)}
               >
-                Propose Edit
-              </button>
+                <FilePenLine className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>修订建议</span>
+              </AppleButton>
             ) : null}
             {isTeacherOrAbove ? (
               <Link
                 href={
                   problem.visibility === "platform_public" ? "/admin/problems" : "/teach/problems"
                 }
-                className="btn btn-sm"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
               >
-                Manage in Problem Bank
+                <Settings2 className="h-3.5 w-3.5 text-[var(--apple-ink-secondary)]" strokeWidth={1.8} />
+                <span>管理题目</span>
               </Link>
             ) : null}
           </div>
@@ -543,24 +584,23 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
 
         {governanceBanner ? (
           <div
-            className="alert alert-success"
             role="status"
-            style={{ marginBottom: 12 }}
             data-testid="problem-governance-banner"
+            className="rounded-2xl border border-[var(--apple-green)]/25 bg-[var(--apple-green-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-green)]"
           >
             {governanceBanner}
           </div>
         ) : null}
 
         {leftTab === "statement" ? (
-          <>
+          <div className="space-y-4">
             <ProblemStatementPanel problem={problem} />
             <ProblemRelatedTemplatesPanel
               tags={problem.tags}
               actingOrgId={isSuperAdmin ? actingOrgId : undefined}
               needsActingOrg={isSuperAdmin && actingOrgId === null}
             />
-          </>
+          </div>
         ) : leftTab === "discussion" ? (
           <ProblemDiscussionPanel
             problemCode={problem.problem_code}
@@ -569,105 +609,133 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
             needsActingOrg={isSuperAdmin && actingOrgId === null}
           />
         ) : (
-          <section className="card" data-testid="problem-submissions-panel">
-            <div className="card-header-row" style={{ marginBottom: 12 }}>
-              <h2 className="section-heading" style={{ margin: 0 }}>
-                Submission History
+          <AppleCard
+            variant="elevated"
+            data-testid="problem-submissions-panel"
+            className="!p-0 overflow-hidden"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-5 py-3.5">
+              <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+                提交记录
               </h2>
-              <div className="row-actions">
+              <div className="flex items-center gap-2">
                 {isTeacherOrAbove ? (
                   <select
-                    aria-label="Submission history scope"
-                    className="select"
+                    aria-label="提交记录范围"
                     value={historyScope}
                     data-testid="submission-history-scope"
                     onChange={(event) => setHistoryScope(event.target.value as "mine" | "org")}
+                    className="h-8 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                   >
-                    <option value="mine">My Submissions</option>
-                    <option value="org">Org Submissions</option>
+                    <option value="mine">我的提交</option>
+                    <option value="org">本机构提交</option>
                   </select>
                 ) : null}
-                <button
-                  type="button"
-                  className="btn btn-sm"
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
                   data-testid="submission-history-refresh"
                   onClick={() => setHistoryReloadToken((n) => n + 1)}
                 >
-                  Refresh
-                </button>
+                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>刷新</span>
+                </AppleButton>
               </div>
             </div>
 
             {submissionsError ? (
-              <div className="alert alert-danger" role="alert">
-                {submissionsError}
+              <div className="p-4">
+                <div
+                  role="alert"
+                  className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-red)]"
+                >
+                  {submissionsError}
+                </div>
               </div>
             ) : loadingSubmissions && submissions.length === 0 ? (
-              <p className="muted-note">Loading submissions...</p>
+              <div className="px-5 py-10 text-center text-[13.5px] text-[var(--apple-ink-secondary)]">
+                正在加载提交记录...
+              </div>
             ) : submissions.length === 0 ? (
-              <p className="muted-note" data-testid="submission-history-empty">
-                No submissions yet for this problem.
-              </p>
+              <div
+                data-testid="submission-history-empty"
+                data-ui-state="empty"
+                className="px-5 py-10 text-center text-[13.5px] text-[var(--apple-ink-secondary)]"
+              >
+                本题暂无提交记录
+              </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table" data-testid="submission-history-table">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left" data-testid="submission-history-table">
                   <thead>
-                    <tr>
-                      <th>ID</th>
-                      {historyScope === "org" && isTeacherOrAbove ? <th>User</th> : null}
-                      <th>Verdict</th>
-                      <th>Score</th>
-                      <th>Language</th>
-                      <th>Time / Memory</th>
-                      <th>Submitted</th>
+                    <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/55 text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                      <th className="py-2.5 pr-3 pl-5 whitespace-nowrap">提交 ID</th>
+                      {historyScope === "org" && isTeacherOrAbove ? (
+                        <th className="px-3 py-2.5 whitespace-nowrap">提交者</th>
+                      ) : null}
+                      <th className="px-3 py-2.5 whitespace-nowrap">结果</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">得分</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">语言</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">耗时 / 内存</th>
+                      <th className="py-2.5 pr-5 pl-3 whitespace-nowrap">提交时间</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-[var(--apple-glass-border)] text-[13px]">
                     {submissions.map((item) => (
                       <tr
                         key={item.id}
                         data-testid={`submission-history-row-${item.id}`}
-                        style={{ cursor: "pointer" }}
                         onClick={() => void handleOpenSubmissionById(item.id)}
+                        className="cursor-pointer transition-colors hover:bg-[var(--apple-surface-secondary)]/50"
                       >
-                        <td className="mono">
+                        <td className="py-3 pr-3 pl-5 font-mono whitespace-nowrap">
                           <button
                             type="button"
-                            className="text-link problem-sub-row-btn mono"
                             data-testid={`submission-history-open-${item.id}`}
                             onClick={(event) => {
                               event.stopPropagation();
                               void handleOpenSubmissionById(item.id);
                             }}
+                            className="cursor-pointer font-mono font-semibold text-[var(--apple-blue)] hover:underline"
                           >
                             #{item.id}
                           </button>
                         </td>
                         {historyScope === "org" && isTeacherOrAbove ? (
-                          <td>{item.display_name || item.username || `#${item.user_id}`}</td>
+                          <td className="px-3 py-3 whitespace-nowrap text-[var(--apple-ink)]">
+                            {item.display_name || item.username || `#${item.user_id}`}
+                          </td>
                         ) : null}
-                        <td>
-                          <span
-                            className={`ws-verdict-pill ${verdictToneClass(item.verdict ?? item.status)}`}
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <AppleBadge
+                            tone={
+                              item.blind_masked
+                                ? "blue"
+                                : getSubmissionBadgeTone(item.verdict, item.status)
+                            }
                             data-testid={`submission-history-verdict-${item.id}`}
                           >
-                            {item.verdict ?? item.status}
-                          </span>
+                            {item.blind_masked
+                              ? "已隐藏"
+                              : formatSubmissionStatusZh(item.verdict, item.status)}
+                          </AppleBadge>
                         </td>
-                        <td className="mono">
+                        <td className="apple-tabular px-3 py-3 font-mono whitespace-nowrap text-[var(--apple-ink)]">
                           {item.blind_masked
-                            ? "Hidden"
+                            ? "已隐藏"
                             : item.raw_score !== null && item.max_score !== null
                               ? `${item.raw_score} / ${item.max_score}`
                               : `${item.passed_cases ?? 0}/${item.total_cases}`}
                         </td>
-                        <td className="mono">{item.language}</td>
-                        <td className="mono">
-                          {item.time_ms !== null ? `${item.time_ms} ms` : "-"} /{" "}
+                        <td className="px-3 py-3 font-mono whitespace-nowrap text-[var(--apple-ink-secondary)]">
+                          {item.language}
+                        </td>
+                        <td className="apple-tabular px-3 py-3 font-mono whitespace-nowrap text-[var(--apple-ink-secondary)]">
+                          {item.time_ms !== null ? `${item.time_ms} ms` : "—"} /{" "}
                           {formatSubmissionMemoryKb(item.memory_kb)}
                         </td>
-                        <td className="muted-note">
-                          {new Date(item.created_at).toLocaleString()}
+                        <td className="apple-tabular py-3 pr-5 pl-3 text-[12px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
+                          {new Date(item.created_at).toLocaleString("zh-CN")}
                         </td>
                       </tr>
                     ))}
@@ -675,11 +743,14 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
                 </table>
               </div>
             )}
-          </section>
+          </AppleCard>
         )}
       </section>
 
-      <section className="problem-split-right" aria-label="Problem coding editor">
+      <section
+        aria-label="在线编程区"
+        className="flex min-h-[540px] min-w-0 flex-col border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden lg:border-t-0"
+      >
         <WorkspaceLiveBar
           userRole={user.role}
           liveShareBridge={liveShareBridge}
@@ -690,7 +761,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
                 ? `lazy:${lazyProblemTarget.id}`
                 : null
           }
-          activeFileName={activeFile?.node.name ?? `${problem.problem_code}_solution`}
+          activeFileName={activeFile?.node.name ?? lazyFileName}
           activeLanguage={
             activeFile ? normalizeWorkspaceLanguage(activeFile.node.language) : preferredLanguage
           }
@@ -699,13 +770,18 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
         />
 
         {workspaceError ? (
-          <div className="ws-error-bar" role="alert">
+          <div
+            role="alert"
+            className="border-b border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-4 py-2 text-[12.5px] font-medium text-[var(--apple-red)]"
+          >
             {workspaceError}
           </div>
         ) : null}
 
         {loadingWorkspace ? (
-          <div className="ws-empty-state">Loading workspace editor...</div>
+          <div className="flex flex-1 items-center justify-center p-8 text-[13.5px] text-[var(--apple-ink-secondary)]">
+            正在加载编辑器...
+          </div>
         ) : (
           <WorkspaceEditorPane
             userId={user.id}
@@ -733,12 +809,11 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
                 : undefined
             }
             headerLeftSlot={
-              <div className="ws-editor-toolbar-group">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {boundFiles.length > 0 ? (
                   <select
-                    aria-label="Bound workspace file"
+                    aria-label="已关联工作区文件"
                     data-testid="problem-file-switcher"
-                    className="ws-select"
                     value={activeFile ? String(activeFile.node.id) : ""}
                     onChange={(event) => {
                       const nextId = Number(event.target.value);
@@ -746,6 +821,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
                         void handleSelectBoundFile(nextId);
                       }
                     }}
+                    className="h-8 max-w-[220px] rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 font-mono text-[12.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                   >
                     {boundFiles.map((item) => (
                       <option key={item.id} value={String(item.id)}>
@@ -754,35 +830,42 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
                     ))}
                   </select>
                 ) : (
-                  <span className="ws-file-crumb" data-testid="problem-lazy-file-label">
-                    Problems/{problem.problem_code}_solution
+                  <span
+                    data-testid="problem-lazy-file-label"
+                    className="max-w-[240px] truncate rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 py-1 font-mono text-[12px] font-medium text-[var(--apple-ink)]"
+                  >
+                    {lazyFileName}
                   </span>
                 )}
-                <button
-                  type="button"
-                  className="ws-btn"
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
                   data-testid="problem-new-file-btn"
                   disabled={creatingFile}
                   onClick={() => void handleCreateAdditionalFile()}
+                  className="!h-8 !rounded-lg !px-2.5 !text-[12px]"
                 >
-                  + New File
-                </button>
+                  <FilePlus2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>新建文件</span>
+                </AppleButton>
               </div>
             }
             headerRightSlot={
               activeFile ? (
                 <Link
                   href={`/workspace?file=${activeFile.node.id}`}
-                  className="ws-btn"
                   data-testid="problem-open-in-workspace-link"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
                 >
-                  Open in Workspace
+                  <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>在在线编程中打开</span>
                 </Link>
               ) : null
             }
           />
         )}
       </section>
+
       <SubmissionDetailDrawer
         submission={selectedSubmission}
         loading={loadingSubmissionDetail}
@@ -814,12 +897,12 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
         onSubmitted={(res) => {
           if (res.auto_downgraded) {
             setGovernanceBanner(
-              `Report #${res.id} submitted. Problem ${problem.problem_code} was automatically downgraded to draft after ${res.distinct_open_student_reporters} distinct student reports on an unverified AI test bundle.`,
+              `报错 #${res.id} 已提交。因累计 ${res.distinct_open_student_reporters} 名学生对未验证的 AI 测试数据包提交报错，题目 ${problem.problem_code} 已自动降级为草稿状态。`,
             );
             setProblemReloadTick((n) => n + 1);
           } else {
             setGovernanceBanner(
-              `Data issue report #${res.id} submitted for ${problem.problem_code}. Maintainers have been notified.`,
+              `数据报错 #${res.id} 已提交（${problem.problem_code}），已通知维护者处理。`,
             );
           }
         }}
@@ -835,7 +918,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
         onClose={() => setEditProposalModalOpen(false)}
         onSubmitted={(prop) => {
           setGovernanceBanner(
-            `Edit proposal #${prop.id} ("${prop.summary}") submitted for Platform Admin review.`,
+            `修订建议 #${prop.id}（“${prop.summary}”）已提交至平台管理员审核。`,
           );
         }}
       />
