@@ -1,11 +1,28 @@
 "use client";
 
+import { AnimatePresence, motion } from "motion/react";
+import {
+  ArrowUp,
+  BadgeCheck,
+  Building2,
+  ChevronLeft,
+  ChevronRight,
+  Code2,
+  FileCode2,
+  Lock,
+  MessageSquare,
+  Plus,
+  Search,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
-import { ApiClientError, fetchTopicTags, isAbortError } from "@/lib/api-client";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { ApiClientError, fetchTopicTags, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   createCodeTemplate,
   fetchCodeTemplates,
@@ -33,11 +50,41 @@ import {
   type WorkspaceLanguage,
 } from "@/lib/workspace-domain";
 
-import "./templates.css";
-
 interface LoadedTemplatesState {
   scopeKey: string;
   data: CodeTemplateListResponse;
+}
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13.5px] text-[var(--apple-ink)] placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:outline-none transition-colors";
+
+const VISIBILITY_TABS: readonly { value: TemplateVisibilityFilter; label: string }[] = [
+  { value: "all", label: "全部" },
+  { value: "org_shared", label: "机构共享" },
+  { value: "private", label: "私有" },
+];
+
+function badgeToneForTemplate(
+  tone: "verified" | "community" | "private",
+): "green" | "blue" | "neutral" {
+  if (tone === "verified") return "green";
+  if (tone === "community") return "blue";
+  return "neutral";
+}
+
+function localizeTemplateError(err: unknown, fallback: string): string {
+  if (err instanceof ApiClientError) {
+    if (err.code === "EXAM_MODE_ACTIVE") {
+      return "考试模式进行中，暂不可访问代码模板";
+    }
+    if (err.code === "UGC_RAW_HTML_FORBIDDEN") {
+      return "内容不支持原始网页标签，请使用标准排版语法";
+    }
+    if (err.code === "TEMPLATE_CONFLICT" || err.status === 409) {
+      return "模板已被其他人修改，请刷新后再保存";
+    }
+  }
+  return getLocalizedApiError(err, fallback);
 }
 
 export function CodeTemplatesView() {
@@ -100,6 +147,17 @@ export function CodeTemplatesView() {
       .catch(() => {});
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!createOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !creating) {
+        setCreateOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [createOpen, creating]);
 
   const tagGroups = useMemo(() => {
     const categories = tags.filter((t) => t.parent_id === null);
@@ -170,9 +228,9 @@ export function CodeTemplatesView() {
       if (err instanceof ApiClientError && err.code === "EXAM_MODE_ACTIVE") {
         setExamLocked(true);
         setLoaded(null);
-        setError(err.message);
+        setError(localizeTemplateError(err, "考试模式进行中，暂不可访问代码模板"));
       } else {
-        setError(err instanceof Error ? err.message : "Failed to load code templates");
+        setError(localizeTemplateError(err, "加载代码模板失败"));
       }
     } finally {
       if (reqId === reqIdRef.current) {
@@ -261,7 +319,7 @@ export function CodeTemplatesView() {
       setPage(1);
       await loadTemplates();
     } catch (err: unknown) {
-      setCreateError(err instanceof Error ? err.message : "Failed to create code template");
+      setCreateError(localizeTemplateError(err, "创建代码模板失败"));
     } finally {
       setCreating(false);
     }
@@ -291,7 +349,7 @@ export function CodeTemplatesView() {
         };
       });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to update upvote");
+      setError(localizeTemplateError(err, "更新赞同状态失败"));
     }
   };
 
@@ -299,276 +357,418 @@ export function CodeTemplatesView() {
   const totalPages = currentData ? Math.max(1, Math.ceil(currentData.total / currentData.page_size)) : 1;
 
   return (
-    <div className="tpl-page" data-testid="code-templates-view">
-      <div className="tpl-header">
-        <div className="tpl-title-group">
-          <h1 className="page-title">Code Template Library</h1>
-          <p className="muted-note">
-            Organization-isolated reusable algorithm code templates with linear revisions, teacher
-            verification, and read-only Coding Workspace import.
-          </p>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+      data-testid="code-templates-view"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+            <FileCode2 className="h-5 w-5" strokeWidth={1.8} />
+          </span>
+          <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+            代码模板
+          </h1>
         </div>
         {!needsActingOrg && !examLocked ? (
-          <button
-            type="button"
-            className="btn btn-primary"
+          <AppleButton
+            variant="primary"
+            size="md"
             data-testid="template-new-btn"
             onClick={() => {
               setCreateError(null);
               setCreateOpen(true);
             }}
           >
-            New Code Template
-          </button>
+            <Plus className="h-4 w-4" strokeWidth={2} />
+            <span>新建代码模板</span>
+          </AppleButton>
         ) : null}
       </div>
 
       {needsActingOrg ? (
-        <div className="card" data-testid="templates-acting-org-required">
-          <p className="muted-note">
-            Select an Organization from the top Acting Org switcher to browse or author Code
-            Templates.
-          </p>
-        </div>
+        <AppleCard data-testid="templates-acting-org-required">
+          <div
+            data-ui-state="empty"
+            className="flex items-center gap-3 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+          >
+            <Building2 className="h-5 w-5 shrink-0 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <span>请先在顶部切换所属机构，再浏览或创建代码模板。</span>
+          </div>
+        </AppleCard>
       ) : examLocked ? (
-        <div className="card error-card" data-testid="templates-exam-locked">
-          <strong>Exam Mode Active</strong>
-          <p>{error ?? "Code Templates are unavailable while an Exam Mode contest is active."}</p>
-          <Link href="/contests" className="btn btn-primary btn-sm">
-            Return to Contests
-          </Link>
-        </div>
+        <AppleCard data-testid="templates-exam-locked" className="mx-auto max-w-lg">
+          <div className="flex flex-col items-start gap-4">
+            <div className="flex items-center gap-2.5 text-[var(--apple-orange)]">
+              <Lock className="h-5 w-5" strokeWidth={1.8} />
+              <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
+                考试模式进行中
+              </h2>
+            </div>
+            <p role="alert" className="text-[14px] text-[var(--apple-ink-secondary)]">
+              {error ?? "考试模式期间暂不可访问代码模板。"}
+            </p>
+            <Link
+              href="/contests"
+              className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+            >
+              返回比赛
+            </Link>
+          </div>
+        </AppleCard>
       ) : (
         <>
-          <form className="card" onSubmit={handleFilterSubmit} data-testid="templates-filter-form">
-            <div className="tpl-filter-bar">
-              <label className="form-field">
-                <span>Search (title, notes, tags)</span>
-                <input
-                  type="text"
-                  className="input"
-                  data-testid="templates-search-input"
-                  value={searchInput}
-                  placeholder="e.g. 线段树, Dijkstra, 并查集..."
-                  onChange={(e) => setSearchInput(e.target.value)}
-                />
-              </label>
+          <AppleCard>
+            <form
+              onSubmit={handleFilterSubmit}
+              data-testid="templates-filter-form"
+              className="space-y-4"
+            >
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end">
+                <label className="block space-y-1.5 lg:col-span-3">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    关键词
+                  </span>
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--apple-ink-tertiary)]"
+                      strokeWidth={1.8}
+                    />
+                    <input
+                      type="text"
+                      className={`${INPUT_CLASS} pl-9`}
+                      data-testid="templates-search-input"
+                      value={searchInput}
+                      placeholder="搜索线段树、并查集、最短路..."
+                      onChange={(e) => setSearchInput(e.target.value)}
+                    />
+                  </div>
+                </label>
 
-              <label className="form-field">
-                <span>Language</span>
-                <select
-                  className="input"
-                  data-testid="templates-language-filter"
-                  value={language}
-                  onChange={(e) => {
-                    setLanguage(e.target.value as WorkspaceLanguage | "");
-                    setPage(1);
-                  }}
-                >
-                  <option value="">All languages</option>
-                  {WORKSPACE_LANGUAGE_ORDER.map((langId) => (
-                    <option key={langId} value={langId}>
-                      {WORKSPACE_LANGUAGES[langId].label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="form-field">
-                <span>Topic Tag</span>
-                <select
-                  className="input"
-                  data-testid="templates-topic-tag-filter"
-                  value={selectedTagId}
-                  onChange={(e) => {
-                    setSelectedTagId(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  <option value="">All topics</option>
-                  {tagGroups.map((group) => (
-                    <optgroup key={group.category.id} label={group.category.name}>
-                      <option value={String(group.category.id)}>{group.category.name} (All)</option>
-                      {group.children.map((child) => (
-                        <option key={child.id} value={String(child.id)}>
-                          {child.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-              </label>
-
-              <label className="form-field">
-                <span>Free Tag</span>
-                <input
-                  type="text"
-                  className="input"
-                  data-testid="templates-free-tag-input"
-                  value={freeTagInput}
-                  placeholder="e.g. lazy-prop"
-                  onChange={(e) => setFreeTagInput(e.target.value)}
-                />
-              </label>
-
-              <label className="form-field">
-                <span>Sort</span>
-                <select
-                  className="input"
-                  data-testid="templates-sort-select"
-                  value={sort}
-                  onChange={(e) => {
-                    setSort(e.target.value as TemplateSort);
-                    setPage(1);
-                  }}
-                >
-                  <option value="updated">Recently Updated</option>
-                  <option value="upvotes">Most Upvoted</option>
-                  <option value="verified">Verified First</option>
-                </select>
-              </label>
-
-              <button type="submit" className="btn btn-primary" data-testid="templates-search-btn">
-                Search
-              </button>
-            </div>
-
-            <div className="tpl-filter-toggles">
-              <div role="group" aria-label="Visibility filter" style={{ display: "flex", gap: 6 }}>
-                {(["all", "org_shared", "private"] as const).map((vis) => (
-                  <button
-                    key={vis}
-                    type="button"
-                    className={`btn btn-sm ${visibility === vis ? "btn-primary" : "btn-ghost"}`}
-                    data-testid={`templates-vis-${vis}`}
-                    onClick={() => {
-                      setVisibility(vis);
+                <label className="block space-y-1.5 lg:col-span-2">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    语言
+                  </span>
+                  <select
+                    className={INPUT_CLASS}
+                    data-testid="templates-language-filter"
+                    value={language}
+                    onChange={(e) => {
+                      setLanguage(e.target.value as WorkspaceLanguage | "");
                       setPage(1);
                     }}
                   >
-                    {vis === "all" ? "All" : vis === "org_shared" ? "Org Shared" : "Private"}
-                  </button>
-                ))}
-              </div>
+                    <option value="">全部语言</option>
+                    {WORKSPACE_LANGUAGE_ORDER.map((langId) => (
+                      <option key={langId} value={langId}>
+                        {WORKSPACE_LANGUAGES[langId].label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <input
-                  type="checkbox"
-                  checked={verifiedOnly}
-                  data-testid="templates-verified-only-toggle"
-                  onChange={(e) => {
-                    setVerifiedOnly(e.target.checked);
-                    setPage(1);
-                  }}
-                />
-                <span>Teacher Verified only</span>
-              </label>
-
-              {isAdmin ? (
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <input
-                    type="checkbox"
-                    checked={includeDeleted}
-                    data-testid="templates-include-deleted-toggle"
+                <label className="block space-y-1.5 lg:col-span-2">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    算法标签
+                  </span>
+                  <select
+                    className={INPUT_CLASS}
+                    data-testid="templates-topic-tag-filter"
+                    value={selectedTagId}
                     onChange={(e) => {
-                      setIncludeDeleted(e.target.checked);
+                      setSelectedTagId(e.target.value);
                       setPage(1);
                     }}
-                  />
-                  <span>Include deleted (Admin)</span>
+                  >
+                    <option value="">全部专题</option>
+                    {tagGroups.map((group) => (
+                      <optgroup key={group.category.id} label={group.category.name}>
+                        <option value={String(group.category.id)}>
+                          {group.category.name}（全部）
+                        </option>
+                        {group.children.map((child) => (
+                          <option key={child.id} value={String(child.id)}>
+                            {child.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
                 </label>
-              ) : null}
-            </div>
-          </form>
+
+                <label className="block space-y-1.5 lg:col-span-2">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    自定义标签
+                  </span>
+                  <input
+                    type="text"
+                    className={INPUT_CLASS}
+                    data-testid="templates-free-tag-input"
+                    value={freeTagInput}
+                    placeholder="如 懒标记、区间查询"
+                    onChange={(e) => setFreeTagInput(e.target.value)}
+                  />
+                </label>
+
+                <label className="block space-y-1.5 lg:col-span-2">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    排序
+                  </span>
+                  <select
+                    className={INPUT_CLASS}
+                    data-testid="templates-sort-select"
+                    value={sort}
+                    onChange={(e) => {
+                      setSort(e.target.value as TemplateSort);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="updated">最近更新</option>
+                    <option value="upvotes">最多赞同</option>
+                    <option value="verified">教师认证优先</option>
+                  </select>
+                </label>
+
+                <div className="lg:col-span-1">
+                  <AppleButton
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    fullWidth
+                    data-testid="templates-search-btn"
+                  >
+                    搜索
+                  </AppleButton>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--apple-glass-border)] pt-3.5">
+                <div
+                  role="tablist"
+                  aria-label="可见范围筛选"
+                  className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
+                >
+                  {VISIBILITY_TABS.map((opt) => {
+                    const active = visibility === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-testid={`templates-vis-${opt.value}`}
+                        onClick={() => {
+                          setVisibility(opt.value);
+                          setPage(1);
+                        }}
+                        className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                          active
+                            ? "text-[var(--apple-ink)]"
+                            : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                        }`}
+                      >
+                        {active ? (
+                          <motion.span
+                            layoutId="templates-vis-pill"
+                            transition={APPLE_SPRING_SNAPPY}
+                            className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                          />
+                        ) : null}
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-[var(--apple-ink)]">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 rounded accent-[var(--apple-blue)]"
+                      checked={verifiedOnly}
+                      data-testid="templates-verified-only-toggle"
+                      onChange={(e) => {
+                        setVerifiedOnly(e.target.checked);
+                        setPage(1);
+                      }}
+                    />
+                    <span>仅看教师认证</span>
+                  </label>
+
+                  {isAdmin ? (
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-[var(--apple-ink)]">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 rounded accent-[var(--apple-blue)]"
+                        checked={includeDeleted}
+                        data-testid="templates-include-deleted-toggle"
+                        onChange={(e) => {
+                          setIncludeDeleted(e.target.checked);
+                          setPage(1);
+                        }}
+                      />
+                      <span>包含已删除</span>
+                    </label>
+                  ) : null}
+                </div>
+              </div>
+            </form>
+          </AppleCard>
 
           {error ? (
-            <div className="alert alert-danger" role="alert">
+            <div
+              role="alert"
+              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+            >
               {error}
             </div>
           ) : null}
 
           {loading ? (
-            <div className="card">
-              <p className="muted-note">Loading code templates...</p>
-            </div>
+            <AppleCard>
+              <div className="py-8 text-center text-[14px] text-[var(--apple-ink-secondary)]">
+                正在加载代码模板...
+              </div>
+            </AppleCard>
           ) : !currentData || currentData.items.length === 0 ? (
-            <div className="card" data-testid="templates-empty-state">
-              <p className="muted-note">
-                No code templates match your current filters. Create the first one for your
-                organization.
-              </p>
-            </div>
+            <AppleCard data-testid="templates-empty-state">
+              <div
+                data-ui-state="empty"
+                className="flex flex-col items-center justify-center gap-3 py-10 text-center"
+              >
+                <FileCode2 className="h-8 w-8 text-[var(--apple-ink-tertiary)]" strokeWidth={1.6} />
+                <div className="text-[14px] font-medium text-[var(--apple-ink-secondary)]">
+                  暂无符合条件的代码模板
+                </div>
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setCreateError(null);
+                    setCreateOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>创建首份模板</span>
+                </AppleButton>
+              </div>
+            </AppleCard>
           ) : (
             <>
-              <div className="tpl-list-grid" data-testid="templates-grid">
+              <div
+                className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
+                data-testid="templates-grid"
+              >
                 {currentData.items.map((tpl) => {
                   const badge = getTemplateBadgeLabel(tpl);
                   return (
                     <article
                       key={tpl.id}
-                      className={`tpl-card${tpl.deleted_at ? " deleted" : ""}`}
                       data-testid={`template-card-${tpl.id}`}
+                      className={`flex flex-col justify-between gap-3.5 rounded-[22px] border p-5 transition-shadow hover:shadow-[var(--apple-shadow-card)] ${
+                        tpl.deleted_at
+                          ? "border-[var(--apple-red)]/30 bg-[var(--apple-red-soft)]/50"
+                          : "border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                      }`}
                     >
-                      <div className="tpl-card-head">
-                        <Link href={`/templates/${tpl.id}`} className="tpl-card-title">
-                          {tpl.title}
-                        </Link>
-                        <span className="tpl-badge mono">
-                          {formatTemplateLanguageLabel(tpl.language)}
-                        </span>
-                      </div>
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <Link
+                            href={`/templates/${tpl.id}`}
+                            className="line-clamp-2 text-[16px] font-semibold text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
+                          >
+                            {tpl.title}
+                          </Link>
+                          <AppleBadge tone="neutral" className="shrink-0 font-mono">
+                            {formatTemplateLanguageLabel(tpl.language)}
+                          </AppleBadge>
+                        </div>
 
-                      <div className="tpl-badges">
-                        <span className={`tpl-badge ${badge.tone}`}>{badge.label}</span>
-                        <span className="tpl-badge mono">r{tpl.current_revision_no}</span>
-                        {tpl.deleted_at ? (
-                          <span className="tpl-badge danger">Deleted</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <AppleBadge tone={badgeToneForTemplate(badge.tone)}>
+                            {badge.tone === "verified" ? (
+                              <BadgeCheck className="h-3.5 w-3.5" strokeWidth={2} />
+                            ) : null}
+                            <span>{badge.label}</span>
+                          </AppleBadge>
+                          <AppleBadge tone="neutral" className="font-mono">
+                            r{tpl.current_revision_no}
+                          </AppleBadge>
+                          {tpl.deleted_at ? <AppleBadge tone="red">已删除</AppleBadge> : null}
+                        </div>
+
+                        {tpl.notes_excerpt ? (
+                          <p className="line-clamp-2 text-[13px] leading-relaxed text-[var(--apple-ink-secondary)]">
+                            {tpl.notes_excerpt}
+                          </p>
+                        ) : null}
+
+                        {tpl.topic_tags.length > 0 || tpl.free_tags.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {tpl.topic_tags.map((tag) => (
+                              <span
+                                key={tag.id}
+                                className="rounded-full bg-[var(--apple-blue-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--apple-blue)]"
+                              >
+                                {tag.name}
+                              </span>
+                            ))}
+                            {tpl.free_tags.map((ft) => (
+                              <span
+                                key={ft}
+                                className="rounded-full bg-[var(--apple-surface-secondary)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--apple-ink-secondary)]"
+                              >
+                                #{ft}
+                              </span>
+                            ))}
+                          </div>
                         ) : null}
                       </div>
 
-                      {tpl.notes_excerpt ? (
-                        <p className="muted-note" style={{ margin: 0, fontSize: 13 }}>
-                          {tpl.notes_excerpt}
-                        </p>
-                      ) : null}
-
-                      <div className="tpl-tags-row">
-                        {tpl.topic_tags.map((tag) => (
-                          <span key={tag.id} className="tpl-tag">
-                            {tag.name}
-                          </span>
-                        ))}
-                        {tpl.free_tags.map((ft) => (
-                          <span key={ft} className="tpl-tag free">
-                            #{ft}
-                          </span>
-                        ))}
-                      </div>
-
-                      <div className="tpl-card-footer">
-                        <span>
-                          by <strong>{tpl.author.display_name}</strong>
-                          {tpl.author.status === "disabled" ? " (disabled)" : ""}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--apple-glass-border)] pt-3">
+                        <span className="truncate text-[12.5px] text-[var(--apple-ink-secondary)]">
+                          <strong className="font-medium text-[var(--apple-ink)]">
+                            {tpl.author.display_name}
+                          </strong>
+                          {tpl.author.status === "disabled" ? "（已停用）" : ""}
                         </span>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+
+                        <div className="flex items-center gap-2">
                           {!tpl.deleted_at ? (
                             <button
                               type="button"
-                              className={`btn btn-sm ${tpl.my_upvoted ? "btn-primary" : "btn-ghost"}`}
                               data-testid={`template-upvote-${tpl.id}`}
                               onClick={() => void handleToggleCardUpvote(tpl.id, tpl.my_upvoted)}
+                              className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-medium apple-tabular transition-colors ${
+                                tpl.my_upvoted
+                                  ? "bg-[var(--apple-blue)] text-white"
+                                  : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                              }`}
                             >
-                              ▲ {tpl.upvote_count}
+                              <ArrowUp className="h-3 w-3" strokeWidth={2.2} />
+                              <span>{tpl.upvote_count}</span>
                             </button>
                           ) : null}
-                          <span title="Comments">💬 {tpl.comment_count}</span>
+
+                          <span
+                            title="模板评论"
+                            className="inline-flex items-center gap-1 text-[12px] text-[var(--apple-ink-secondary)] apple-tabular"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            <span>{tpl.comment_count}</span>
+                          </span>
+
                           {!tpl.deleted_at ? (
                             <Link
                               href={`/workspace?template=${tpl.id}`}
-                              className="btn btn-sm"
                               data-testid={`template-open-workspace-${tpl.id}`}
+                              className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12px] font-medium text-[var(--apple-ink)] transition-colors hover:border-[var(--apple-blue)] hover:text-[var(--apple-blue)]"
                             >
-                              Open in Workspace
+                              <Code2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                              <span>在线编程</span>
                             </Link>
                           ) : null}
                         </div>
@@ -579,26 +779,30 @@ export function CodeTemplatesView() {
               </div>
 
               {totalPages > 1 ? (
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={page <= 1}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  >
-                    Previous
-                  </button>
-                  <span className="muted-note">
-                    Page {page} of {totalPages} ({currentData.total} templates)
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <span className="apple-tabular text-[13px] text-[var(--apple-ink-secondary)]">
+                    第 {page} / {totalPages} 页 · 共 {currentData.total} 份模板
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={page >= totalPages}
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  >
-                    Next
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <AppleButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+                      <span>上一页</span>
+                    </AppleButton>
+                    <AppleButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={page >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    >
+                      <span>下一页</span>
+                      <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    </AppleButton>
+                  </div>
                 </div>
               ) : null}
             </>
@@ -606,167 +810,218 @@ export function CodeTemplatesView() {
         </>
       )}
 
-      {createOpen ? (
-        <div
-          className="tpl-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          data-testid="template-create-modal"
-        >
-          <form className="tpl-modal" onSubmit={(e) => void handleCreateSubmit(e)}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h2 style={{ margin: 0 }}>New Code Template</h2>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => setCreateOpen(false)}
-              >
-                Close
-              </button>
-            </div>
-
-            {createError ? (
-              <div className="alert alert-danger" role="alert" data-testid="template-create-error">
-                {createError}
+      <AnimatePresence>
+        {createOpen ? (
+          <motion.div
+            key="template-create-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="新建代码模板"
+            data-testid="template-create-modal"
+            onClick={(event) => {
+              if (event.target === event.currentTarget && !creating) {
+                setCreateOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          >
+            <motion.form
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              transition={APPLE_SPRING_DEFAULT}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => void handleCreateSubmit(e)}
+              className="apple-glass-thick flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-[26px] border shadow-[var(--apple-shadow-float)]"
+            >
+              <div className="flex items-center justify-between border-b border-[var(--apple-glass-border)] px-6 py-4">
+                <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
+                  新建代码模板
+                </h2>
+                <AppleButton
+                  variant="ghost"
+                  size="sm"
+                  aria-label="关闭弹窗"
+                  disabled={creating}
+                  onClick={() => setCreateOpen(false)}
+                >
+                  <X className="h-4 w-4" strokeWidth={1.8} />
+                  <span>关闭</span>
+                </AppleButton>
               </div>
-            ) : null}
 
-            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 10 }}>
-              <label className="form-field">
-                <span>Title</span>
-                <input
-                  type="text"
-                  className="input"
-                  required
-                  data-testid="template-title-input"
-                  value={createTitle}
-                  placeholder="e.g. Segment Tree with Lazy Propagation"
-                  onChange={(e) => setCreateTitle(e.target.value)}
-                />
-              </label>
+              <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+                {createError ? (
+                  <div
+                    role="alert"
+                    data-testid="template-create-error"
+                    className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
+                  >
+                    {createError}
+                  </div>
+                ) : null}
 
-              <label className="form-field">
-                <span>Language</span>
-                <select
-                  className="input"
-                  data-testid="template-language-select"
-                  value={createLanguage}
-                  onChange={(e) => setCreateLanguage(e.target.value as WorkspaceLanguage)}
-                >
-                  {WORKSPACE_LANGUAGE_ORDER.map((langId) => (
-                    <option key={langId} value={langId}>
-                      {WORKSPACE_LANGUAGES[langId].label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  <label className="block space-y-1.5 sm:col-span-6">
+                    <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                      模板标题
+                    </span>
+                    <input
+                      type="text"
+                      className={INPUT_CLASS}
+                      required
+                      data-testid="template-title-input"
+                      value={createTitle}
+                      placeholder="如 线段树懒标记模板"
+                      onChange={(e) => setCreateTitle(e.target.value)}
+                    />
+                  </label>
 
-              <label className="form-field">
-                <span>Visibility</span>
-                <select
-                  className="input"
-                  data-testid="template-visibility-select"
-                  value={createVisibility}
-                  onChange={(e) => setCreateVisibility(e.target.value as TemplateVisibility)}
-                >
-                  <option value="org_shared">Org Shared</option>
-                  <option value="private">Private</option>
-                </select>
-              </label>
-            </div>
-
-            <div className="form-field">
-              <span>Topic Tags (select 1 to {TEMPLATE_MAX_TOPIC_TAGS})</span>
-              <div className="tpl-tag-picker" data-testid="template-topic-tag-picker">
-                {leafOrSelectableTags.map((tag) => {
-                  const selected = createTagIds.includes(tag.id);
-                  return (
-                    <button
-                      key={tag.id}
-                      type="button"
-                      className={`tpl-tag-option${selected ? " selected" : ""}`}
-                      data-testid={`template-pick-tag-${tag.id}`}
-                      onClick={() => handleToggleCreateTag(tag.id)}
+                  <label className="block space-y-1.5 sm:col-span-3">
+                    <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                      语言
+                    </span>
+                    <select
+                      className={INPUT_CLASS}
+                      data-testid="template-language-select"
+                      value={createLanguage}
+                      onChange={(e) => setCreateLanguage(e.target.value as WorkspaceLanguage)}
                     >
-                      {tag.name}
-                    </button>
-                  );
-                })}
+                      {WORKSPACE_LANGUAGE_ORDER.map((langId) => (
+                        <option key={langId} value={langId}>
+                          {WORKSPACE_LANGUAGES[langId].label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1.5 sm:col-span-3">
+                    <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                      可见范围
+                    </span>
+                    <select
+                      className={INPUT_CLASS}
+                      data-testid="template-visibility-select"
+                      value={createVisibility}
+                      onChange={(e) => setCreateVisibility(e.target.value as TemplateVisibility)}
+                    >
+                      <option value="org_shared">机构共享</option>
+                      <option value="private">私有</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    算法标签（选择 1 至 {TEMPLATE_MAX_TOPIC_TAGS} 个）
+                  </span>
+                  <div
+                    className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-3"
+                    data-testid="template-topic-tag-picker"
+                  >
+                    {leafOrSelectableTags.map((tag) => {
+                      const selected = createTagIds.includes(tag.id);
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          data-testid={`template-pick-tag-${tag.id}`}
+                          onClick={() => handleToggleCreateTag(tag.id)}
+                          className={`cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
+                            selected
+                              ? "bg-[var(--apple-blue)] text-white"
+                              : "bg-[var(--apple-surface)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                          }`}
+                        >
+                          {tag.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <label className="block space-y-1.5">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    自定义标签（最多 5 个，逗号分隔）
+                  </span>
+                  <input
+                    type="text"
+                    className={INPUT_CLASS}
+                    data-testid="template-free-tags-input"
+                    value={createFreeTags}
+                    placeholder="如 懒标记, 区间查询, 模板"
+                    onChange={(e) => setCreateFreeTags(e.target.value)}
+                  />
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="apple-tabular text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    模板源码（{formatByteSize(utf8ByteLength(createCode))} /{" "}
+                    {formatByteSize(TEMPLATE_MAX_CODE_BYTES)}）
+                  </span>
+                  <textarea
+                    className="w-full rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-3.5 font-mono text-[13px] leading-relaxed text-[var(--apple-ink)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:outline-none"
+                    rows={10}
+                    required
+                    data-testid="template-code-textarea"
+                    value={createCode}
+                    onChange={(e) => setCreateCode(e.target.value)}
+                  />
+                </label>
+
+                <MarkdownLatexEditor
+                  id="template-create-notes"
+                  label="模板说明（可选，支持数学公式与站内图片）"
+                  value={createNotes}
+                  onChange={setCreateNotes}
+                  rows={5}
+                  allowImageUpload={true}
+                  allowExternalImages={false}
+                  actingOrgId={targetOrgId}
+                  testIdPrefix="template-notes"
+                  placeholder="补充时间复杂度、边界条件或调用示例..."
+                />
+
+                <label className="block space-y-1.5">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    初始版本备注（可选）
+                  </span>
+                  <input
+                    type="text"
+                    className={INPUT_CLASS}
+                    value={createChangeNote}
+                    placeholder="初始版本"
+                    onChange={(e) => setCreateChangeNote(e.target.value)}
+                  />
+                </label>
               </div>
-            </div>
 
-            <label className="form-field">
-              <span>Free Tags (up to 5, comma-separated)</span>
-              <input
-                type="text"
-                className="input"
-                data-testid="template-free-tags-input"
-                value={createFreeTags}
-                placeholder="e.g. lazy, range-query, oi-template"
-                onChange={(e) => setCreateFreeTags(e.target.value)}
-              />
-            </label>
-
-            <label className="form-field">
-              <span>
-                Source Code ({formatByteSize(utf8ByteLength(createCode))} /{" "}
-                {formatByteSize(TEMPLATE_MAX_CODE_BYTES)})
-              </span>
-              <textarea
-                className="input mono"
-                rows={10}
-                required
-                data-testid="template-code-textarea"
-                value={createCode}
-                onChange={(e) => setCreateCode(e.target.value)}
-              />
-            </label>
-
-            <MarkdownLatexEditor
-              id="template-create-notes"
-              label="Notes (optional, Markdown + LaTeX, platform images only)"
-              value={createNotes}
-              onChange={setCreateNotes}
-              rows={5}
-              allowImageUpload={true}
-              allowExternalImages={false}
-              actingOrgId={targetOrgId}
-              testIdPrefix="template-notes"
-              placeholder="Explain complexity, invariants, and usage..."
-            />
-
-            <label className="form-field">
-              <span>Initial Revision Note (optional)</span>
-              <input
-                type="text"
-                className="input"
-                value={createChangeNote}
-                placeholder="Initial version"
-                onChange={(e) => setCreateChangeNote(e.target.value)}
-              />
-            </label>
-
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <button
-                type="button"
-                className="btn"
-                disabled={creating}
-                onClick={() => setCreateOpen(false)}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={creating}
-                data-testid="template-create-submit-btn"
-              >
-                {creating ? "Creating..." : "Create Template"}
-              </button>
-            </div>
-          </form>
-        </div>
-      ) : null}
-    </div>
+              <div className="flex items-center justify-end gap-2 border-t border-[var(--apple-glass-border)] px-6 py-4">
+                <AppleButton
+                  variant="secondary"
+                  size="md"
+                  disabled={creating}
+                  onClick={() => setCreateOpen(false)}
+                >
+                  取消
+                </AppleButton>
+                <AppleButton
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  disabled={creating}
+                  data-testid="template-create-submit-btn"
+                >
+                  {creating ? "正在创建..." : "创建模板"}
+                </AppleButton>
+              </div>
+            </motion.form>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </motion.div>
   );
 }

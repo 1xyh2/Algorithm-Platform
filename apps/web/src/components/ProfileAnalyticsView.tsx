@@ -1,25 +1,47 @@
 "use client";
 
+import { AnimatePresence, motion } from "motion/react";
+import {
+  Activity,
+  AlertTriangle,
+  BookOpen,
+  CalendarCheck2,
+  ClipboardCheck,
+  Download,
+  Flame,
+  History,
+  KeyRound,
+  Settings2,
+  ShieldAlert,
+  TrendingUp,
+  Trophy,
+  UserCog,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { CredentialReceiptPanel, type ReceiptPayload } from "@/components/CredentialReceiptPanel";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   ApiClientError,
+  getLocalizedApiError,
   isAbortError,
   resetOrgUserPassword,
   resetTeachClassStudentPassword,
 } from "@/lib/api-client";
 import { overrideTeachAttendanceRecord } from "@/lib/attendance-api";
 import {
-  attendanceStatusBadgeClass,
   formatAttendanceRate,
   formatUtcTimestamp,
   type AttendanceRecordStatus,
 } from "@/lib/attendance-types";
+import { formatAssignmentTimestamp, formatCompletionPercent } from "@/lib/assignment-domain";
+import { SCORING_MODE_META, type ContestScoringMode } from "@/lib/contest-domain";
 import { isFeatureEnabled } from "@/lib/feature-flags";
+import { ROLE_LABELS_ZH } from "@/lib/navigation-spaces";
 import {
   PROFILE_BIO_MAX_LENGTH,
   buildAvatarInitials,
@@ -37,24 +59,18 @@ import {
   type ProfileRecentSubmissionItem,
   type SelfProfileUpdatePayload,
 } from "@/lib/profile-api";
-import { formatAssignmentTimestamp, formatCompletionPercent } from "@/lib/assignment-domain";
-import { SCORING_MODE_META, type ContestScoringMode } from "@/lib/contest-domain";
 import {
   fetchSubmissionDetail,
   formatSubmissionMemoryKb,
-  verdictToneClass,
   type SubmissionDetail,
 } from "@/lib/submission-api";
-import { ROLE_LABELS } from "@/lib/types";
+import { formatSubmissionStatusZh, getSubmissionBadgeTone } from "@/lib/submission-status";
 import {
   WORKSPACE_LANGUAGE_ORDER,
   WORKSPACE_LANGUAGES,
   normalizeWorkspaceLanguage,
   type WorkspaceLanguage,
 } from "@/lib/workspace-domain";
-import "./attendance-home.css";
-import "./profile.css";
-import "./workspace.css";
 
 interface ProfileAnalyticsViewProps {
   username: string;
@@ -63,6 +79,43 @@ interface ProfileAnalyticsViewProps {
 interface LoadedProfileState {
   scopeKey: string;
   data: ProfileAnalyticsResponse;
+}
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13.5px] text-[var(--apple-ink)] placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:outline-none transition-colors";
+
+const COMPACT_INPUT_CLASS =
+  "h-9 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] text-[var(--apple-ink)] focus:border-[var(--apple-blue)] focus:outline-none";
+
+function attendanceStatusMetaZh(status: AttendanceRecordStatus): {
+  label: string;
+  tone: "green" | "orange" | "blue" | "red";
+} {
+  switch (status) {
+    case "present":
+      return { label: "已出勤", tone: "green" };
+    case "late":
+      return { label: "迟到", tone: "orange" };
+    case "excused":
+      return { label: "请假", tone: "blue" };
+    case "absent":
+      return { label: "缺勤", tone: "red" };
+  }
+}
+
+function problemGatedBadgeZh(visibility: string, status: string): string {
+  if (visibility === "private") return "私有题目";
+  if (status === "draft") return "草稿";
+  if (status === "archived") return "已归档";
+  return "访问受限";
+}
+
+function heatmapCellClass(level: 0 | 1 | 2 | 3 | 4): string {
+  if (level === 1) return "bg-[#9be9a8] dark:bg-[#0e4429]";
+  if (level === 2) return "bg-[#40c463] dark:bg-[#006d32]";
+  if (level === 3) return "bg-[#30a14e] dark:bg-[#26a641]";
+  if (level === 4) return "bg-[#216e39] dark:bg-[#39d353]";
+  return "bg-[var(--apple-surface-secondary)]";
 }
 
 export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
@@ -108,7 +161,11 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
   const waitingForInitialOrg = isSuperAdmin && loadingOrgs;
   const targetOrgId = isSuperAdmin ? actingOrgId : undefined;
   const scopeKey = `${username}::${
-    isSuperAdmin ? (actingOrgId !== null ? `acting:${actingOrgId}` : "platform") : `native:${user.org_id ?? "none"}`
+    isSuperAdmin
+      ? actingOrgId !== null
+        ? `acting:${actingOrgId}`
+        : "platform"
+      : `native:${user.org_id ?? "none"}`
   }::${selectedClassId ?? "all"}`;
 
   const syncEditFormFromProfile = useCallback((profile: ProfileAnalyticsResponse) => {
@@ -173,10 +230,10 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
         setLoaded(null);
         if (err instanceof ApiClientError) {
           setErrorStatus(err.status);
-          setErrorMessage(err.message);
+          setErrorMessage(getLocalizedApiError(err, "加载个人主页数据失败"));
         } else {
           setErrorStatus(null);
-          setErrorMessage("Failed to load profile analytics");
+          setErrorMessage("加载个人主页数据失败");
         }
       } finally {
         if (
@@ -292,7 +349,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
     }
     const wantsPassword = currentPasswordInput.length > 0 || newPasswordInput.length > 0;
     if (wantsPassword && (!currentPasswordInput || !newPasswordInput)) {
-      setEditError("Enter both your current password and new password to change your password.");
+      setEditError("修改密码时请同时填写当前密码与新密码。");
       return;
     }
 
@@ -316,12 +373,12 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
       setAvatarBroken(false);
       setEditFeedback(
         updated.password_changed
-          ? `Profile and password updated (${updated.revoked_sessions} previous session(s) revoked).`
-          : "Profile settings saved.",
+          ? `个人资料与密码已更新（已吊销 ${updated.revoked_sessions} 个历史会话）。`
+          : "个人资料已保存。",
       );
       await loadProfile(true);
     } catch (err: unknown) {
-      setEditError(err instanceof ApiClientError ? err.message : "Failed to update profile");
+      setEditError(getLocalizedApiError(err, "更新个人资料失败"));
     } finally {
       setSavingProfile(false);
     }
@@ -354,8 +411,8 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
           : await resetOrgUserPassword(profile.user_id, null, scopedOrgId);
 
       setResetReceipt({
-        title: `Reset password receipt for ${reset.username}`,
-        subtitle: `All ${reset.revoked_sessions} active session(s) revoked immediately.`,
+        title: `${reset.username} 密码重置凭据`,
+        subtitle: `已立即吊销全部 ${reset.revoked_sessions} 个在线会话。`,
         items: [
           {
             user_id: reset.user_id,
@@ -369,9 +426,9 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
         csv: reset.credentials_csv,
         filename: `${reset.username}-reset-credentials.csv`,
       });
-      setManageFeedback(`Password reset for ${reset.username}. Save the one-time receipt below.`);
+      setManageFeedback(`已重置 ${reset.username} 的密码，请妥善保存下方一次性凭据。`);
     } catch (err: unknown) {
-      setManageError(err instanceof ApiClientError ? err.message : "Failed to reset password");
+      setManageError(getLocalizedApiError(err, "重置密码失败"));
     } finally {
       setManageBusy(null);
     }
@@ -389,9 +446,9 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
         classId: selectedClassId,
         actingOrgId: targetOrgId,
       });
-      setManageFeedback(`Exported ${filename}.`);
+      setManageFeedback(`已导出报表：${filename}`);
     } catch (err: unknown) {
-      setManageError(err instanceof ApiClientError ? err.message : "Failed to export report");
+      setManageError(getLocalizedApiError(err, "导出学习报表失败"));
     } finally {
       setManageBusy(null);
     }
@@ -404,7 +461,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
     }
     const sessionId = Number.parseInt(overrideSessionId, 10);
     if (!Number.isInteger(sessionId) || sessionId <= 0) {
-      setManageError("Select an attendance session to override.");
+      setManageError("请选择要调整的点名场次。");
       return;
     }
     const scopedOrgId = resolveManageOrgId(profile);
@@ -422,11 +479,11 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
         scopedOrgId,
       );
       setManageFeedback(
-        `Updated attendance record in session #${sessionId} to ${overrideStatus}.`,
+        `已将点名场次 #${sessionId} 的出勤状态调整为「${attendanceStatusMetaZh(overrideStatus).label}」。`,
       );
       await loadProfile(true);
     } catch (err: unknown) {
-      setManageError(err instanceof ApiClientError ? err.message : "Failed to override attendance");
+      setManageError(getLocalizedApiError(err, "调整出勤状态失败"));
     } finally {
       setManageBusy(null);
     }
@@ -453,7 +510,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
       if (controller.signal.aborted || isAbortError(err)) {
         return;
       }
-      setDrawerError(err instanceof ApiClientError ? err.message : "Failed to load submission detail");
+      setDrawerError(getLocalizedApiError(err, "加载提交详情失败"));
     } finally {
       if (!controller.signal.aborted) {
         setDrawerLoading(false);
@@ -463,30 +520,38 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
 
   if (loading && !profile) {
     return (
-      <section className="card" data-testid="profile-loading">
-        Loading profile analytics for <span className="mono">{username}</span>...
-      </section>
+      <AppleCard data-testid="profile-loading">
+        <div className="py-8 text-center text-[14px] text-[var(--apple-ink-secondary)]">
+          正在加载 <span className="font-mono">{username}</span> 的学习画像...
+        </div>
+      </AppleCard>
     );
   }
 
   if (errorMessage || !profile) {
     return (
-      <section className="card error-card" data-testid="profile-error-card">
-        <h1 className="page-title" style={{ marginBottom: 8 }}>
-          {errorStatus === 403 ? "Access Denied" : "Profile Not Found"}
+      <AppleCard data-testid="profile-error-card" className="mx-auto max-w-lg space-y-4">
+        <h1 className="apple-heading text-[22px] font-semibold text-[var(--apple-ink)]">
+          {errorStatus === 403 ? "无权访问该主页" : "未找到该用户"}
         </h1>
-        <p className="page-subtitle" style={{ marginBottom: 16 }}>
-          {errorMessage ?? "Unable to load this profile."}
+        <p role="alert" className="text-[14px] text-[var(--apple-ink-secondary)]">
+          {errorMessage ?? "无法加载该用户的个人主页。"}
         </p>
-        <div className="row-actions">
-          <Link href={`/profile/${encodeURIComponent(user.username)}`} className="btn btn-primary btn-sm">
-            My Profile
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={`/profile/${encodeURIComponent(user.username)}`}
+            className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+          >
+            我的主页
           </Link>
-          <Link href="/dashboard" className="btn btn-sm">
-            Back to Home
+          <Link
+            href="/dashboard"
+            className="inline-flex h-9 items-center rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-4 text-[13.5px] font-medium text-[var(--apple-ink)]"
+          >
+            返回首页
           </Link>
         </div>
-      </section>
+      </AppleCard>
     );
   }
 
@@ -496,69 +561,101 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
     validateClientAvatarUrl(profile.avatar_url ?? "") === null;
   const totalAc = profile.practice.distinct_ac_count;
   const diff = profile.practice.difficulty_breakdown;
+  const preferredLangLabel =
+    WORKSPACE_LANGUAGES[normalizeWorkspaceLanguage(profile.preferred_language)]?.label ??
+    profile.preferred_language;
 
   return (
-    <div className="section-stack" data-testid="profile-analytics-view">
-      <section className="card" data-testid="profile-header-card">
-        <div className="profile-hero">
-          <div className="profile-identity">
-            <div className="profile-avatar" aria-hidden="true">
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+      data-testid="profile-analytics-view"
+    >
+      <AppleCard variant="glass" data-testid="profile-header-card">
+        <div className="flex flex-wrap items-start justify-between gap-5">
+          <div className="flex min-w-0 flex-1 items-start gap-4">
+            <div
+              aria-hidden="true"
+              className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-[20px] border border-[var(--apple-glass-border)] bg-[var(--apple-blue-soft)] text-[22px] font-semibold text-[var(--apple-blue)] shadow-[var(--apple-shadow-sm)]"
+            >
               {showSafeAvatar && profile.avatar_url ? (
                 <img
                   src={profile.avatar_url}
                   alt={profile.display_name}
+                  className="h-full w-full object-cover"
                   onError={() => setAvatarBroken(true)}
                 />
               ) : (
                 buildAvatarInitials(profile.display_name, profile.username)
               )}
             </div>
-            <div style={{ minWidth: 0 }}>
-              <div className="row-actions" style={{ gap: 8 }}>
-                <h1 className="page-title" data-testid="profile-display-name">
+
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1
+                  className="apple-display text-[26px] font-semibold text-[var(--apple-ink)]"
+                  data-testid="profile-display-name"
+                >
                   {profile.display_name}
                 </h1>
-                <span className="badge badge-accent">{ROLE_LABELS[profile.role]}</span>
-                {profile.org_name ? <span className="badge">{profile.org_name}</span> : null}
-                <span className="badge mono" data-testid="profile-preferred-language">
-                  {profile.preferred_language}
-                </span>
+                <AppleBadge tone="blue">{ROLE_LABELS_ZH[profile.role]}</AppleBadge>
+                {profile.org_name ? <AppleBadge tone="neutral">{profile.org_name}</AppleBadge> : null}
+                <AppleBadge
+                  tone="neutral"
+                  className="font-mono"
+                  data-testid="profile-preferred-language"
+                >
+                  {preferredLangLabel}
+                </AppleBadge>
               </div>
-              <p className="page-subtitle" style={{ marginTop: 4 }}>
-                <span className="mono" data-testid="profile-username">
+
+              <div className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--apple-ink-secondary)]">
+                <span className="font-mono" data-testid="profile-username">
                   @{profile.username}
-                </span>{" "}
-                · Timezone <span className="mono">{profile.org_timezone}</span>
-              </p>
+                </span>
+                <span>·</span>
+                <span className="font-mono">时区 {profile.org_timezone}</span>
+              </div>
+
               {profile.classes.length > 0 ? (
-                <div className="pill-list" style={{ marginTop: 8 }} data-testid="profile-classes-list">
+                <div className="flex flex-wrap gap-1.5" data-testid="profile-classes-list">
                   {profile.classes.map((cls) => (
-                    <span
+                    <AppleBadge
                       key={cls.id}
-                      className={`badge ${cls.status === "archived" ? "badge-warning" : "badge-accent"}`}
+                      tone={cls.status === "archived" ? "orange" : "blue"}
                     >
                       {cls.name}
-                    </span>
+                    </AppleBadge>
                   ))}
                 </div>
               ) : null}
+
               {profile.bio ? (
-                <p className="profile-bio" data-testid="profile-bio-text">
+                <p
+                  className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-[var(--apple-ink)]"
+                  data-testid="profile-bio-text"
+                >
                   {profile.bio}
                 </p>
               ) : (
-                <p className="muted-note" style={{ marginTop: 8 }} data-testid="profile-bio-empty">
-                  No bio set yet.
+                <p
+                  data-ui-state="empty"
+                  className="text-[13px] text-[var(--apple-ink-secondary)]"
+                  data-testid="profile-bio-empty"
+                >
+                  暂未设置个人简介
                 </p>
               )}
             </div>
           </div>
 
-          <div className="row-actions">
+          <div className="flex flex-wrap items-center gap-2">
             {profile.is_self ? (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
+              <AppleButton
+                variant="primary"
+                size="sm"
                 data-testid="profile-edit-toggle-btn"
                 onClick={() => {
                   syncEditFormFromProfile(profile);
@@ -567,182 +664,228 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                   setEditOpen((prev) => !prev);
                 }}
               >
-                {editOpen ? "Close Edit" : "Edit Profile"}
-              </button>
+                <Settings2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>{editOpen ? "收起设置" : "编辑资料"}</span>
+              </AppleButton>
             ) : null}
-            <Link href="/problems" className="btn btn-sm">
-              Problem Bank
+            <Link
+              href="/problems"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] transition-colors hover:text-[var(--apple-blue)]"
+            >
+              <BookOpen className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>题库</span>
             </Link>
           </div>
         </div>
-      </section>
+      </AppleCard>
 
-      {profile.is_self && editOpen ? (
-        <section className="card" data-testid="profile-self-edit-panel">
-          <div className="card-header-row">
-            <div>
-              <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                Edit My Profile
-              </h2>
-              <p className="muted-note">
-                Update avatar URL, preferred coding language, bio (max 200 chars), or password.
-                Username, display name, and class enrollments are managed by your organization.
-              </p>
-            </div>
-          </div>
-
-          <div className="profile-locked-grid" data-testid="profile-locked-fields">
-            <div>
-              <div className="stat-label">Username (Locked)</div>
-              <div className="mono" style={{ fontWeight: 700, marginTop: 2 }}>
-                {profile.username}
+      <AnimatePresence>
+        {profile.is_self && editOpen ? (
+          <motion.div
+            key="profile-self-edit"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={APPLE_SPRING_DEFAULT}
+          >
+            <AppleCard data-testid="profile-self-edit-panel" className="space-y-4">
+              <div className="flex items-center gap-2">
+                <Settings2 className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
+                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                  个人资料设置
+                </h2>
               </div>
-            </div>
-            <div>
-              <div className="stat-label">Display Name (Locked)</div>
-              <div style={{ fontWeight: 700, marginTop: 2 }}>{profile.display_name}</div>
-            </div>
-            <div>
-              <div className="stat-label">Classes (Locked)</div>
-              <div style={{ marginTop: 2 }}>
-                {profile.classes.length > 0
-                  ? profile.classes.map((c) => c.name).join(", ")
-                  : "None"}
-              </div>
-            </div>
-          </div>
 
-          {editError ? (
-            <div className="alert alert-danger" role="alert" style={{ marginBottom: 12 }}>
-              {editError}
-            </div>
-          ) : null}
-          {editFeedback ? (
-            <div className="alert alert-success" role="status" style={{ marginBottom: 12 }}>
-              {editFeedback}
-            </div>
-          ) : null}
-
-          <form className="form-stack" onSubmit={(e) => void handleSaveSelfProfile(e)}>
-            <div className="form-grid">
-              <div className="field">
-                <label htmlFor="profile-avatar-url">Avatar URL</label>
-                <input
-                  id="profile-avatar-url"
-                  type="text"
-                  className="input"
-                  placeholder="https://... or /api/v1/assets/..."
-                  data-testid="profile-edit-avatar-input"
-                  value={avatarUrlInput}
-                  onChange={(e) => setAvatarUrlInput(e.target.value)}
-                />
+              <div
+                className="grid grid-cols-1 gap-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 sm:grid-cols-3"
+                data-testid="profile-locked-fields"
+              >
+                <div>
+                  <div data-ui-meta className="text-[11.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    用户名（锁定）
+                  </div>
+                  <div className="mt-0.5 font-mono text-[13.5px] font-semibold text-[var(--apple-ink)]">
+                    {profile.username}
+                  </div>
+                </div>
+                <div>
+                  <div data-ui-meta className="text-[11.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    姓名（锁定）
+                  </div>
+                  <div className="mt-0.5 text-[13.5px] font-semibold text-[var(--apple-ink)]">
+                    {profile.display_name}
+                  </div>
+                </div>
+                <div>
+                  <div data-ui-meta className="text-[11.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    班级（锁定）
+                  </div>
+                  <div className="mt-0.5 text-[13.5px] font-medium text-[var(--apple-ink)]">
+                    {profile.classes.length > 0
+                      ? profile.classes.map((c) => c.name).join("、")
+                      : "未加入班级"}
+                  </div>
+                </div>
               </div>
-              <div className="field">
-                <label htmlFor="profile-preferred-lang">Preferred Language</label>
-                <select
-                  id="profile-preferred-lang"
-                  className="select"
-                  data-testid="profile-edit-language-select"
-                  value={preferredLanguageInput}
-                  onChange={(e) =>
-                    setPreferredLanguageInput(normalizeWorkspaceLanguage(e.target.value))
-                  }
+
+              {editError ? (
+                <div
+                  role="alert"
+                  className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
                 >
-                  {WORKSPACE_LANGUAGE_ORDER.map((langId) => (
-                    <option key={langId} value={langId}>
-                      {WORKSPACE_LANGUAGES[langId].label} ({langId})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+                  {editError}
+                </div>
+              ) : null}
+              {editFeedback ? (
+                <div
+                  role="status"
+                  className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-green)]"
+                >
+                  {editFeedback}
+                </div>
+              ) : null}
 
-            <div className="field">
-              <label htmlFor="profile-bio-input">
-                Bio ({bioInput.trim().length}/{PROFILE_BIO_MAX_LENGTH})
-              </label>
-              <textarea
-                id="profile-bio-input"
-                className="profile-textarea"
-                maxLength={PROFILE_BIO_MAX_LENGTH}
-                placeholder="Share your algorithm focus or OI training goal..."
-                data-testid="profile-edit-bio-input"
-                value={bioInput}
-                onChange={(e) => setBioInput(e.target.value)}
-              />
-            </div>
+              <form className="space-y-4" onSubmit={(e) => void handleSaveSelfProfile(e)}>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <label className="block space-y-1.5">
+                    <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                      头像链接
+                    </span>
+                    <input
+                      id="profile-avatar-url"
+                      type="text"
+                      className={INPUT_CLASS}
+                      placeholder="输入站内或外部头像图片链接"
+                      data-testid="profile-edit-avatar-input"
+                      value={avatarUrlInput}
+                      onChange={(e) => setAvatarUrlInput(e.target.value)}
+                    />
+                  </label>
 
-            <div className="form-grid">
-              <div className="field">
-                <label htmlFor="profile-current-password">Current Password (optional)</label>
-                <input
-                  id="profile-current-password"
-                  type="password"
-                  className="input"
-                  autoComplete="current-password"
-                  data-testid="profile-edit-current-password"
-                  value={currentPasswordInput}
-                  onChange={(e) => setCurrentPasswordInput(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="profile-new-password">New Password (optional)</label>
-                <input
-                  id="profile-new-password"
-                  type="password"
-                  className="input"
-                  autoComplete="new-password"
-                  data-testid="profile-edit-new-password"
-                  value={newPasswordInput}
-                  onChange={(e) => setNewPasswordInput(e.target.value)}
-                />
-              </div>
-            </div>
+                  <label className="block space-y-1.5">
+                    <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                      偏好编程语言
+                    </span>
+                    <select
+                      id="profile-preferred-lang"
+                      className={INPUT_CLASS}
+                      data-testid="profile-edit-language-select"
+                      value={preferredLanguageInput}
+                      onChange={(e) =>
+                        setPreferredLanguageInput(normalizeWorkspaceLanguage(e.target.value))
+                      }
+                    >
+                      {WORKSPACE_LANGUAGE_ORDER.map((langId) => (
+                        <option key={langId} value={langId}>
+                          {WORKSPACE_LANGUAGES[langId].label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
 
-            <div className="row-actions">
-              <button
-                type="submit"
-                className="btn btn-primary btn-sm"
-                disabled={savingProfile}
-                data-testid="profile-edit-save-btn"
-              >
-                {savingProfile ? "Saving..." : "Save Profile"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={savingProfile}
-                onClick={() => setEditOpen(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        </section>
-      ) : null}
+                <label className="block space-y-1.5">
+                  <span className="apple-tabular text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    个人简介（{bioInput.trim().length}/{PROFILE_BIO_MAX_LENGTH}）
+                  </span>
+                  <textarea
+                    id="profile-bio-input"
+                    rows={3}
+                    maxLength={PROFILE_BIO_MAX_LENGTH}
+                    placeholder="写下你的 OI 训练方向或个人目标..."
+                    data-testid="profile-edit-bio-input"
+                    value={bioInput}
+                    onChange={(e) => setBioInput(e.target.value)}
+                    className="w-full rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-3.5 text-[13.5px] text-[var(--apple-ink)] placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:outline-none"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <label className="block space-y-1.5">
+                    <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                      当前密码（可选）
+                    </span>
+                    <input
+                      id="profile-current-password"
+                      type="password"
+                      className={INPUT_CLASS}
+                      autoComplete="current-password"
+                      data-testid="profile-edit-current-password"
+                      value={currentPasswordInput}
+                      onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                    />
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                      新密码（可选）
+                    </span>
+                    <input
+                      id="profile-new-password"
+                      type="password"
+                      className={INPUT_CLASS}
+                      autoComplete="new-password"
+                      data-testid="profile-edit-new-password"
+                      value={newPasswordInput}
+                      onChange={(e) => setNewPasswordInput(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <AppleButton
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    disabled={savingProfile}
+                    data-testid="profile-edit-save-btn"
+                  >
+                    {savingProfile ? "正在保存..." : "保存资料"}
+                  </AppleButton>
+                  <AppleButton
+                    variant="secondary"
+                    size="sm"
+                    disabled={savingProfile}
+                    onClick={() => setEditOpen(false)}
+                  >
+                    取消
+                  </AppleButton>
+                </div>
+              </form>
+            </AppleCard>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       {profile.can_manage ? (
-        <section className="profile-manage-bar" data-testid="profile-management-bar">
-          <div className="profile-manage-bar-top">
-            <div>
-              <strong style={{ color: "#92400e" }}>Quick Student Management</strong>
-              <p className="muted-note" style={{ color: "#92400e" }}>
-                Teacher &amp; Admin actions for <span className="mono">{profile.username}</span>.
-              </p>
+        <section
+          data-testid="profile-management-bar"
+          className="space-y-3 rounded-[22px] border border-[var(--apple-orange)]/25 bg-[var(--apple-orange-soft)] p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <UserCog className="h-4.5 w-4.5 text-[var(--apple-orange)]" strokeWidth={1.8} />
+              <h2 className="apple-heading text-[15.5px] font-semibold text-[var(--apple-ink)]">
+                学生快捷管理
+              </h2>
+              <AppleBadge tone="orange" className="font-mono">
+                @{profile.username}
+              </AppleBadge>
             </div>
-            <div className="row-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
+
+            <div className="flex flex-wrap items-center gap-2">
+              <AppleButton
+                variant="secondary"
+                size="sm"
                 disabled={manageBusy !== null}
                 data-testid="profile-manage-override-toggle"
                 onClick={() => setOverrideOpen((prev) => !prev)}
               >
-                {overrideOpen ? "Hide Override Form" : "Override Attendance"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
+                <CalendarCheck2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>{overrideOpen ? "收起调整" : "调整出勤"}</span>
+              </AppleButton>
+              <AppleButton
+                variant="secondary"
+                size="sm"
                 disabled={
                   manageBusy !== null ||
                   (user.role === "teacher" && profile.manage_class_id === null)
@@ -750,49 +893,64 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                 data-testid="profile-manage-reset-password-btn"
                 onClick={() => void handleResetStudentPassword()}
               >
-                {manageBusy === "reset-password" ? "Resetting..." : "Reset Student Password"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
+                <KeyRound className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>{manageBusy === "reset-password" ? "正在重置..." : "重置学生密码"}</span>
+              </AppleButton>
+              <AppleButton
+                variant="primary"
+                size="sm"
                 disabled={manageBusy !== null}
                 data-testid="profile-manage-export-csv-btn"
                 onClick={() => void handleExportStudentReport()}
               >
-                {manageBusy === "export-csv" ? "Exporting..." : "Export Summary Report CSV"}
-              </button>
-              <Link href="/teach/attendance" className="btn btn-sm btn-ghost">
-                Attendance Console
+                <Download className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>{manageBusy === "export-csv" ? "正在导出..." : "导出成绩报表"}</span>
+              </AppleButton>
+              <Link
+                href="/teach/attendance"
+                className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface)]/50"
+              >
+                点名控制台
               </Link>
             </div>
           </div>
 
           {manageError ? (
-            <div className="alert alert-danger" role="alert">
+            <div
+              role="alert"
+              className="rounded-xl bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
+            >
               {manageError}
             </div>
           ) : null}
           {manageFeedback ? (
-            <div className="alert alert-success" role="status" data-testid="profile-manage-feedback">
+            <div
+              role="status"
+              data-testid="profile-manage-feedback"
+              className="rounded-xl bg-[var(--apple-green-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-green)]"
+            >
               {manageFeedback}
             </div>
           ) : null}
 
           {overrideOpen ? (
             <form
-              className="row-actions"
+              className="flex flex-wrap items-center gap-2 rounded-2xl bg-[var(--apple-surface)]/80 p-3"
               data-testid="profile-override-attendance-form"
               onSubmit={(e) => void handleOverrideAttendanceSubmit(e)}
             >
               {profile.attendance.calendar.length === 0 ? (
-                <p className="muted-note">
-                  No recorded Attendance Sessions available to override yet.
-                </p>
+                <div
+                  data-ui-state="empty"
+                  className="text-[13px] text-[var(--apple-ink-secondary)]"
+                >
+                  暂无可调整的课堂点名记录
+                </div>
               ) : (
                 <>
                   <select
-                    aria-label="Attendance session to override"
-                    className="inline-input"
+                    aria-label="选择调整的点名场次"
+                    className={COMPACT_INPUT_CLASS}
                     data-testid="profile-override-session-select"
                     value={overrideSessionId}
                     onChange={(e) => {
@@ -808,39 +966,41 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                   >
                     {profile.attendance.calendar.map((item) => (
                       <option key={item.session_id} value={String(item.session_id)}>
-                        #{item.session_id} · {item.local_date} · {item.class_name} ({item.status})
+                        #{item.session_id} · {item.local_date} · {item.class_name}（
+                        {attendanceStatusMetaZh(item.status).label}）
                       </option>
                     ))}
                   </select>
                   <select
-                    aria-label="New attendance status"
-                    className="inline-input"
+                    aria-label="新出勤状态"
+                    className={COMPACT_INPUT_CLASS}
                     data-testid="profile-override-status-select"
                     value={overrideStatus}
                     onChange={(e) => setOverrideStatus(e.target.value as AttendanceRecordStatus)}
                   >
-                    <option value="present">present</option>
-                    <option value="late">late</option>
-                    <option value="excused">excused</option>
-                    <option value="absent">absent</option>
+                    <option value="present">已出勤</option>
+                    <option value="late">迟到</option>
+                    <option value="excused">请假</option>
+                    <option value="absent">缺勤</option>
                   </select>
                   <input
                     type="text"
-                    className="inline-input"
-                    placeholder="Optional audit note"
-                    aria-label="Override audit note"
+                    className={`${COMPACT_INPUT_CLASS} min-w-[180px] flex-1`}
+                    placeholder="审计备注（可选）"
+                    aria-label="调整出勤备注"
                     data-testid="profile-override-note-input"
                     value={overrideNote}
                     onChange={(e) => setOverrideNote(e.target.value)}
                   />
-                  <button
+                  <AppleButton
                     type="submit"
-                    className="btn btn-primary btn-sm"
+                    variant="primary"
+                    size="sm"
                     disabled={manageBusy !== null}
                     data-testid="profile-override-submit-btn"
                   >
-                    {manageBusy === "override-attendance" ? "Saving..." : "Apply Override"}
-                  </button>
+                    {manageBusy === "override-attendance" ? "正在保存..." : "应用调整"}
+                  </AppleButton>
                 </>
               )}
             </form>
@@ -852,20 +1012,159 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
         </section>
       ) : null}
 
-      <div className="profile-grid-2">
-        <section className="card" data-testid="profile-attendance-section">
-          <div className="card-header-row">
-            <div>
-              <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                Attendance Overview
-              </h2>
-              <p className="muted-note">
-                Sourced strictly from formal Class Attendance Sessions (separate from Daily Check-in).
-              </p>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <AppleCard data-testid="profile-practice-section" className="space-y-5 lg:col-span-6">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+              <Activity className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              刷题与能力画像
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div className="rounded-2xl bg-[var(--apple-surface-secondary)] p-3.5">
+              <div data-ui-meta className="text-[11.5px] font-medium text-[var(--apple-ink-secondary)]">
+                累计通过 AC
+              </div>
+              <div
+                className="apple-tabular mt-1 text-[24px] font-semibold text-[var(--apple-green)]"
+                data-testid="profile-distinct-ac-count"
+              >
+                {profile.practice.distinct_ac_count}
+              </div>
             </div>
+            <div className="rounded-2xl bg-[var(--apple-surface-secondary)] p-3.5">
+              <div data-ui-meta className="text-[11.5px] font-medium text-[var(--apple-ink-secondary)]">
+                已尝试题目
+              </div>
+              <div
+                className="apple-tabular mt-1 text-[24px] font-semibold text-[var(--apple-ink)]"
+                data-testid="profile-attempted-count"
+              >
+                {profile.practice.attempted_count}
+              </div>
+            </div>
+            <div className="rounded-2xl bg-[var(--apple-surface-secondary)] p-3.5">
+              <div data-ui-meta className="text-[11.5px] font-medium text-[var(--apple-ink-secondary)]">
+                近 365 天提交
+              </div>
+              <div
+                className="apple-tabular mt-1 text-[24px] font-semibold text-[var(--apple-blue)]"
+                data-testid="profile-submissions-365d"
+              >
+                {profile.practice.total_submissions_365d}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h3 className="text-[14px] font-semibold text-[var(--apple-ink)]">难度分布</h3>
+            <div className="space-y-2.5">
+              {(
+                [
+                  { key: "easy", label: "简单", count: diff.easy, color: "bg-[var(--apple-green)]" },
+                  {
+                    key: "medium",
+                    label: "中等",
+                    count: diff.medium,
+                    color: "bg-[var(--apple-orange)]",
+                  },
+                  { key: "hard", label: "困难", count: diff.hard, color: "bg-[var(--apple-red)]" },
+                ] as const
+              ).map((row) => (
+                <div key={row.key} className="space-y-1">
+                  <div className="flex items-center justify-between text-[13px]">
+                    <span className="font-medium text-[var(--apple-ink)]">{row.label}</span>
+                    <span
+                      className="apple-tabular font-mono font-semibold text-[var(--apple-ink)]"
+                      data-testid={`profile-diff-${row.key}`}
+                    >
+                      {row.count}
+                    </span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-[var(--apple-surface-secondary)]">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${row.color}`}
+                      style={{ width: `${computeDifficultySharePercent(row.count, totalAc)}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h3 className="text-[14px] font-semibold text-[var(--apple-ink)]">专题掌握度</h3>
+            {profile.practice.topic_tag_mastery.length === 0 ? (
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-3.5 py-3 text-[13px] text-[var(--apple-ink-secondary)]"
+              >
+                暂无已通过的专题标签
+              </div>
+            ) : (
+              <div className="space-y-2.5" data-testid="profile-topic-mastery">
+                {profile.practice.topic_tag_mastery.map((topic) => (
+                  <div
+                    key={topic.category_id}
+                    className="space-y-1"
+                    data-testid={`profile-topic-row-${topic.slug}`}
+                  >
+                    <div className="flex items-center justify-between text-[13px]">
+                      <span className="font-medium text-[var(--apple-ink)]">{topic.name}</span>
+                      <span className="apple-tabular font-mono text-[12.5px] font-semibold text-[var(--apple-blue)]">
+                        {topic.solved_count} AC
+                      </span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded-full bg-[var(--apple-surface-secondary)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--apple-blue)] transition-all duration-500"
+                        style={{
+                          width: `${computeDifficultySharePercent(topic.solved_count, maxTopicSolved)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div
+            data-testid="profile-daily-checkin-badge"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--apple-blue)]/20 bg-[var(--apple-blue-soft)] px-4 py-3"
+          >
+            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--apple-blue)]">
+              <Flame className="h-4 w-4" strokeWidth={2} />
+              <span>每日打卡徽章</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <AppleBadge tone="blue" data-testid="profile-checkin-total">
+                累计 {profile.practice.daily_checkin_badge.total_days} 天
+              </AppleBadge>
+              <AppleBadge tone="green" data-testid="profile-checkin-streak">
+                连续 {profile.practice.daily_checkin_badge.current_streak} 天
+              </AppleBadge>
+            </div>
+          </div>
+        </AppleCard>
+
+        <AppleCard data-testid="profile-attendance-section" className="space-y-5 lg:col-span-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                <CalendarCheck2 className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                课堂出勤概览
+              </h2>
+            </div>
+
             <select
-              aria-label="Filter attendance by class"
-              className="inline-input"
+              aria-label="按班级筛选出勤"
+              className={COMPACT_INPUT_CLASS}
               data-testid="profile-attendance-class-filter"
               value={selectedClassId === null ? "" : String(selectedClassId)}
               onChange={(e) => {
@@ -873,7 +1172,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                 setSelectedClassId(raw ? Number.parseInt(raw, 10) : null);
               }}
             >
-              <option value="">All Classes</option>
+              <option value="">全部班级</option>
               {profile.attendance.by_class.map((cls) => (
                 <option key={cls.class_id} value={String(cls.class_id)}>
                   {cls.class_name}
@@ -882,57 +1181,90 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
             </select>
           </div>
 
-          <div className="profile-kpi-strip">
-            <div className="profile-kpi-box">
-              <span className="stat-label">Attendance Rate</span>
-              <strong data-testid="profile-attendance-rate">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+            <div className="col-span-2 rounded-2xl bg-[var(--apple-surface-secondary)] p-3 sm:col-span-1">
+              <div data-ui-meta className="text-[11px] font-medium text-[var(--apple-ink-secondary)]">
+                出勤率
+              </div>
+              <div
+                className="apple-tabular mt-1 text-[20px] font-semibold text-[var(--apple-blue)]"
+                data-testid="profile-attendance-rate"
+              >
                 {formatAttendanceRate(profile.attendance.summary.attendance_rate)}
-              </strong>
+              </div>
             </div>
-            <div className="profile-kpi-box">
-              <span className="stat-label">Present</span>
-              <strong data-testid="profile-attendance-present">
+            <div className="rounded-2xl bg-[var(--apple-surface-secondary)] p-3">
+              <div data-ui-meta className="text-[11px] font-medium text-[var(--apple-ink-secondary)]">
+                出勤
+              </div>
+              <div
+                className="apple-tabular mt-1 text-[20px] font-semibold text-[var(--apple-green)]"
+                data-testid="profile-attendance-present"
+              >
                 {profile.attendance.summary.present}
-              </strong>
+              </div>
             </div>
-            <div className="profile-kpi-box">
-              <span className="stat-label">Late</span>
-              <strong data-testid="profile-attendance-late">{profile.attendance.summary.late}</strong>
+            <div className="rounded-2xl bg-[var(--apple-surface-secondary)] p-3">
+              <div data-ui-meta className="text-[11px] font-medium text-[var(--apple-ink-secondary)]">
+                迟到
+              </div>
+              <div
+                className="apple-tabular mt-1 text-[20px] font-semibold text-[var(--apple-orange)]"
+                data-testid="profile-attendance-late"
+              >
+                {profile.attendance.summary.late}
+              </div>
             </div>
-            <div className="profile-kpi-box">
-              <span className="stat-label">Excused</span>
-              <strong data-testid="profile-attendance-excused">
+            <div className="rounded-2xl bg-[var(--apple-surface-secondary)] p-3">
+              <div data-ui-meta className="text-[11px] font-medium text-[var(--apple-ink-secondary)]">
+                请假
+              </div>
+              <div
+                className="apple-tabular mt-1 text-[20px] font-semibold text-[var(--apple-blue)]"
+                data-testid="profile-attendance-excused"
+              >
                 {profile.attendance.summary.excused}
-              </strong>
+              </div>
             </div>
-            <div className="profile-kpi-box">
-              <span className="stat-label">Absent</span>
-              <strong data-testid="profile-attendance-absent">
+            <div className="rounded-2xl bg-[var(--apple-surface-secondary)] p-3">
+              <div data-ui-meta className="text-[11px] font-medium text-[var(--apple-ink-secondary)]">
+                缺勤
+              </div>
+              <div
+                className="apple-tabular mt-1 text-[20px] font-semibold text-[var(--apple-red)]"
+                data-testid="profile-attendance-absent"
+              >
                 {profile.attendance.summary.absent}
-              </strong>
+              </div>
             </div>
           </div>
 
           {profile.attendance.by_class.length > 0 ? (
-            <div className="table-wrap" style={{ marginBottom: 14 }}>
-              <table className="data-table">
+            <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+              <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
-                  <tr>
-                    <th>Class</th>
-                    <th>P / L / E / A</th>
-                    <th>Sessions</th>
-                    <th>Rate</th>
+                  <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[11.5px] font-semibold text-[var(--apple-ink-secondary)]">
+                    <th className="px-3.5 py-2.5">班级</th>
+                    <th className="px-3.5 py-2.5">出/迟/假/缺</th>
+                    <th className="px-3.5 py-2.5">场次</th>
+                    <th className="px-3.5 py-2.5">出勤率</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="divide-y divide-[var(--apple-glass-border)]">
                   {profile.attendance.by_class.map((cls) => (
                     <tr key={cls.class_id} data-testid={`profile-class-att-row-${cls.class_id}`}>
-                      <td>{cls.class_name}</td>
-                      <td className="mono">
+                      <td className="px-3.5 py-2.5 font-medium text-[var(--apple-ink)]">
+                        {cls.class_name}
+                      </td>
+                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
                         {cls.present} / {cls.late} / {cls.excused} / {cls.absent}
                       </td>
-                      <td className="mono">{cls.total_sessions}</td>
-                      <td className="mono">{formatAttendanceRate(cls.attendance_rate)}</td>
+                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                        {cls.total_sessions}
+                      </td>
+                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px] font-semibold text-[var(--apple-ink)]">
+                        {formatAttendanceRate(cls.attendance_rate)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -940,188 +1272,85 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
             </div>
           ) : null}
 
-          <h3 className="section-heading" style={{ fontSize: 14 }}>
-            Attendance Calendar ({profile.attendance.calendar.length})
-          </h3>
-          {profile.attendance.calendar.length === 0 ? (
-            <p className="muted-note">No formal attendance sessions recorded in this scope yet.</p>
-          ) : (
-            <div className="profile-calendar-chips" data-testid="profile-attendance-calendar">
-              {profile.attendance.calendar.map((entry) => (
-                <div
-                  key={entry.session_id}
-                  className="profile-calendar-item"
-                  data-testid={`profile-attendance-entry-${entry.session_id}`}
-                >
-                  <div className="row-actions" style={{ justifyContent: "space-between" }}>
-                    <span className="mono" style={{ fontSize: 12, fontWeight: 700 }}>
-                      {entry.local_date}
-                    </span>
-                    <span className={attendanceStatusBadgeClass(entry.status)}>{entry.status}</span>
-                  </div>
-                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>{entry.class_name}</div>
-                  {entry.session_title ? (
-                    <div className="muted-note">{entry.session_title}</div>
-                  ) : null}
-                  {entry.note ? <div className="muted-note">Note: {entry.note}</div> : null}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="card" data-testid="profile-practice-section">
-          <div className="card-header-row">
-            <div>
-              <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                Practice &amp; Capability Profile
-              </h2>
-              <p className="muted-note">
-                Distinct solved problems from <span className="mono">user_problem_status</span>{" "}
-                (including historically archived problems).
-              </p>
-            </div>
-          </div>
-
-          <div className="profile-kpi-strip">
-            <div className="profile-kpi-box">
-              <span className="stat-label">Solved (AC)</span>
-              <strong data-testid="profile-distinct-ac-count">
-                {profile.practice.distinct_ac_count}
-              </strong>
-            </div>
-            <div className="profile-kpi-box">
-              <span className="stat-label">Attempted</span>
-              <strong data-testid="profile-attempted-count">
-                {profile.practice.attempted_count}
-              </strong>
-            </div>
-            <div className="profile-kpi-box">
-              <span className="stat-label">Submissions (365d)</span>
-              <strong data-testid="profile-submissions-365d">
-                {profile.practice.total_submissions_365d}
-              </strong>
-            </div>
-          </div>
-
-          <h3 className="section-heading" style={{ fontSize: 14 }}>
-            Difficulty Breakdown
-          </h3>
-          <div className="profile-diff-list" style={{ marginBottom: 16 }}>
-            {(
-              [
-                { key: "easy", label: "Easy", count: diff.easy },
-                { key: "medium", label: "Medium", count: diff.medium },
-                { key: "hard", label: "Hard", count: diff.hard },
-              ] as const
-            ).map((row) => (
-              <div key={row.key} className="profile-bar-row">
-                <div className="profile-bar-head">
-                  <span>{row.label}</span>
-                  <span className="mono" data-testid={`profile-diff-${row.key}`}>
-                    {row.count}
-                  </span>
-                </div>
-                <div className="profile-bar-track">
-                  <div
-                    className={`profile-bar-fill ${row.key}`}
-                    style={{ width: `${computeDifficultySharePercent(row.count, totalAc)}%` }}
-                  />
-                </div>
+          <div className="space-y-2.5">
+            <h3 className="text-[14px] font-semibold text-[var(--apple-ink)]">
+              点名记录 ({profile.attendance.calendar.length})
+            </h3>
+            {profile.attendance.calendar.length === 0 ? (
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-3.5 py-4 text-[13px] text-[var(--apple-ink-secondary)]"
+              >
+                暂无课堂点名记录
               </div>
-            ))}
-          </div>
-
-          <h3 className="section-heading" style={{ fontSize: 14 }}>
-            Topic Tag Mastery
-          </h3>
-          {profile.practice.topic_tag_mastery.length === 0 ? (
-            <p className="muted-note" style={{ marginBottom: 16 }}>
-              No solved topic tags yet.
-            </p>
-          ) : (
-            <div
-              className="profile-topic-list"
-              style={{ marginBottom: 16 }}
-              data-testid="profile-topic-mastery"
-            >
-              {profile.practice.topic_tag_mastery.map((topic) => (
-                <div
-                  key={topic.category_id}
-                  className="profile-bar-row"
-                  data-testid={`profile-topic-row-${topic.slug}`}
-                >
-                  <div className="profile-bar-head">
-                    <span>{topic.name}</span>
-                    <span className="mono">{topic.solved_count} AC</span>
-                  </div>
-                  <div className="profile-bar-track">
+            ) : (
+              <div
+                className="grid max-h-64 grid-cols-1 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2"
+                data-testid="profile-attendance-calendar"
+              >
+                {profile.attendance.calendar.map((entry) => {
+                  const statusMeta = attendanceStatusMetaZh(entry.status);
+                  return (
                     <div
-                      className="profile-bar-fill"
-                      style={{
-                        width: `${computeDifficultySharePercent(topic.solved_count, maxTopicSolved)}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="profile-checkin-badge-box" data-testid="profile-daily-checkin-badge">
-            <div>
-              <div className="stat-label" style={{ color: "var(--accent-text)" }}>
-                Daily Check-in Badge (Personal Motivation)
+                      key={entry.session_id}
+                      data-testid={`profile-attendance-entry-${entry.session_id}`}
+                      className="space-y-1 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="apple-tabular font-mono text-[12px] font-semibold text-[var(--apple-ink)]">
+                          {entry.local_date}
+                        </span>
+                        <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                      </div>
+                      <div className="truncate text-[13px] font-medium text-[var(--apple-ink)]">
+                        {entry.class_name}
+                      </div>
+                      {entry.session_title ? (
+                        <div className="truncate text-[12.5px] text-[var(--apple-ink-secondary)]">
+                          {entry.session_title}
+                        </div>
+                      ) : null}
+                      {entry.note ? (
+                        <div className="text-[12.5px] text-[var(--apple-ink-secondary)]">
+                          备注：{entry.note}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
-              <div className="muted-note">
-                Cumulative daily check-ins, separate from formal Class Attendance.
-              </div>
-            </div>
-            <div className="row-actions">
-              <span className="badge badge-accent" data-testid="profile-checkin-total">
-                {profile.practice.daily_checkin_badge.total_days} total days
-              </span>
-              <span className="badge badge-success" data-testid="profile-checkin-streak">
-                Streak: {profile.practice.daily_checkin_badge.current_streak}d
-              </span>
-            </div>
+            )}
           </div>
-        </section>
+        </AppleCard>
       </div>
 
-      <section className="card" data-testid="profile-heatmap-section">
-        <div className="card-header-row">
-          <div>
-            <h2 className="section-heading" style={{ marginBottom: 2 }}>
-              1-Year Daily Submission Heatmap
-            </h2>
-            <p className="muted-note">
-              Valid graded Submissions grouped by local calendar date in{" "}
-              <span className="mono">{profile.org_timezone}</span> (excludes Custom Run).
-            </p>
-          </div>
-          <span className="badge mono">
+      <AppleCard data-testid="profile-heatmap-section" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+            近一年提交热力图
+          </h2>
+          <AppleBadge tone="neutral" className="font-mono">
             {profile.practice.heatmap_start_date} → {profile.practice.heatmap_end_date}
-          </span>
+          </AppleBadge>
         </div>
 
-        <div className="profile-heatmap-wrap">
-          <div className="profile-heatmap-grid" data-testid="profile-heatmap-365d">
+        <div className="overflow-x-auto pb-1">
+          <div className="inline-flex gap-[3px]" data-testid="profile-heatmap-365d">
             {heatmapWeeks.map((week) => (
-              <div key={week.weekIndex} className="profile-heatmap-week">
+              <div key={week.weekIndex} className="flex flex-col gap-[3px]">
                 {week.days.map((cell, dayIdx) =>
                   cell.date ? (
                     <span
                       key={cell.date}
-                      className={`profile-heatmap-cell${cell.level > 0 ? ` lvl-${cell.level}` : ""}`}
-                      title={`${cell.date}: ${cell.count} submission${cell.count === 1 ? "" : "s"}`}
+                      className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(cell.level)}`}
+                      title={`${cell.date}：${cell.count} 次提交`}
                       data-date={cell.date}
                       data-count={cell.count}
                     />
                   ) : (
                     <span
                       key={`pad-${week.weekIndex}-${dayIdx}`}
-                      className="profile-heatmap-cell empty"
+                      className="h-[11px] w-[11px] rounded-[3px] bg-transparent"
                       aria-hidden="true"
                     />
                   ),
@@ -1130,110 +1359,121 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
             ))}
           </div>
         </div>
-        <div className="profile-heatmap-legend">
-          <span>
-            Total valid submissions in last 365 days:{" "}
-            <strong>{profile.practice.total_submissions_365d}</strong>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--apple-ink-secondary)]">
+          <span className="apple-tabular">
+            近 365 天有效提交：
+            <strong className="font-semibold text-[var(--apple-ink)]">
+              {profile.practice.total_submissions_365d}
+            </strong>
           </span>
-          <span className="profile-heatmap-legend-swatches">
-            <span>Less</span>
-            <span className="profile-heatmap-cell" />
-            <span className="profile-heatmap-cell lvl-1" />
-            <span className="profile-heatmap-cell lvl-2" />
-            <span className="profile-heatmap-cell lvl-3" />
-            <span className="profile-heatmap-cell lvl-4" />
-            <span>More</span>
+          <span className="inline-flex items-center gap-1.5">
+            <span>少</span>
+            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(0)}`} />
+            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(1)}`} />
+            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(2)}`} />
+            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(3)}`} />
+            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(4)}`} />
+            <span>多</span>
           </span>
         </div>
-      </section>
+      </AppleCard>
 
-      <section className="card" data-testid="profile-recent-submissions">
-        <div className="card-header-row">
-          <div>
-            <h2 className="section-heading" style={{ marginBottom: 2 }}>
-              Recent Submissions ({profile.recent_submissions.length})
-            </h2>
-            <p className="muted-note">
-              Inspect verdict, score, runtime, and source snapshot. Private problem statements stay
-              gated by authorization.
-            </p>
-          </div>
+      <AppleCard data-testid="profile-recent-submissions" className="space-y-4">
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+            <History className="h-4 w-4" strokeWidth={1.8} />
+          </span>
+          <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+            最近提交记录 ({profile.recent_submissions.length})
+          </h2>
         </div>
 
         {profile.recent_submissions.length === 0 ? (
-          <p className="muted-note">No submissions recorded yet.</p>
+          <div
+            data-ui-state="empty"
+            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[13.5px] text-[var(--apple-ink-secondary)]"
+          >
+            暂无提交记录
+          </div>
         ) : (
-          <div className="table-wrap">
-            <table className="data-table">
+          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+            <table className="w-full border-collapse text-left text-[13px]">
               <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Problem</th>
-                  <th>Language</th>
-                  <th>Verdict</th>
-                  <th>Score</th>
-                  <th>Time / Memory</th>
-                  <th>Submitted</th>
-                  <th>Detail</th>
+                <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[11.5px] font-semibold text-[var(--apple-ink-secondary)]">
+                  <th className="px-3.5 py-2.5">编号</th>
+                  <th className="px-3.5 py-2.5">题目</th>
+                  <th className="px-3.5 py-2.5">语言</th>
+                  <th className="px-3.5 py-2.5">评测结果</th>
+                  <th className="px-3.5 py-2.5">得分</th>
+                  <th className="px-3.5 py-2.5">耗时 / 内存</th>
+                  <th className="px-3.5 py-2.5">提交时间</th>
+                  <th className="px-3.5 py-2.5">详情</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-[var(--apple-glass-border)]">
                 {profile.recent_submissions.map((sub) => (
                   <tr
                     key={sub.submission_id}
                     data-testid={`profile-submission-row-${sub.submission_id}`}
+                    className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                   >
-                    <td className="mono">#{sub.submission_id}</td>
-                    <td>
+                    <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
+                      #{sub.submission_id}
+                    </td>
+                    <td className="px-3.5 py-2.5">
                       {sub.can_view_problem_statement ? (
                         <Link
                           href={`/problems/${encodeURIComponent(sub.problem_code)}`}
-                          className="text-link"
+                          className="font-medium text-[var(--apple-blue)] hover:underline"
                           data-testid={`profile-submission-problem-link-${sub.submission_id}`}
                         >
-                          <span className="mono">{sub.problem_code}</span> · {sub.problem_title}
+                          <span className="font-mono">{sub.problem_code}</span> · {sub.problem_title}
                         </Link>
                       ) : (
-                        <span data-testid={`profile-submission-problem-gated-${sub.submission_id}`}>
-                          <span className="mono">{sub.problem_code}</span> · {sub.problem_title}{" "}
-                          <span className="badge" style={{ marginLeft: 4 }}>
-                            {sub.problem_visibility === "private" ? "Private" : sub.problem_status}
-                          </span>
+                        <span
+                          className="inline-flex flex-wrap items-center gap-1.5 text-[var(--apple-ink)]"
+                          data-testid={`profile-submission-problem-gated-${sub.submission_id}`}
+                        >
+                          <span className="font-mono">{sub.problem_code}</span> · {sub.problem_title}
+                          <AppleBadge tone="neutral">
+                            {problemGatedBadgeZh(sub.problem_visibility, sub.problem_status)}
+                          </AppleBadge>
                         </span>
                       )}
                     </td>
-                    <td className="mono">{sub.language}</td>
-                    <td>
-                      <span
-                        className={`ws-verdict-pill ${verdictToneClass(sub.verdict ?? sub.status)}`}
-                      >
-                        {sub.verdict ?? sub.status}
-                      </span>
+                    <td className="px-3.5 py-2.5 font-mono text-[12.5px] text-[var(--apple-ink)]">
+                      {sub.language}
                     </td>
-                    <td className="mono">
+                    <td className="px-3.5 py-2.5">
+                      <AppleBadge tone={getSubmissionBadgeTone(sub.verdict, sub.status)}>
+                        {formatSubmissionStatusZh(sub.verdict, sub.status)}
+                      </AppleBadge>
+                    </td>
+                    <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
                       {sub.raw_score !== null && sub.max_score !== null
                         ? `${sub.raw_score}/${sub.max_score}`
                         : "—"}
                     </td>
-                    <td className="mono" style={{ fontSize: 12 }}>
+                    <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                       {sub.time_ms !== null ? `${sub.time_ms} ms` : "—"} ·{" "}
                       {formatSubmissionMemoryKb(sub.memory_kb)}
                     </td>
-                    <td className="mono" style={{ fontSize: 12 }}>
+                    <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                       {formatUtcTimestamp(sub.created_at, profile.org_timezone)}
                     </td>
-                    <td>
+                    <td className="px-3.5 py-2.5">
                       {sub.can_view_submission_detail ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
+                        <AppleButton
+                          variant="secondary"
+                          size="sm"
                           data-testid={`profile-submission-open-${sub.submission_id}`}
                           onClick={() => void handleOpenSubmissionDetail(sub)}
                         >
-                          Inspect
-                        </button>
+                          查看
+                        </AppleButton>
                       ) : (
-                        <span className="muted-note">Restricted</span>
+                        <span className="text-[12.5px] text-[var(--apple-ink-tertiary)]">受限</span>
                       )}
                     </td>
                   </tr>
@@ -1242,43 +1482,48 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
             </table>
           </div>
         )}
-      </section>
+      </AppleCard>
 
       {isFeatureEnabled("assignmentsAndContests") ? (
-        <section className="card" data-testid="profile-contest-history-section">
-          <div className="card-header-row">
-            <div>
-              <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                Contest &amp; Assignment History
+        <AppleCard data-testid="profile-contest-history-section" className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                <Trophy className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                比赛与作业记录
               </h2>
-              <p className="muted-note">
-                Finalized contest results (excluding absent participations), percentile trend, and
-                published assignment completion progress.
-              </p>
             </div>
-            <div className="row-actions">
-              <span className="badge badge-accent" data-testid="profile-contest-count-badge">
-                {profile.contest_history.length} finalized contests
-              </span>
-              <span className="badge" data-testid="profile-assignment-count-badge">
-                {profile.assignment_progress.length} assignments
-              </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <AppleBadge tone="blue" data-testid="profile-contest-count-badge">
+                {profile.contest_history.length} 场已结算比赛
+              </AppleBadge>
+              <AppleBadge tone="neutral" data-testid="profile-assignment-count-badge">
+                {profile.assignment_progress.length} 项作业
+              </AppleBadge>
             </div>
           </div>
 
-          <div className="profile-trend-box" data-testid="profile-percentile-trend-chart">
-            <div className="card-header-row" style={{ marginBottom: 8 }}>
-              <h3 className="section-heading" style={{ fontSize: 14, marginBottom: 0 }}>
-                Top X% Percentile Trend
+          <div
+            data-testid="profile-percentile-trend-chart"
+            className="space-y-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-[14px] font-semibold text-[var(--apple-ink)]">
+                <TrendingUp className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
+                <span>比赛排名百分位趋势</span>
               </h3>
-              <span className="muted-note">Lower Top % is better (Top 0% = rank #1)</span>
+              <AppleBadge tone="neutral">数值越低排名越靠前</AppleBadge>
             </div>
+
             {trendChart ? (
               <svg
-                className="profile-trend-svg"
+                className="h-auto w-full"
                 viewBox={`0 0 ${trendChart.width} ${trendChart.height}`}
                 role="img"
-                aria-label="Contest percentile trend chart"
+                aria-label="比赛排名百分位趋势图"
               >
                 {trendChart.gridLines.map((line) => (
                   <g key={line.value}>
@@ -1287,7 +1532,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                       y1={line.y}
                       x2={trendChart.width - trendChart.padRight}
                       y2={line.y}
-                      stroke="var(--border)"
+                      stroke="var(--apple-glass-border)"
                       strokeDasharray={line.value === 0 || line.value === 100 ? undefined : "3 3"}
                     />
                     <text
@@ -1295,7 +1540,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                       y={line.y + 4}
                       textAnchor="end"
                       fontSize="10"
-                      fill="var(--text-muted)"
+                      fill="var(--apple-ink-secondary)"
                     >
                       {line.label}
                     </text>
@@ -1304,7 +1549,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                 {trendChart.dots.length >= 2 ? (
                   <polyline
                     fill="none"
-                    stroke="var(--accent)"
+                    stroke="var(--apple-blue)"
                     strokeWidth="2.5"
                     strokeLinejoin="round"
                     strokeLinecap="round"
@@ -1317,14 +1562,14 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                       cx={dot.x}
                       cy={dot.y}
                       r={5}
-                      fill="var(--accent)"
-                      stroke="var(--bg-surface)"
+                      fill="var(--apple-blue)"
+                      stroke="var(--apple-surface)"
                       strokeWidth="2"
                       data-testid={`profile-trend-point-${dot.contest_id}`}
                       data-percentile={dot.percentile.toFixed(1)}
                     >
                       <title>
-                        {`${dot.title}: #${dot.final_rank}/${dot.total_participants} (Top ${dot.percentile.toFixed(1)}%)`}
+                        {`${dot.title}：#${dot.final_rank}/${dot.total_participants}（前 ${dot.percentile.toFixed(1)}%）`}
                       </title>
                     </circle>
                     <text
@@ -1332,7 +1577,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                       y={trendChart.height - 8}
                       textAnchor="middle"
                       fontSize="10"
-                      fill="var(--text-muted)"
+                      fill="var(--apple-ink-secondary)"
                     >
                       {dot.title.length > 14 ? `${dot.title.slice(0, 13)}…` : dot.title}
                     </text>
@@ -1340,238 +1585,269 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                 ))}
               </svg>
             ) : (
-              <p className="muted-note" style={{ margin: 0 }} data-testid="profile-trend-empty">
+              <div
+                data-ui-state="empty"
+                data-testid="profile-trend-empty"
+                className="py-3 text-[13px] text-[var(--apple-ink-secondary)]"
+              >
                 {profile.contest_history.some((c) => c.rank_hidden)
-                  ? "No disclosed contest rankings available for the percentile trend yet (undisclosed Exam Mode contests are excluded)."
-                  : "No finalized contest participations recorded yet."}
-              </p>
+                  ? "暂无已公开排名的比赛数据"
+                  : "暂无已结算的参赛记录"}
+              </div>
             )}
           </div>
 
-          <h3 className="section-heading" style={{ fontSize: 14 }}>
-            Finalized Contest History ({profile.contest_history.length})
-          </h3>
-          {profile.contest_history.length === 0 ? (
-            <p className="muted-note" style={{ marginBottom: 16 }}>
-              No finalized contest participations yet.
-            </p>
-          ) : (
-            <div className="table-wrap" style={{ marginBottom: 16 }}>
-              <table className="data-table" data-testid="profile-contest-history-table">
-                <thead>
-                  <tr>
-                    <th>Contest</th>
-                    <th>Mode</th>
-                    <th>Start</th>
-                    <th>Score / Solved</th>
-                    <th>Rank</th>
-                    <th>Percentile</th>
-                    {profile.exam_proctor_alerts !== undefined &&
-                    profile.exam_proctor_alerts !== null ? (
-                      <th>Proctor Alerts</th>
-                    ) : null}
-                  </tr>
-                </thead>
-                <tbody>
-                  {profile.contest_history.map((row) => {
-                    const modeMeta =
-                      SCORING_MODE_META[row.scoring_mode as ContestScoringMode] ?? null;
-                    const showProctorCol =
-                      profile.exam_proctor_alerts !== undefined &&
-                      profile.exam_proctor_alerts !== null;
-                    return (
-                      <tr
-                        key={row.contest_id}
-                        data-testid={`profile-contest-row-${row.contest_id}`}
-                      >
-                        <td>
-                          <Link
-                            href={`/contests/${row.contest_id}`}
-                            className="text-link"
-                            style={{ fontWeight: 600 }}
-                          >
-                            {row.title}
-                          </Link>{" "}
-                          {row.is_exam_mode ? (
-                            <span
-                              className="badge badge-warning"
-                              data-testid={`profile-contest-exam-badge-${row.contest_id}`}
-                            >
-                              Exam Mode
-                            </span>
-                          ) : null}
-                        </td>
-                        <td>
-                          <span className="badge mono">
-                            {modeMeta ? modeMeta.shortLabel : row.scoring_mode.toUpperCase()}
-                          </span>
-                        </td>
-                        <td className="mono" style={{ fontSize: 12 }}>
-                          {formatUtcTimestamp(row.start_at, profile.org_timezone)}
-                        </td>
-                        <td className="mono">
-                          {row.final_score} pts · {row.solved_count} AC
-                          {row.scoring_mode === "icpc" ? ` · pen ${row.penalty}` : ""}
-                        </td>
-                        <td className="mono">
-                          {row.rank_hidden ? (
-                            <span
-                              className="badge badge-warning"
-                              data-testid={`profile-contest-rank-hidden-${row.contest_id}`}
-                            >
-                              Hidden (Exam Mode)
-                            </span>
-                          ) : (
-                            <span data-testid={`profile-contest-rank-${row.contest_id}`}>
-                              #{row.final_rank} / {row.total_participants}
-                            </span>
-                          )}
-                        </td>
-                        <td className="mono">
-                          {row.rank_hidden ? (
-                            <span className="muted-note">—</span>
-                          ) : (
-                            <span
-                              className="badge badge-accent"
-                              data-testid={`profile-contest-percentile-${row.contest_id}`}
-                            >
-                              {formatContestPercentile(row.percentile, row.rank_hidden)}
-                            </span>
-                          )}
-                        </td>
-                        {showProctorCol ? (
-                          <td className="mono">
-                            {row.proctor_alert_count && row.proctor_alert_count > 0 ? (
-                              <span
-                                className="badge badge-danger"
-                                data-testid={`profile-contest-alert-count-${row.contest_id}`}
-                              >
-                                {row.proctor_alert_count} alert
-                                {row.proctor_alert_count === 1 ? "" : "s"}
-                              </span>
-                            ) : (
-                              <span className="muted-note">0</span>
-                            )}
-                          </td>
-                        ) : null}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          <h3 className="section-heading" style={{ fontSize: 14 }}>
-            Assignment Progress ({profile.assignment_progress.length})
-          </h3>
-          {profile.assignment_progress.length === 0 ? (
-            <p className="muted-note" style={{ marginBottom: 0 }}>
-              No published assignments targeting this account.
-            </p>
-          ) : (
-            <div className="profile-assignment-grid" data-testid="profile-assignment-progress">
-              {profile.assignment_progress.map((asgn) => {
-                const completedTotal = asgn.completed_on_time + asgn.completed_late;
-                const pctWidth = computeProgressBarPercent(asgn.completion_rate);
-                const href =
-                  profile.is_self && profile.role === "student"
-                    ? `/assignments/${asgn.assignment_id}`
-                    : "/teach/assignments";
-                return (
-                  <div
-                    key={asgn.assignment_id}
-                    className="profile-assignment-card"
-                    data-testid={`profile-assignment-card-${asgn.assignment_id}`}
-                  >
-                    <div className="row-actions" style={{ justifyContent: "space-between", gap: 6 }}>
-                      <Link href={href} className="text-link" style={{ fontWeight: 700 }}>
-                        {asgn.title}
-                      </Link>
-                      <div className="pill-list">
-                        <span
-                          className={`badge ${asgn.hard_deadline ? "badge-danger" : "badge-accent"}`}
-                        >
-                          {asgn.hard_deadline ? "Hard" : "Soft"}
-                        </span>
-                        {asgn.is_overdue ? (
-                          <span className="badge badge-danger">Overdue</span>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="muted-note" style={{ fontSize: 12 }}>
-                      Due: {formatAssignmentTimestamp(asgn.due_at, profile.org_timezone)}
-                    </div>
-                    <div className="profile-bar-row">
-                      <div className="profile-bar-head">
-                        <span className="mono">
-                          {completedTotal}/{asgn.total_problems} solved (on-time:{" "}
-                          {asgn.completed_on_time}, late: {asgn.completed_late})
-                        </span>
-                        <span className="mono">{formatCompletionPercent(asgn.completion_rate)}</span>
-                      </div>
-                      <div className="profile-bar-track">
-                        <div
-                          className="profile-bar-fill easy"
-                          style={{ width: `${pctWidth}%` }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {Array.isArray(profile.exam_proctor_alerts) && profile.exam_proctor_alerts.length > 0 ? (
-            <div className="profile-proctor-alert-box" data-testid="profile-exam-proctor-alerts">
-              <div className="card-header-row" style={{ marginBottom: 8 }}>
-                <div>
-                  <h3 className="section-heading" style={{ fontSize: 14, marginBottom: 2 }}>
-                    Exam Mode Proctor Alerts ({profile.exam_proctor_alerts.length})
-                  </h3>
-                  <p className="muted-note" style={{ margin: 0 }}>
-                    Multi-device session handover events recorded during single-device exams
-                    (visible to Teachers and Admins only).
-                  </p>
-                </div>
+          <div className="space-y-2.5">
+            <h3 className="text-[14px] font-semibold text-[var(--apple-ink)]">
+              已结算比赛 ({profile.contest_history.length})
+            </h3>
+            {profile.contest_history.length === 0 ? (
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[13px] text-[var(--apple-ink-secondary)]"
+              >
+                暂无已结算的参赛记录
               </div>
-              <div className="table-wrap">
-                <table className="data-table">
+            ) : (
+              <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                <table
+                  className="w-full border-collapse text-left text-[13px]"
+                  data-testid="profile-contest-history-table"
+                >
                   <thead>
-                    <tr>
-                      <th>Contest</th>
-                      <th>Switched At</th>
-                      <th>IP Transition</th>
-                      <th>Status</th>
+                    <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[11.5px] font-semibold text-[var(--apple-ink-secondary)]">
+                      <th className="px-3.5 py-2.5">比赛名称</th>
+                      <th className="px-3.5 py-2.5">赛制</th>
+                      <th className="px-3.5 py-2.5">开始时间</th>
+                      <th className="px-3.5 py-2.5">得分 / 通过</th>
+                      <th className="px-3.5 py-2.5">排名</th>
+                      <th className="px-3.5 py-2.5">百分位</th>
+                      {profile.exam_proctor_alerts !== undefined &&
+                      profile.exam_proctor_alerts !== null ? (
+                        <th className="px-3.5 py-2.5">监考告警</th>
+                      ) : null}
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-[var(--apple-glass-border)]">
+                    {profile.contest_history.map((row) => {
+                      const modeMeta =
+                        SCORING_MODE_META[row.scoring_mode as ContestScoringMode] ?? null;
+                      const showProctorCol =
+                        profile.exam_proctor_alerts !== undefined &&
+                        profile.exam_proctor_alerts !== null;
+                      return (
+                        <tr
+                          key={row.contest_id}
+                          data-testid={`profile-contest-row-${row.contest_id}`}
+                        >
+                          <td className="px-3.5 py-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Link
+                                href={`/contests/${row.contest_id}`}
+                                className="font-semibold text-[var(--apple-blue)] hover:underline"
+                              >
+                                {row.title}
+                              </Link>
+                              {row.is_exam_mode ? (
+                                <AppleBadge
+                                  tone="orange"
+                                  data-testid={`profile-contest-exam-badge-${row.contest_id}`}
+                                >
+                                  考试模式
+                                </AppleBadge>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            <AppleBadge tone="neutral" className="font-mono">
+                              {modeMeta ? modeMeta.shortLabel : row.scoring_mode.toUpperCase()}
+                            </AppleBadge>
+                          </td>
+                          <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                            {formatUtcTimestamp(row.start_at, profile.org_timezone)}
+                          </td>
+                          <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                            {row.final_score} 分 · {row.solved_count} AC
+                            {row.scoring_mode === "icpc" ? ` · 罚时 ${row.penalty}` : ""}
+                          </td>
+                          <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                            {row.rank_hidden ? (
+                              <AppleBadge
+                                tone="orange"
+                                data-testid={`profile-contest-rank-hidden-${row.contest_id}`}
+                              >
+                                考试模式隐藏
+                              </AppleBadge>
+                            ) : (
+                              <span
+                                className="font-semibold text-[var(--apple-ink)]"
+                                data-testid={`profile-contest-rank-${row.contest_id}`}
+                              >
+                                #{row.final_rank} / {row.total_participants}
+                              </span>
+                            )}
+                          </td>
+                          <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                            {row.rank_hidden ? (
+                              <span className="text-[var(--apple-ink-tertiary)]">—</span>
+                            ) : (
+                              <AppleBadge
+                                tone="blue"
+                                data-testid={`profile-contest-percentile-${row.contest_id}`}
+                              >
+                                {formatContestPercentile(row.percentile, row.rank_hidden)}
+                              </AppleBadge>
+                            )}
+                          </td>
+                          {showProctorCol ? (
+                            <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                              {row.proctor_alert_count && row.proctor_alert_count > 0 ? (
+                                <AppleBadge
+                                  tone="red"
+                                  data-testid={`profile-contest-alert-count-${row.contest_id}`}
+                                >
+                                  {row.proctor_alert_count} 条告警
+                                </AppleBadge>
+                              ) : (
+                                <span className="text-[var(--apple-ink-tertiary)]">0</span>
+                              )}
+                            </td>
+                          ) : null}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            <h3 className="flex items-center gap-1.5 text-[14px] font-semibold text-[var(--apple-ink)]">
+              <ClipboardCheck className="h-4 w-4 text-[var(--apple-green)]" strokeWidth={1.8} />
+              <span>作业完成进度 ({profile.assignment_progress.length})</span>
+            </h3>
+            {profile.assignment_progress.length === 0 ? (
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[13px] text-[var(--apple-ink-secondary)]"
+              >
+                暂无关联作业
+              </div>
+            ) : (
+              <div
+                className="grid grid-cols-1 gap-3 md:grid-cols-2"
+                data-testid="profile-assignment-progress"
+              >
+                {profile.assignment_progress.map((asgn) => {
+                  const completedTotal = asgn.completed_on_time + asgn.completed_late;
+                  const pctWidth = computeProgressBarPercent(asgn.completion_rate);
+                  const href =
+                    profile.is_self && profile.role === "student"
+                      ? `/assignments/${asgn.assignment_id}`
+                      : "/teach/assignments";
+                  return (
+                    <div
+                      key={asgn.assignment_id}
+                      data-testid={`profile-assignment-card-${asgn.assignment_id}`}
+                      className="space-y-2.5 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Link
+                          href={href}
+                          className="font-semibold text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
+                        >
+                          {asgn.title}
+                        </Link>
+                        <div className="flex items-center gap-1.5">
+                          <AppleBadge tone={asgn.hard_deadline ? "red" : "blue"}>
+                            {asgn.hard_deadline ? "硬截止" : "软截止"}
+                          </AppleBadge>
+                          {asgn.is_overdue ? <AppleBadge tone="red">已逾期</AppleBadge> : null}
+                        </div>
+                      </div>
+
+                      <div className="apple-tabular text-[12.5px] text-[var(--apple-ink-secondary)]">
+                        截止：
+                        {asgn.due_at
+                          ? formatAssignmentTimestamp(asgn.due_at, profile.org_timezone)
+                          : "无截止时间"}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[12.5px]">
+                          <span className="apple-tabular font-mono text-[var(--apple-ink-secondary)]">
+                            {completedTotal}/{asgn.total_problems} 题（按时 {asgn.completed_on_time}
+                            ，补交 {asgn.completed_late}）
+                          </span>
+                          <span className="apple-tabular font-mono font-semibold text-[var(--apple-ink)]">
+                            {formatCompletionPercent(asgn.completion_rate)}
+                          </span>
+                        </div>
+                        <div className="h-2 overflow-hidden rounded-full bg-[var(--apple-surface)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--apple-green)] transition-all duration-500"
+                            style={{ width: `${pctWidth}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {Array.isArray(profile.exam_proctor_alerts) && profile.exam_proctor_alerts.length > 0 ? (
+            <div
+              data-testid="profile-exam-proctor-alerts"
+              className="space-y-3 rounded-2xl border border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)]/50 p-4"
+            >
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="h-4 w-4 text-[var(--apple-red)]" strokeWidth={1.8} />
+                <h3 className="text-[14px] font-semibold text-[var(--apple-ink)]">
+                  考试模式监考告警 ({profile.exam_proctor_alerts.length})
+                </h3>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]">
+                <table className="w-full border-collapse text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[11.5px] font-semibold text-[var(--apple-ink-secondary)]">
+                      <th className="px-3.5 py-2.5">考试名称</th>
+                      <th className="px-3.5 py-2.5">切换时间</th>
+                      <th className="px-3.5 py-2.5">IP 变更</th>
+                      <th className="px-3.5 py-2.5">状态</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--apple-glass-border)]">
                     {profile.exam_proctor_alerts.map((alert, idx) => (
                       <tr
                         key={`${alert.contest_id}-${alert.switched_at}-${idx}`}
                         data-testid={`profile-proctor-alert-row-${idx}`}
                       >
-                        <td>
+                        <td className="px-3.5 py-2.5">
                           <Link
                             href="/teach/assignments?tab=contests"
-                            className="text-link"
-                            style={{ fontWeight: 600 }}
+                            className="font-semibold text-[var(--apple-blue)] hover:underline"
                           >
                             {alert.contest_title}
                           </Link>
                         </td>
-                        <td className="mono" style={{ fontSize: 12 }}>
+                        <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                           {formatUtcTimestamp(alert.switched_at, profile.org_timezone)}
                         </td>
-                        <td className="mono" style={{ fontSize: 12 }}>
-                          {(alert.old_ip || "unknown")} -&gt; {(alert.new_ip || "unknown")}
+                        <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink)]">
+                          {alert.old_ip || "未知"} -&gt; {alert.new_ip || "未知"}
                         </td>
-                        <td>
+                        <td className="px-3.5 py-2.5">
                           {alert.acknowledged_at ? (
-                            <span className="badge badge-success">Acknowledged</span>
+                            <AppleBadge tone="green">已确认</AppleBadge>
                           ) : (
-                            <span className="badge badge-danger">Unacknowledged</span>
+                            <AppleBadge tone="red">
+                              <AlertTriangle className="h-3 w-3" strokeWidth={2} />
+                              <span>待确认</span>
+                            </AppleBadge>
                           )}
                         </td>
                       </tr>
@@ -1581,7 +1857,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
               </div>
             </div>
           ) : null}
-        </section>
+        </AppleCard>
       ) : null}
 
       {drawerOpen ? (
@@ -1597,6 +1873,6 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
           }}
         />
       ) : null}
-    </div>
+    </motion.div>
   );
 }

@@ -1,8 +1,10 @@
 "use client";
 
+import { ArrowUp, BadgeCheck, Code2, ExternalLink, FileCode2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { AppleBadge, AppleCard } from "@/components/ui/ApplePrimitives";
 import { ApiClientError, isAbortError } from "@/lib/api-client";
 import { mergeRelatedTemplates } from "@/lib/discussion-domain";
 import { fetchCodeTemplates } from "@/lib/template-api";
@@ -12,8 +14,6 @@ import {
   type CodeTemplateSummary,
 } from "@/lib/template-domain";
 import type { TopicTagSummary } from "@/lib/types";
-
-import "./discussions.css";
 
 interface ProblemRelatedTemplatesPanelProps {
   tags: readonly TopicTagSummary[];
@@ -103,54 +103,72 @@ export function ProblemRelatedTemplatesPanel({
   }
 
   return (
-    <section
-      className="card"
-      style={{ marginTop: 12 }}
-      data-testid="problem-related-templates-panel"
-    >
-      <div className="card-header-row" style={{ marginBottom: 10 }}>
-        <h3 className="section-heading" style={{ margin: 0, fontSize: 15 }}>
-          Related Code Templates
+    <AppleCard className="mt-4" data-testid="problem-related-templates-panel">
+      <div className="mb-3.5 flex items-center justify-between gap-2">
+        <h3 className="apple-heading flex items-center gap-2 text-[15px] font-semibold text-[var(--apple-ink)]">
+          <FileCode2 className="h-4 w-4 text-[var(--apple-purple)]" strokeWidth={1.8} />
+          <span>相关代码模板</span>
         </h3>
-        <Link href="/templates" className="text-link" style={{ fontSize: 12.5 }}>
-          Browse Library
+        <Link
+          href="/templates"
+          className="text-[12.5px] font-medium text-[var(--apple-blue)] hover:underline"
+        >
+          浏览模板库
         </Link>
       </div>
 
       {loading ? (
-        <p className="muted-note" style={{ margin: 0 }}>
-          Loading related templates...
-        </p>
+        <div className="py-3 text-[13px] text-[var(--apple-ink-secondary)]">
+          正在加载相关代码模板...
+        </div>
       ) : (
-        <div className="disc-related-grid">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {templates.map((tpl) => {
             const badge = getTemplateBadgeLabel(tpl);
             return (
               <div
                 key={tpl.id}
-                className="disc-related-card"
                 data-testid={`related-template-card-${tpl.id}`}
+                className="flex flex-col justify-between gap-2.5 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-3.5"
               >
-                <Link href={`/templates/${tpl.id}`} className="disc-card-title" style={{ fontSize: 13.5 }}>
-                  {tpl.title}
-                </Link>
-                <div className="disc-badges">
-                  <span className="disc-badge">{formatTemplateLanguageLabel(tpl.language)}</span>
-                  <span
-                    className={`disc-badge ${badge.tone === "verified" ? "accepted" : ""}`}
+                <div className="space-y-2">
+                  <Link
+                    href={`/templates/${tpl.id}`}
+                    className="line-clamp-1 text-[14px] font-semibold text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
                   >
-                    {badge.label}
-                  </span>
-                  <span className="muted-note" style={{ fontSize: 11.5 }}>
-                    ▲ {tpl.upvote_count}
-                  </span>
-                </div>
-                <div className="row-actions" style={{ marginTop: 4 }}>
-                  <Link href={`/templates/${tpl.id}`} className="btn btn-sm">
-                    View
+                    {tpl.title}
                   </Link>
-                  <Link href={`/workspace?template=${tpl.id}`} className="btn btn-sm">
-                    Open in Workspace
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <AppleBadge tone="neutral" className="font-mono">
+                      {formatTemplateLanguageLabel(tpl.language)}
+                    </AppleBadge>
+                    <AppleBadge tone={badge.tone === "verified" ? "green" : "blue"}>
+                      {badge.tone === "verified" ? (
+                        <BadgeCheck className="h-3 w-3" strokeWidth={2} />
+                      ) : null}
+                      <span>{badge.label}</span>
+                    </AppleBadge>
+                    <span className="apple-tabular inline-flex items-center gap-0.5 text-[12px] text-[var(--apple-ink-secondary)]">
+                      <ArrowUp className="h-3 w-3" strokeWidth={2} />
+                      <span>{tpl.upvote_count}</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Link
+                    href={`/templates/${tpl.id}`}
+                    className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--apple-surface)] px-2.5 text-[12px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] transition-colors hover:text-[var(--apple-blue)]"
+                  >
+                    <ExternalLink className="h-3 w-3" strokeWidth={1.8} />
+                    <span>查看</span>
+                  </Link>
+                  <Link
+                    href={`/workspace?template=${tpl.id}`}
+                    className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--apple-blue-soft)] px-2.5 text-[12px] font-medium text-[var(--apple-blue)] transition-colors hover:opacity-90"
+                  >
+                    <Code2 className="h-3 w-3" strokeWidth={1.8} />
+                    <span>在线编程</span>
                   </Link>
                 </div>
               </div>
@@ -158,6 +176,6 @@ export function ProblemRelatedTemplatesPanel({
           })}
         </div>
       )}
-    </section>
+    </AppleCard>
   );
 }

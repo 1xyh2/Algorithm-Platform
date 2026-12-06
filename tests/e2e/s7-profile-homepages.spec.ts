@@ -67,14 +67,14 @@ test("Student vs teacher /profile/[username] Exam Mode desensitization and Phase
     ).toContainText("#1 / 2");
     await expect(
       studentPage.getByTestId(`profile-contest-percentile-${NORMAL_CONTEST_ID}`),
-    ).toContainText("Top 50.0%");
+    ).toContainText("前 50.0%");
     await expect(
       studentPage.getByTestId(`profile-trend-point-${NORMAL_CONTEST_ID}`),
     ).toHaveCount(1);
 
     await expect(
       studentPage.getByTestId(`profile-contest-rank-hidden-${EXAM_CONTEST_ID}`),
-    ).toContainText("Hidden (Exam Mode)");
+    ).toContainText("考试模式隐藏");
     await expect(
       studentPage.getByTestId(`profile-contest-rank-${EXAM_CONTEST_ID}`),
     ).toHaveCount(0);
@@ -125,7 +125,7 @@ test("Student vs teacher /profile/[username] Exam Mode desensitization and Phase
     ).toContainText("#1 / 2");
     await expect(
       teacherPage.getByTestId(`profile-contest-percentile-${EXAM_CONTEST_ID}`),
-    ).toContainText("Top 50.0%");
+    ).toContainText("前 50.0%");
     await expect(
       teacherPage.getByTestId(`profile-contest-rank-hidden-${EXAM_CONTEST_ID}`),
     ).toHaveCount(0);

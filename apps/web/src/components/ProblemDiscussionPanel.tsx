@@ -1,10 +1,21 @@
 "use client";
 
+import {
+  ArrowUp,
+  Building2,
+  CheckCircle2,
+  Lock,
+  MessageSquare,
+  Pin,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
-import { ApiClientError, isAbortError } from "@/lib/api-client";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { ApiClientError, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   createDiscussion,
   fetchDiscussions,
@@ -22,13 +33,38 @@ import {
 } from "@/lib/discussion-domain";
 import { useDiscussionRefresh } from "@/lib/use-discussion-refresh";
 
-import "./discussions.css";
-
 interface ProblemDiscussionPanelProps {
   problemCode: string;
   isTeacherOrAbove: boolean;
   actingOrgId?: number | null;
   needsActingOrg: boolean;
+}
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13.5px] text-[var(--apple-ink)] placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:outline-none transition-colors";
+
+function categoryBadgeTone(
+  tone: "qa" | "solution" | "share" | "announcement",
+): "blue" | "green" | "purple" | "orange" {
+  if (tone === "solution") return "green";
+  if (tone === "share") return "purple";
+  if (tone === "announcement") return "orange";
+  return "blue";
+}
+
+function localizePanelError(err: unknown, fallback: string): string {
+  if (err instanceof ApiClientError) {
+    if (err.code === "EXAM_MODE_ACTIVE") {
+      return "考试模式进行中，讨论区暂已禁用";
+    }
+    if (err.code === PROBLEM_DISCUSSION_LOCKED_CODE) {
+      return PROBLEM_DISCUSSION_LOCKED_MESSAGE;
+    }
+    if (err.code === "UGC_RAW_HTML_FORBIDDEN") {
+      return "内容不支持原始网页标签，请使用标准排版语法";
+    }
+  }
+  return getLocalizedApiError(err, fallback);
 }
 
 export function ProblemDiscussionPanel({
@@ -54,90 +90,90 @@ export function ProblemDiscussionPanel({
   const reqSeqRef = useRef(0);
   const controllerRef = useRef<AbortController | null>(null);
 
-  const loadPanel = useCallback(async (background = false) => {
-    if (needsActingOrg) {
-      setStatus(null);
-      setThreads([]);
-      setTotal(0);
-      setLoading(false);
-      setError(null);
-      setExamLocked(false);
-      return;
-    }
-
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    const seq = ++reqSeqRef.current;
-
-    if (!background) setLoading(true);
-    try {
-      const nextStatus = await fetchProblemDiscussionStatus(
-        problemCode,
-        actingOrgId,
-        controller.signal,
-      );
-      if (seq !== reqSeqRef.current || controller.signal.aborted) {
-        return;
-      }
-      setError(null);
-      setExamLocked(false);
-      setStatus(nextStatus);
-
-      if (nextStatus.locked_by_active_contest && !isTeacherOrAbove) {
-        setComposerOpen(false);
+  const loadPanel = useCallback(
+    async (background = false) => {
+      if (needsActingOrg) {
+        setStatus(null);
         setThreads([]);
         setTotal(0);
         setLoading(false);
+        setError(null);
+        setExamLocked(false);
         return;
       }
 
-      const listRes = await fetchDiscussions(
-        {
-          scope_type: "problem",
-          problem_code: problemCode,
-          sort: "activity",
-          page: 1,
-          page_size: 20,
-        },
-        actingOrgId,
-        controller.signal,
-      );
-      if (seq !== reqSeqRef.current || controller.signal.aborted) {
-        return;
+      controllerRef.current?.abort();
+      const controller = new AbortController();
+      controllerRef.current = controller;
+      const seq = ++reqSeqRef.current;
+
+      if (!background) setLoading(true);
+      try {
+        const nextStatus = await fetchProblemDiscussionStatus(
+          problemCode,
+          actingOrgId,
+          controller.signal,
+        );
+        if (seq !== reqSeqRef.current || controller.signal.aborted) {
+          return;
+        }
+        setError(null);
+        setExamLocked(false);
+        setStatus(nextStatus);
+
+        if (nextStatus.locked_by_active_contest && !isTeacherOrAbove) {
+          setComposerOpen(false);
+          setThreads([]);
+          setTotal(0);
+          setLoading(false);
+          return;
+        }
+
+        const listRes = await fetchDiscussions(
+          {
+            scope_type: "problem",
+            problem_code: problemCode,
+            sort: "activity",
+            page: 1,
+            page_size: 20,
+          },
+          actingOrgId,
+          controller.signal,
+        );
+        if (seq !== reqSeqRef.current || controller.signal.aborted) {
+          return;
+        }
+        setThreads(listRes.items);
+        setTotal(listRes.total);
+      } catch (err: unknown) {
+        if (seq !== reqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
+          return;
+        }
+        setComposerOpen(false);
+        setThreads([]);
+        setTotal(0);
+        setStatus(null);
+        if (err instanceof ApiClientError && err.code === "EXAM_MODE_ACTIVE") {
+          setExamLocked(true);
+          setError(localizePanelError(err, "考试模式进行中，讨论区暂已禁用"));
+        } else if (err instanceof ApiClientError && err.code === PROBLEM_DISCUSSION_LOCKED_CODE) {
+          setStatus({
+            problem_id: 0,
+            problem_code: problemCode,
+            locked_by_active_contest: true,
+            message: PROBLEM_DISCUSSION_LOCKED_MESSAGE,
+          });
+        } else {
+          setError(localizePanelError(err, "加载题目讨论失败"));
+        }
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+        }
       }
-      setThreads(listRes.items);
-      setTotal(listRes.total);
-    } catch (err: unknown) {
-      if (seq !== reqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
-        return;
-      }
-      setComposerOpen(false);
-      setThreads([]);
-      setTotal(0);
-      setStatus(null);
-      if (err instanceof ApiClientError && err.code === "EXAM_MODE_ACTIVE") {
-        setExamLocked(true);
-        setError(err.message);
-      } else if (
-        err instanceof ApiClientError &&
-        err.code === PROBLEM_DISCUSSION_LOCKED_CODE
-      ) {
-        setStatus({
-          problem_id: 0,
-          problem_code: problemCode,
-          locked_by_active_contest: true,
-          message: err.message || PROBLEM_DISCUSSION_LOCKED_MESSAGE,
-        });
-      } else {
-        setError(err instanceof Error ? err.message : "Failed to load problem discussions");
-      }
-    } finally {
-      if (seq === reqSeqRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [actingOrgId, isTeacherOrAbove, needsActingOrg, problemCode]);
+    },
+    [actingOrgId, isTeacherOrAbove, needsActingOrg, problemCode],
+  );
 
   useEffect(() => {
     void loadPanel();
@@ -180,20 +216,19 @@ export function ProblemDiscussionPanel({
       setComposerOpen(false);
       await loadPanel();
     } catch (err: unknown) {
-      if (err instanceof ApiClientError && [
-        "EXAM_MODE_ACTIVE", PROBLEM_DISCUSSION_LOCKED_CODE, "PROBLEM_NOT_FOUND", "ORG_INACTIVE",
-      ].includes(err.code)) {
+      if (
+        err instanceof ApiClientError &&
+        ["EXAM_MODE_ACTIVE", PROBLEM_DISCUSSION_LOCKED_CODE, "PROBLEM_NOT_FOUND", "ORG_INACTIVE"].includes(
+          err.code,
+        )
+      ) {
         setThreads([]);
         setTotal(0);
         setComposerOpen(false);
         await loadPanel();
         return;
       }
-      setSubmitError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to publish problem discussion",
-      );
+      setSubmitError(localizePanelError(err, "发布题目讨论失败"));
     } finally {
       setSubmitting(false);
     }
@@ -201,140 +236,169 @@ export function ProblemDiscussionPanel({
 
   if (needsActingOrg) {
     return (
-      <section className="card" data-testid="problem-discussion-panel">
-        <p className="muted-note">
-          Select an Acting Organization in the top bar to view organization-scoped problem discussions.
-        </p>
-      </section>
+      <AppleCard data-testid="problem-discussion-panel">
+        <div
+          data-ui-state="empty"
+          className="flex items-center gap-2.5 text-[13.5px] text-[var(--apple-ink-secondary)]"
+        >
+          <Building2 className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
+          <span>请先在顶部切换所属机构，再查看本题讨论区。</span>
+        </div>
+      </AppleCard>
     );
   }
 
   if (loading) {
     return (
-      <section className="card" data-testid="problem-discussion-panel">
-        <p className="muted-note">Loading problem discussions...</p>
-      </section>
+      <AppleCard data-testid="problem-discussion-panel">
+        <div className="py-6 text-center text-[13.5px] text-[var(--apple-ink-secondary)]">
+          正在加载题目讨论...
+        </div>
+      </AppleCard>
     );
   }
 
   if (examLocked) {
     return (
-      <section className="card" data-testid="problem-discussion-exam-locked">
-        <h2 className="section-heading" style={{ marginTop: 0 }}>
-          Exam Mode Active
-        </h2>
-        <p className="muted-note">
-          {error ?? "Discussions are disabled during an active Exam Mode contest."}
+      <AppleCard data-testid="problem-discussion-exam-locked" className="space-y-2">
+        <div className="flex items-center gap-2 text-[var(--apple-orange)]">
+          <Lock className="h-4 w-4" strokeWidth={2} />
+          <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+            考试模式进行中
+          </h2>
+        </div>
+        <p role="alert" className="text-[13.5px] text-[var(--apple-ink-secondary)]">
+          {error ?? "考试模式期间讨论区暂已禁用。"}
         </p>
-      </section>
+      </AppleCard>
     );
   }
 
   const lockedForStudent = Boolean(status?.locked_by_active_contest) && !isTeacherOrAbove;
   if (lockedForStudent) {
     return (
-      <section className="card" data-testid="problem-discussion-panel">
+      <AppleCard data-testid="problem-discussion-panel">
         <div
-          className="disc-contest-lock-box"
           role="status"
           data-testid="problem-discussion-contest-locked"
+          className="space-y-1.5 rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3.5 text-[var(--apple-orange)]"
         >
-          <strong>{status?.message ?? PROBLEM_DISCUSSION_LOCKED_MESSAGE}</strong>
-          <span style={{ fontSize: 13 }}>
-            Problem discussions are temporarily locked for students while an organization contest
-            referencing {problemCode} is running.
-          </span>
+          <div className="flex items-center gap-2 text-[14px] font-semibold">
+            <Lock className="h-4 w-4 shrink-0" strokeWidth={2} />
+            <span>{status?.message ?? PROBLEM_DISCUSSION_LOCKED_MESSAGE}</span>
+          </div>
+          <div className="text-[13px]">
+            含题目 {problemCode} 的机构比赛正在进行，比赛结束后自动解锁。
+          </div>
         </div>
-      </section>
+      </AppleCard>
     );
   }
 
   if (!status && error) {
-    return <section className="card" role="alert">{error}</section>;
+    return (
+      <AppleCard>
+        <div
+          role="alert"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
+        >
+          {error}
+        </div>
+      </AppleCard>
+    );
   }
 
   const allowedCategories = getAllowedCategoriesForRole(isTeacherOrAbove);
 
   return (
-    <section className="card" data-testid="problem-discussion-panel">
-      <div className="card-header-row" style={{ marginBottom: 12 }}>
-        <div>
-          <h2 className="section-heading" style={{ margin: 0 }}>
-            Problem Discussion ({total})
-          </h2>
-        </div>
-        <div className="row-actions">
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => void loadPanel()}
-          >
-            Refresh
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
+    <AppleCard data-testid="problem-discussion-panel" className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="apple-heading flex items-center gap-2 text-[16px] font-semibold text-[var(--apple-ink)]">
+          <MessageSquare className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
+          <span>题目讨论 ({total})</span>
+        </h2>
+        <div className="flex items-center gap-2">
+          <AppleButton variant="secondary" size="sm" onClick={() => void loadPanel()}>
+            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>刷新</span>
+          </AppleButton>
+          <AppleButton
+            variant="primary"
+            size="sm"
             data-testid="problem-discussion-new-btn"
             onClick={() => {
               setSubmitError(null);
               setComposerOpen((prev) => !prev);
             }}
           >
-            {composerOpen ? "Close Composer" : "+ New Thread"}
-          </button>
+            <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>{composerOpen ? "收起发帖" : "发起讨论"}</span>
+          </AppleButton>
         </div>
       </div>
 
       {status?.locked_by_active_contest && isTeacherOrAbove ? (
         <div
-          className="disc-contest-lock-box"
           role="status"
-          style={{ marginBottom: 12 }}
           data-testid="problem-discussion-teacher-lock-banner"
+          className="space-y-1 rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[var(--apple-orange)]"
         >
-          <strong>{status.message ?? PROBLEM_DISCUSSION_LOCKED_MESSAGE}</strong>
-          <span style={{ fontSize: 12.5 }}>
-            Students in this organization cannot access these discussions while the active contest
-            is running. Teachers and admins retain full moderation access.
-          </span>
+          <div className="flex items-center gap-2 text-[13.5px] font-semibold">
+            <Lock className="h-4 w-4 shrink-0" strokeWidth={2} />
+            <span>{status.message ?? PROBLEM_DISCUSSION_LOCKED_MESSAGE}</span>
+          </div>
+          <div className="text-[12.5px]">
+            比赛进行期间本机构学生无法访问本题讨论，教师与管理员仍保留完整权限。
+          </div>
         </div>
       ) : null}
 
       {error ? (
-        <div className="alert alert-danger" role="alert" style={{ marginBottom: 12 }}>
+        <div
+          role="alert"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
+        >
           {error}
         </div>
       ) : null}
 
       {composerOpen ? (
         <form
-          className="disc-card"
-          style={{ marginBottom: 14 }}
           data-testid="problem-discussion-composer"
           onSubmit={handleCreate}
+          className="space-y-3.5 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4"
         >
           {submitError ? (
-            <div className="alert alert-danger" role="alert">
+            <div
+              role="alert"
+              className="rounded-xl bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
+            >
               {submitError}
             </div>
           ) : null}
-          <div className="row-actions" style={{ gap: 10, flexWrap: "wrap" }}>
-            <label className="field" style={{ flex: 2, minWidth: 200, margin: 0 }}>
-              <span>Title</span>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+            <label className="block space-y-1.5 sm:col-span-8">
+              <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                标题
+              </span>
               <input
                 type="text"
-                className="input"
+                className={INPUT_CLASS}
                 maxLength={200}
-                placeholder={`Ask or share about ${problemCode}...`}
+                placeholder={`围绕 ${problemCode} 提问或分享题解...`}
                 data-testid="problem-disc-title-input"
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
               />
             </label>
-            <label className="field" style={{ flex: 1, minWidth: 130, margin: 0 }}>
-              <span>Category</span>
+
+            <label className="block space-y-1.5 sm:col-span-4">
+              <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                分类
+              </span>
               <select
-                className="select"
+                className={INPUT_CLASS}
                 data-testid="problem-disc-category-select"
                 value={category}
                 onChange={(event) => setCategory(event.target.value as DiscussionCategory)}
@@ -347,9 +411,10 @@ export function ProblemDiscussionPanel({
               </select>
             </label>
           </div>
+
           <MarkdownLatexEditor
             id="problem-discussion-content"
-            label="Content"
+            label="讨论内容"
             value={content}
             onChange={setContent}
             rows={6}
@@ -358,51 +423,89 @@ export function ProblemDiscussionPanel({
             actingOrgId={actingOrgId}
             testIdPrefix="problem-disc-editor"
           />
-          <div className="row-actions" style={{ justifyContent: "flex-end" }}>
-            <button
+
+          <div className="flex justify-end">
+            <AppleButton
               type="submit"
-              className="btn btn-sm btn-primary"
+              variant="primary"
+              size="sm"
               disabled={submitting}
               data-testid="problem-disc-submit-btn"
             >
-              {submitting ? "Posting..." : "Post Thread"}
-            </button>
+              {submitting ? "正在发布..." : "发布讨论"}
+            </AppleButton>
           </div>
         </form>
       ) : null}
 
       {threads.length === 0 ? (
-        <p className="muted-note" data-testid="problem-discussion-empty">
-          No organization discussions yet for {problemCode}. Start one above.
-        </p>
+        <div
+          data-ui-state="empty"
+          data-testid="problem-discussion-empty"
+          className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[13.5px] text-[var(--apple-ink-secondary)]"
+        >
+          暂无 {problemCode} 的机构讨论
+        </div>
       ) : (
-        <div className="disc-list" data-testid="problem-discussion-list">
+        <div className="space-y-2.5" data-testid="problem-discussion-list">
           {threads.map((thread) => {
             const catMeta = DISCUSSION_CATEGORY_META[thread.category];
             return (
               <div
                 key={thread.id}
-                className={`disc-card ${thread.is_pinned ? "pinned" : ""}`}
                 data-testid={`problem-discussion-item-${thread.id}`}
+                className={`space-y-2 rounded-2xl border p-4 transition-colors ${
+                  thread.is_pinned
+                    ? "border-[var(--apple-blue)]/30 bg-[var(--apple-surface-secondary)]"
+                    : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]"
+                }`}
               >
-                <div className="disc-card-head">
-                  <Link href={`/discussions/${thread.id}`} className="disc-card-title">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <Link
+                    href={`/discussions/${thread.id}`}
+                    className="text-[15px] font-semibold text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
+                  >
                     {thread.title}
                   </Link>
-                  <div className="disc-badges">
-                    {thread.is_pinned ? <span className="disc-badge pinned">Pinned</span> : null}
-                    <span className={`disc-badge ${catMeta.tone}`}>{catMeta.label}</span>
-                    {thread.accepted_reply_id ? (
-                      <span className="disc-badge accepted">Accepted</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {thread.is_pinned ? (
+                      <AppleBadge tone="orange">
+                        <Pin className="h-3 w-3" strokeWidth={2} />
+                        <span>置顶</span>
+                      </AppleBadge>
                     ) : null}
-                    {thread.is_locked ? <span className="disc-badge locked">Locked</span> : null}
+                    <AppleBadge tone={categoryBadgeTone(catMeta.tone)}>{catMeta.label}</AppleBadge>
+                    {thread.accepted_reply_id ? (
+                      <AppleBadge tone="green">
+                        <CheckCircle2 className="h-3 w-3" strokeWidth={2} />
+                        <span>已采纳</span>
+                      </AppleBadge>
+                    ) : null}
+                    {thread.is_locked ? (
+                      <AppleBadge tone="orange">
+                        <Lock className="h-3 w-3" strokeWidth={2} />
+                        <span>已锁定</span>
+                      </AppleBadge>
+                    ) : null}
                   </div>
                 </div>
-                <p className="disc-excerpt">{thread.content_excerpt}</p>
-                <div className="disc-meta-row">
-                  <span>{thread.author.display_name}</span>
-                  <span>
-                    ▲ {thread.upvote_count} · {thread.reply_count} replies
+
+                {thread.content_excerpt ? (
+                  <p className="line-clamp-2 text-[13px] leading-relaxed text-[var(--apple-ink-secondary)]">
+                    {thread.content_excerpt}
+                  </p>
+                ) : null}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--apple-ink-secondary)]">
+                  <span className="font-medium text-[var(--apple-ink)]">
+                    {thread.author.display_name}
+                  </span>
+                  <span className="apple-tabular inline-flex items-center gap-2">
+                    <span className="inline-flex items-center gap-0.5">
+                      <ArrowUp className="h-3 w-3" strokeWidth={2} />
+                      {thread.upvote_count}
+                    </span>
+                    <span>· {thread.reply_count} 条回复</span>
                   </span>
                 </div>
               </div>
@@ -410,6 +513,6 @@ export function ProblemDiscussionPanel({
           })}
         </div>
       )}
-    </section>
+    </AppleCard>
   );
 }
