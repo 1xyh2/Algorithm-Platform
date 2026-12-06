@@ -27,13 +27,13 @@ test("an assigned solution and its problem discussion reach the organization exp
   const assignmentId = Number(new URL(teacher.url()).pathname.split("/").pop());
 
   await student.goto("/login");
-  await student.getByLabel("Username").fill(username);
-  await student.getByLabel("Password").fill(temporary_password);
-  await student.getByRole("button", { name: "Sign In" }).click();
-  await student.getByLabel("Current password").fill(temporary_password);
-  await student.getByLabel("New password", { exact: true }).fill("E2ePractice#2026");
-  await student.getByLabel("Confirm new password").fill("E2ePractice#2026");
-  await student.getByRole("button", { name: "Update Password" }).click();
+  await student.getByLabel("用户名").fill(username);
+  await student.getByLabel("密码", { exact: true }).fill(temporary_password);
+  await student.getByRole("button", { name: "登录" }).click();
+  await student.getByLabel("当前密码").fill(temporary_password);
+  await student.getByLabel("新密码", { exact: true }).fill("E2ePractice#2026");
+  await student.getByLabel("确认新密码").fill("E2ePractice#2026");
+  await student.getByRole("button", { name: "更新密码" }).click();
   await expect(student).toHaveURL(/\/dashboard$/);
   await student.goto("/assignments");
   await student.getByTestId(`student-open-assignment-${assignmentId}`).click();
@@ -107,16 +107,16 @@ test("students check in to a live class from their dashboard", async ({ teacher,
     await teacher.getByTestId("create-linked-attendance-submit").click();
     const code = await teacher.getByTestId("linked-attendance-code").innerText();
     await admin.reload();
-    await expect(admin.getByRole("link", { name: `Join OI Live Class A · ${title}` })).toBeVisible();
+    await expect(admin.getByRole("link", { name: `进入 OI Live Class A · ${title}` })).toBeVisible();
     await otherAdmin.reload();
-    await expect(otherAdmin.getByRole("heading", { name: "Active live classes" })).toBeVisible();
-    await expect(otherAdmin.getByRole("link", { name: `Join OI Live Class A · ${title}` })).toHaveCount(0);
+    await expect(otherAdmin.getByRole("heading", { name: "直播课堂" })).toBeVisible();
+    await expect(otherAdmin.getByRole("link", { name: `进入 OI Live Class A · ${title}` })).toHaveCount(0);
     await student.goto("/dashboard");
     const attendance = student.getByTestId(/^active-attendance-session-/).filter({ hasText: title });
     await attendance.getByRole("textbox").fill(code.trim());
-    await attendance.getByRole("button", { name: /check in/i }).click();
-    await expect(attendance.getByTestId(/^active-attendance-status-/)).toHaveText("present");
-    await student.getByRole("link", { name: `Join OI Live Class A · ${title}` }).click();
+    await attendance.getByRole("button", { name: "立即签到" }).click();
+    await expect(attendance.getByTestId(/^active-attendance-status-/)).toHaveText("已出勤");
+    await student.getByRole("link", { name: `进入 OI Live Class A · ${title}` }).click();
     await expect(student).toHaveURL(new RegExp(`/live/${session}$`));
     await expect(student.getByTestId("student-live-view")).toHaveAttribute("data-ws-status", "connected");
     await teacher.getByTestId("linked-attendance-modal").getByRole("button", { name: "Close" }).click();
@@ -149,21 +149,28 @@ test("role homepages expose classroom and community activity within the organiza
 
   for (const [page, home] of [[student, "/dashboard"], [teacher, "/teach"], [admin, "/org"]] as const) {
     await page.goto(home);
-    const primary = page.getByRole("navigation", { name: "Primary navigation" });
-    await expect(primary.getByRole("link", { name: "Code Templates" })).toHaveAttribute("href", "/templates");
-    await expect(primary.getByRole("link", { name: "Discussions" })).toHaveAttribute("href", "/discussions");
-    await expect(primary.getByRole("link", { name: "Teaching" })).toHaveCount(home === "/dashboard" ? 0 : 1);
-    await expect(primary.getByRole("link", { name: "Org Admin" })).toHaveCount(home === "/org" ? 1 : 0);
-    await expect(page.getByRole("heading", { name: "Active live classes" })).toBeVisible();
+    const primary = page.getByRole("navigation", { name: "主导航" });
+    if (home === "/dashboard") {
+      await expect(primary.getByRole("link", { name: "代码模板" })).toHaveAttribute("href", "/templates");
+      await expect(primary.getByRole("link", { name: "讨论区" })).toHaveAttribute("href", "/discussions");
+    } else if (home === "/teach") {
+      await expect(page.getByTestId("role-space-btn-study")).toBeVisible();
+      await expect(page.getByTestId("role-space-btn-teach")).toBeVisible();
+    } else {
+      await expect(page.getByTestId("role-space-btn-org")).toBeVisible();
+      await expect(page.getByTestId("role-space-btn-teach")).toBeVisible();
+      await expect(page.getByTestId("role-space-btn-study")).toHaveCount(0);
+    }
+    await expect(page.getByRole("heading", { name: "直播课堂" })).toBeVisible();
     await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: templateTitle, exact: true })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Community summary" })).toHaveCount(home === "/org" ? 1 : 0);
+    await expect(page.getByRole("heading", { name: "社区概览" })).toHaveCount(home === "/org" ? 1 : 0);
   }
-  await teacher.getByRole("navigation", { name: "Section navigation" }).getByRole("link", { name: "Teaching Board" }).click();
+  await teacher.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "教学看板" }).click();
   await expect(teacher).toHaveURL(/\/teach\/board$/);
 
   await otherAdmin.reload();
-  await expect(otherAdmin.getByRole("heading", { name: "Community summary" })).toBeVisible();
+  await expect(otherAdmin.getByRole("heading", { name: "社区概览" })).toBeVisible();
   await expect(otherAdmin.getByRole("link", { name: title, exact: true })).toHaveCount(0);
   await expect(otherAdmin.getByRole("link", { name: templateTitle, exact: true })).toHaveCount(0);
 
@@ -172,7 +179,7 @@ test("role homepages expose classroom and community activity within the organiza
   const denied = await activity;
   expect(denied.status()).toBe(403);
   expect((await denied.json()).code).toBe("EXAM_MODE_ACTIVE");
-  for (const name of ["Active live classes", "Recent discussions", "Recently updated shared templates"]) {
+  for (const name of ["直播课堂", "讨论区动态", "共享代码模板"]) {
     await expect(examStudent.getByRole("heading", { name })).toHaveCount(0);
   }
 });

@@ -1,9 +1,11 @@
 "use client";
 
+import { Building2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
+import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import {
   ApiClientError,
   fetchAdminContext,
@@ -12,6 +14,7 @@ import {
   fetchTeachContext,
   isAbortError,
 } from "@/lib/api-client";
+import { localizeApiError } from "@/lib/error-messages-zh";
 import {
   ROLE_LABELS,
   hasRoleAtLeast,
@@ -21,7 +24,7 @@ import {
   type UserSummary,
 } from "@/lib/types";
 
-export function ActingOrgRequiredCard({ scopeLabel }: { scopeLabel: string }) {
+export function ActingOrgRequiredCard({ scopeLabel: _scopeLabel }: { scopeLabel?: string }) {
   const { organizations, loadingOrgs, busy, error, enterOrg } = useActingOrg();
   const [selectedOrgId, setSelectedOrgId] = useState<string>("");
 
@@ -32,31 +35,39 @@ export function ActingOrgRequiredCard({ scopeLabel }: { scopeLabel: string }) {
   }, [organizations, selectedOrgId]);
 
   return (
-    <section className="card" data-testid="acting-org-required-card">
-      <h2 style={{ margin: "0 0 8px", fontSize: 17 }}>Organization context required</h2>
-      <p style={{ margin: "0 0 16px", color: "var(--text-secondary)" }}>
-        Super Admin accounts have <span className="mono">org_id = NULL</span>. Select a target
-        organization to send <span className="mono">X-Acting-Org-Id</span> for {scopeLabel}.
-      </p>
+    <AppleCard data-testid="acting-org-required-card" className="max-w-[560px]">
+      <div className="mb-4 flex items-center gap-3">
+        <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+          <Building2 className="h-5 w-5" strokeWidth={1.8} />
+        </span>
+        <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
+          请选择目标机构
+        </h2>
+      </div>
 
       {error ? (
-        <div className="alert alert-danger" role="alert" style={{ marginBottom: 12 }}>
-          {error}
+        <div
+          role="alert"
+          className="mb-4 rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-red)]"
+        >
+          {localizeApiError(error, "切换机构视角失败")}
         </div>
       ) : null}
 
       {loadingOrgs ? (
-        <p style={{ margin: 0, color: "var(--text-muted)" }}>Loading organizations...</p>
+        <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载机构列表...</div>
       ) : organizations.length === 0 ? (
-        <p style={{ margin: 0, color: "var(--text-muted)" }}>No organizations exist yet.</p>
+        <div data-ui-state="empty" className="text-[14px] text-[var(--apple-ink-secondary)]">
+          暂无可用机构
+        </div>
       ) : (
-        <div className="row-actions">
+        <div className="flex flex-wrap items-center gap-3">
           <select
-            aria-label="Target organization"
-            className="select"
-            style={{ maxWidth: 320 }}
+            aria-label="目标机构"
+            data-testid="acting-org-required-select"
             value={selectedOrgId}
             onChange={(e) => setSelectedOrgId(e.target.value)}
+            className="h-10 min-w-[220px] flex-1 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
           >
             {organizations.map((org) => (
               <option key={org.id} value={String(org.id)}>
@@ -64,9 +75,10 @@ export function ActingOrgRequiredCard({ scopeLabel }: { scopeLabel: string }) {
               </option>
             ))}
           </select>
-          <button
+          <AppleButton
             type="button"
-            className="btn btn-primary"
+            variant="primary"
+            size="md"
             disabled={busy || !selectedOrgId}
             onClick={() => {
               const id = Number.parseInt(selectedOrgId, 10);
@@ -75,11 +87,11 @@ export function ActingOrgRequiredCard({ scopeLabel }: { scopeLabel: string }) {
               }
             }}
           >
-            {busy ? "Entering..." : "Enter Organization Context"}
-          </button>
+            {busy ? "正在进入..." : "进入机构视角"}
+          </AppleButton>
         </div>
       )}
-    </section>
+    </AppleCard>
   );
 }
 

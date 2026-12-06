@@ -90,6 +90,7 @@ jobs:
           node --check scripts/json-log-entrypoint.mjs
           npx next typegen
           npm run typecheck
+          npm run lint:ui
           npm test
           npm run build
           test -f .next/standalone/server.js

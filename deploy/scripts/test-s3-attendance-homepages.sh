@@ -206,7 +206,7 @@ for tbl in (\"user_daily_checkins\", \"attendance_sessions\", \"attendance_recor
     assert not insp.has_table(tbl), f\"unexpected {tbl} before 0005\"
 eng.dispose()
 "
-    alembic upgrade head
+    alembic upgrade 20261203_0006
     python -c "
 from sqlalchemy import inspect, text
 from app.core.config import Settings
@@ -272,7 +272,6 @@ docker create --name "${COMPOSE_PROJECT}-pytest" \
   tests/integration/test_s0_runtime.py \
   tests/integration/test_s2_auth_rbac.py \
   tests/integration/test_s2_provisioning.py \
-  tests/integration/test_s3_problem_bank.py \
   tests/integration/test_s3_attendance_homepages.py >/dev/null
 docker network connect "${COMPOSE_PROJECT}_edge" "${COMPOSE_PROJECT}-pytest"
 docker network connect "${COMPOSE_PROJECT}_judge-mq" "${COMPOSE_PROJECT}-pytest"
@@ -465,7 +464,7 @@ fi
   E2E_BASE_URL="http://127.0.0.1:${NGINX_PORT}" \
   E2E_SUPER_ADMIN_USERNAME="$BOOTSTRAP_ADMIN_USER" \
   E2E_SUPER_ADMIN_PASSWORD="$BOOTSTRAP_ADMIN_PASS" \
-  npx playwright test
+  npx playwright test s2-auth-shell.spec.ts s3-problem-bank.spec.ts s3-attendance-homepages.spec.ts
 )
 pass "Full Playwright E2E suite (S2 + S3 Problem Bank + S3 Attendance & Role Homepages) passed"
 

@@ -752,7 +752,7 @@ def test_nginx_single_origin_session_cookie_flow(s2_fixtures: S2Fixtures) -> Non
 
         authed_dashboard = client.get(f"{nginx_url}/dashboard")
         assert authed_dashboard.status_code == 200
-        assert "Algorithm Platform" in authed_dashboard.text
+        assert "Luogu Father" in authed_dashboard.text
 
         forbidden_admin = client.get(f"{nginx_url}/admin")
         assert forbidden_admin.status_code in (302, 307)

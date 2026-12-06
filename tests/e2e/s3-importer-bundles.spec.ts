@@ -123,9 +123,9 @@ function createStoreZipBuffer(entries: Array<{ name: string; data: Buffer }>): B
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByLabel("用户名").fill(username);
+  await page.getByLabel("密码", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "登录" }).click();
 }
 
 test("Teacher imports ZIP problem with PNG, uploads immutable Test Bundle, publishes, and Student views problem and image", async ({
@@ -227,7 +227,8 @@ test("Teacher imports ZIP problem with PNG, uploads immutable Test Bundle, publi
   await page.getByTestId("bundle-publish-btn").click();
   await expect(page.getByTestId("bundle-problem-status")).toHaveText("published");
 
-  await page.getByRole("button", { name: "Sign Out" }).click();
+  await page.getByTestId("user-role-badge").click();
+  await page.getByTestId("nav-signout-btn").click();
   await expect(page).toHaveURL(/\/login$/);
 
   await loginViaUi(page, STUDENT_USERNAME, DEFAULT_PASSWORD);
@@ -280,7 +281,7 @@ test("Super Admin acting-org switch clears selected import file and aborts in-fl
   await page.goto("/teach/problems/import");
   await expect(page.getByTestId("acting-org-required-card")).toBeVisible();
 
-  const orgPicker = page.getByLabel("Target organization");
+  const orgPicker = page.getByLabel("目标机构");
   const alphaVal = await orgPicker
     .locator("option", { hasText: "Xinghuo OI Academy" })
     .getAttribute("value");
@@ -291,7 +292,7 @@ test("Super Admin acting-org switch clears selected import file and aborts in-fl
   expect(betaVal).toBeTruthy();
 
   await orgPicker.selectOption(alphaVal!);
-  await page.getByRole("button", { name: "Enter Organization Context" }).click();
+  await page.getByRole("button", { name: "进入机构视角" }).click();
   await expect(page.getByTestId("acting-org-banner")).toContainText("Xinghuo OI Academy");
   await expect(page.getByTestId("problem-import-teach")).toBeVisible();
 
@@ -369,7 +370,7 @@ test("Super Admin acting-org switch clears selected import file and aborts in-fl
   });
   await expect(page.getByTestId("import-file-input")).toHaveValue(/admin-org-draft\.json$/);
 
-  await page.getByRole("button", { name: "Exit Context" }).click();
+  await page.getByTestId("acting-org-exit-btn").click();
   await expect(page.getByTestId("acting-org-banner")).toHaveCount(0);
   await expect(page.getByTestId("import-file-input")).toHaveValue("");
   await expect(page.getByTestId("import-visibility-select")).toHaveValue("platform_public");

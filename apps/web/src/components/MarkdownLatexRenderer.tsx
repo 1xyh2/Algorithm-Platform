@@ -31,7 +31,7 @@ export function MarkdownLatexRenderer({
   }
 
   return (
-    <div className={className ? `md-content ${className}` : "md-content"}>
+    <div className={className ? `md-content markdown-body ${className}` : "md-content markdown-body"}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[

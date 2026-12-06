@@ -108,9 +108,9 @@ function formatLocalDateTimeInput(date: Date): string {
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByLabel("用户名").fill(username);
+  await page.getByLabel("密码", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "登录" }).click();
 }
 
 async function loginWithPasswordSetup(
@@ -122,10 +122,10 @@ async function loginWithPasswordSetup(
 ): Promise<void> {
   await loginViaUi(page, username, initialPassword);
   await expect(page).toHaveURL(/\/change-password/);
-  await page.getByLabel("Current password").fill(initialPassword);
-  await page.getByLabel("New password", { exact: true }).fill(finalPassword);
-  await page.getByLabel("Confirm new password").fill(finalPassword);
-  await page.getByRole("button", { name: "Update Password" }).click();
+  await page.getByLabel("当前密码").fill(initialPassword);
+  await page.getByLabel("新密码", { exact: true }).fill(finalPassword);
+  await page.getByLabel("确认新密码").fill(finalPassword);
+  await page.getByRole("button", { name: "更新密码" }).click();
   await expect(page).toHaveURL(expectedHome);
 }
 
@@ -133,15 +133,17 @@ async function assertPhase2Nav(
   page: Page,
   opts: { expectTeachSubnav?: boolean } = {},
 ): Promise<void> {
-  const topNav = page.locator('nav[aria-label="Primary navigation"]');
-  await expect(topNav.locator('a[href="/assignments"]')).toHaveText("Assignments");
-  await expect(topNav.locator('a[href="/contests"]')).toHaveText("Contests");
-
+  const nav = page.locator('nav[aria-label="主导航"]');
   if (opts.expectTeachSubnav) {
-    const subNav = page.locator('nav[aria-label="Section navigation"]');
-    await expect(subNav.locator('a[href="/teach/assignments"]')).toHaveText(
-      "Assignments & Contests",
-    );
+    await expect(nav.locator('a[href="/teach/assignments"]')).toHaveText("作业与比赛");
+    return;
+  }
+  const url = new URL(page.url()).pathname;
+  if (url.startsWith("/dashboard")) {
+    await expect(nav.locator('a[href="/assignments"]')).toHaveText("作业");
+    await expect(nav.locator('a[href="/contests"]')).toHaveText("比赛");
+  } else {
+    await expect(page.getByTestId("role-space-btn-teach")).toBeVisible();
   }
 }
 

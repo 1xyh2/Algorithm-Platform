@@ -8,9 +8,9 @@ const DEFAULT_PASSWORD = process.env.E2E_DEFAULT_PASSWORD || "E2eInitPass#2026";
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByLabel("用户名").fill(username);
+  await page.getByLabel("密码", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "登录" }).click();
 }
 
 async function createPublishedEnglishProblem(
@@ -218,7 +218,7 @@ test("update_statement surfaces translation_stale banner and Super Admin org swi
 
   await page.goto("/teach/problems");
   await expect(page.getByTestId("acting-org-required-card")).toBeVisible();
-  const orgPicker = page.getByLabel("Target organization");
+  const orgPicker = page.getByLabel("目标机构");
   const alphaVal = await orgPicker
     .locator("option", { hasText: "Xinghuo OI Academy" })
     .getAttribute("value");
@@ -229,7 +229,7 @@ test("update_statement surfaces translation_stale banner and Super Admin org swi
   expect(betaVal).toBeTruthy();
 
   await orgPicker.selectOption(alphaVal!);
-  await page.getByRole("button", { name: "Enter Organization Context" }).click();
+  await page.getByRole("button", { name: "进入机构视角" }).click();
   await expect(page.getByTestId(`managed-problem-row-${code}`)).toBeVisible({ timeout: 15000 });
   await page.getByTestId(`translate-problem-${code}`).click();
   await expect(page.getByTestId("translation-stale-banner")).toBeVisible({ timeout: 15000 });

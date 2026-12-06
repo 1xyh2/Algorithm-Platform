@@ -81,9 +81,9 @@ function createStoreZipBuffer(entries: Array<{ name: string; data: Buffer }>): B
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByLabel("用户名").fill(username);
+  await page.getByLabel("密码", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "登录" }).click();
 }
 
 test("Org Admin issues Import API Token, pushes problem via Bearer endpoint, verifies Test Bundle, and revokes token", async ({
@@ -247,7 +247,7 @@ test("Super Admin clears one-time Import API Token modal when switching X-Acting
   await page.goto("/org/import-tokens");
   await expect(page.getByTestId("acting-org-required-card")).toBeVisible();
 
-  const orgPicker = page.getByLabel("Target organization");
+  const orgPicker = page.getByLabel("目标机构");
   const alphaVal = await orgPicker
     .locator("option", { hasText: "Xinghuo OI Academy" })
     .getAttribute("value");
@@ -258,7 +258,7 @@ test("Super Admin clears one-time Import API Token modal when switching X-Acting
   expect(betaVal).toBeTruthy();
 
   await orgPicker.selectOption(alphaVal!);
-  await page.getByRole("button", { name: "Enter Organization Context" }).click();
+  await page.getByRole("button", { name: "进入机构视角" }).click();
   await expect(page.getByTestId("acting-org-banner")).toContainText("Xinghuo OI Academy");
   await expect(page.getByTestId("import-tokens-org")).toBeVisible();
 

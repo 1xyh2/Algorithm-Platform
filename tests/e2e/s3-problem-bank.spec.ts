@@ -61,9 +61,9 @@ function createRealPngBuffer(width = 16, height = 16): Buffer {
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByLabel("用户名").fill(username);
+  await page.getByLabel("密码", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "登录" }).click();
 }
 
 test("Teacher authors bilingual problem with uploaded PNG, LaTeX, and XSS payloads neutralized", async ({
@@ -199,7 +199,8 @@ test("Teacher authors bilingual problem with uploaded PNG, LaTeX, and XSS payloa
   await page.getByTestId("statement-lang-tab-zh").click();
   await expect(page.getByTestId("problem-detail-title")).toHaveText(zhTitle);
 
-  await page.getByRole("button", { name: "Sign Out" }).click();
+  await page.getByTestId("user-role-badge").click();
+  await page.getByTestId("nav-signout-btn").click();
   await expect(page).toHaveURL(/\/login$/);
 
   await loginViaUi(page, STUDENT_USERNAME, DEFAULT_PASSWORD);
@@ -267,7 +268,7 @@ test("Super Admin acting-org switch immediately clears Problem Bank and aborts s
   await page.goto("/teach/problems");
   await expect(page.getByTestId("acting-org-required-card")).toBeVisible();
 
-  const orgPicker = page.getByLabel("Target organization");
+  const orgPicker = page.getByLabel("目标机构");
   const betaOptionValue = await orgPicker
     .locator("option", { hasText: "Haidian Algo Club" })
     .getAttribute("value");
@@ -278,7 +279,7 @@ test("Super Admin acting-org switch immediately clears Problem Bank and aborts s
   expect(alphaOptionValue).toBeTruthy();
 
   await orgPicker.selectOption(betaOptionValue!);
-  await page.getByRole("button", { name: "Enter Organization Context" }).click();
+  await page.getByRole("button", { name: "进入机构视角" }).click();
   await expect(page.getByTestId("acting-org-banner")).toContainText("Haidian Algo Club");
   await expect(page.locator("tbody")).toContainText("Beta Secret Graph");
 

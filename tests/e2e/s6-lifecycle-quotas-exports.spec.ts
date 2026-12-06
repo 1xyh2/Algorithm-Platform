@@ -9,9 +9,9 @@ const DEFAULT_PASSWORD = process.env.E2E_DEFAULT_PASSWORD || "E2eInitPass#2026";
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByLabel("用户名").fill(username);
+  await page.getByLabel("密码", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "登录" }).click();
 }
 
 test("Super Admin cross-org write appears in Org Admin /org/settings audit log, quotas display, and 24h ZIP export downloads cleanly", async ({
@@ -150,11 +150,11 @@ test("Super Admin edits quotas, suspends org kicking live student to /login, arc
 
     await expect(studentPage).toHaveURL(/\/login/, { timeout: 15000 });
 
-    await studentPage.getByLabel("Username").fill(STUDENT_B_USERNAME);
-    await studentPage.getByLabel("Password").fill(DEFAULT_PASSWORD);
-    await studentPage.getByRole("button", { name: "Sign In" }).click();
-    await expect(studentPage.locator('.alert-danger[role="alert"]')).toContainText(
-      /not active|inactive|suspended/i,
+    await studentPage.getByLabel("用户名").fill(STUDENT_B_USERNAME);
+    await studentPage.getByLabel("密码", { exact: true }).fill(DEFAULT_PASSWORD);
+    await studentPage.getByRole("button", { name: "登录" }).click();
+    await expect(studentPage.getByTestId("login-error-alert")).toContainText(
+      /停用|暂停|归档/,
       {
         timeout: 10000,
       },
