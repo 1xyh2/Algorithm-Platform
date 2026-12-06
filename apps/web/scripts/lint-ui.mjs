@@ -11,6 +11,9 @@ export const SCAN_TARGETS = [
   path.join(WEB_ROOT, "src/components/LoginForm.tsx"),
   path.join(WEB_ROOT, "src/components/ChangePasswordForm.tsx"),
   path.join(WEB_ROOT, "src/components/DashboardHomeView.tsx"),
+  path.join(WEB_ROOT, "src/components/TeachHomeView.tsx"),
+  path.join(WEB_ROOT, "src/components/OrgHomeView.tsx"),
+  path.join(WEB_ROOT, "src/components/AdminHomeView.tsx"),
   path.join(WEB_ROOT, "src/components/HomeActivityCards.tsx"),
   path.join(WEB_ROOT, "src/components/SubmissionDetailDrawer.tsx"),
   path.join(WEB_ROOT, "src/components/StudentAssignmentsView.tsx"),
@@ -24,12 +27,31 @@ export const SCAN_TARGETS = [
   path.join(WEB_ROOT, "src/app/change-password/page.tsx"),
   path.join(WEB_ROOT, "src/app/403/page.tsx"),
   path.join(WEB_ROOT, "src/app/dashboard/page.tsx"),
+  path.join(WEB_ROOT, "src/app/teach/page.tsx"),
+  path.join(WEB_ROOT, "src/app/org/page.tsx"),
+  path.join(WEB_ROOT, "src/app/admin/page.tsx"),
   path.join(WEB_ROOT, "src/app/assignments/page.tsx"),
   path.join(WEB_ROOT, "src/app/assignments/[id]/page.tsx"),
   path.join(WEB_ROOT, "src/app/contests/page.tsx"),
   path.join(WEB_ROOT, "src/app/contests/[id]/page.tsx"),
   path.join(WEB_ROOT, "src/app/contests/[id]/problems/[label]/page.tsx"),
   path.join(WEB_ROOT, "src/app/contests/[id]/standings/page.tsx"),
+  path.join(WEB_ROOT, "src/app/problems/page.tsx"),
+  path.join(WEB_ROOT, "src/app/problems/[id]/page.tsx"),
+  path.join(WEB_ROOT, "src/app/workspace/page.tsx"),
+  path.join(WEB_ROOT, "src/components/ProblemBankView.tsx"),
+  path.join(WEB_ROOT, "src/components/ProblemDetailView.tsx"),
+  path.join(WEB_ROOT, "src/components/ProblemStatementPanel.tsx"),
+  path.join(WEB_ROOT, "src/components/BilingualOriginalReferencePane.tsx"),
+  path.join(WEB_ROOT, "src/components/DataIssueReportModal.tsx"),
+  path.join(WEB_ROOT, "src/components/EditProposalModal.tsx"),
+  path.join(WEB_ROOT, "src/components/SubmissionStatusPanel.tsx"),
+  path.join(WEB_ROOT, "src/components/WorkspaceIdeView.tsx"),
+  path.join(WEB_ROOT, "src/components/WorkspaceEditorPane.tsx"),
+  path.join(WEB_ROOT, "src/components/CustomRunDrawer.tsx"),
+  path.join(WEB_ROOT, "src/components/MonacoCodeEditor.tsx"),
+  path.join(WEB_ROOT, "src/components/MarkdownLatexRenderer.tsx"),
+  path.join(WEB_ROOT, "src/components/MarkdownLatexEditor.tsx"),
 ];
 
 const FORBIDDEN_SUBTITLE_CLASSES = /\b(page-subtitle|muted-note|auth-subtitle)\b/;
@@ -128,6 +150,8 @@ const TECHNICAL_ATTR_NAMES = new Set([
   "path",
   "nextPath",
   "scopeKey",
+  "activeFileKey",
+  "modelPath",
   "theme",
   "color",
   "align",
@@ -211,6 +235,7 @@ export function isDisallowedEnglishPhrase(rawText) {
   const cleaned = rawText
     .replace(/Luogu Father/g, " ")
     .replace(/C\+\+/g, " ")
+    .replace(/\b[A-Za-z_][A-Za-z0-9_-]*\.(?:cpp|cc|cxx|hpp|h|c|py|java|go)\b/g, " ")
     .replace(
       /\b(?:OI|AC|WA|TLE|MLE|RE|CE|OLE|PE|SE|PA|CF|ICPC|IOI|SPJ|API|ID|ms|KB|MB|GB|KiB|MiB|GiB)\b/g,
       " ",

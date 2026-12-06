@@ -202,7 +202,7 @@ test("Student submits C++20 AC solution, observes live pre-terminal SSE progress
   await expect(page.getByTestId("submission-verdict-badge")).toHaveText("AC", {
     timeout: 25000,
   });
-  await expect(page.getByTestId("submission-transport")).toHaveText("SSE");
+  await expect(page.getByTestId("submission-transport")).toHaveText("实时推送");
   await expect(page.getByTestId("submission-case-grid")).toBeVisible();
   await expect(page.getByTestId("submission-case-1")).toContainText("AC");
   await expect(page.getByTestId("submission-case-2")).toContainText("AC");
@@ -252,8 +252,8 @@ test("Student submits C++20 AC solution, observes live pre-terminal SSE progress
       (st) =>
         st.verdictText === null &&
         st.transport === "sse" &&
-        ((st.stageStatus === "compiling" && st.stageText === "Compiling") ||
-          (st.stageStatus === "judging" && /^Judging \(\d+\/2\)$/.test(st.stageText ?? ""))),
+        ((st.stageStatus === "compiling" && st.stageText === "编译中") ||
+          (st.stageStatus === "judging" && /^评测中 \(\d+\/2\)$/.test(st.stageText ?? ""))),
     ),
   ).toBe(true);
   expect(
@@ -262,7 +262,7 @@ test("Student submits C++20 AC solution, observes live pre-terminal SSE progress
         st.verdictText === null &&
         st.transport === "sse" &&
         st.stageStatus === "judging" &&
-        /^Judging \([12]\/2\)$/.test(st.stageText ?? "") &&
+        /^评测中 \([12]\/2\)$/.test(st.stageText ?? "") &&
         st.hasCase1,
     ),
   ).toBe(true);
