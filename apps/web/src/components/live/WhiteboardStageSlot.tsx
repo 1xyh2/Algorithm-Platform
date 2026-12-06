@@ -1,8 +1,21 @@
 "use client";
 
+import { motion } from "motion/react";
+import { Loader2, PenTool, Plus, Radio, Square, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { WhiteboardCanvas } from "./WhiteboardCanvas";
-import type { BoardWorkspaceMode, LiveWhiteboardState, WhiteboardPageCommand } from "@/lib/live-session-domain";
+
+import { WhiteboardCanvas } from "@/components/live/WhiteboardCanvas";
+import {
+  LIVE_BANNER_TONE_CLASSES,
+  formatWhiteboardPageTitleZh,
+} from "@/components/live/live-labels";
+import { AppleButton } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_SNAPPY, APPLE_TAP_SCALE } from "@/components/ui/motion-presets";
+import type {
+  BoardWorkspaceMode,
+  LiveWhiteboardState,
+  WhiteboardPageCommand,
+} from "@/lib/live-session-domain";
 import type { LiveSessionWsClient } from "@/lib/live-ws-client";
 
 export interface WhiteboardStageSlotProps {
@@ -32,8 +45,11 @@ function WhiteboardPage({
   onSaveSnapshot,
   onToggleBroadcastWhiteboard,
 }: WhiteboardStageSlotProps) {
-  const activePage =
-    whiteboard.pages.find((p) => p.id === whiteboard.active_page_id) ?? whiteboard.pages[0];
+  const activeIdx = Math.max(
+    0,
+    whiteboard.pages.findIndex((p) => p.id === whiteboard.active_page_id),
+  );
+  const activePage = whiteboard.pages[activeIdx] ?? whiteboard.pages[0];
 
   const prepareToLeave = useRef<(() => Promise<void>) | null>(null);
   const navigating = useRef(false);
@@ -42,9 +58,12 @@ function WhiteboardPage({
   const [delayed, setDelayed] = useState<WhiteboardPageCommand | null>(null);
   const changing = preparing || pendingCommand !== null;
 
-  useLayoutEffect(() => () => {
-    navigating.current = false;
-  }, []);
+  useLayoutEffect(
+    () => () => {
+      navigating.current = false;
+    },
+    [],
+  );
   useEffect(() => {
     if (!pendingCommand) return;
     const timeout = setTimeout(() => setDelayed(pendingCommand), 5000);
@@ -59,11 +78,13 @@ function WhiteboardPage({
     try {
       await prepareToLeave.current?.();
       if (!navigating.current) return;
-      if (!sendPageCommand(command))
-        throw new Error("Could not change pages. Check your connection and try again.");
+      if (!sendPageCommand(command)) {
+        throw new Error("无法切换页面，请检查网络连接后重试。");
+      }
     } catch (err) {
-      if (navigating.current)
-        setError(err instanceof Error ? err.message : "Could not sync this page.");
+      if (navigating.current) {
+        setError(err instanceof Error ? err.message : "当前页面同步失败。");
+      }
     } finally {
       navigating.current = false;
       setPreparing(false);
@@ -77,74 +98,129 @@ function WhiteboardPage({
     <section
       style={mode === "grid" ? { display: "none" } : undefined}
       inert={mode === "grid"}
-      className="tb-wb-slot"
+      className="flex min-h-[380px] min-w-0 flex-1 flex-col bg-[var(--apple-canvas)] lg:h-full lg:min-h-0 lg:overflow-hidden"
       data-testid="whiteboard-stage-slot"
       data-wb-mode={mode}
       data-session-public-id={sessionPublicId}
     >
-      <div className="tb-wb-toolbar">
-        <div className="tb-topbar-group">
-          <strong style={{ fontSize: 13 }}>Live Whiteboard</strong>
-          <div className="tb-segmented" role="tablist" aria-label="Whiteboard pages">
-            {whiteboard.pages.map((page, idx) => (
-              <button
-                key={page.id}
-                type="button"
-                role="tab"
-                aria-selected={page.id === whiteboard.active_page_id}
-                className={page.id === whiteboard.active_page_id ? "active" : ""}
-                data-testid={`wb-page-tab-${idx + 1}`}
-                disabled={changing}
-                onClick={() => {
-                  if (page.id !== activePage?.id)
-                    void changePage({ kind: "select", pageId: page.id });
-                }}
-              >
-                P{idx + 1}
-              </button>
-            ))}
-            <button
+      <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--apple-ink)]">
+            <PenTool className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <span>互动白板</span>
+          </div>
+          <div
+            role="tablist"
+            aria-label="白板页面"
+            className="inline-flex flex-wrap items-center gap-1 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
+          >
+            {whiteboard.pages.map((page, idx) => {
+              const selected = page.id === whiteboard.active_page_id;
+              return (
+                <button
+                  key={page.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  data-testid={`wb-page-tab-${idx + 1}`}
+                  disabled={changing}
+                  onClick={() => {
+                    if (page.id !== activePage?.id) {
+                      void changePage({ kind: "select", pageId: page.id });
+                    }
+                  }}
+                  className={`cursor-pointer rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    selected
+                      ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
+                      : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                  }`}
+                >
+                  第 {idx + 1} 页
+                </button>
+              );
+            })}
+            <motion.button
               type="button"
-              title="Add whiteboard page (max 10)"
+              whileTap={changing || whiteboard.pages.length >= 10 ? undefined : APPLE_TAP_SCALE}
+              transition={APPLE_SPRING_SNAPPY}
+              title="新增白板页（最多 10 页）"
+              aria-label="新增白板页"
               data-testid="wb-page-add-btn"
               disabled={changing || whiteboard.pages.length >= 10}
               onClick={() => void changePage({ kind: "create" })}
+              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[var(--apple-ink-secondary)] transition-colors hover:bg-[var(--apple-surface)] hover:text-[var(--apple-ink)] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              +
-            </button>
+              <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+            </motion.button>
           </div>
         </div>
 
-        <div className="tb-topbar-group">
+        <div className="flex flex-wrap items-center gap-2">
           {whiteboard.pages.length > 1 && activePage ? (
-            <button
+            <AppleButton
               type="button"
-              className="tb-btn tb-btn-xs"
+              variant="secondary"
+              size="sm"
               disabled={changing}
               data-testid="wb-page-delete-btn"
               onClick={() => void changePage({ kind: "delete", pageId: activePage.id })}
             >
-              Delete {activePage.title}
-            </button>
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>删除{formatWhiteboardPageTitleZh(activePage.title, activeIdx + 1)}</span>
+            </AppleButton>
           ) : null}
           {onToggleBroadcastWhiteboard ? (
-            <button
+            <AppleButton
               type="button"
-              className={`tb-btn tb-btn-xs ${isOnAir ? "tb-btn-broadcast" : "tb-btn-broadcast-soft"}`}
+              variant={isOnAir ? "danger" : "primary"}
+              size="sm"
               data-testid="wb-broadcast-toggle-btn"
               onClick={onToggleBroadcastWhiteboard}
+              className={
+                isOnAir
+                  ? "!bg-[#be123c] !text-white hover:!bg-[#9f1239] shadow-[0_2px_10px_rgba(190,18,60,0.28)]"
+                  : ""
+              }
             >
-              {isOnAir ? "Stop Whiteboard Broadcast" : "Broadcast Whiteboard"}
-            </button>
+              {isOnAir ? (
+                <Square className="h-3.5 w-3.5" strokeWidth={2} />
+              ) : (
+                <Radio className="h-3.5 w-3.5" strokeWidth={1.8} />
+              )}
+              <span>{isOnAir ? "停止广播白板" : "广播互动白板"}</span>
+            </AppleButton>
           ) : null}
         </div>
       </div>
 
-      {error && <div role="alert">{error}</div>}
-      {pendingCommand && delayed === pendingCommand && (
-        <div role="alert">Still waiting for the server. Reload the board to see the current page.</div>
-      )}
-      {changing && <div role="status">Syncing page changes…</div>}
+      {error ? (
+        <div
+          role="alert"
+          className={`shrink-0 border-b px-4 py-1.5 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.red}`}
+        >
+          {error}
+        </div>
+      ) : null}
+
+      {pendingCommand && delayed === pendingCommand ? (
+        <div
+          role="alert"
+          className={`shrink-0 border-b px-4 py-1.5 text-[13px] font-medium ${LIVE_BANNER_TONE_CLASSES.orange}`}
+        >
+          等待服务器响应超时，请刷新看板查看当前页面。
+        </div>
+      ) : null}
+
+      {changing ? (
+        <div
+          role="status"
+          className={`flex shrink-0 items-center gap-2 border-b px-4 py-1.5 text-[12.5px] font-medium ${LIVE_BANNER_TONE_CLASSES.blue}`}
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+          <span>正在同步页面变更…</span>
+        </div>
+      ) : null}
+
       <WhiteboardCanvas
         board={whiteboard}
         client={pendingCommand ? null : wsClient}

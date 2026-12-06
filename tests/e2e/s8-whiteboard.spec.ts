@@ -81,7 +81,7 @@ async function pasteDuringPageChange(
     const png = await pasteRedPng(page);
     await uploading;
     await page.getByTestId(pageButton).click();
-    await expect(page.getByText("Syncing page changes…")).toBeVisible();
+    await expect(page.getByText("正在同步页面变更…")).toBeVisible();
     await whileUploading?.();
     return png;
   } finally {
@@ -118,7 +118,7 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await login(teacher, process.env.E2E_LIVE_TEACHER1_USERNAME || "e2e_live_teacher1");
     await teacher.goto("/teach/board");
     await teacher.getByTestId("start-live-session-btn").click();
-    await expect(teacher.getByTestId("tb-ws-status")).toHaveText("connected");
+    await expect(teacher.getByTestId("tb-ws-status")).toHaveText("已连接");
     const sessionId = (await teacher.getByTestId("tb-session-public-id").innerText()).trim();
     activeSession = sessionId;
     await teacher.getByTestId("board-mode-whiteboard").click();
@@ -130,7 +130,7 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     const viewing = student.locator(".excalidraw canvas.interactive");
     await expect(viewing).toBeVisible();
 
-    const stencil = teacher.getByLabel("Insert algorithm stencil");
+    const stencil = teacher.getByLabel("插入算法图元");
     async function insertThenNavigate(buttonId: string) {
       await expect(stencil.locator("option", { hasText: "1D array" })).toHaveCount(1);
       await stencil.evaluate((select: HTMLSelectElement, buttonId) => {
@@ -142,19 +142,19 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     const viewer = student.getByTestId("whiteboard-viewer-slot");
     await insertThenNavigate("wb-page-add-btn");
     for (let groups = 1; groups <= 3; groups++) {
-      await expect(viewer).toContainText("Page 2");
-      await expect(viewer).toContainText("0 elem");
+      await expect(viewer).toContainText("第 2 页");
+      await expect(viewer).toContainText("0 个元素");
       await teacher.getByTestId("wb-page-tab-1").click();
-      await expect(viewer).toContainText("Page 1");
-      await expect(viewer).toContainText(`${groups * 5} elem`);
+      await expect(viewer).toContainText("第 1 页");
+      await expect(viewer).toContainText(`${groups * 5} 个元素`);
       await expectPaint(student, "ink");
       if (groups < 3) await insertThenNavigate("wb-page-tab-2");
     }
     await teacher.getByTestId("wb-page-tab-2").click();
-    await expect(viewer).toContainText("Page 2");
+    await expect(viewer).toContainText("第 2 页");
     await teacher
       .locator("label")
-      .filter({ has: teacher.getByRole("radio", { name: "Rectangle", exact: true }) })
+      .filter({ has: teacher.getByRole("radio", { name: "矩形", exact: true }) })
       .click();
     const box = (await drawing.boundingBox())!;
     const x = box.x + box.width / 2,
@@ -163,12 +163,12 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await teacher.mouse.down();
     await teacher.mouse.move(x + 100, y + 60, { steps: 6 });
     await teacher.mouse.up();
-    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("1 elem");
-    await teacher.getByLabel("Insert algorithm stencil").selectOption({ label: "1D array" });
-    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("6 elem");
-    await expect(student.getByRole("radio", { name: "Rectangle", exact: true })).toHaveCount(0);
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("1 个元素");
+    await teacher.getByLabel("插入算法图元").selectOption({ label: "1D array" });
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("6 个元素");
+    await expect(student.getByRole("radio", { name: "矩形", exact: true })).toHaveCount(0);
     await teacher.getByTestId("main-menu-trigger").click();
-    await teacher.getByText("Laser pointer", { exact: true }).click();
+    await teacher.getByText("激光笔", { exact: true }).click();
     await teacher.mouse.move(x, y);
     await teacher.mouse.down();
     await teacher.mouse.move(x + 45, y + 15, { steps: 12 });
@@ -176,14 +176,14 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await teacher.mouse.up();
     const teacherZoom = teacher.locator(".reset-zoom-button");
     const studentZoom = student.locator(".reset-zoom-button");
-    await teacher.getByRole("button", { name: "Zoom in", exact: true }).click();
+    await teacher.getByRole("button", { name: "放大", exact: true }).click();
     const firstZoom = (await teacherZoom.innerText()).trim();
     await expect(studentZoom).toHaveText(firstZoom);
     await viewing.hover();
     await student.mouse.wheel(0, 150);
-    const follow = student.getByRole("button", { name: "Return to Teacher View" });
+    const follow = student.getByRole("button", { name: "回到教师视角" });
     await expect(follow).toBeVisible();
-    await teacher.getByRole("button", { name: "Zoom in", exact: true }).click();
+    await teacher.getByRole("button", { name: "放大", exact: true }).click();
     const nextZoom = (await teacherZoom.innerText()).trim();
     expect(nextZoom).not.toBe(firstZoom);
     await expect(studentZoom).toHaveText(firstZoom);
@@ -194,9 +194,9 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     await student.reload();
     await expectPaint(student, "ink");
     await teacher.getByTestId("wb-page-tab-1").click();
-    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("Page 1");
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("第 1 页");
     await teacher.getByTestId("wb-page-tab-2").click();
-    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("Page 2");
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("第 2 页");
     await expectPaint(student, "ink");
     await expectPaint(teacher, "ink");
 
@@ -216,10 +216,10 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     const uploadResponse = await upload;
     expect(uploadResponse.status()).toBe(201);
     const uploaded = await uploadResponse.json();
-    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("Page 1");
-    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("15 elem");
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("第 1 页");
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("15 个元素");
     await teacher.getByTestId("wb-page-tab-2").click();
-    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("Page 2");
+    await expect(student.getByTestId("whiteboard-viewer-slot")).toContainText("第 2 页");
     expect((await studentImage).status()).toBe(200);
     await expect.poll(() => outbound.some((f) => f.includes("/api/v1/assets/"))).toBe(true);
     await expectPaint(teacher, "red");
@@ -232,10 +232,10 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     expect(sentImages.length).toBeGreaterThan(0);
     expect(sentImages.every((el) => el.fileId)).toBe(true);
     await teacher.getByTestId("wb-save-snapshot-btn").click();
-    await teacher.getByLabel("Snapshot label").fill("Algorithm exercise");
-    await teacher.getByLabel("PNG preview").check();
+    await teacher.getByLabel("快照备注").fill("Algorithm exercise");
+    await teacher.getByLabel("生成预览图").check();
     const snapshot = teacher.waitForResponse((r) => r.url().endsWith("/whiteboard/snapshots"));
-    await teacher.getByRole("button", { name: "Save", exact: true }).click();
+    await teacher.getByRole("button", { name: "保存", exact: true }).click();
     const response = await snapshot;
     expect(response.status()).toBe(201);
     const { id, class_id, page_count, preview_asset_url, scene } = await response.json();
@@ -264,21 +264,24 @@ test("teacher drawing, pasted image, student viewport and class snapshot work of
     } finally {
       await examStudent.close();
     }
+    await student.goto(`/classes/${class_id}/whiteboard-snapshots`);
+    await expect(student.getByTestId("whiteboard-snapshots-gallery")).toBeVisible();
+    await expect(student.getByTestId(`whiteboard-snapshot-card-${id}`)).toContainText("Algorithm exercise");
     await student.goto(reviewPath);
     await expect(student.getByRole("heading", { name: "Algorithm exercise" })).toBeVisible();
     await expect(viewing).toBeVisible();
     await expectPaint(student, "red");
-    await student.getByRole("button", { name: "Page 1" }).click();
-    await expect(student.getByRole("button", { name: "Page 1" })).toHaveAttribute(
+    await student.getByRole("button", { name: "第 1 页" }).click();
+    await expect(student.getByRole("button", { name: "第 1 页" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
-    await student.getByRole("button", { name: "Page 2" }).click();
+    await student.getByRole("button", { name: "第 2 页" }).click();
     await expectPaint(student, "red");
     await teacher.getByTestId("end-live-session-btn").click();
     await teacher.getByTestId("live-session-resume-snapshot-select").selectOption(String(id));
     await teacher.getByTestId("start-live-session-btn").click();
-    await expect(teacher.getByTestId("tb-ws-status")).toHaveText("connected");
+    await expect(teacher.getByTestId("tb-ws-status")).toHaveText("已连接");
     activeSession = (await teacher.getByTestId("tb-session-public-id").innerText()).trim();
     await teacher.getByTestId("board-mode-whiteboard").click();
     await expect(teacher.getByTestId("wb-page-tab-2")).toHaveAttribute("aria-selected", "true");
@@ -311,24 +314,24 @@ test("a teacher can retry a page change when the server has not received the edi
   await login(page, process.env.E2E_LIVE_TEACHER1_USERNAME || "e2e_live_teacher1");
   await page.goto("/teach/board");
   await page.getByTestId("start-live-session-btn").click();
-  await expect(page.getByTestId("tb-ws-status")).toHaveText("connected");
+  await expect(page.getByTestId("tb-ws-status")).toHaveText("已连接");
   const session = (await page.getByTestId("tb-session-public-id").innerText()).trim();
   try {
     await page.getByTestId("board-mode-whiteboard").click();
-    await expect(page.getByLabel("Insert algorithm stencil").locator("option", {
+    await expect(page.getByLabel("插入算法图元").locator("option", {
       hasText: "1D array",
     })).toHaveCount(1);
     await pasteDuringPageChange(page, "wb-page-add-btn", false);
-    await expect(page.getByText("Image upload failed. Paste the image again before changing pages.")).toBeVisible();
+    await expect(page.getByText("图片上传失败，请重新粘贴图片后再切换页面。")).toBeVisible();
     await expect(page.getByTestId("wb-page-tab-2")).toHaveCount(0);
     // Excalidraw also reports the rejected file in its error dialog.
     const dialog = page.getByRole("dialog").filter({ hasText: "Request failed (503)" });
     await expect(dialog).toBeVisible();
     await dialog.click({ position: { x: 2, y: 2 } });
     await expect(dialog).toBeHidden();
-    await page.getByLabel("Insert algorithm stencil").selectOption({ label: "1D array" });
+    await page.getByLabel("插入算法图元").selectOption({ label: "1D array" });
     await page.getByTestId("wb-page-add-btn").click();
-    await expect(page.getByText("Your edits have not been confirmed.", { exact: false })).toBeVisible();
+    await expect(page.getByText("当前修改尚未同步确认", { exact: false })).toBeVisible();
     await expect(page.getByTestId("wb-page-tab-2")).toHaveCount(0);
     await expectPaint(page, "ink");
 
@@ -400,18 +403,18 @@ test("a delayed page confirmation survives Grid, Whiteboard and Split", async ({
     ]);
     await teacher.goto("/teach/board");
     await teacher.getByTestId("start-live-session-btn").click();
-    await expect(teacher.getByTestId("tb-ws-status")).toHaveText("connected");
+    await expect(teacher.getByTestId("tb-ws-status")).toHaveText("已连接");
     session = (await teacher.getByTestId("tb-session-public-id").innerText()).trim();
     await teacher.getByTestId("board-mode-whiteboard").click();
     await teacher.getByTestId("wb-broadcast-toggle-btn").click();
     await student.goto(`/live/${session}`);
     const viewer = student.getByTestId("whiteboard-viewer-slot");
-    await expect(viewer).toContainText("Page 1");
+    await expect(viewer).toContainText("第 1 页");
 
     const add = teacher.getByTestId("wb-page-add-btn");
     await add.click();
-    await expect(viewer).toContainText("Page 2");
-    await expect(teacher.getByText("Still waiting for the server.", { exact: false })).toBeVisible();
+    await expect(viewer).toContainText("第 2 页");
+    await expect(teacher.getByText("等待服务器响应超时", { exact: false })).toBeVisible();
     for (const mode of ["whiteboard", "split"]) {
       await teacher.getByTestId("board-mode-grid").click();
       await expect(add).toHaveCount(0);
@@ -456,7 +459,7 @@ test("a delayed page confirmation survives Grid, Whiteboard and Split", async ({
     await expect(teacher.getByTestId("wb-page-tab-2")).toHaveAttribute("aria-selected", "true");
     await expectPaint(teacher, "red");
     await teacher.getByTestId("wb-page-tab-1").click();
-    await expect(viewer).toContainText("Page 1");
+    await expect(viewer).toContainText("第 1 页");
   } finally {
     release();
     if (session) await teacher.request.post(`/api/v1/live-sessions/${session}/end`);
