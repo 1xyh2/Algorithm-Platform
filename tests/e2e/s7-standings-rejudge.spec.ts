@@ -104,7 +104,7 @@ test("Live standings 5s ETag polling, Scoreboard Freeze ? vs teacher live view, 
 
     await stu1Page.goto(`/contests/${FREEZE_CONTEST_ID}/standings`);
     await expect(stu1Page.getByTestId("standings-freeze-banner")).toBeVisible({ timeout: 15000 });
-    await expect(stu1Page.getByTestId("standings-view-scope")).toContainText("frozen");
+    await expect(stu1Page.getByTestId("standings-view-scope")).toContainText("封榜视图");
     await expect(stu1Page.getByTestId(`standings-cell-${STU1_ID}-A`)).toContainText("+");
     await expect(stu1Page.getByTestId(`standings-cell-${STU2_ID}-A`)).toContainText("?");
 
@@ -114,24 +114,24 @@ test("Live standings 5s ETag polling, Scoreboard Freeze ? vs teacher live view, 
         message: "Expected 5-second ETag standings poll to return HTTP 304 Not Modified",
       })
       .toBe(true);
-    await expect(stu1Page.getByTestId("standings-poll-indicator")).toContainText("304 synced");
+    await expect(stu1Page.getByTestId("standings-poll-indicator")).toContainText("304 已同步");
 
     await teacherPage.goto(`/contests/${FREEZE_CONTEST_ID}/standings`);
-    await expect(teacherPage.getByTestId("standings-view-scope")).toContainText("live", {
+    await expect(teacherPage.getByTestId("standings-view-scope")).toContainText("实时视图", {
       timeout: 15000,
     });
     await expect(teacherPage.getByTestId(`standings-cell-${STU2_ID}-A`)).toContainText("+");
 
     await teacherPage.getByTestId("standings-view-frozen-btn").click();
-    await expect(teacherPage.getByTestId("standings-view-scope")).toContainText("frozen");
+    await expect(teacherPage.getByTestId("standings-view-scope")).toContainText("封榜视图");
     await expect(teacherPage.getByTestId(`standings-cell-${STU2_ID}-A`)).toContainText("?");
 
     await teacherPage.getByTestId("standings-unfreeze-btn").click();
-    await expect(teacherPage.getByTestId("standings-view-scope")).toContainText("live", {
+    await expect(teacherPage.getByTestId("standings-view-scope")).toContainText("实时视图", {
       timeout: 15000,
     });
 
-    await expect(stu1Page.getByTestId("standings-view-scope")).toContainText("live", {
+    await expect(stu1Page.getByTestId("standings-view-scope")).toContainText("实时视图", {
       timeout: 12000,
     });
     await expect(stu1Page.getByTestId(`standings-cell-${STU2_ID}-A`)).toContainText("+");
@@ -148,7 +148,7 @@ test("Live standings 5s ETag polling, Scoreboard Freeze ? vs teacher live view, 
     );
 
     await stu2Page.goto(`/contests/${FINALIZE_CONTEST_ID}/standings`);
-    await expect(stu2Page.getByTestId("standings-status-badge")).toHaveText("Finalized", {
+    await expect(stu2Page.getByTestId("standings-status-badge")).toHaveText("已终榜", {
       timeout: 15000,
     });
     await expect(stu2Page.getByTestId(`standings-total-${STU1_ID}`)).toHaveText("100");
@@ -159,7 +159,9 @@ test("Live standings 5s ETag polling, Scoreboard Freeze ? vs teacher live view, 
     expect(privProbe.status()).toBe(404);
 
     await stu2Page.goto(`/contests/${FINALIZE_CONTEST_ID}`);
-    await expect(stu2Page.getByTestId("contest-upsolving-badge")).toBeVisible({ timeout: 15000 });
+    await expect(stu2Page.getByTestId("contest-upsolving-badge")).toHaveText("赛后补题", {
+      timeout: 15000,
+    });
     await stu2Page.getByTestId("open-contest-problem-A").click();
     await expect(stu2Page).toHaveURL(new RegExp(`/contests/${FINALIZE_CONTEST_ID}/problems/A$`));
     await expect(stu2Page.getByTestId("contest-upsolving-banner")).toBeVisible({ timeout: 15000 });
@@ -167,6 +169,7 @@ test("Live standings 5s ETag polling, Scoreboard Freeze ? vs teacher live view, 
       "data-upsolving",
       "true",
     );
+    await expect(stu2Page.getByTestId("contest-submit-btn")).toContainText("补题提交");
 
     await setMonacoSource(stu2Page, AC_CPP_SOURCE);
     await stu2Page.getByTestId("contest-submit-btn").click();
@@ -179,7 +182,7 @@ test("Live standings 5s ETag polling, Scoreboard Freeze ? vs teacher live view, 
       timeout: 15000,
     });
     await expect(stu2Page.getByTestId("standings-participant-count")).toContainText(
-      "Active Participants: 1",
+      "有效参赛：1 人",
     );
   } finally {
     await stu2Ctx.close();

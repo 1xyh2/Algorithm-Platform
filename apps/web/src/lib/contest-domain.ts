@@ -521,6 +521,23 @@ export function formatContestCountdown(targetIso: string, nowMs: number): string
   return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
 }
 
+export function formatContestCountdownZh(targetIso: string, nowMs: number): string {
+  const targetMs = parseUtcIsoMs(targetIso);
+  if (Number.isNaN(targetMs)) {
+    return "-";
+  }
+  const diffSec = Math.max(0, Math.floor((targetMs - nowMs) / 1000));
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const minutes = Math.floor((diffSec % 3600) / 60);
+  const seconds = diffSec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (days > 0) {
+    return `${days}天 ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  }
+  return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
+
 export function formatContestTimestamp(iso: string | null | undefined, timeZone: string): string {
   const ms = parseUtcIsoMs(iso);
   if (Number.isNaN(ms)) {
