@@ -1,9 +1,10 @@
 "use client";
 
+import { Bold, Code2, Columns2, Eye, ImagePlus, PencilLine, Sigma, SquareFunction } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { MarkdownLatexRenderer } from "@/components/MarkdownLatexRenderer";
-import { ApiClientError, isAbortError, uploadMediaAsset } from "@/lib/api-client";
+import { getLocalizedApiError, isAbortError, uploadMediaAsset } from "@/lib/api-client";
 
 interface MarkdownLatexEditorProps {
   id: string;
@@ -19,6 +20,12 @@ interface MarkdownLatexEditorProps {
 }
 
 type EditorMode = "split" | "write" | "preview";
+
+const MODE_LABELS: Record<EditorMode, string> = {
+  split: "分栏",
+  write: "编辑",
+  preview: "预览",
+};
 
 export function MarkdownLatexEditor({
   id,
@@ -83,17 +90,13 @@ export function MarkdownLatexEditor({
       if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
-      const cleanAlt = file.name.replace(/\.[^.]+$/, "").replace(/[[\]()]/g, "").trim() || "image";
+      const cleanAlt = file.name.replace(/\.[^.]+$/, "").replace(/[[\]()]/g, "").trim() || "图片";
       insertAtCursor(`\n\n![${cleanAlt}](${uploaded.url})\n\n`);
     } catch (err: unknown) {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      const msg =
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Image upload failed";
-      setUploadError(msg);
+      setUploadError(getLocalizedApiError(err, "图片上传失败，请稍后重试"));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setUploading(false);
@@ -143,92 +146,120 @@ export function MarkdownLatexEditor({
   };
 
   return (
-    <div className="md-editor-wrap">
-      <div className="md-editor-header">
-        <label htmlFor={id} className="md-editor-label">
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor={id} className="text-[13px] font-semibold text-[var(--apple-ink)]">
           {label}
         </label>
-        <div className="md-editor-toolbar">
+
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => insertAtCursor("**bold**")}
-            title="Bold"
+            onClick={() => insertAtCursor("**加粗**")}
+            title="加粗"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--apple-ink-secondary)] transition-colors hover:bg-[var(--apple-surface-secondary)] hover:text-[var(--apple-ink)]"
           >
-            Bold
+            <Bold className="h-3.5 w-3.5" strokeWidth={1.9} />
+            <span>加粗</span>
           </button>
           <button
             type="button"
-            className="btn btn-sm btn-ghost"
             onClick={() => insertAtCursor("$a^2 + b^2 = c^2$")}
-            title="Inline LaTeX"
+            title="行内公式"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--apple-ink-secondary)] transition-colors hover:bg-[var(--apple-surface-secondary)] hover:text-[var(--apple-ink)]"
           >
-            $Math$
+            <Sigma className="h-3.5 w-3.5" strokeWidth={1.9} />
+            <span>行内公式</span>
           </button>
           <button
             type="button"
-            className="btn btn-sm btn-ghost"
             onClick={() => insertAtCursor("\n$$\n\\sum_{i=1}^{n} a_i\n$$\n")}
-            title="Display LaTeX"
+            title="块级公式"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--apple-ink-secondary)] transition-colors hover:bg-[var(--apple-surface-secondary)] hover:text-[var(--apple-ink)]"
           >
-            $$Block$$
+            <SquareFunction className="h-3.5 w-3.5" strokeWidth={1.9} />
+            <span>块级公式</span>
           </button>
           <button
             type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => insertAtCursor("\n```cpp\n// code\n```\n")}
-            title="Code Block"
+            onClick={() => insertAtCursor("\n```cpp\n// 代码\n```\n")}
+            title="代码块"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--apple-ink-secondary)] transition-colors hover:bg-[var(--apple-surface-secondary)] hover:text-[var(--apple-ink)]"
           >
-            Code
+            <Code2 className="h-3.5 w-3.5" strokeWidth={1.9} />
+            <span>代码块</span>
           </button>
+
           {allowImageUpload ? (
             <>
               <input
                 ref={fileInputRef}
                 type="file"
                 accept="image/png,image/jpeg,image/webp,image/gif"
-                style={{ display: "none" }}
+                className="hidden"
                 data-testid={testIdPrefix ? `${testIdPrefix}-image-input` : undefined}
                 onChange={(e) => void handleFileChange(e)}
               />
               <button
                 type="button"
-                className="btn btn-sm"
                 disabled={uploading}
                 data-testid={testIdPrefix ? `${testIdPrefix}-image-btn` : undefined}
                 onClick={() => fileInputRef.current?.click()}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {uploading ? "Uploading..." : "Upload Image"}
+                <ImagePlus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>{uploading ? "上传中..." : "上传图片"}</span>
               </button>
             </>
           ) : null}
-          <div className="md-mode-group" role="group" aria-label={`${label} preview mode`}>
-            {(["split", "write", "preview"] as const).map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`btn btn-sm ${mode === opt ? "btn-primary" : "btn-ghost"}`}
-                onClick={() => setMode(opt)}
-              >
-                {opt === "split" ? "Split" : opt === "write" ? "Write" : "Preview"}
-              </button>
-            ))}
+
+          <div
+            role="group"
+            aria-label={`${label}视图模式`}
+            className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
+          >
+            {(["split", "write", "preview"] as const).map((opt) => {
+              const active = mode === opt;
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => setMode(opt)}
+                  className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-medium transition-colors ${
+                    active
+                      ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
+                      : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                  }`}
+                >
+                  {opt === "split" ? (
+                    <Columns2 className="h-3 w-3" strokeWidth={1.8} />
+                  ) : opt === "write" ? (
+                    <PencilLine className="h-3 w-3" strokeWidth={1.8} />
+                  ) : (
+                    <Eye className="h-3 w-3" strokeWidth={1.8} />
+                  )}
+                  <span>{MODE_LABELS[opt]}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
 
       {uploadError ? (
-        <div className="alert alert-danger" role="alert">
+        <div
+          role="alert"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
+        >
           {uploadError}
         </div>
       ) : null}
 
-      <div className={`md-editor-body md-editor-${mode}`}>
+      <div className={`grid gap-3 ${mode === "split" ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1"}`}>
         {mode !== "preview" ? (
           <textarea
             ref={textareaRef}
             id={id}
-            className="md-textarea mono"
             rows={rows}
             value={value}
             placeholder={placeholder}
@@ -241,17 +272,19 @@ export function MarkdownLatexEditor({
               }
             }}
             onDrop={handleDrop}
+            className="w-full resize-y rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]"
           />
         ) : null}
+
         {mode !== "write" ? (
           <div
-            className="md-preview-pane"
             data-testid={testIdPrefix ? `${testIdPrefix}-preview` : undefined}
+            className="min-h-[140px] overflow-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/70 px-4 py-3"
           >
             <MarkdownLatexRenderer
               content={value}
               allowExternalImages={allowExternalImages}
-              emptyText="Live Markdown + LaTeX preview..."
+              emptyText="实时预览内容将在此处显示"
             />
           </div>
         ) : null}
