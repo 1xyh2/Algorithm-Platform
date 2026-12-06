@@ -1,23 +1,41 @@
 "use client";
 
+import { motion } from "motion/react";
+import {
+  Activity,
+  Bell,
+  Cpu,
+  Database,
+  HardDrive,
+  Layers,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Zap,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   ApiClientError,
   fetchAdminSystemHealth,
+  getLocalizedApiError,
   isAbortError,
   sendAdminTestWebhook,
 } from "@/lib/api-client";
+import { localizeApiError } from "@/lib/error-messages-zh";
 import {
-  alertSeverityBadgeClass,
-  describeBackupFreshness,
   formatBytesCompact,
   progressBarTone,
   sortSystemAlerts,
-  subsystemBadgeClass,
-  subsystemStatusLabel,
 } from "@/lib/system-health-domain";
-import type { SystemHealthResponse } from "@/lib/types";
+import type {
+  BackupFreshnessSummary,
+  SystemAlertSeverity,
+  SystemHealthResponse,
+  SystemSubsystemStatus,
+} from "@/lib/types";
 
 const AUTO_REFRESH_MS = 30_000;
 
@@ -30,7 +48,63 @@ function formatDateTime(raw: string | null): string {
   if (Number.isNaN(parsed.getTime())) {
     return raw;
   }
-  return parsed.toLocaleString();
+  return parsed.toLocaleString("zh-CN");
+}
+
+function subsystemMetaZh(
+  status: SystemSubsystemStatus,
+): { label: string; tone: "green" | "orange" | "red" } {
+  if (status === "ok") return { label: "正常", tone: "green" };
+  if (status === "warn") return { label: "告警", tone: "orange" };
+  if (status === "critical") return { label: "严重", tone: "red" };
+  return { label: "异常", tone: "red" };
+}
+
+function alertSeverityMetaZh(
+  severity: SystemAlertSeverity,
+): { label: string; tone: "orange" | "red" } {
+  return severity === "critical"
+    ? { label: "严重", tone: "red" }
+    : { label: "告警", tone: "orange" };
+}
+
+function backupMetaZh(backup: BackupFreshnessSummary): {
+  label: string;
+  tone: "green" | "orange" | "red" | "neutral";
+  headline: string;
+} {
+  if (!backup.exists) {
+    return {
+      label: backup.alert_enabled ? "缺失" : "尚未执行",
+      tone: backup.alert_enabled ? "red" : "neutral",
+      headline: "尚未执行备份",
+    };
+  }
+  if (backup.status === "invalid") {
+    return {
+      label: "无效",
+      tone: "red",
+      headline: backup.error || "备份状态文件无效",
+    };
+  }
+  if (backup.status === "stale") {
+    return {
+      label: "已过期",
+      tone: backup.alert_enabled ? "red" : "orange",
+      headline: `距今 ${backup.age_hours?.toFixed(1) ?? "?"} 小时（阈值 ${backup.max_age_hours} 小时）`,
+    };
+  }
+  return {
+    label: "正常",
+    tone: "green",
+    headline: `${backup.age_hours?.toFixed(1) ?? "0.0"} 小时前完成`,
+  };
+}
+
+function barFillColor(tone: string): string {
+  if (tone === "danger") return "bg-[var(--apple-red)]";
+  if (tone === "warning") return "bg-[var(--apple-orange)]";
+  return "bg-[var(--apple-blue)]";
 }
 
 export function AdminSystemHealthView() {
@@ -72,7 +146,7 @@ export function AdminSystemHealthView() {
       if (controller.signal.aborted || reqId !== reqIdRef.current || isAbortError(err)) {
         return;
       }
-      setError(err instanceof ApiClientError ? err.message : "Failed to load system health");
+      setError(getLocalizedApiError(err, "加载系统健康状态失败"));
       setLoading(false);
       setRefreshing(false);
     }
@@ -97,24 +171,24 @@ export function AdminSystemHealthView() {
       if (res.delivered) {
         setWebhookFeedback({
           tone: "success",
-          text: `Test webhook delivered (${res.format}, HTTP ${res.status_code ?? 200}, ${res.attempts} attempt${res.attempts === 1 ? "" : "s"}).`,
+          text: `测试告警通知已送达（状态码 ${res.status_code ?? 200}，尝试 ${res.attempts} 次）`,
         });
       } else {
         setWebhookFeedback({
           tone: "danger",
-          text: `Test webhook failed (${res.format}, ${res.attempts} attempts): ${res.error ?? "unknown error"}`,
+          text: `测试告警通知发送失败（尝试 ${res.attempts} 次）：${localizeApiError(res.error, "请检查告警通道配置")}`,
         });
       }
     } catch (err: unknown) {
       if (err instanceof ApiClientError) {
         setWebhookFeedback({
           tone: err.status === 400 ? "warning" : "danger",
-          text: err.message,
+          text: getLocalizedApiError(err, "发送测试告警通知失败"),
         });
       } else {
         setWebhookFeedback({
           tone: "danger",
-          text: "Failed to trigger test webhook",
+          text: "发送测试告警通知失败",
         });
       }
     } finally {
@@ -123,376 +197,481 @@ export function AdminSystemHealthView() {
   };
 
   const orderedAlerts = health ? sortSystemAlerts(health.alerts.items) : [];
-  const backupView = health ? describeBackupFreshness(health.backup) : null;
+  const backupView = health ? backupMetaZh(health.backup) : null;
+  const overallStatus = health ? subsystemMetaZh(health.status) : null;
 
   return (
-    <div className="section-stack" data-testid="admin-system-health-view">
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <div className="row-actions">
-            <h1 className="page-title">Platform Admin · System Health</h1>
-            {health ? (
-              <span
-                className={`badge ${subsystemBadgeClass(health.status)}`}
-                data-testid="system-overall-status"
-              >
-                {subsystemStatusLabel(health.status)}
-              </span>
-            ) : null}
-          </div>
-          <p className="page-subtitle">
-            Live status across MySQL, Redis, Judge Engine, API Worker, data disk, backup freshness, and 30-second ADR-0014 alerts.
-          </p>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+      data-testid="admin-system-health-view"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+            系统健康
+          </h1>
+          {overallStatus ? (
+            <AppleBadge tone={overallStatus.tone} data-testid="system-overall-status">
+              {overallStatus.label}
+            </AppleBadge>
+          ) : null}
         </div>
-        <div className="row-actions">
-          <button
-            type="button"
-            className="btn"
+        <div className="flex flex-wrap items-center gap-2">
+          <AppleButton
+            variant="secondary"
+            size="md"
             disabled={loading || refreshing}
             onClick={() => void loadHealth({ silent: Boolean(health) })}
             data-testid="system-health-refresh-btn"
           >
-            {refreshing ? "Refreshing..." : "Refresh"}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
+            <RefreshCw className="h-4 w-4" strokeWidth={1.8} />
+            <span>{refreshing ? "刷新中..." : "刷新"}</span>
+          </AppleButton>
+          <AppleButton
+            variant="primary"
+            size="md"
             disabled={sendingWebhook}
             onClick={() => void handleSendTestWebhook()}
             data-testid="system-test-webhook-btn"
           >
-            {sendingWebhook ? "Sending..." : "Send Test Webhook"}
-          </button>
+            <Send className="h-4 w-4" strokeWidth={1.8} />
+            <span>{sendingWebhook ? "发送中..." : "发送测试告警"}</span>
+          </AppleButton>
         </div>
       </div>
 
       {error ? (
-        <div className="alert alert-danger" role="alert" data-testid="system-health-error">
+        <div
+          role="alert"
+          data-testid="system-health-error"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+        >
           {error}
         </div>
       ) : null}
 
       {webhookFeedback ? (
         <div
-          className={`alert alert-${webhookFeedback.tone}`}
           role="status"
           data-testid="system-webhook-feedback"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${
+            webhookFeedback.tone === "success"
+              ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
+              : webhookFeedback.tone === "warning"
+                ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
+                : "bg-[var(--apple-red-soft)] text-[var(--apple-red)]"
+          }`}
         >
           {webhookFeedback.text}
         </div>
       ) : null}
 
       {loading && !health ? (
-        <section className="card">
-          <p className="muted-note">Loading live subsystem health...</p>
-        </section>
+        <AppleCard>正在加载系统健康状态...</AppleCard>
       ) : null}
 
       {health ? (
         <>
-          <div className="card-grid" style={{ marginBottom: 0 }}>
-            <section className="card" data-testid="health-card-mysql">
-              <div className="card-header-row">
-                <span className="stat-label">MySQL 8</span>
-                <span className={`badge ${subsystemBadgeClass(health.subsystems.mysql.status)}`}>
-                  {subsystemStatusLabel(health.subsystems.mysql.status)}
-                </span>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <AppleCard data-testid="health-card-mysql">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                    <Database className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <span className="text-[13px] font-semibold text-[var(--apple-ink)]">主数据库</span>
+                </div>
+                <AppleBadge tone={subsystemMetaZh(health.subsystems.mysql.status).tone}>
+                  {subsystemMetaZh(health.subsystems.mysql.status).label}
+                </AppleBadge>
               </div>
-              <div className="stat-value mono">
+              <div className="apple-tabular mt-3 font-mono text-[26px] font-semibold text-[var(--apple-ink)]">
                 {health.subsystems.mysql.connection_usage_pct !== null
                   ? `${health.subsystems.mysql.connection_usage_pct.toFixed(1)}%`
                   : health.subsystems.mysql.up
-                    ? "UP"
-                    : "DOWN"}
+                    ? "在线"
+                    : "离线"}
               </div>
-              <div className="stat-meta">
-                Connections:{" "}
-                <span className="mono">
-                  {health.subsystems.mysql.threads_connected ?? "—"} /{" "}
-                  {health.subsystems.mysql.max_connections ?? "—"}
-                </span>{" "}
-                · Latency: <span className="mono">{health.subsystems.mysql.latency_ms ?? "—"}ms</span>
+              <div
+                data-ui-meta
+                className="apple-tabular mt-1.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                连接 {health.subsystems.mysql.threads_connected ?? "—"} /{" "}
+                {health.subsystems.mysql.max_connections ?? "—"} · 延迟{" "}
+                {health.subsystems.mysql.latency_ms ?? "—"} ms
               </div>
               {health.subsystems.mysql.connection_usage_pct !== null ? (
-                <div className="quota-bar-track" style={{ marginTop: 10 }}>
+                <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[var(--apple-surface-tertiary)]">
                   <div
-                    className={`quota-bar-fill ${progressBarTone(health.subsystems.mysql.connection_usage_pct, 80, 95)}`}
-                    style={{ width: `${Math.min(100, health.subsystems.mysql.connection_usage_pct)}%` }}
+                    className={`h-full rounded-full transition-all ${barFillColor(progressBarTone(health.subsystems.mysql.connection_usage_pct, 80, 95))}`}
+                    style={{
+                      width: `${Math.min(100, health.subsystems.mysql.connection_usage_pct)}%`,
+                    }}
                   />
                 </div>
               ) : null}
               {health.subsystems.mysql.error ? (
-                <p className="stat-meta" style={{ color: "var(--danger)" }}>
+                <div role="alert" className="mt-2 text-[12px] font-medium text-[var(--apple-red)]">
                   {health.subsystems.mysql.error}
-                </p>
+                </div>
               ) : null}
-            </section>
+            </AppleCard>
 
-            <section className="card" data-testid="health-card-redis-cache">
-              <div className="card-header-row">
-                <span className="stat-label">Redis Cache</span>
-                <span className={`badge ${subsystemBadgeClass(health.subsystems.redis_cache.status)}`}>
-                  {subsystemStatusLabel(health.subsystems.redis_cache.status)}
-                </span>
+            <AppleCard data-testid="health-card-redis-cache">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                    <Zap className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <span className="text-[13px] font-semibold text-[var(--apple-ink)]">缓存服务</span>
+                </div>
+                <AppleBadge tone={subsystemMetaZh(health.subsystems.redis_cache.status).tone}>
+                  {subsystemMetaZh(health.subsystems.redis_cache.status).label}
+                </AppleBadge>
               </div>
-              <div className="stat-value mono">
+              <div className="apple-tabular mt-3 font-mono text-[26px] font-semibold text-[var(--apple-ink)]">
                 {formatBytesCompact(health.subsystems.redis_cache.used_memory_bytes)}
               </div>
-              <div className="stat-meta">
-                Limit: <span className="mono">{formatBytesCompact(health.subsystems.redis_cache.maxmemory_bytes)}</span> ·
-                Evicted: <span className="mono">{health.subsystems.redis_cache.evicted_keys ?? "—"}</span>
+              <div
+                data-ui-meta
+                className="apple-tabular mt-1.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                上限 {formatBytesCompact(health.subsystems.redis_cache.maxmemory_bytes)} · 淘汰键{" "}
+                {health.subsystems.redis_cache.evicted_keys ?? "—"}
                 {health.subsystems.redis_cache.evicted_keys_delta > 0
                   ? ` (+${health.subsystems.redis_cache.evicted_keys_delta})`
                   : ""}
               </div>
-              <div className="stat-meta">
-                Latency: <span className="mono">{health.subsystems.redis_cache.latency_ms ?? "—"}ms</span>
+              <div
+                data-ui-meta
+                className="apple-tabular mt-1 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                延迟 {health.subsystems.redis_cache.latency_ms ?? "—"} ms
               </div>
               {health.subsystems.redis_cache.error ? (
-                <p className="stat-meta" style={{ color: "var(--danger)" }}>
+                <div role="alert" className="mt-2 text-[12px] font-medium text-[var(--apple-red)]">
                   {health.subsystems.redis_cache.error}
-                </p>
+                </div>
               ) : null}
-            </section>
+            </AppleCard>
 
-            <section className="card" data-testid="health-card-redis-mq">
-              <div className="card-header-row">
-                <span className="stat-label">Redis MQ &amp; Streams</span>
-                <span className={`badge ${subsystemBadgeClass(health.subsystems.redis_mq.status)}`}>
-                  {subsystemStatusLabel(health.subsystems.redis_mq.status)}
-                </span>
+            <AppleCard data-testid="health-card-redis-mq">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                    <Layers className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <span className="text-[13px] font-semibold text-[var(--apple-ink)]">消息队列</span>
+                </div>
+                <AppleBadge tone={subsystemMetaZh(health.subsystems.redis_mq.status).tone}>
+                  {subsystemMetaZh(health.subsystems.redis_mq.status).label}
+                </AppleBadge>
               </div>
-              <div className="stat-value mono">
+              <div className="apple-tabular mt-3 font-mono text-[26px] font-semibold text-[var(--apple-ink)]">
                 {health.subsystems.redis_mq.memory_usage_pct !== null
                   ? `${health.subsystems.redis_mq.memory_usage_pct.toFixed(1)}%`
                   : formatBytesCompact(health.subsystems.redis_mq.used_memory_bytes)}
               </div>
-              <div className="stat-meta">
-                Memory:{" "}
-                <span className="mono">
-                  {formatBytesCompact(health.subsystems.redis_mq.used_memory_bytes)} /{" "}
-                  {formatBytesCompact(health.subsystems.redis_mq.maxmemory_bytes)}
-                </span>{" "}
-                · DLQ: <span className="mono">{health.subsystems.redis_mq.dlq_length}</span>
+              <div
+                data-ui-meta
+                className="apple-tabular mt-1.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                内存 {formatBytesCompact(health.subsystems.redis_mq.used_memory_bytes)} /{" "}
+                {formatBytesCompact(health.subsystems.redis_mq.maxmemory_bytes)} · 死信队列{" "}
+                {health.subsystems.redis_mq.dlq_length}
                 {health.subsystems.redis_mq.dlq_delta > 0
                   ? ` (+${health.subsystems.redis_mq.dlq_delta})`
                   : ""}
               </div>
-              <div className="stat-meta mono" style={{ marginTop: 8 }}>
-                high: {health.subsystems.redis_mq.streams.high?.backlog ?? 0} (
-                {health.subsystems.redis_mq.streams.high?.oldest_pending_age_seconds ?? 0}s) · normal:{" "}
-                {health.subsystems.redis_mq.streams.normal?.backlog ?? 0} · low:{" "}
+              <div
+                data-ui-meta
+                className="apple-tabular mt-1 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                高优 {health.subsystems.redis_mq.streams.high?.backlog ?? 0} (
+                {health.subsystems.redis_mq.streams.high?.oldest_pending_age_seconds ?? 0}s) · 普通{" "}
+                {health.subsystems.redis_mq.streams.normal?.backlog ?? 0} · 低优{" "}
                 {health.subsystems.redis_mq.streams.low?.backlog ?? 0}
               </div>
               {health.subsystems.redis_mq.error ? (
-                <p className="stat-meta" style={{ color: "var(--danger)" }}>
+                <div role="alert" className="mt-2 text-[12px] font-medium text-[var(--apple-red)]">
                   {health.subsystems.redis_mq.error}
-                </p>
+                </div>
               ) : null}
-            </section>
+            </AppleCard>
 
-            <section className="card" data-testid="health-card-judge-engine">
-              <div className="card-header-row">
-                <span className="stat-label">Judge Engine &amp; Sandbox</span>
-                <span className={`badge ${subsystemBadgeClass(health.subsystems.judge_engine.status)}`}>
-                  {subsystemStatusLabel(health.subsystems.judge_engine.status)}
-                </span>
+            <AppleCard data-testid="health-card-judge-engine">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                    <Cpu className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <span className="text-[13px] font-semibold text-[var(--apple-ink)]">评测引擎</span>
+                </div>
+                <AppleBadge tone={subsystemMetaZh(health.subsystems.judge_engine.status).tone}>
+                  {subsystemMetaZh(health.subsystems.judge_engine.status).label}
+                </AppleBadge>
               </div>
-              <div className="stat-value mono">
-                {health.subsystems.judge_engine.ready ? "READY" : "NOT READY"}
+              <div className="mt-3 text-[26px] font-semibold text-[var(--apple-ink)]">
+                {health.subsystems.judge_engine.ready ? "就绪" : "未就绪"}
               </div>
-              <div className="stat-meta">
-                5m SE Rate:{" "}
-                <span className="mono">
-                  {health.subsystems.judge_engine.se_rate_5m_pct.toFixed(1)}% (
-                  {health.subsystems.judge_engine.submissions_5m_se}/
-                  {health.subsystems.judge_engine.submissions_5m_total})
-                </span>
+              <div
+                data-ui-meta
+                className="apple-tabular mt-1.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                5 分钟 SE 率 {health.subsystems.judge_engine.se_rate_5m_pct.toFixed(1)}% (
+                {health.subsystems.judge_engine.submissions_5m_se}/
+                {health.subsystems.judge_engine.submissions_5m_total})
               </div>
-              <div className="row-actions" style={{ marginTop: 8 }}>
+              <div className="mt-3 flex flex-wrap gap-1.5">
                 {health.subsystems.judge_engine.languages.length > 0 ? (
                   health.subsystems.judge_engine.languages.map((lang) => (
-                    <span key={lang.id} className="badge mono">
+                    <AppleBadge key={lang.id} tone="neutral" className="font-mono">
                       {lang.id}
-                    </span>
+                    </AppleBadge>
                   ))
                 ) : (
-                  <span className="stat-meta">Languages unavailable</span>
+                  <span className="text-[12px] text-[var(--apple-ink-secondary)]">暂无可用语言</span>
                 )}
               </div>
               {health.subsystems.judge_engine.error ? (
-                <p className="stat-meta" style={{ color: "var(--danger)" }}>
+                <div role="alert" className="mt-2 text-[12px] font-medium text-[var(--apple-red)]">
                   {health.subsystems.judge_engine.error}
-                </p>
+                </div>
               ) : null}
-            </section>
+            </AppleCard>
 
-            <section className="card" data-testid="health-card-api-worker">
-              <div className="card-header-row">
-                <span className="stat-label">API Worker</span>
-                <span className={`badge ${subsystemBadgeClass(health.subsystems.api_worker.status)}`}>
-                  {subsystemStatusLabel(health.subsystems.api_worker.status)}
-                </span>
+            <AppleCard data-testid="health-card-api-worker">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                    <Activity className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <span className="text-[13px] font-semibold text-[var(--apple-ink)]">
+                    后台任务进程
+                  </span>
+                </div>
+                <AppleBadge tone={subsystemMetaZh(health.subsystems.api_worker.status).tone}>
+                  {subsystemMetaZh(health.subsystems.api_worker.status).label}
+                </AppleBadge>
               </div>
-              <div className="stat-value mono">
+              <div className="apple-tabular mt-3 font-mono text-[26px] font-semibold text-[var(--apple-ink)]">
                 {health.subsystems.api_worker.heartbeat_age_seconds !== null
                   ? `${health.subsystems.api_worker.heartbeat_age_seconds.toFixed(1)}s`
                   : health.subsystems.api_worker.ready
-                    ? "READY"
-                    : "DOWN"}
+                    ? "就绪"
+                    : "离线"}
               </div>
-              <div className="stat-meta">
-                Heartbeat max:{" "}
-                <span className="mono">{health.subsystems.api_worker.heartbeat_max_age_seconds}s</span> ·
-                /readyz: <span className="mono">{health.subsystems.api_worker.ready ? "ready" : "not_ready"}</span>
+              <div
+                data-ui-meta
+                className="apple-tabular mt-1.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                心跳阈值 {health.subsystems.api_worker.heartbeat_max_age_seconds}s · 就绪检查{" "}
+                {health.subsystems.api_worker.ready ? "通过" : "未通过"}
               </div>
-              <div className="stat-meta">
-                Last beat: {formatDateTime(health.subsystems.api_worker.last_heartbeat_at)}
+              <div
+                data-ui-meta
+                className="apple-tabular mt-1 text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                最近心跳 {formatDateTime(health.subsystems.api_worker.last_heartbeat_at)}
               </div>
               {health.subsystems.api_worker.error ? (
-                <p className="stat-meta" style={{ color: "var(--danger)" }}>
+                <div role="alert" className="mt-2 text-[12px] font-medium text-[var(--apple-red)]">
                   {health.subsystems.api_worker.error}
-                </p>
+                </div>
               ) : null}
-            </section>
+            </AppleCard>
 
-            <section className="card" data-testid="health-card-disk">
-              <div className="card-header-row">
-                <span className="stat-label">Data Disk ({health.subsystems.disk.path})</span>
-                <span className={`badge ${subsystemBadgeClass(health.subsystems.disk.status)}`}>
-                  {subsystemStatusLabel(health.subsystems.disk.status)}
-                </span>
+            <AppleCard data-testid="health-card-disk">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                    <HardDrive className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <span className="text-[13px] font-semibold text-[var(--apple-ink)]">数据磁盘</span>
+                </div>
+                <AppleBadge tone={subsystemMetaZh(health.subsystems.disk.status).tone}>
+                  {subsystemMetaZh(health.subsystems.disk.status).label}
+                </AppleBadge>
               </div>
-              <div className="stat-value mono">{health.subsystems.disk.usage_pct.toFixed(1)}%</div>
-              <div className="quota-bar-track" style={{ marginTop: 8 }}>
+              <div className="apple-tabular mt-3 font-mono text-[26px] font-semibold text-[var(--apple-ink)]">
+                {health.subsystems.disk.usage_pct.toFixed(1)}%
+              </div>
+              <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--apple-surface-tertiary)]">
                 <div
-                  className={`quota-bar-fill ${progressBarTone(health.subsystems.disk.usage_pct, 85, 92)}`}
-                  style={{ width: `${Math.min(100, health.subsystems.disk.usage_pct)}%` }}
                   data-testid="disk-usage-bar"
+                  className={`h-full rounded-full transition-all ${barFillColor(progressBarTone(health.subsystems.disk.usage_pct, 85, 92))}`}
+                  style={{ width: `${Math.min(100, health.subsystems.disk.usage_pct)}%` }}
                 />
               </div>
-              <div className="stat-meta" style={{ marginTop: 8 }}>
-                Used: <span className="mono">{formatBytesCompact(health.subsystems.disk.used_bytes)}</span> /{" "}
-                <span className="mono">{formatBytesCompact(health.subsystems.disk.total_bytes)}</span> · Free:{" "}
-                <span className="mono">{formatBytesCompact(health.subsystems.disk.free_bytes)}</span>
+              <div
+                data-ui-meta
+                className="apple-tabular mt-2 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                已用 {formatBytesCompact(health.subsystems.disk.used_bytes)} /{" "}
+                {formatBytesCompact(health.subsystems.disk.total_bytes)} · 剩余{" "}
+                {formatBytesCompact(health.subsystems.disk.free_bytes)}
               </div>
-            </section>
+              <div
+                data-ui-meta
+                className="mt-0.5 truncate font-mono text-[11px] text-[var(--apple-ink-tertiary)]"
+              >
+                {health.subsystems.disk.path}
+              </div>
+            </AppleCard>
           </div>
 
-          <section className="card" data-testid="health-card-backup">
-            <div className="card-header-row">
-              <div>
-                <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                  Backup Freshness
-                </h2>
-                <span className="muted-note">
-                  Source: <span className="mono">/backups/last_success.json</span> · Threshold:{" "}
-                  <span className="mono">{health.backup.max_age_hours}h</span> · Alerting:{" "}
-                  <span className="mono">{health.backup.alert_enabled ? "enabled" : "disabled"}</span>
+          <AppleCard data-testid="health-card-backup">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                  <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
                 </span>
+                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                  备份与告警通道
+                </h2>
+                <AppleBadge tone="neutral">
+                  阈值 {health.backup.max_age_hours} 小时
+                </AppleBadge>
+                <AppleBadge tone={health.backup.alert_enabled ? "blue" : "neutral"}>
+                  {health.backup.alert_enabled ? "备份告警已启用" : "备份告警未启用"}
+                </AppleBadge>
               </div>
               {backupView ? (
-                <span className={`badge ${backupView.badgeClass}`} data-testid="backup-status-badge">
+                <AppleBadge tone={backupView.tone} data-testid="backup-status-badge">
                   {backupView.label}
-                </span>
+                </AppleBadge>
               ) : null}
             </div>
-            <div className="form-grid" style={{ marginTop: 12 }}>
-              <div className="quota-metric-card">
-                <span className="stat-label">Status</span>
-                <span className="quota-metric-value" data-testid="backup-status-headline">
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-3.5">
+                <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                  备份状态
+                </div>
+                <div
+                  data-testid="backup-status-headline"
+                  className="apple-tabular mt-1.5 text-[15px] font-semibold text-[var(--apple-ink)]"
+                >
                   {backupView?.headline ?? "—"}
-                </span>
+                </div>
               </div>
-              <div className="quota-metric-card">
-                <span className="stat-label">Last Snapshot Time</span>
-                <span className="quota-metric-value mono" style={{ fontSize: 13.5 }}>
+              <div className="rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-3.5">
+                <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                  最近快照时间
+                </div>
+                <div className="apple-tabular mt-1.5 font-mono text-[13px] font-semibold text-[var(--apple-ink)]">
                   {formatDateTime(health.backup.last_success_at)}
-                </span>
+                </div>
               </div>
-              <div className="quota-metric-card">
-                <span className="stat-label">Snapshot ID</span>
-                <span className="quota-metric-value mono" style={{ fontSize: 13.5 }}>
+              <div className="rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-3.5">
+                <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                  快照 ID
+                </div>
+                <div className="mt-1.5 truncate font-mono text-[13px] font-semibold text-[var(--apple-ink)]">
                   {health.backup.snapshot_id ?? "—"}
-                </span>
+                </div>
               </div>
-              <div className="quota-metric-card">
-                <span className="stat-label">Webhook Channel</span>
-                <span className="quota-metric-value mono" style={{ fontSize: 13.5 }}>
-                  {health.webhook.configured ? `Configured (${health.webhook.format})` : "Not configured"}
-                </span>
+              <div className="rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-3.5">
+                <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                  告警通知通道
+                </div>
+                <div className="mt-1.5 font-mono text-[13px] font-semibold text-[var(--apple-ink)]">
+                  {health.webhook.configured ? `已配置 (${health.webhook.format})` : "未配置"}
+                </div>
               </div>
             </div>
-          </section>
+          </AppleCard>
 
-          <section className="card" data-testid="system-alerts-panel">
-            <div className="card-header-row">
-              <div>
-                <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                  Active &amp; Evaluated Alerts ({health.alerts.firing_critical} critical ·{" "}
-                  {health.alerts.firing_warn} warn)
+          <AppleCard data-testid="system-alerts-panel">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                  <Bell className="h-4 w-4" strokeWidth={1.8} />
+                </span>
+                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                  告警规则与评估状态
                 </h2>
-                <span className="muted-note">
-                  Last evaluated: {formatDateTime(health.alerts.last_evaluated_at)} · Interval:{" "}
-                  <span className="mono">{health.alerts.interval_seconds}s</span> · Cooldown:{" "}
-                  <span className="mono">{Math.round(health.alerts.cooldown_seconds / 60)}m</span>
-                </span>
+                <AppleBadge tone={health.alerts.firing_critical > 0 ? "red" : "neutral"}>
+                  {health.alerts.firing_critical} 项严重
+                </AppleBadge>
+                <AppleBadge tone={health.alerts.firing_warn > 0 ? "orange" : "neutral"}>
+                  {health.alerts.firing_warn} 项告警
+                </AppleBadge>
               </div>
-              <span className="badge mono">{health.alerts.source}</span>
+              <div
+                data-ui-meta
+                className="apple-tabular flex flex-wrap items-center gap-2 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+              >
+                <span>评估周期 {health.alerts.interval_seconds}s</span>
+                <span>·</span>
+                <span>冷却 {Math.round(health.alerts.cooldown_seconds / 60)} 分钟</span>
+                <span>·</span>
+                <span>{formatDateTime(health.alerts.last_evaluated_at)}</span>
+              </div>
             </div>
 
-            <div className="table-wrap" style={{ marginTop: 12 }}>
-              <table className="data-table" data-testid="system-alerts-table">
+            <div className="overflow-x-auto">
+              <table
+                className="w-full border-collapse text-left text-[13px]"
+                data-testid="system-alerts-table"
+              >
                 <thead>
-                  <tr>
-                    <th>Severity</th>
-                    <th>Status</th>
-                    <th>Rule</th>
-                    <th>Summary</th>
-                    <th>Value</th>
-                    <th>Cooldown</th>
+                  <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                    <th className="px-3 py-2.5 whitespace-nowrap">级别</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">状态</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">规则</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">摘要</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">当前值</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">冷却状态</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {orderedAlerts.map((item) => (
-                    <tr key={item.rule} data-testid={`alert-row-${item.rule}`}>
-                      <td>
-                        <span className={`badge ${alertSeverityBadgeClass(item.severity)}`}>
-                          {item.severity.toUpperCase()}
-                        </span>
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            item.status === "firing"
-                              ? alertSeverityBadgeClass(item.severity)
-                              : "badge-success"
-                          }`}
-                        >
-                          {item.status === "firing" ? "FIRING" : "OK"}
-                        </span>
-                      </td>
-                      <td>
-                        <div>
-                          <strong>{item.title}</strong>
-                        </div>
-                        <div className="stat-meta mono">{item.rule}</div>
-                      </td>
-                      <td>{item.summary}</td>
-                      <td className="mono">{item.value}</td>
-                      <td className="mono">
-                        {item.cooldown_active
-                          ? `Active until ${formatDateTime(item.cooldown_until)}`
-                          : "Ready"}
-                      </td>
-                    </tr>
-                  ))}
+                  {orderedAlerts.map((item) => {
+                    const sevMeta = alertSeverityMetaZh(item.severity);
+                    return (
+                      <tr
+                        key={item.rule}
+                        data-testid={`alert-row-${item.rule}`}
+                        className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
+                      >
+                        <td className="px-3 py-3">
+                          <AppleBadge tone={sevMeta.tone}>{sevMeta.label}</AppleBadge>
+                        </td>
+                        <td className="px-3 py-3">
+                          <AppleBadge tone={item.status === "firing" ? sevMeta.tone : "green"}>
+                            {item.status === "firing" ? "触发中" : "正常"}
+                          </AppleBadge>
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="font-semibold text-[var(--apple-ink)]">{item.title}</div>
+                          <div
+                            data-ui-meta
+                            className="mt-0.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+                          >
+                            {item.rule}
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 text-[var(--apple-ink)]">{item.summary}</td>
+                        <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)]">
+                          {item.value}
+                        </td>
+                        <td className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                          {item.cooldown_active
+                            ? `冷却至 ${formatDateTime(item.cooldown_until)}`
+                            : "就绪"}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
-          </section>
+          </AppleCard>
         </>
       ) : null}
-    </div>
+    </motion.div>
   );
 }

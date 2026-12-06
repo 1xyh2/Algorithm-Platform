@@ -99,10 +99,11 @@ test("Org Admin issues Import API Token, pushes problem via Bearer endpoint, ver
   await expect(page).toHaveURL(/\/org$/);
 
   for (const href of [
-    "/assignments",
-    "/contests",
-    "/templates",
-    "/discussions",
+    "/org/teachers",
+    "/org/students",
+    "/org/classes",
+    "/org/import-tokens",
+    "/org/settings",
   ]) {
     await expect(page.locator(`nav a[href="${href}"]`)).toBeVisible();
   }
@@ -125,7 +126,7 @@ test("Org Admin issues Import API Token, pushes problem via Bearer endpoint, ver
   const tokenRow = page.locator("tbody tr", { hasText: tokenName }).first();
   await expect(tokenRow).toBeVisible();
   await expect(tokenRow).toContainText(plaintextToken.slice(0, 16));
-  await expect(tokenRow).toContainText("active");
+  await expect(tokenRow).toContainText("生效中");
 
   const zipBuffer = createStoreZipBuffer([
     {
@@ -191,10 +192,10 @@ test("Org Admin issues Import API Token, pushes problem via Bearer endpoint, ver
   await page.goto("/org/import-tokens");
   const updatedRow = page.locator("tbody tr", { hasText: tokenName }).first();
   await expect(updatedRow).toBeVisible();
-  await expect(updatedRow).not.toContainText("Never used");
+  await expect(updatedRow).not.toContainText("尚未使用");
 
-  await updatedRow.getByRole("button", { name: "Revoke" }).click();
-  await expect(updatedRow).toContainText("revoked", { timeout: 15000 });
+  await updatedRow.getByRole("button", { name: "吊销" }).click();
+  await expect(updatedRow).toContainText("已吊销", { timeout: 15000 });
 
   const postRevokeRes = await request.post("/api/v1/import/problems", {
     headers: { Authorization: `Bearer ${plaintextToken}` },
@@ -231,11 +232,12 @@ test("Super Admin clears one-time Import API Token modal when switching X-Acting
   await expect(page).toHaveURL(/\/admin$/);
 
   for (const href of [
-    "/assignments",
-    "/contests",
-    "/templates",
-    "/discussions",
+    "/admin/orgs",
+    "/admin/problems",
+    "/admin/import-tokens",
     "/admin/governance",
+    "/admin/audit",
+    "/admin/system",
   ]) {
     await expect(page.locator(`nav a[href="${href}"]`)).toBeVisible();
   }

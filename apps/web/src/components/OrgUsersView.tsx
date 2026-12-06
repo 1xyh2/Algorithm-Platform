@@ -1,5 +1,7 @@
 "use client";
 
+import { motion } from "motion/react";
+import { KeyRound, Pencil, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
@@ -9,8 +11,9 @@ import {
   type ReceiptPayload,
 } from "@/components/CredentialReceiptPanel";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
-  ApiClientError,
   createOrgStudent,
   createOrgTeacher,
   disableOrgUser,
@@ -19,6 +22,7 @@ import {
   fetchOrgContext,
   fetchOrgStudents,
   fetchOrgTeachers,
+  getLocalizedApiError,
   isAbortError,
   resetOrgUserPassword,
   updateOrgUser,
@@ -35,6 +39,9 @@ interface LoadedUsersState {
 interface OrgUsersViewProps {
   role: "teacher" | "student";
 }
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
 
 export function OrgUsersView({ role }: OrgUsersViewProps) {
   const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
@@ -68,8 +75,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
       : "none"
     : `native:${user.org_id ?? "none"}`;
 
-  const roleLabel = role === "teacher" ? "Teachers" : "Students";
-  const roleSingular = role === "teacher" ? "Teacher" : "Student";
+  const roleLabel = role === "teacher" ? "教师" : "学生";
 
   const loadData = useCallback(
     async (signal?: AbortSignal, options?: { preserveVisible?: boolean }) => {
@@ -122,9 +128,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
           return;
         }
         setLoaded(null);
-        setError(
-          err instanceof ApiClientError ? err.message : `Failed to load ${roleLabel.toLowerCase()}`,
-        );
+        setError(getLocalizedApiError(err, `加载${roleLabel}列表失败`));
         setLoading(false);
       }
     },
@@ -196,22 +200,18 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
       setInitialPassword("");
       setSelectedClassIds([]);
       setReceipt({
-        title: `${roleSingular} credentials for ${created.user.username}`,
+        title: `${roleLabel}账号凭据 · ${created.user.username}`,
         items: [created.credential_receipt],
         csv: created.credential_receipt.credentials_csv,
         filename: `${created.user.username}-credentials.csv`,
       });
-      setStatusMessage(`Created ${roleSingular.toLowerCase()} ${created.user.username}.`);
+      setStatusMessage(`已创建${roleLabel}账号 ${created.user.username}`);
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
       if (epoch !== scopeEpochRef.current) {
         return;
       }
-      setActionError(
-        err instanceof ApiClientError
-          ? err.message
-          : `Failed to create ${roleSingular.toLowerCase()}`,
-      );
+      setActionError(getLocalizedApiError(err, `创建${roleLabel}失败`));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -234,13 +234,13 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
       }
       setEditingUserId(null);
       setEditDisplayName("");
-      setStatusMessage(`Updated ${roleSingular.toLowerCase()} display name.`);
+      setStatusMessage(`已更新${roleLabel}姓名`);
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
       if (epoch !== scopeEpochRef.current) {
         return;
       }
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to update account");
+      setActionError(getLocalizedApiError(err, "更新账号失败"));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -263,8 +263,8 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
         return;
       }
       setReceipt({
-        title: `Reset password receipt for ${reset.username}`,
-        subtitle: `All ${reset.revoked_sessions} active session(s) revoked immediately.`,
+        title: `重置密码凭据 · ${reset.username}`,
+        subtitle: `已立即吊销 ${reset.revoked_sessions} 个活跃登录会话，请妥善保存新的临时密码。`,
         items: [
           {
             user_id: reset.user_id,
@@ -283,7 +283,7 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
       if (epoch !== scopeEpochRef.current) {
         return;
       }
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to reset password");
+      setActionError(getLocalizedApiError(err, "重置密码失败"));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -306,22 +306,20 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
         if (epoch !== scopeEpochRef.current) {
           return;
         }
-        setStatusMessage(
-          `Disabled ${target.username} (${res.revoked_sessions} active session(s) revoked).`,
-        );
+        setStatusMessage(`已停用 ${target.username}（已吊销 ${res.revoked_sessions} 个会话）`);
       } else {
         await enableOrgUser(target.id, scopedOrgId);
         if (epoch !== scopeEpochRef.current) {
           return;
         }
-        setStatusMessage(`Re-enabled ${target.username}.`);
+        setStatusMessage(`已重新启用 ${target.username}`);
       }
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
       if (epoch !== scopeEpochRef.current) {
         return;
       }
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to change status");
+      setActionError(getLocalizedApiError(err, "更新账号状态失败"));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -336,38 +334,50 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
   };
 
   return (
-    <div className="section-stack">
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">Organization Admin · {roleLabel}</h1>
-          <p className="page-subtitle">
-            {currentData
-              ? `Provision, edit, reset passwords, and soft-disable ${roleLabel.toLowerCase()} in ${currentData.context.organization.name}.`
-              : `Manage ${roleLabel.toLowerCase()} in your organization.`}
-          </p>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+            {role === "teacher" ? "教师管理" : "学生管理"}
+          </h1>
+          {currentData ? (
+            <AppleBadge tone="blue">{currentData.context.organization.name}</AppleBadge>
+          ) : null}
         </div>
       </div>
 
       {waitingForInitialOrg || switchingOrg ? (
-        <section className="card" data-testid="org-context-loading">
-          Loading organization context...
-        </section>
+        <AppleCard data-testid="org-context-loading">正在加载机构数据...</AppleCard>
       ) : needsActingOrg ? (
-        <ActingOrgRequiredCard scopeLabel="organization administration" />
+        <ActingOrgRequiredCard />
       ) : error ? (
-        <div className="alert alert-danger" role="alert">
+        <div
+          role="alert"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+        >
           {error}
         </div>
       ) : currentData ? (
         <>
           {actionError ? (
-            <div className="alert alert-danger" role="alert">
+            <div
+              role="alert"
+              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+            >
               {actionError}
             </div>
           ) : null}
 
           {statusMessage ? (
-            <div className="alert alert-success" role="status">
+            <div
+              role="status"
+              className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+            >
               {statusMessage}
             </div>
           ) : null}
@@ -376,44 +386,65 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
             <CredentialReceiptPanel receipt={receipt} onDismiss={() => setReceipt(null)} />
           ) : null}
 
-          <section className="card">
-            <h2 className="section-heading">Create {roleSingular}</h2>
-            <form className="form-stack" onSubmit={(e) => void handleCreate(e)}>
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor={`create-${role}-username`}>Username</label>
+          <AppleCard>
+            <div className="mb-4 flex items-center gap-2.5">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                <UserPlus className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                创建{roleLabel}
+              </h2>
+            </div>
+
+            <form className="space-y-4" onSubmit={(e) => void handleCreate(e)}>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor={`create-${role}-username`}
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    用户名
+                  </label>
                   <input
                     id={`create-${role}-username`}
-                    className="input mono"
+                    className={`${INPUT_CLASS} font-mono`}
                     required
                     maxLength={64}
-                    placeholder={role === "teacher" ? "e.g. coach_lin" : "e.g. stu_2026_01"}
+                    placeholder="输入登录用户名"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                   />
                 </div>
-                <div className="field">
-                  <label htmlFor={`create-${role}-display-name`}>Display Name</label>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor={`create-${role}-display-name`}
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    姓名
+                  </label>
                   <input
                     id={`create-${role}-display-name`}
-                    className="input"
+                    className={INPUT_CLASS}
                     required
                     maxLength={128}
-                    placeholder={role === "teacher" ? "e.g. Coach Lin" : "e.g. Alice Zhang"}
+                    placeholder="输入显示姓名"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                   />
                 </div>
-                <div className="field">
-                  <label htmlFor={`create-${role}-password`}>
-                    Initial Password (optional, auto-generated if blank)
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor={`create-${role}-password`}
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    初始密码
                   </label>
                   <input
                     id={`create-${role}-password`}
                     type="password"
-                    className="input"
+                    className={INPUT_CLASS}
                     maxLength={128}
-                    placeholder="Leave blank to auto-generate"
+                    placeholder="留空则自动生成"
                     value={initialPassword}
                     onChange={(e) => setInitialPassword(e.target.value)}
                   />
@@ -421,73 +452,103 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
               </div>
 
               {role === "student" && activeClasses.length > 0 ? (
-                <div className="field">
-                  <label>Initial Class Enrollment (optional, 0..N classes)</label>
-                  <div className="row-actions">
-                    {activeClasses.map((cls) => (
-                      <label key={cls.id} className="checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={selectedClassIds.includes(cls.id)}
-                          onChange={() => toggleClassSelection(cls.id)}
-                        />
-                        <span>{cls.name}</span>
-                      </label>
-                    ))}
+                <div className="space-y-2">
+                  <div className="text-[13px] font-medium text-[var(--apple-ink)]">初始分班</div>
+                  <div className="flex flex-wrap gap-2">
+                    {activeClasses.map((cls) => {
+                      const checked = selectedClassIds.includes(cls.id);
+                      return (
+                        <label
+                          key={cls.id}
+                          className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                            checked
+                              ? "border-[var(--apple-blue)]/40 bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]"
+                              : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleClassSelection(cls.id)}
+                            className="accent-[var(--apple-blue)]"
+                          />
+                          <span>{cls.name}</span>
+                        </label>
+                      );
+                    })}
                   </div>
                 </div>
               ) : null}
 
-              <div className="row-actions">
-                <button
+              <div className="flex justify-end">
+                <AppleButton
                   type="submit"
-                  className="btn btn-primary"
+                  variant="primary"
+                  size="md"
                   disabled={submitting}
                   data-testid={`create-${role}-submit`}
                 >
-                  {submitting ? "Creating..." : `Create ${roleSingular}`}
-                </button>
+                  {submitting ? "创建中..." : role === "teacher" ? "创建教师" : "创建学生"}
+                </AppleButton>
               </div>
             </form>
-          </section>
+          </AppleCard>
 
-          <section className="card">
-            <h2 className="section-heading">
-              {roleLabel} ({currentData.users.length})
-            </h2>
+          <AppleCard>
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                  <Users className="h-4 w-4" strokeWidth={1.8} />
+                </span>
+                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                  {roleLabel}列表
+                </h2>
+              </div>
+              <AppleBadge tone="neutral">{currentData.users.length} 人</AppleBadge>
+            </div>
+
             {currentData.users.length === 0 ? (
-              <p className="muted-note">No {roleLabel.toLowerCase()} provisioned yet.</p>
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+              >
+                暂未创建{roleLabel}账号
+              </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[13px]">
                   <thead>
-                    <tr>
-                      <th>Username</th>
-                      <th>Display Name</th>
-                      <th>Classes</th>
-                      <th>Status</th>
-                      <th>Password</th>
-                      <th>Actions</th>
+                    <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                      <th className="px-3 py-2.5 whitespace-nowrap">用户名</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">姓名</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">所属班级</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">状态</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">密码状态</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">操作</th>
                     </tr>
                   </thead>
                   <tbody>
                     {currentData.users.map((member) => {
                       const isEditing = editingUserId === member.id;
                       return (
-                        <tr key={member.id} data-testid={`org-user-row-${member.username}`}>
-                          <td className="mono">
+                        <tr
+                          key={member.id}
+                          data-testid={`org-user-row-${member.username}`}
+                          className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
+                        >
+                          <td className="px-3 py-3 font-mono">
                             <Link
                               href={`/profile/${encodeURIComponent(member.username)}`}
-                              className="text-link"
+                              className="font-medium text-[var(--apple-blue)] hover:underline"
                             >
                               {member.username}
                             </Link>
                           </td>
-                          <td>
+                          <td className="px-3 py-3 text-[var(--apple-ink)]">
                             {isEditing ? (
                               <input
-                                aria-label="Edit display name"
-                                className="inline-input"
+                                aria-label="编辑姓名"
+                                className="h-8 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]"
                                 value={editDisplayName}
                                 onChange={(e) => setEditDisplayName(e.target.value)}
                               />
@@ -495,86 +556,86 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
                               member.display_name
                             )}
                           </td>
-                          <td>
+                          <td className="px-3 py-3">
                             {member.classes.length === 0 ? (
-                              <span className="muted-note">Unassigned</span>
+                              <span className="text-[13px] text-[var(--apple-ink-secondary)]">
+                                未分班
+                              </span>
                             ) : (
-                              <div className="row-actions">
+                              <div className="flex flex-wrap gap-1.5">
                                 {member.classes.map((cls) => (
-                                  <span
+                                  <AppleBadge
                                     key={cls.id}
-                                    className={`badge ${cls.status === "archived" ? "badge-warning" : "badge-accent"}`}
+                                    tone={cls.status === "archived" ? "orange" : "blue"}
                                   >
                                     {cls.name}
-                                  </span>
+                                  </AppleBadge>
                                 ))}
                               </div>
                             )}
                           </td>
-                          <td>
-                            <span
-                              className={`badge ${member.status === "active" ? "badge-success" : "badge-danger"}`}
-                            >
-                              {member.status}
-                            </span>
+                          <td className="px-3 py-3">
+                            <AppleBadge tone={member.status === "active" ? "green" : "red"}>
+                              {member.status === "active" ? "正常" : "已停用"}
+                            </AppleBadge>
                           </td>
-                          <td>
-                            <span
-                              className={`badge ${member.must_change_password ? "badge-warning" : ""}`}
-                            >
-                              {member.must_change_password ? "Must change" : "Set"}
-                            </span>
+                          <td className="px-3 py-3">
+                            <AppleBadge tone={member.must_change_password ? "orange" : "neutral"}>
+                              {member.must_change_password ? "待改密" : "已设置"}
+                            </AppleBadge>
                           </td>
-                          <td>
-                            <div className="row-actions">
+                          <td className="px-3 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               {isEditing ? (
                                 <>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-primary"
+                                  <AppleButton
+                                    variant="primary"
+                                    size="sm"
                                     disabled={submitting}
                                     onClick={() => void handleSaveDisplayName(member.id)}
                                   >
-                                    Save
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm"
+                                    保存
+                                  </AppleButton>
+                                  <AppleButton
+                                    variant="secondary"
+                                    size="sm"
                                     disabled={submitting}
                                     onClick={() => setEditingUserId(null)}
                                   >
-                                    Cancel
-                                  </button>
+                                    取消
+                                  </AppleButton>
                                 </>
                               ) : (
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
+                                <AppleButton
+                                  variant="secondary"
+                                  size="sm"
                                   disabled={submitting}
                                   onClick={() => {
                                     setEditingUserId(member.id);
                                     setEditDisplayName(member.display_name);
                                   }}
                                 >
-                                  Edit
-                                </button>
+                                  <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                  <span>编辑</span>
+                                </AppleButton>
                               )}
-                              <button
-                                type="button"
-                                className="btn btn-sm"
+                              <AppleButton
+                                variant="secondary"
+                                size="sm"
                                 disabled={submitting}
                                 onClick={() => void handleResetPassword(member)}
                               >
-                                Reset Password
-                              </button>
-                              <button
-                                type="button"
-                                className={`btn btn-sm ${member.status === "active" ? "btn-danger" : ""}`}
+                                <KeyRound className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                <span>重置密码</span>
+                              </AppleButton>
+                              <AppleButton
+                                variant={member.status === "active" ? "danger" : "secondary"}
+                                size="sm"
                                 disabled={submitting}
                                 onClick={() => void handleToggleStatus(member)}
                               >
-                                {member.status === "active" ? "Disable" : "Enable"}
-                              </button>
+                                {member.status === "active" ? "停用" : "启用"}
+                              </AppleButton>
                             </div>
                           </td>
                         </tr>
@@ -584,13 +645,11 @@ export function OrgUsersView({ role }: OrgUsersViewProps) {
                 </table>
               </div>
             )}
-          </section>
+          </AppleCard>
         </>
       ) : (
-        <section className="card" data-testid="org-context-loading">
-          Loading organization context...
-        </section>
+        <AppleCard data-testid="org-context-loading">正在加载机构数据...</AppleCard>
       )}
-    </div>
+    </motion.div>
   );
 }

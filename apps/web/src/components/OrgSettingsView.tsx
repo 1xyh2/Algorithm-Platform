@@ -1,12 +1,25 @@
 "use client";
 
+import { motion } from "motion/react";
+import {
+  Archive,
+  Download,
+  FileSearch,
+  Flag,
+  Gauge,
+  KeyRound,
+  RefreshCw,
+  ScrollText,
+  Upload,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
-  ApiClientError,
   createOrgExport,
   downloadOrgExportZip,
   fetchOrgAuditLogs,
@@ -17,28 +30,30 @@ import {
   fetchOrgImportTokens,
   fetchOrgPromotionRequests,
   fetchOrgQuotas,
+  getLocalizedApiError,
   isAbortError,
   triageOrgDataIssueReport,
   withdrawOrgEditProposal,
   withdrawOrgPromotionRequest,
 } from "@/lib/api-client";
 import { isFeatureEnabled } from "@/lib/feature-flags";
-import {
-  DATA_ISSUE_REASON_LABELS,
-  dataIssueStatusBadgeClass,
-  EDIT_PROPOSAL_TYPE_LABELS,
-  editProposalStatusBadgeClass,
-  promotionStatusBadgeClass,
-} from "@/lib/governance-domain";
+import { ROLE_LABELS_ZH } from "@/lib/navigation-spaces";
+import { formatBytesCompact } from "@/lib/system-health-domain";
 import type {
   AuditLogItem,
+  DataIssueReasonCategory,
   DataIssueReportItem,
+  DataIssueReportStatus,
   EditProposalItem,
+  EditProposalStatus,
+  EditProposalType,
   ImportApiTokenSummary,
   OrgContextResponse,
   OrgExportSummary,
   OrganizationQuotas,
   PromotionRequestItem,
+  PromotionRequestStatus,
+  UserRole,
 } from "@/lib/types";
 
 interface LoadedSettingsState {
@@ -62,6 +77,25 @@ interface LoadedAuditState {
 
 const AUDIT_PAGE_SIZE = 20;
 
+const INPUT_CLASS =
+  "h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
+
+const DATA_ISSUE_REASON_ZH: Record<DataIssueReasonCategory, string> = {
+  wrong_output: "预期输出有误",
+  invalid_input: "测试输入无效",
+  time_limit: "时间限制过紧",
+  spj_needed: "需要 SPJ 评测",
+  other: "其他数据问题",
+};
+
+const EDIT_PROPOSAL_TYPE_ZH: Record<EditProposalType, string> = {
+  statement: "题面修正",
+  limits: "时空限制",
+  tags: "算法标签",
+  testdata_note: "测试数据说明",
+  general: "通用元信息",
+};
+
 function formatDateTime(raw: string | null): string {
   if (!raw) {
     return "—";
@@ -71,24 +105,14 @@ function formatDateTime(raw: string | null): string {
   if (Number.isNaN(parsed.getTime())) {
     return raw;
   }
-  return parsed.toLocaleString();
+  return parsed.toLocaleString("zh-CN");
 }
 
-function formatBytes(bytes: number | null): string {
+function formatQuotaBytes(bytes: number | null): string {
   if (bytes === null) {
-    return "Unlimited";
+    return "无限制";
   }
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  const units = ["KiB", "MiB", "GiB", "TiB"];
-  let value = bytes / 1024;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  return `${value.toFixed(value >= 100 ? 0 : value >= 10 ? 1 : 2)} ${units[unitIndex]}`;
+  return formatBytesCompact(bytes);
 }
 
 function usagePercent(used: number, limit: number | null): number {
@@ -98,17 +122,64 @@ function usagePercent(used: number, limit: number | null): number {
   return Math.min(100, Math.round((used / limit) * 100));
 }
 
-function exportStatusBadgeClass(status: OrgExportSummary["status"]): string {
-  if (status === "ready") {
-    return "badge-success";
-  }
-  if (status === "failed") {
-    return "badge-danger";
-  }
-  if (status === "expired") {
-    return "";
-  }
-  return "badge-warning";
+function orgStatusMetaZh(status: string): { label: string; tone: "green" | "orange" | "red" } {
+  if (status === "active") return { label: "正常", tone: "green" };
+  if (status === "suspended") return { label: "已暂停", tone: "orange" };
+  return { label: "已归档", tone: "red" };
+}
+
+function exportStatusMetaZh(
+  status: OrgExportSummary["status"],
+): { label: string; tone: "green" | "orange" | "red" | "neutral" } {
+  if (status === "ready") return { label: "可下载", tone: "green" };
+  if (status === "failed") return { label: "失败", tone: "red" };
+  if (status === "expired") return { label: "已过期", tone: "neutral" };
+  if (status === "running") return { label: "生成中", tone: "orange" };
+  return { label: "排队中", tone: "orange" };
+}
+
+function promotionStatusMetaZh(
+  status: PromotionRequestStatus,
+): { label: string; tone: "green" | "orange" | "red" | "neutral" } {
+  if (status === "approved") return { label: "已通过", tone: "green" };
+  if (status === "pending") return { label: "待审核", tone: "orange" };
+  if (status === "rejected") return { label: "已拒绝", tone: "red" };
+  return { label: "已撤回", tone: "neutral" };
+}
+
+function proposalStatusMetaZh(
+  status: EditProposalStatus,
+): { label: string; tone: "green" | "orange" | "red" | "neutral" } {
+  if (status === "applied") return { label: "已应用", tone: "green" };
+  if (status === "pending") return { label: "待处理", tone: "orange" };
+  if (status === "rejected") return { label: "已拒绝", tone: "red" };
+  return { label: "已撤回", tone: "neutral" };
+}
+
+function reportStatusMetaZh(
+  status: DataIssueReportStatus,
+): { label: string; tone: "green" | "orange" | "red" | "neutral" } {
+  if (status === "open") return { label: "待处理", tone: "orange" };
+  if (status === "downgraded") return { label: "已退回草稿", tone: "red" };
+  if (status === "resolved") return { label: "已解决", tone: "green" };
+  return { label: "已驳回", tone: "neutral" };
+}
+
+function visibilityLabelZh(visibility: string): string {
+  if (visibility === "platform_public") return "平台公开";
+  if (visibility === "org_only") return "仅机构可见";
+  return "仅创建者可见";
+}
+
+function problemStatusLabelZh(status: string): string {
+  if (status === "published") return "已发布";
+  if (status === "draft") return "草稿";
+  if (status === "archived") return "已归档";
+  return status;
+}
+
+function actorRoleLabelZh(role: string): string {
+  return ROLE_LABELS_ZH[role as UserRole] ?? role;
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -241,7 +312,7 @@ export function OrgSettingsView() {
         ) {
           return;
         }
-        setError(err instanceof ApiClientError ? err.message : "Failed to load organization settings");
+        setError(getLocalizedApiError(err, "机构设置加载失败"));
         setLoading(false);
       }
     },
@@ -301,11 +372,11 @@ export function OrgSettingsView() {
         ) {
           return;
         }
-        setAuditError(err instanceof ApiClientError ? err.message : "Failed to load audit logs");
+        setAuditError(getLocalizedApiError(err, "审计日志加载失败"));
         setLoadingAudit(false);
       }
     },
-    [governanceEnabled, needsActingOrg, scopeKey, switchingOrg, targetOrgId, waitingForInitialOrg],
+    [needsActingOrg, scopeKey, switchingOrg, targetOrgId, waitingForInitialOrg],
   );
 
   useEffect(() => {
@@ -366,23 +437,17 @@ export function OrgSettingsView() {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
-      setStatusMessage(
-        `Queued organization export ${created.public_id.slice(0, 8)}. It will remain downloadable for 24 hours once ready.`,
-      );
+      setStatusMessage(`已创建数据导出任务 ${created.public_id.slice(0, 8)}，生成后 24 小时内可下载`);
       await loadSettings({ preserveVisible: true });
       if (epoch !== scopeEpochRef.current) {
         return;
       }
       await loadAuditLogs(auditPage, appliedAction, appliedTargetType);
     } catch (err: unknown) {
-      if (
-        controller.signal.aborted ||
-        epoch !== scopeEpochRef.current ||
-        isAbortError(err)
-      ) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to start export");
+      setActionError(getLocalizedApiError(err, "创建数据导出任务失败"));
     } finally {
       if (exportCreateCtrlRef.current === controller) {
         exportCreateCtrlRef.current = null;
@@ -412,14 +477,10 @@ export function OrgSettingsView() {
       triggerBlobDownload(blob, filename);
       await loadAuditLogs(auditPage, appliedAction, appliedTargetType);
     } catch (err: unknown) {
-      if (
-        controller.signal.aborted ||
-        epoch !== scopeEpochRef.current ||
-        isAbortError(err)
-      ) {
+      if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to download export ZIP");
+      setActionError(getLocalizedApiError(err, "下载导出包失败"));
     } finally {
       if (exportDownloadCtrlRef.current === controller) {
         exportDownloadCtrlRef.current = null;
@@ -459,7 +520,7 @@ export function OrgSettingsView() {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
-      setStatusMessage(`Withdrew promotion request #${req.id} for ${req.problem_code}.`);
+      setStatusMessage(`已撤回 ${req.problem_code} 的公开题库审核申请 #${req.id}`);
       await loadSettings({ preserveVisible: true });
       if (epoch !== scopeEpochRef.current) {
         return;
@@ -469,9 +530,7 @@ export function OrgSettingsView() {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      setActionError(
-        err instanceof ApiClientError ? err.message : "Failed to withdraw promotion request",
-      );
+      setActionError(getLocalizedApiError(err, "撤回申请失败"));
     } finally {
       if (governanceCtrlRef.current === controller) {
         governanceCtrlRef.current = null;
@@ -496,7 +555,7 @@ export function OrgSettingsView() {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current) {
         return;
       }
-      setStatusMessage(`Withdrew edit proposal #${prop.id} for ${prop.problem_code}.`);
+      setStatusMessage(`已撤回 ${prop.problem_code} 的修改建议 #${prop.id}`);
       await loadSettings({ preserveVisible: true });
       if (epoch !== scopeEpochRef.current) {
         return;
@@ -506,9 +565,7 @@ export function OrgSettingsView() {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      setActionError(
-        err instanceof ApiClientError ? err.message : "Failed to withdraw edit proposal",
-      );
+      setActionError(getLocalizedApiError(err, "撤回修改建议失败"));
     } finally {
       if (governanceCtrlRef.current === controller) {
         governanceCtrlRef.current = null;
@@ -538,8 +595,10 @@ export function OrgSettingsView() {
       }
       setStatusMessage(
         action === "downgrade"
-          ? `Downgraded ${rep.problem_code} to draft from report #${rep.id}.`
-          : `Marked report #${rep.id} as ${action === "resolve" ? "resolved" : "dismissed"}.`,
+          ? `已根据报错 #${rep.id} 将 ${rep.problem_code} 退回草稿`
+          : action === "resolve"
+            ? `已将报错 #${rep.id} 标记为已解决`
+            : `已驳回报错 #${rep.id}`,
       );
       await loadSettings({ preserveVisible: true });
       if (epoch !== scopeEpochRef.current) {
@@ -550,9 +609,7 @@ export function OrgSettingsView() {
       if (controller.signal.aborted || epoch !== scopeEpochRef.current || isAbortError(err)) {
         return;
       }
-      setActionError(
-        err instanceof ApiClientError ? err.message : "Failed to triage data issue report",
-      );
+      setActionError(getLocalizedApiError(err, "处理数据报错失败"));
     } finally {
       if (governanceCtrlRef.current === controller) {
         governanceCtrlRef.current = null;
@@ -564,614 +621,825 @@ export function OrgSettingsView() {
   };
 
   if (needsActingOrg) {
-    return <ActingOrgRequiredCard scopeLabel="Organization Settings" />;
+    return <ActingOrgRequiredCard />;
   }
 
   const quotas = visibleSettings?.quotas ?? null;
   const org = visibleSettings?.orgContext.organization ?? null;
+  const orgStatus = org ? orgStatusMetaZh(org.status) : null;
   const totalAuditPages = visibleAudit
     ? Math.max(1, Math.ceil(visibleAudit.total / visibleAudit.pageSize))
     : 1;
 
   return (
-    <div className="section-stack" data-testid="org-settings-view">
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">Organization Settings</h1>
-          <p className="page-subtitle">
-            {org
-              ? `${org.name} (${org.slug}) · Status: ${org.status}`
-              : "Review resource quotas, Import API tokens, 24-hour ZIP exports, and append-only audit logs."}
-          </p>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+      data-testid="org-settings-view"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+            设置与审计
+          </h1>
+          {org ? <AppleBadge tone="blue">{org.name}</AppleBadge> : null}
+          {orgStatus ? (
+            <AppleBadge tone={orgStatus.tone} data-testid="org-settings-status-badge">
+              {orgStatus.label}
+            </AppleBadge>
+          ) : null}
         </div>
-        {org ? (
-          <span
-            className={`badge ${
-              org.status === "active"
-                ? "badge-success"
-                : org.status === "suspended"
-                  ? "badge-warning"
-                  : "badge-danger"
-            }`}
-            data-testid="org-settings-status-badge"
-          >
-            {org.status}
-          </span>
-        ) : null}
       </div>
 
       {error || actionError ? (
-        <div className="alert alert-danger" role="alert">
+        <div
+          role="alert"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+        >
           {actionError ?? error}
         </div>
       ) : null}
 
       {statusMessage ? (
-        <div className="alert alert-success" role="status">
+        <div
+          role="status"
+          className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+        >
           {statusMessage}
         </div>
       ) : null}
 
-      <section className="card" data-testid="org-quotas-section">
-        <div className="card-header-row">
-          <h2 className="section-heading" style={{ marginBottom: 0 }}>
-            Resource Quotas &amp; Live Usage
-          </h2>
-          <button
-            type="button"
-            className="btn btn-sm"
+      <AppleCard data-testid="org-quotas-section">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+              <Gauge className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              资源配额与实时用量
+            </h2>
+          </div>
+          <AppleButton
+            variant="secondary"
+            size="sm"
             disabled={loading}
             onClick={() => void loadSettings({ preserveVisible: true })}
           >
-            Refresh
-          </button>
+            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>刷新</span>
+          </AppleButton>
         </div>
+
         {loading || !quotas ? (
-          <p className="muted-note">Loading organization quotas...</p>
+          <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载配额数据...</div>
         ) : (
-          <div className="card-grid" style={{ marginBottom: 0 }}>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {[
               {
                 key: "students",
-                label: "Students",
+                label: "学生名额",
                 used: quotas.students_count,
                 limit: quotas.max_students,
-                display: `${quotas.students_count} / ${quotas.max_students ?? "Unlimited"}`,
+                display: `${quotas.students_count} / ${quotas.max_students ?? "无限制"}`,
               },
               {
                 key: "teachers",
-                label: "Teachers",
+                label: "教师名额",
                 used: quotas.teachers_count,
                 limit: quotas.max_teachers,
-                display: `${quotas.teachers_count} / ${quotas.max_teachers ?? "Unlimited"}`,
+                display: `${quotas.teachers_count} / ${quotas.max_teachers ?? "无限制"}`,
               },
               {
                 key: "classes",
-                label: "Classes",
+                label: "班级数量",
                 used: quotas.classes_count,
                 limit: quotas.max_classes,
-                display: `${quotas.classes_count} / ${quotas.max_classes ?? "Unlimited"}`,
+                display: `${quotas.classes_count} / ${quotas.max_classes ?? "无限制"}`,
               },
               {
                 key: "storage",
-                label: "Storage",
+                label: "存储空间",
                 used: quotas.storage_used_bytes,
                 limit: quotas.max_storage_bytes,
-                display: `${formatBytes(quotas.storage_used_bytes)} / ${formatBytes(quotas.max_storage_bytes)}`,
+                display: `${formatQuotaBytes(quotas.storage_used_bytes)} / ${formatQuotaBytes(quotas.max_storage_bytes)}`,
               },
               {
                 key: "judge",
-                label: "Judge Concurrency",
+                label: "评测并发",
                 used: quotas.active_judge_inflight,
                 limit: quotas.max_concurrent_submissions,
-                display: `${quotas.active_judge_inflight} / ${quotas.max_concurrent_submissions ?? "Unlimited"}`,
+                display: `${quotas.active_judge_inflight} / ${quotas.max_concurrent_submissions ?? "无限制"}`,
               },
               {
                 key: "low",
-                label: "Test-Gen Concurrency",
+                label: "低优任务并发",
                 used: quotas.active_low_inflight,
                 limit: quotas.max_low_inflight,
-                display: `${quotas.active_low_inflight} / ${quotas.max_low_inflight ?? "Unlimited"}`,
+                display: `${quotas.active_low_inflight} / ${quotas.max_low_inflight ?? "无限制"}`,
               },
             ].map((item) => {
               const pct = usagePercent(item.used, item.limit);
-              const fillClass =
-                pct >= 95 ? "quota-bar-fill danger" : pct >= 80 ? "quota-bar-fill warning" : "quota-bar-fill";
+              const barColor =
+                pct >= 95
+                  ? "bg-[var(--apple-red)]"
+                  : pct >= 80
+                    ? "bg-[var(--apple-orange)]"
+                    : "bg-[var(--apple-blue)]";
               return (
                 <div
                   key={item.key}
-                  className="quota-metric-card"
                   data-testid={`org-quota-${item.key}`}
+                  className="rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4"
                 >
-                  <div className="stat-label">{item.label}</div>
-                  <div className="quota-metric-value mono">{item.display}</div>
-                  <div className="quota-bar-track" aria-hidden="true">
-                    <div className={fillClass} style={{ width: `${pct}%` }} />
+                  <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                    {item.label}
+                  </div>
+                  <div className="apple-tabular mt-1.5 font-mono text-[16px] font-semibold text-[var(--apple-ink)]">
+                    {item.display}
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--apple-surface-tertiary)]"
+                  >
+                    <div
+                      className={`h-full rounded-full transition-all ${barColor}`}
+                      style={{ width: `${pct}%` }}
+                    />
                   </div>
                 </div>
               );
             })}
           </div>
         )}
-      </section>
+      </AppleCard>
 
-      <section className="card" data-testid="org-exports-section">
-        <div className="card-header-row">
-          <div>
-            <h2 className="section-heading" style={{ marginBottom: 4 }}>
-              24-Hour Organization Data Exports (ZIP)
+      <AppleCard data-testid="org-exports-section">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+              <Archive className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              机构数据导出
             </h2>
-            <p className="muted-note" style={{ margin: 0 }}>
-              Exports include organization metadata, classes, safe user profiles (no password hashes),
-              Problem Importer v1 bundles, attendance, and submission history. Downloads expire after 24 hours.
-            </p>
+            <AppleBadge tone="neutral">24 小时有效</AppleBadge>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
+          <AppleButton
+            variant="primary"
+            size="md"
             disabled={creatingExport || loading || org?.status !== "active"}
             data-testid="org-export-create-btn"
             onClick={() => void handleCreateExport()}
           >
-            {creatingExport ? "Queueing..." : "Generate ZIP Export"}
-          </button>
+            <Download className="h-4 w-4" strokeWidth={1.8} />
+            <span>{creatingExport ? "排队中..." : "生成数据导出包"}</span>
+          </AppleButton>
         </div>
 
         {loading || !visibleSettings ? (
-          <p className="muted-note">Loading exports...</p>
+          <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载导出记录...</div>
         ) : visibleSettings.exports.length === 0 ? (
-          <p className="muted-note">No exports generated yet.</p>
+          <div
+            data-ui-state="empty"
+            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+          >
+            暂未生成数据导出包
+          </div>
         ) : (
-          <div className="table-wrap">
-            <table className="data-table" data-testid="org-exports-table">
+          <div className="overflow-x-auto">
+            <table
+              className="w-full border-collapse text-left text-[13px]"
+              data-testid="org-exports-table"
+            >
               <thead>
-                <tr>
-                  <th>Export ID</th>
-                  <th>Status</th>
-                  <th>Size</th>
-                  <th>SHA-256</th>
-                  <th>Created</th>
-                  <th>Expires</th>
-                  <th>Action</th>
+                <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                  <th className="px-3 py-2.5 whitespace-nowrap">导出编号</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">状态</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">大小</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">校验摘要</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">创建时间</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">过期时间</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">操作</th>
                 </tr>
               </thead>
               <tbody>
-                {visibleSettings.exports.map((exp) => (
-                  <tr key={exp.public_id} data-testid={`org-export-row-${exp.public_id}`}>
-                    <td className="mono">{exp.public_id.slice(0, 8)}</td>
-                    <td>
-                      <span
-                        className={`badge ${exportStatusBadgeClass(exp.status)}`}
-                        data-testid={`org-export-status-${exp.public_id}`}
-                      >
-                        {exp.status}
-                      </span>
-                    </td>
-                    <td className="mono">{exp.size_bytes !== null ? formatBytes(exp.size_bytes) : "—"}</td>
-                    <td className="mono" title={exp.sha256 ?? undefined}>
-                      {exp.sha256 ? `${exp.sha256.slice(0, 12)}…` : "—"}
-                    </td>
-                    <td>{formatDateTime(exp.created_at)}</td>
-                    <td>{formatDateTime(exp.expires_at)}</td>
-                    <td>
-                      {exp.status === "ready" ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          disabled={downloadingExportId === exp.public_id}
-                          data-testid={`org-export-download-${exp.public_id}`}
-                          onClick={() => void handleDownloadExport(exp)}
+                {visibleSettings.exports.map((exp) => {
+                  const statusMeta = exportStatusMetaZh(exp.status);
+                  return (
+                    <tr
+                      key={exp.public_id}
+                      data-testid={`org-export-row-${exp.public_id}`}
+                      className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
+                    >
+                      <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)]">
+                        {exp.public_id.slice(0, 8)}
+                      </td>
+                      <td className="px-3 py-3">
+                        <AppleBadge
+                          tone={statusMeta.tone}
+                          data-testid={`org-export-status-${exp.public_id}`}
                         >
-                          {downloadingExportId === exp.public_id ? "Downloading..." : "Download ZIP"}
-                        </button>
-                      ) : exp.status === "failed" ? (
-                        <span className="muted-note">{exp.error_message ?? "Export failed"}</span>
-                      ) : (
-                        <span className="muted-note">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                          {statusMeta.label}
+                        </AppleBadge>
+                      </td>
+                      <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                        {exp.size_bytes !== null ? formatBytesCompact(exp.size_bytes) : "—"}
+                      </td>
+                      <td
+                        className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]"
+                        title={exp.sha256 ?? undefined}
+                      >
+                        {exp.sha256 ? `${exp.sha256.slice(0, 12)}…` : "—"}
+                      </td>
+                      <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                        {formatDateTime(exp.created_at)}
+                      </td>
+                      <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                        {formatDateTime(exp.expires_at)}
+                      </td>
+                      <td className="px-3 py-3">
+                        {exp.status === "ready" ? (
+                          <AppleButton
+                            variant="primary"
+                            size="sm"
+                            disabled={downloadingExportId === exp.public_id}
+                            data-testid={`org-export-download-${exp.public_id}`}
+                            onClick={() => void handleDownloadExport(exp)}
+                          >
+                            <Download className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            <span>
+                              {downloadingExportId === exp.public_id ? "下载中..." : "下载导出包"}
+                            </span>
+                          </AppleButton>
+                        ) : exp.status === "failed" ? (
+                          <span className="text-[12px] text-[var(--apple-red)]">
+                            {exp.error_message ?? "导出失败"}
+                          </span>
+                        ) : (
+                          <span className="text-[var(--apple-ink-tertiary)]">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
-      </section>
+      </AppleCard>
 
-      <section className="card" data-testid="org-settings-tokens-section">
-        <div className="card-header-row">
-          <h2 className="section-heading" style={{ marginBottom: 0 }}>
-            Import API Tokens ({visibleSettings?.tokens.length ?? 0})
-          </h2>
-          <Link href="/org/import-tokens" className="btn btn-sm">
-            Manage Import Tokens
+      <AppleCard data-testid="org-settings-tokens-section">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+              <KeyRound className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              导入令牌
+            </h2>
+            <AppleBadge tone="neutral">{visibleSettings?.tokens.length ?? 0} 个</AppleBadge>
+          </div>
+          <Link
+            href="/org/import-tokens"
+            className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
+          >
+            管理导入令牌
           </Link>
         </div>
+
         {loading || !visibleSettings ? (
-          <p className="muted-note">Loading import tokens...</p>
+          <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载导入令牌...</div>
         ) : visibleSettings.tokens.length === 0 ? (
-          <p className="muted-note">No Import API tokens issued for this organization yet.</p>
+          <div
+            data-ui-state="empty"
+            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+          >
+            暂未签发导入令牌
+          </div>
         ) : (
-          <div className="table-wrap">
-            <table className="data-table">
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-[13px]">
               <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Prefix</th>
-                  <th>Default Visibility</th>
-                  <th>Status</th>
-                  <th>Last Used</th>
+                <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                  <th className="px-3 py-2.5">名称</th>
+                  <th className="px-3 py-2.5">令牌前缀</th>
+                  <th className="px-3 py-2.5">默认可见范围</th>
+                  <th className="px-3 py-2.5">状态</th>
+                  <th className="px-3 py-2.5">最近使用</th>
                 </tr>
               </thead>
               <tbody>
                 {visibleSettings.tokens.slice(0, 5).map((tok) => (
-                  <tr key={tok.id}>
-                    <td>{tok.name}</td>
-                    <td className="mono">{tok.token_prefix}…</td>
-                    <td className="mono">{tok.default_visibility}</td>
-                    <td>
-                      <span
-                        className={`badge ${tok.status === "active" ? "badge-success" : "badge-danger"}`}
-                      >
-                        {tok.status}
-                      </span>
+                  <tr
+                    key={tok.id}
+                    className="border-b border-[var(--apple-glass-border)] last:border-b-0"
+                  >
+                    <td className="px-3 py-3 font-medium text-[var(--apple-ink)]">{tok.name}</td>
+                    <td className="px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                      {tok.token_prefix}…
                     </td>
-                    <td>{formatDateTime(tok.last_used_at)}</td>
+                    <td className="px-3 py-3">
+                      <AppleBadge tone="neutral">
+                        {visibilityLabelZh(tok.default_visibility)}
+                      </AppleBadge>
+                    </td>
+                    <td className="px-3 py-3">
+                      <AppleBadge
+                        tone={
+                          tok.status === "active"
+                            ? "green"
+                            : tok.status === "expired"
+                              ? "orange"
+                              : "red"
+                        }
+                      >
+                        {tok.status === "active"
+                          ? "生效中"
+                          : tok.status === "expired"
+                            ? "已过期"
+                            : "已吊销"}
+                      </AppleBadge>
+                    </td>
+                    <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                      {tok.last_used_at ? formatDateTime(tok.last_used_at) : "尚未使用"}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
-      </section>
+      </AppleCard>
 
       {governanceEnabled ? (
         <>
-          <section className="card" data-testid="org-promotions-section">
-            <div className="card-header-row">
-              <h2 className="section-heading" style={{ marginBottom: 0 }}>
-                Promotion Requests ({visibleSettings?.promotions.length ?? 0})
-              </h2>
-              <Link href="/teach/problems" className="btn btn-sm">
-                Submit from Teaching Problems
+          <AppleCard data-testid="org-promotions-section">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <Upload className="h-4 w-4" strokeWidth={1.8} />
+                </span>
+                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                  公开题库审核申请
+                </h2>
+                <AppleBadge tone="neutral">{visibleSettings?.promotions.length ?? 0} 条</AppleBadge>
+              </div>
+              <Link
+                href="/teach/problems"
+                className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
+              >
+                前往题库管理
               </Link>
             </div>
+
             {loading || !visibleSettings ? (
-              <p className="muted-note">Loading promotion requests...</p>
+              <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载审核申请...</div>
             ) : visibleSettings.promotions.length === 0 ? (
-              <p className="muted-note">No promotion requests submitted by this organization yet.</p>
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+              >
+                暂无公开题库审核申请
+              </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table" data-testid="org-promotions-table">
+              <div className="overflow-x-auto">
+                <table
+                  className="w-full border-collapse text-left text-[13px]"
+                  data-testid="org-promotions-table"
+                >
                   <thead>
-                    <tr>
-                      <th>ID</th>
-                      <th>Problem</th>
-                      <th>Requester</th>
-                      <th>Status</th>
-                      <th>Note</th>
-                      <th>Created</th>
-                      <th>Action</th>
+                    <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                      <th className="px-3 py-2.5">ID</th>
+                      <th className="px-3 py-2.5">题目</th>
+                      <th className="px-3 py-2.5">申请人</th>
+                      <th className="px-3 py-2.5">状态</th>
+                      <th className="px-3 py-2.5">备注</th>
+                      <th className="px-3 py-2.5">提交时间</th>
+                      <th className="px-3 py-2.5">操作</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleSettings.promotions.map((req) => (
-                      <tr key={req.id} data-testid={`org-promotion-row-${req.id}`}>
-                        <td className="mono">#{req.id}</td>
-                        <td>
-                          <Link href={`/problems/${req.problem_code}`} className="text-link">
-                            <span className="mono">{req.problem_code}</span> · {req.problem_title}
-                          </Link>
-                        </td>
-                        <td className="mono">{req.requested_by_username ?? `#${req.requested_by}`}</td>
-                        <td>
-                          <span className={`badge ${promotionStatusBadgeClass(req.status)}`}>
-                            {req.status}
-                          </span>
-                        </td>
-                        <td>{req.review_note ?? req.request_note ?? "—"}</td>
-                        <td>{formatDateTime(req.created_at)}</td>
-                        <td>
-                          {req.status === "pending" ? (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              disabled={governanceBusyKey === `promo:${req.id}`}
-                              data-testid={`org-withdraw-promotion-${req.id}`}
-                              onClick={() => void handleWithdrawPromotion(req)}
+                    {visibleSettings.promotions.map((req) => {
+                      const statusMeta = promotionStatusMetaZh(req.status);
+                      return (
+                        <tr
+                          key={req.id}
+                          data-testid={`org-promotion-row-${req.id}`}
+                          className="border-b border-[var(--apple-glass-border)] last:border-b-0"
+                        >
+                          <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                            #{req.id}
+                          </td>
+                          <td className="px-3 py-3">
+                            <Link
+                              href={`/problems/${req.problem_code}`}
+                              className="font-medium text-[var(--apple-blue)] hover:underline"
                             >
-                              Withdraw
-                            </button>
-                          ) : (
-                            <span className="muted-note">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                              <span className="font-mono">{req.problem_code}</span> ·{" "}
+                              {req.problem_title}
+                            </Link>
+                          </td>
+                          <td className="px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                            {req.requested_by_username ?? `#${req.requested_by}`}
+                          </td>
+                          <td className="px-3 py-3">
+                            <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                          </td>
+                          <td className="px-3 py-3 text-[var(--apple-ink-secondary)]">
+                            {req.review_note ?? req.request_note ?? "—"}
+                          </td>
+                          <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                            {formatDateTime(req.created_at)}
+                          </td>
+                          <td className="px-3 py-3">
+                            {req.status === "pending" ? (
+                              <AppleButton
+                                variant="danger"
+                                size="sm"
+                                disabled={governanceBusyKey === `promo:${req.id}`}
+                                data-testid={`org-withdraw-promotion-${req.id}`}
+                                onClick={() => void handleWithdrawPromotion(req)}
+                              >
+                                撤回
+                              </AppleButton>
+                            ) : (
+                              <span className="text-[var(--apple-ink-tertiary)]">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
-          </section>
+          </AppleCard>
 
-          <section className="card" data-testid="org-proposals-section">
-            <div className="card-header-row">
-              <h2 className="section-heading" style={{ marginBottom: 0 }}>
-                Platform Public Edit Proposals ({visibleSettings?.proposals.length ?? 0})
+          <AppleCard data-testid="org-proposals-section">
+            <div className="mb-4 flex items-center gap-2.5">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                <FileSearch className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                公共题库修改建议
               </h2>
+              <AppleBadge tone="neutral">{visibleSettings?.proposals.length ?? 0} 条</AppleBadge>
             </div>
+
             {loading || !visibleSettings ? (
-              <p className="muted-note">Loading edit proposals...</p>
+              <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载修改建议...</div>
             ) : visibleSettings.proposals.length === 0 ? (
-              <p className="muted-note">No edit proposals submitted for promoted problems yet.</p>
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+              >
+                暂无公共题库修改建议
+              </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table" data-testid="org-proposals-table">
+              <div className="overflow-x-auto">
+                <table
+                  className="w-full border-collapse text-left text-[13px]"
+                  data-testid="org-proposals-table"
+                >
                   <thead>
-                    <tr>
-                      <th>ID</th>
-                      <th>Problem</th>
-                      <th>Type</th>
-                      <th>Summary</th>
-                      <th>Status</th>
-                      <th>Action</th>
+                    <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                      <th className="px-3 py-2.5">ID</th>
+                      <th className="px-3 py-2.5">题目</th>
+                      <th className="px-3 py-2.5">类型</th>
+                      <th className="px-3 py-2.5">摘要</th>
+                      <th className="px-3 py-2.5">状态</th>
+                      <th className="px-3 py-2.5">操作</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleSettings.proposals.map((prop) => (
-                      <tr key={prop.id} data-testid={`org-proposal-row-${prop.id}`}>
-                        <td className="mono">#{prop.id}</td>
-                        <td className="mono">{prop.problem_code}</td>
-                        <td>
-                          <span className="badge badge-accent">
-                            {EDIT_PROPOSAL_TYPE_LABELS[prop.proposal_type]}
-                          </span>
-                        </td>
-                        <td>{prop.summary}</td>
-                        <td>
-                          <span className={`badge ${editProposalStatusBadgeClass(prop.status)}`}>
-                            {prop.status}
-                          </span>
-                        </td>
-                        <td>
-                          {prop.status === "pending" ? (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              disabled={governanceBusyKey === `prop:${prop.id}`}
-                              data-testid={`org-withdraw-proposal-${prop.id}`}
-                              onClick={() => void handleWithdrawProposal(prop)}
-                            >
-                              Withdraw
-                            </button>
-                          ) : (
-                            <span className="muted-note">{prop.review_note ?? "—"}</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {visibleSettings.proposals.map((prop) => {
+                      const statusMeta = proposalStatusMetaZh(prop.status);
+                      return (
+                        <tr
+                          key={prop.id}
+                          data-testid={`org-proposal-row-${prop.id}`}
+                          className="border-b border-[var(--apple-glass-border)] last:border-b-0"
+                        >
+                          <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                            #{prop.id}
+                          </td>
+                          <td className="px-3 py-3 font-mono font-medium text-[var(--apple-ink)]">
+                            {prop.problem_code}
+                          </td>
+                          <td className="px-3 py-3">
+                            <AppleBadge tone="blue">
+                              {EDIT_PROPOSAL_TYPE_ZH[prop.proposal_type]}
+                            </AppleBadge>
+                          </td>
+                          <td className="px-3 py-3 text-[var(--apple-ink)]">{prop.summary}</td>
+                          <td className="px-3 py-3">
+                            <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                          </td>
+                          <td className="px-3 py-3">
+                            {prop.status === "pending" ? (
+                              <AppleButton
+                                variant="danger"
+                                size="sm"
+                                disabled={governanceBusyKey === `prop:${prop.id}`}
+                                data-testid={`org-withdraw-proposal-${prop.id}`}
+                                onClick={() => void handleWithdrawProposal(prop)}
+                              >
+                                撤回
+                              </AppleButton>
+                            ) : (
+                              <span className="text-[12px] text-[var(--apple-ink-secondary)]">
+                                {prop.review_note ?? "—"}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
-          </section>
+          </AppleCard>
 
-          <section className="card" data-testid="org-data-reports-section">
-            <div className="card-header-row">
-              <h2 className="section-heading" style={{ marginBottom: 0 }}>
-                Organization Data Issue Reports ({visibleSettings?.reports.length ?? 0})
+          <AppleCard data-testid="org-data-reports-section">
+            <div className="mb-4 flex items-center gap-2.5">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                <Flag className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                机构数据报错
               </h2>
+              <AppleBadge tone="neutral">{visibleSettings?.reports.length ?? 0} 条</AppleBadge>
             </div>
+
             {loading || !visibleSettings ? (
-              <p className="muted-note">Loading data issue reports...</p>
+              <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载数据报错...</div>
             ) : visibleSettings.reports.length === 0 ? (
-              <p className="muted-note">No test data issue reports for organization problems.</p>
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+              >
+                暂无机构题目数据报错
+              </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table" data-testid="org-data-reports-table">
+              <div className="overflow-x-auto">
+                <table
+                  className="w-full border-collapse text-left text-[13px]"
+                  data-testid="org-data-reports-table"
+                >
                   <thead>
-                    <tr>
-                      <th>ID</th>
-                      <th>Problem</th>
-                      <th>Submission</th>
-                      <th>Reason</th>
-                      <th>Description</th>
-                      <th>Status</th>
-                      <th>Actions</th>
+                    <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                      <th className="px-3 py-2.5">ID</th>
+                      <th className="px-3 py-2.5">题目</th>
+                      <th className="px-3 py-2.5">提交记录</th>
+                      <th className="px-3 py-2.5">原因</th>
+                      <th className="px-3 py-2.5">详情</th>
+                      <th className="px-3 py-2.5">状态</th>
+                      <th className="px-3 py-2.5">操作</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleSettings.reports.map((rep) => (
-                      <tr key={rep.id} data-testid={`org-report-row-${rep.id}`}>
-                        <td className="mono">#{rep.id}</td>
-                        <td>
-                          <span className="mono">{rep.problem_code}</span> ({rep.problem_status})
-                        </td>
-                        <td className="mono">#{rep.submission_id}</td>
-                        <td>
-                          <span className="badge badge-warning">
-                            {DATA_ISSUE_REASON_LABELS[rep.reason_category]}
-                          </span>
-                        </td>
-                        <td>{rep.description}</td>
-                        <td>
-                          <span className={`badge ${dataIssueStatusBadgeClass(rep.status)}`}>
-                            {rep.status}
-                          </span>
-                        </td>
-                        <td>
-                          {rep.status === "open" ? (
-                            <div className="row-actions">
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-danger"
-                                disabled={governanceBusyKey === `rep:${rep.id}`}
-                                data-testid={`org-downgrade-report-${rep.id}`}
-                                onClick={() => void handleOrgReportTriage(rep, "downgrade")}
-                              >
-                                Downgrade
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-primary"
-                                disabled={governanceBusyKey === `rep:${rep.id}`}
-                                data-testid={`org-resolve-report-${rep.id}`}
-                                onClick={() => void handleOrgReportTriage(rep, "resolve")}
-                              >
-                                Resolve
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                disabled={governanceBusyKey === `rep:${rep.id}`}
-                                data-testid={`org-dismiss-report-${rep.id}`}
-                                onClick={() => void handleOrgReportTriage(rep, "dismiss")}
-                              >
-                                Dismiss
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="muted-note">{rep.resolution_note ?? "—"}</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {visibleSettings.reports.map((rep) => {
+                      const statusMeta = reportStatusMetaZh(rep.status);
+                      return (
+                        <tr
+                          key={rep.id}
+                          data-testid={`org-report-row-${rep.id}`}
+                          className="border-b border-[var(--apple-glass-border)] last:border-b-0"
+                        >
+                          <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                            #{rep.id}
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="font-mono font-medium text-[var(--apple-ink)]">
+                              {rep.problem_code}
+                            </span>{" "}
+                            <AppleBadge tone="neutral">
+                              {problemStatusLabelZh(rep.problem_status)}
+                            </AppleBadge>
+                          </td>
+                          <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                            #{rep.submission_id}
+                          </td>
+                          <td className="px-3 py-3">
+                            <AppleBadge tone="orange">
+                              {DATA_ISSUE_REASON_ZH[rep.reason_category]}
+                            </AppleBadge>
+                          </td>
+                          <td className="max-w-[260px] px-3 py-3 text-[var(--apple-ink)]">
+                            {rep.description}
+                          </td>
+                          <td className="px-3 py-3">
+                            <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                          </td>
+                          <td className="px-3 py-3">
+                            {rep.status === "open" ? (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <AppleButton
+                                  variant="danger"
+                                  size="sm"
+                                  disabled={governanceBusyKey === `rep:${rep.id}`}
+                                  data-testid={`org-downgrade-report-${rep.id}`}
+                                  onClick={() => void handleOrgReportTriage(rep, "downgrade")}
+                                >
+                                  退回草稿
+                                </AppleButton>
+                                <AppleButton
+                                  variant="primary"
+                                  size="sm"
+                                  disabled={governanceBusyKey === `rep:${rep.id}`}
+                                  data-testid={`org-resolve-report-${rep.id}`}
+                                  onClick={() => void handleOrgReportTriage(rep, "resolve")}
+                                >
+                                  标记解决
+                                </AppleButton>
+                                <AppleButton
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={governanceBusyKey === `rep:${rep.id}`}
+                                  data-testid={`org-dismiss-report-${rep.id}`}
+                                  onClick={() => void handleOrgReportTriage(rep, "dismiss")}
+                                >
+                                  驳回
+                                </AppleButton>
+                              </div>
+                            ) : (
+                              <span className="text-[12px] text-[var(--apple-ink-secondary)]">
+                                {rep.resolution_note ?? "—"}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
-          </section>
+          </AppleCard>
         </>
       ) : null}
 
-      <section className="card" data-testid="org-audit-logs-section">
-        <div className="card-header-row">
-          <div>
-            <h2 className="section-heading" style={{ marginBottom: 4 }}>
-              Organization Audit Log (Read-Only)
+      <AppleCard data-testid="org-audit-logs-section">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+              <ScrollText className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              机构审计日志
             </h2>
-            <p className="muted-note" style={{ margin: 0 }}>
-              Append-only record of every privileged action in this organization, including Platform
-              Super Admin cross-organization operations.
-            </p>
+            <AppleBadge tone="neutral">只读</AppleBadge>
           </div>
         </div>
 
         <form
-          className="form-grid"
-          style={{ marginBottom: 14 }}
+          className="mb-4 grid grid-cols-1 items-end gap-3 md:grid-cols-3"
           onSubmit={handleAuditFilterSubmit}
         >
-          <div className="field">
-            <label htmlFor="org-audit-action-filter">Action</label>
+          <div className="space-y-1.5">
+            <label
+              htmlFor="org-audit-action-filter"
+              className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+            >
+              操作标识
+            </label>
             <input
               id="org-audit-action-filter"
-              className="input mono"
-              placeholder="e.g. org.quotas_updated"
+              className={`${INPUT_CLASS} font-mono`}
+              placeholder="输入操作编码"
               value={auditActionInput}
               onChange={(e) => setAuditActionInput(e.target.value)}
             />
           </div>
-          <div className="field">
-            <label htmlFor="org-audit-target-type-filter">Target Type</label>
+          <div className="space-y-1.5">
+            <label
+              htmlFor="org-audit-target-type-filter"
+              className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+            >
+              目标类型
+            </label>
             <input
               id="org-audit-target-type-filter"
-              className="input mono"
-              placeholder="e.g. organization, user, problem"
+              className={`${INPUT_CLASS} font-mono`}
+              placeholder="输入目标类型"
               value={auditTargetTypeInput}
               onChange={(e) => setAuditTargetTypeInput(e.target.value)}
             />
           </div>
-          <div className="field" style={{ justifyContent: "flex-end" }}>
-            <div className="row-actions">
-              <button type="submit" className="btn btn-primary btn-sm">
-                Filter
-              </button>
-              <button type="button" className="btn btn-sm" onClick={handleAuditFilterReset}>
-                Reset
-              </button>
-            </div>
+          <div className="flex items-center gap-2">
+            <AppleButton type="submit" variant="primary" size="sm">
+              筛选
+            </AppleButton>
+            <AppleButton variant="secondary" size="sm" onClick={handleAuditFilterReset}>
+              重置
+            </AppleButton>
           </div>
         </form>
 
         {auditError ? (
-          <div className="alert alert-danger" role="alert">
+          <div
+            role="alert"
+            className="mb-4 rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-red)]"
+          >
             {auditError}
           </div>
         ) : null}
 
         {loadingAudit || !visibleAudit ? (
-          <p className="muted-note">Loading audit logs...</p>
+          <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载审计日志...</div>
         ) : visibleAudit.items.length === 0 ? (
-          <p className="muted-note">No audit events match the current filter.</p>
+          <div
+            data-ui-state="empty"
+            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+          >
+            暂无匹配的审计记录
+          </div>
         ) : (
           <>
-            <div className="table-wrap">
-              <table className="data-table" data-testid="org-audit-logs-table">
+            <div className="overflow-x-auto">
+              <table
+                className="w-full border-collapse text-left text-[13px]"
+                data-testid="org-audit-logs-table"
+              >
                 <thead>
-                  <tr>
-                    <th>Time</th>
-                    <th>Actor</th>
-                    <th>Action</th>
-                    <th>Target</th>
-                    <th>Summary</th>
-                    <th>IP</th>
+                  <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                    <th className="px-3 py-2.5 whitespace-nowrap">时间</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">操作者</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">操作</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">目标</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">详情摘要</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">来源 IP</th>
                   </tr>
                 </thead>
                 <tbody>
                   {visibleAudit.items.map((row) => (
-                    <tr key={row.id} data-testid={`org-audit-row-${row.id}`}>
-                      <td>{formatDateTime(row.created_at)}</td>
-                      <td>
-                        <div className="row-actions">
-                          <span className="mono">{row.actor_username ?? `#${row.actor_user_id}`}</span>
-                          <span
-                            className={`badge ${row.actor_role === "super_admin" ? "badge-warning" : ""}`}
-                          >
-                            {row.actor_role}
+                    <tr
+                      key={row.id}
+                      data-testid={`org-audit-row-${row.id}`}
+                      className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
+                    >
+                      <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                        {formatDateTime(row.created_at)}
+                      </td>
+                      <td className="px-3 py-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[var(--apple-ink)]">
+                            {row.actor_username ?? `#${row.actor_user_id}`}
                           </span>
+                          <AppleBadge tone={row.actor_role === "super_admin" ? "orange" : "neutral"}>
+                            {actorRoleLabelZh(row.actor_role)}
+                          </AppleBadge>
                         </div>
                       </td>
-                      <td className="mono">{row.action}</td>
-                      <td className="mono">
-                        {row.target_type ? `${row.target_type}${row.target_id ? `:${row.target_id}` : ""}` : "—"}
+                      <td className="px-3 py-3 font-mono text-[12px] text-[var(--apple-ink)]">
+                        {row.action}
                       </td>
-                      <td className="mono" style={{ maxWidth: 280, wordBreak: "break-word" }}>
+                      <td className="px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                        {row.target_type
+                          ? `${row.target_type}${row.target_id ? `:${row.target_id}` : ""}`
+                          : "—"}
+                      </td>
+                      <td className="max-w-[280px] break-words px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                         {JSON.stringify(row.summary_json)}
                       </td>
-                      <td className="mono">{row.ip_address ?? "—"}</td>
+                      <td className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                        {row.ip_address ?? "—"}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
 
-            <div className="card-header-row" style={{ marginTop: 12, marginBottom: 0 }}>
-              <span className="muted-note">
-                Showing page {visibleAudit.page} of {totalAuditPages} ({visibleAudit.total} events)
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <span className="apple-tabular text-[13px] text-[var(--apple-ink-secondary)]">
+                第 {visibleAudit.page} / {totalAuditPages} 页 · 共 {visibleAudit.total} 条
               </span>
-              <div className="row-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm"
+              <div className="flex items-center gap-2">
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
                   disabled={visibleAudit.page <= 1 || loadingAudit}
                   onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
                 >
-                  Previous
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
+                  上一页
+                </AppleButton>
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
                   disabled={visibleAudit.page >= totalAuditPages || loadingAudit}
                   onClick={() => setAuditPage((p) => p + 1)}
                 >
-                  Next
-                </button>
+                  下一页
+                </AppleButton>
               </div>
             </div>
           </>
         )}
-      </section>
-    </div>
+      </AppleCard>
+    </motion.div>
   );
 }
