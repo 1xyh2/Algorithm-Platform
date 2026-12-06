@@ -209,7 +209,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await page.reload();
   const orgARow = page.getByTestId(`admin-org-row-${orgASlug}`);
   await expect(orgARow).toBeVisible();
-  await orgARow.getByRole("button", { name: "Enter Context" }).click();
+  await orgARow.getByRole("button", { name: "进入机构视角" }).click();
   const banner = page.getByTestId("acting-org-banner");
   await expect(banner).toContainText(orgAName);
 
