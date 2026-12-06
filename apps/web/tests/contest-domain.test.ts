@@ -7,6 +7,7 @@ import {
   defaultContestLabel,
   defaultWrongPenaltyForMode,
   formatContestCountdown,
+  formatContestCountdownZh,
   validateContestWindowClient,
 } from "../src/lib/contest-domain.ts";
 
@@ -39,6 +40,10 @@ test("countdown formatting handles hours, days, and elapsed targets", () => {
   assert.equal(formatContestCountdown("2026-12-05T11:30:05Z", base), "01:30:05");
   assert.equal(formatContestCountdown("2026-12-07T11:00:00Z", base), "2d 01:00:00");
   assert.equal(formatContestCountdown("2026-12-05T09:00:00Z", base), "00:00:00");
+  assert.equal(formatContestCountdownZh("2026-12-05T11:30:05Z", base), "01:30:05");
+  assert.equal(formatContestCountdownZh("2026-12-07T10:10:00Z", base), "2天 00:10:00");
+  assert.equal(formatContestCountdownZh("2026-12-05T09:00:00Z", base), "00:00:00");
+  assert.equal(formatContestCountdownZh("invalid", base), "-");
 });
 
 test("non-private contest problem warnings flag platform_public and org_only while sparing private", () => {

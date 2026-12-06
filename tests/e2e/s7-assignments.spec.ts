@@ -77,9 +77,8 @@ test("Teacher creates & publishes Assignment -> Student solves via Problem Bank 
     await loginViaUi(teacherPage, TEACHER_USERNAME, DEFAULT_PASSWORD);
     await expect(teacherPage).toHaveURL(/\/teach$/);
 
-    for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
-      await expect(teacherPage.locator(`nav a[href="${href}"]`)).toBeVisible();
-    }
+    const teacherNav = teacherPage.getByRole("navigation", { name: "主导航" });
+    await expect(teacherNav.locator('a[href="/teach/assignments"]')).toBeVisible();
 
     await teacherPage.goto("/teach/assignments");
     await expect(teacherPage.getByTestId("teach-assignments-view")).toBeVisible();
@@ -116,16 +115,24 @@ test("Teacher creates & publishes Assignment -> Student solves via Problem Bank 
 
     await loginViaUi(studentPage, STUDENT_USERNAME, DEFAULT_PASSWORD);
     await expect(studentPage).toHaveURL(/\/dashboard$/);
+    const studentNav = studentPage.getByRole("navigation", { name: "主导航" });
+    for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
+      await expect(studentNav.locator(`a[href="${href}"]`)).toBeVisible();
+    }
 
     await studentPage.goto("/assignments");
-    await expect(studentPage.getByTestId(`student-assignment-card-${assignmentId}`)).toBeVisible({
-      timeout: 15000,
-    });
+    await expect(studentPage.getByRole("heading", { name: "我的作业" })).toBeVisible();
+    const assignmentCard = studentPage.getByTestId(`student-assignment-card-${assignmentId}`);
+    await expect(assignmentCard).toBeVisible({ timeout: 15000 });
+    await expect(assignmentCard).toContainText("软截止");
     await studentPage.getByTestId(`student-open-assignment-${assignmentId}`).click();
     await expect(studentPage).toHaveURL(new RegExp(`/assignments/${assignmentId}$`));
     await expect(
       studentPage.getByTestId(`student-assignment-problem-${PROB1_CODE}`),
     ).toHaveAttribute("data-cell-status", "not_started");
+    await expect(studentPage.getByTestId(`student-solve-problem-${PROB1_CODE}`)).toContainText(
+      "去解题",
+    );
 
     await studentPage.goto(`/problems/${PROB1_CODE}`);
     await expect(studentPage.getByTestId("problem-statement-panel")).toBeVisible({ timeout: 15000 });
@@ -136,9 +143,9 @@ test("Teacher creates & publishes Assignment -> Student solves via Problem Bank 
     });
 
     await studentPage.goto(`/assignments/${assignmentId}`);
-    await expect(
-      studentPage.getByTestId(`student-assignment-problem-${PROB1_CODE}`),
-    ).toHaveAttribute("data-cell-status", "on_time_ac", { timeout: 15000 });
+    const solvedRow = studentPage.getByTestId(`student-assignment-problem-${PROB1_CODE}`);
+    await expect(solvedRow).toHaveAttribute("data-cell-status", "on_time_ac", { timeout: 15000 });
+    await expect(solvedRow).toContainText("按时 AC");
     await expect(studentPage.getByTestId("student-assignment-progress")).toContainText("1/2");
 
     await teacherPage.getByTestId("matrix-refresh-btn").click();

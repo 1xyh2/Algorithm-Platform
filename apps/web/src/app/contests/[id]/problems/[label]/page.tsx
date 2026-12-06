@@ -21,7 +21,7 @@ export default async function ContestProblemPage({
     minRole: "student",
   });
   return (
-    <AppShell user={session.user}>
+    <AppShell user={session.user} fullBleed>
       <ContestProblemView contestId={contestId} label={label} />
     </AppShell>
   );

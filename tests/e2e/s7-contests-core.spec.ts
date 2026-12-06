@@ -126,18 +126,23 @@ test("a teacher publishes a private contest problem and a student submits an acc
     // Student opens Contests via nav -> enters contest -> unlocks Private problem A
     await studentNav.locator('a[href="/contests"]').click();
     await expect(studentPage).toHaveURL(/\/contests$/);
-    await expect(studentPage.getByTestId(`student-contest-card-${contestId}`)).toBeVisible({
-      timeout: 15000,
-    });
+    await expect(studentPage.getByRole("heading", { name: "比赛" })).toBeVisible();
+    const contestCard = studentPage.getByTestId(`student-contest-card-${contestId}`);
+    await expect(contestCard).toBeVisible({ timeout: 15000 });
+    await expect(contestCard).toContainText("进行中");
+    await expect(contestCard).toContainText("ICPC");
     await studentPage.getByTestId(`student-open-contest-${contestId}`).click();
     await expect(studentPage).toHaveURL(new RegExp(`/contests/${contestId}$`));
+    await expect(studentPage.getByTestId("student-contest-status-badge")).toHaveText("进行中");
     await expect(studentPage.getByTestId("open-contest-problem-A")).toBeVisible({ timeout: 15000 });
+    await expect(studentPage.getByTestId("open-contest-problem-A")).toContainText("去解题");
     await studentPage.getByTestId("open-contest-problem-A").click();
 
     await expect(studentPage).toHaveURL(new RegExp(`/contests/${contestId}/problems/A$`));
     await expect(studentPage.getByTestId("problem-statement-panel")).toContainText(PRIV_PROB_TITLE, {
       timeout: 15000,
     });
+    await expect(studentPage.getByTestId("contest-submit-btn")).toContainText("提交代码");
 
     // Submit C++ AC solution via Monaco editor -> real Judge Engine verdict AC
     await setMonacoSource(studentPage, AC_CPP_SOURCE);
