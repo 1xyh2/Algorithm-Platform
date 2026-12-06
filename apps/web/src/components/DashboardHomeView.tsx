@@ -1,22 +1,37 @@
 "use client";
 
+import { AnimatePresence, motion } from "motion/react";
+import {
+  BookOpen,
+  CalendarClock,
+  CheckCircle2,
+  ClipboardCheck,
+  Code2,
+  Flame,
+  Sparkles,
+  Trophy,
+  UserCheck,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { HomeActivityCards } from "@/components/HomeActivityCards";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
-import { ApiClientError, isAbortError } from "@/lib/api-client";
+import {
+  AppleBadge,
+  AppleButton,
+  AppleCard,
+  AppleSegmentedControl,
+} from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   fetchDashboardHome,
   submitDailyCheckin,
   submitStudentAttendanceCheckin,
 } from "@/lib/attendance-api";
-import {
-  attendanceStatusBadgeClass,
-  formatUtcTimestamp,
-  type DashboardHomeResponse,
-} from "@/lib/attendance-types";
+import { formatUtcTimestamp, type DashboardHomeResponse } from "@/lib/attendance-types";
 import { formatAssignmentTimestamp, formatCompletionPercent } from "@/lib/assignment-domain";
 import {
   SCORING_MODE_META,
@@ -29,17 +44,39 @@ import { computeProgressBarPercent } from "@/lib/profile-domain";
 import {
   fetchSubmissionDetail,
   formatSubmissionMemoryKb,
-  verdictToneClass,
   type SubmissionDetail,
 } from "@/lib/submission-api";
-import { ROLE_LABELS, hasRoleAtLeast } from "@/lib/types";
-import "./attendance-home.css";
-import "./profile.css";
-import "./workspace.css";
 
 interface LoadedDashboardState {
   scopeKey: string;
   data: DashboardHomeResponse;
+}
+
+type WorkbenchTab = "tasks" | "submissions" | "problems";
+
+function difficultyMetaZh(difficulty: string): { label: string; tone: "green" | "orange" | "red" } {
+  if (difficulty === "easy") return { label: "简单", tone: "green" };
+  if (difficulty === "hard") return { label: "困难", tone: "red" };
+  return { label: "中等", tone: "orange" };
+}
+
+function attendanceStatusZh(status: string): {
+  label: string;
+  tone: "green" | "orange" | "blue" | "red";
+} {
+  if (status === "present") return { label: "已出勤", tone: "green" };
+  if (status === "late") return { label: "迟到", tone: "orange" };
+  if (status === "excused") return { label: "请假", tone: "blue" };
+  return { label: "待签到", tone: "red" };
+}
+
+function verdictTone(verdict: string | null | undefined): "green" | "red" | "orange" | "blue" | "neutral" {
+  const v = (verdict ?? "").toUpperCase();
+  if (v === "AC") return "green";
+  if (v === "WA" || v === "RE" || v === "SE") return "red";
+  if (v === "TLE" || v === "MLE" || v === "OLE" || v === "PE" || v === "CE") return "orange";
+  if (v === "PENDING" || v === "JUDGING" || v === "COMPILING") return "blue";
+  return "neutral";
 }
 
 export function DashboardHomeView() {
@@ -47,6 +84,7 @@ export function DashboardHomeView() {
   const [loaded, setLoaded] = useState<LoadedDashboardState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>("tasks");
 
   const [checkingInDaily, setCheckingInDaily] = useState(false);
   const [dailyError, setDailyError] = useState<string | null>(null);
@@ -137,7 +175,7 @@ export function DashboardHomeView() {
           return;
         }
         setLoaded(null);
-        setError(err instanceof ApiClientError ? err.message : "Failed to load dashboard");
+        setError(getLocalizedApiError(err, "首页数据加载失败"));
       } finally {
         if (
           !controller.signal.aborted &&
@@ -170,6 +208,11 @@ export function DashboardHomeView() {
       abortAllRequests();
     };
   }, [loadDashboard, abortAllRequests]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setTickMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const handleDailyCheckin = async () => {
     dailyControllerRef.current?.abort();
@@ -218,7 +261,7 @@ export function DashboardHomeView() {
       ) {
         return;
       }
-      setDailyError(err instanceof ApiClientError ? err.message : "Daily check-in failed");
+      setDailyError(getLocalizedApiError(err, "今日打卡失败"));
     } finally {
       if (epoch === scopeEpochRef.current && reqId === dailyReqRef.current) {
         setCheckingInDaily(false);
@@ -235,7 +278,7 @@ export function DashboardHomeView() {
     if (!code) {
       setSessionFeedback((prev) => ({
         ...prev,
-        [sessionId]: { type: "danger", message: "Enter the check-in code provided by your teacher." },
+        [sessionId]: { type: "danger", message: "请输入 6 位签到码" },
       }));
       return;
     }
@@ -267,13 +310,14 @@ export function DashboardHomeView() {
         return;
       }
       setCodeInputs((prev) => ({ ...prev, [sessionId]: "" }));
+      const statusLabel = attendanceStatusZh(res.status).label;
       setSessionFeedback((prev) => ({
         ...prev,
         [sessionId]: {
           type: "success",
           message: res.already_checked_in
-            ? `Already recorded as ${res.status}.`
-            : `Checked in successfully (${res.status}).`,
+            ? `已记录：${statusLabel}`
+            : `签到成功（${statusLabel}）`,
         },
       }));
       await loadDashboard(true);
@@ -290,7 +334,7 @@ export function DashboardHomeView() {
         ...prev,
         [sessionId]: {
           type: "danger",
-          message: err instanceof ApiClientError ? err.message : "Attendance check-in failed",
+          message: getLocalizedApiError(err, "签到失败，请核对签到码"),
         },
       }));
     } finally {
@@ -321,7 +365,7 @@ export function DashboardHomeView() {
       if (controller.signal.aborted || isAbortError(err)) {
         return;
       }
-      setDrawerError(err instanceof ApiClientError ? err.message : "Failed to load submission");
+      setDrawerError(getLocalizedApiError(err, "提交详情加载失败"));
     } finally {
       if (!controller.signal.aborted) {
         setDrawerLoading(false);
@@ -329,10 +373,12 @@ export function DashboardHomeView() {
     }
   };
 
-  useEffect(() => {
-    const timer = window.setInterval(() => setTickMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const closeDrawer = () => {
+    drawerControllerRef.current?.abort();
+    setDrawerOpen(false);
+    setDrawerDetail(null);
+    setDrawerError(null);
+  };
 
   const data =
     !waitingForInitialOrg && !switchingOrg && loaded?.scopeKey === scopeKey ? loaded.data : null;
@@ -341,6 +387,7 @@ export function DashboardHomeView() {
   const recentProblems = data?.recent_problems ?? [];
   const upcomingAssignments = data?.upcoming_assignments ?? [];
   const upcomingContests = data?.upcoming_contests ?? [];
+  const recentSubmissions = data?.recent_submissions ?? [];
   const nowServerMs = tickMs + clockOffsetMs;
   const practiceSummary = data?.practice_summary ?? {
     distinct_ac_count: 0,
@@ -348,618 +395,703 @@ export function DashboardHomeView() {
     total_submissions: 0,
     difficulty_breakdown: { easy: 0, medium: 0, hard: 0 },
   };
-  const recentSubmissions = data?.recent_submissions ?? [];
   const tz = daily?.timezone ?? actingOrg?.timezone ?? "Asia/Shanghai";
 
   return (
-    <div className="section-stack">
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">Welcome, {user.display_name}</h1>
-          <p className="page-subtitle">
-            Signed in as <span className="mono">{user.username}</span> ({ROLE_LABELS[user.role]})
-            {user.org_name ? ` in ${user.org_name}` : " with platform scope"}.
-          </p>
-        </div>
-        <div className="row-actions">
-          <Link href="/problems" className="btn btn-primary btn-sm">
-            Browse Problems
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+          {user.display_name} 的学习台
+        </h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/problems"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--apple-blue)] px-3.5 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.24)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+          >
+            <BookOpen className="h-4 w-4" strokeWidth={1.8} />
+            <span>题库</span>
           </Link>
-          <Link href="/workspace" className="btn btn-sm">
-            Open Coding Workspace
+          <Link
+            href="/workspace"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+          >
+            <Code2 className="h-4 w-4" strokeWidth={1.8} />
+            <span>在线编程</span>
           </Link>
           <Link
             href={`/profile/${encodeURIComponent(user.username)}`}
-            className="btn btn-sm"
             data-testid="dashboard-my-profile-link"
+            className="inline-flex h-9 items-center rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
           >
-            My Profile
+            个人主页
           </Link>
-          {hasRoleAtLeast(user.role, "teacher") ? (
-            <Link href="/teach" className="btn btn-sm">
-              Teaching
-            </Link>
-          ) : null}
-          {hasRoleAtLeast(user.role, "org_admin") ? (
-            <Link href="/org" className="btn btn-sm">
-              Org Admin
-            </Link>
-          ) : null}
-          {user.role === "super_admin" ? (
-            <Link href="/admin" className="btn btn-sm">
-              Platform Admin
-            </Link>
-          ) : null}
         </div>
       </div>
 
       {error ? (
-        <div className="alert alert-danger" role="alert">
+        <div
+          role="alert"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+        >
           {error}
         </div>
       ) : null}
 
-      {data && (!isSuperAdmin || actingOrgId !== null) && <HomeActivityCards key={scopeKey} />}
-
       {loading && !data ? (
-        <section className="card" data-testid="dashboard-loading">
-          Loading your dashboard...
-        </section>
+        <AppleCard data-testid="dashboard-loading">正在加载...</AppleCard>
       ) : (
-        <>
-          {user.role === "student" ? (
-            <section className="card" data-testid="dashboard-active-attendance">
-              <div className="card-header-row">
-                <div>
-                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                    Active Class Attendance Sessions
-                  </h2>
-                  <p className="muted-note">
-                    Enter your teacher&apos;s check-in code to record formal class attendance.
-                  </p>
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+          <div className="space-y-5 xl:col-span-8">
+            {user.role === "student" ? (
+              <AppleCard data-testid="dashboard-active-attendance">
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                      <UserCheck className="h-4 w-4" strokeWidth={1.8} />
+                    </span>
+                    <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                      课堂点名
+                    </h2>
+                  </div>
+                  <AppleBadge tone={activeSessions.length > 0 ? "blue" : "neutral"}>
+                    {activeSessions.length} 场进行中
+                  </AppleBadge>
                 </div>
-                <span className="badge badge-accent">{activeSessions.length} open</span>
-              </div>
 
-              {activeSessions.length === 0 ? (
-                <p className="muted-note">No active class attendance sessions right now.</p>
-              ) : (
-                <div className="section-stack" style={{ gap: 12 }}>
-                  {activeSessions.map((sess) => {
-                    const fb = sessionFeedback[sess.session_id];
-                    const canSubmit = sess.my_status === "absent";
-                    return (
-                      <div
-                        key={sess.session_id}
-                        className={`session-card-item${canSubmit ? " active-highlight" : ""}`}
-                        data-testid={`active-attendance-session-${sess.session_id}`}
-                      >
-                        <div className="card-header-row" style={{ marginBottom: 0 }}>
-                          <div>
-                            <strong>{sess.class_name}</strong>
-                            {sess.title ? <span> · {sess.title}</span> : null}
-                            <div className="muted-note">
-                              Closes {formatUtcTimestamp(sess.closes_at, tz)}
-                              {sess.late_until !== sess.closes_at
-                                ? ` · Late until ${formatUtcTimestamp(sess.late_until, tz)}`
-                                : ""}
-                            </div>
-                          </div>
-                          <div className="row-actions">
-                            {sess.is_late_window ? (
-                              <span className="badge badge-warning">Late Window</span>
-                            ) : (
-                              <span className="badge badge-success">On-Time Window</span>
-                            )}
-                            <span
-                              className={attendanceStatusBadgeClass(sess.my_status)}
-                              data-testid={`active-attendance-status-${sess.session_id}`}
-                            >
-                              {sess.my_status}
-                            </span>
-                          </div>
-                        </div>
-
-                        {canSubmit ? (
-                          <form
-                            className="row-actions"
-                            onSubmit={(e) => void handleAttendanceSubmit(sess.session_id, e)}
-                          >
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              className="input mono"
-                              style={{ maxWidth: 200 }}
-                              placeholder="Enter 6-digit code"
-                              aria-label={`Attendance code for ${sess.class_name}`}
-                              data-testid={`attendance-code-input-${sess.session_id}`}
-                              value={codeInputs[sess.session_id] ?? ""}
-                              onChange={(e) =>
-                                setCodeInputs((prev) => ({
-                                  ...prev,
-                                  [sess.session_id]: e.target.value,
-                                }))
-                              }
-                            />
-                            <button
-                              type="submit"
-                              className="btn btn-primary"
-                              disabled={submittingSessionId === sess.session_id}
-                              data-testid={`attendance-checkin-submit-${sess.session_id}`}
-                            >
-                              {submittingSessionId === sess.session_id
-                                ? "Checking in..."
-                                : "Check In"}
-                            </button>
-                          </form>
-                        ) : (
-                          <p className="muted-note">
-                            Recorded as <strong>{sess.my_status}</strong>
-                            {sess.checked_in_at
-                              ? ` at ${formatUtcTimestamp(sess.checked_in_at, tz)}`
-                              : ""}
-                            .
-                          </p>
-                        )}
-
-                        {fb ? (
-                          <div
-                            className={`alert ${fb.type === "success" ? "alert-success" : "alert-danger"}`}
-                            role="status"
-                          >
-                            {fb.message}
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          ) : null}
-
-          {isFeatureEnabled("assignmentsAndContests") ? (
-            <div className="home-two-col">
-              {user.role === "student" ? (
-                <section className="card" data-testid="dashboard-upcoming-assignments">
-                  <div className="card-header-row">
-                    <div>
-                      <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                        Upcoming &amp; Due Assignments
-                      </h2>
-                      <p className="muted-note">
-                        Published assignments targeting your classes or account.
-                      </p>
-                    </div>
-                    <Link href="/assignments" className="btn btn-sm">
-                      All Assignments
+                {activeSessions.length === 0 ? (
+                  <div
+                    data-ui-state="empty"
+                    className="flex items-center justify-between rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3.5 text-[14px] text-[var(--apple-ink-secondary)]"
+                  >
+                    <span>当前暂无进行中的课堂点名</span>
+                    <Link
+                      href="/problems"
+                      className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+                    >
+                      去刷题
                     </Link>
                   </div>
-
-                  {upcomingAssignments.length === 0 ? (
-                    <p className="muted-note">No active assignments assigned to you right now.</p>
-                  ) : (
-                    <div className="section-stack" style={{ gap: 10 }}>
-                      {upcomingAssignments.map((asgn) => {
-                        const completedTotal = asgn.completed_on_time + asgn.completed_late;
-                        const pctWidth = computeProgressBarPercent(asgn.completion_rate);
-                        return (
-                          <div
-                            key={asgn.assignment_id}
-                            className="session-card-item"
-                            data-testid={`dashboard-assignment-item-${asgn.assignment_id}`}
-                          >
-                            <div className="card-header-row" style={{ marginBottom: 0 }}>
-                              <Link
-                                href={`/assignments/${asgn.assignment_id}`}
-                                className="text-link"
-                                style={{ fontWeight: 700 }}
-                              >
-                                {asgn.title}
-                              </Link>
-                              <div className="pill-list">
-                                <span
-                                  className={`badge ${asgn.hard_deadline ? "badge-danger" : "badge-accent"}`}
-                                >
-                                  {asgn.hard_deadline ? "Hard Deadline" : "Soft Deadline"}
-                                </span>
-                                {asgn.is_overdue ? (
-                                  <span className="badge badge-danger">Overdue</span>
-                                ) : null}
-                              </div>
-                            </div>
-                            <div className="muted-note" style={{ fontSize: 12 }}>
-                              Due: {formatAssignmentTimestamp(asgn.due_at, tz)}
-                            </div>
-                            <div className="profile-bar-row">
-                              <div className="profile-bar-head">
-                                <span className="mono">
-                                  {completedTotal}/{asgn.total_problems} solved
-                                  {asgn.completed_late > 0
-                                    ? ` (${asgn.completed_late} late)`
-                                    : ""}
-                                </span>
-                                <span className="mono">
-                                  {formatCompletionPercent(asgn.completion_rate)}
-                                </span>
-                              </div>
-                              <div className="profile-bar-track">
-                                <div
-                                  className="profile-bar-fill easy"
-                                  style={{ width: `${pctWidth}%` }}
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </section>
-              ) : null}
-
-              <section className="card" data-testid="dashboard-upcoming-contests">
-                <div className="card-header-row">
-                  <div>
-                    <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                      Upcoming &amp; Running Contests
-                    </h2>
-                    <p className="muted-note">
-                      Live and scheduled contests available in your organization.
-                    </p>
-                  </div>
-                  <Link href="/contests" className="btn btn-sm">
-                    All Contests
-                  </Link>
-                </div>
-
-                {upcomingContests.length === 0 ? (
-                  <p className="muted-note">No upcoming or running contests right now.</p>
                 ) : (
-                  <div className="section-stack" style={{ gap: 10 }}>
-                    {upcomingContests.map((contest) => {
-                      const isRunning = contest.effective_phase === "running";
-                      const modeMeta =
-                        SCORING_MODE_META[contest.scoring_mode as ContestScoringMode] ?? null;
-                      const countdownText = isRunning
-                        ? `Ends in ${formatContestCountdown(contest.end_at, nowServerMs)}`
-                        : `Starts in ${formatContestCountdown(contest.start_at, nowServerMs)}`;
+                  <div className="flex flex-col gap-3">
+                    {activeSessions.map((sess) => {
+                      const fb = sessionFeedback[sess.session_id];
+                      const canSubmit = sess.my_status === "absent";
+                      const statusMeta = attendanceStatusZh(sess.my_status);
+
                       return (
                         <div
-                          key={contest.contest_id}
-                          className={`session-card-item${isRunning ? " active-highlight" : ""}`}
-                          data-testid={`dashboard-contest-item-${contest.contest_id}`}
+                          key={sess.session_id}
+                          data-testid={`active-attendance-session-${sess.session_id}`}
+                          className={`rounded-2xl border p-4 ${
+                            canSubmit
+                              ? "border-[var(--apple-blue)]/30 bg-[var(--apple-blue-soft)]/50"
+                              : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]"
+                          }`}
                         >
-                          <div className="card-header-row" style={{ marginBottom: 0 }}>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
-                              <strong>{contest.title}</strong>
-                              <div className="pill-list" style={{ marginTop: 4 }}>
-                                <span className="badge mono">
-                                  {modeMeta
-                                    ? modeMeta.shortLabel
-                                    : contest.scoring_mode.toUpperCase()}
-                                </span>
-                                <span
-                                  className={`badge ${isRunning ? "badge-success" : "badge-accent"}`}
-                                >
-                                  {isRunning ? "Running" : "Upcoming"}
-                                </span>
-                                {contest.is_exam_mode ? (
-                                  <span
-                                    className="badge badge-danger"
-                                    data-testid={`dashboard-contest-exam-badge-${contest.contest_id}`}
-                                  >
-                                    Exam Mode
-                                  </span>
-                                ) : null}
-                                {contest.is_enrolled ? (
-                                  <span className="badge badge-success">Enrolled</span>
-                                ) : null}
+                              <div className="font-semibold text-[var(--apple-ink)]">
+                                {sess.class_name}
+                                {sess.title ? ` · ${sess.title}` : ""}
+                              </div>
+                              <div className="apple-tabular mt-0.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                                截止 {formatUtcTimestamp(sess.closes_at, tz)}
                               </div>
                             </div>
-                            <Link
-                              href={`/contests/${contest.contest_id}`}
-                              className={`btn btn-sm ${isRunning ? "btn-primary" : ""}`}
-                              data-testid={`dashboard-contest-enter-${contest.contest_id}`}
+                            <div className="flex items-center gap-1.5">
+                              <AppleBadge tone={sess.is_late_window ? "orange" : "green"}>
+                                {sess.is_late_window ? "迟到窗口" : "准点签到"}
+                              </AppleBadge>
+                              <AppleBadge
+                                tone={statusMeta.tone}
+                                data-testid={`active-attendance-status-${sess.session_id}`}
+                              >
+                                {statusMeta.label}
+                              </AppleBadge>
+                            </div>
+                          </div>
+
+                          {canSubmit ? (
+                            <form
+                              className="mt-3 flex flex-wrap items-center gap-2.5"
+                              onSubmit={(e) => void handleAttendanceSubmit(sess.session_id, e)}
                             >
-                              {isRunning ? "Enter Contest" : "View Contest"}
-                            </Link>
-                          </div>
-                          <div className="muted-note mono" style={{ fontSize: 12 }}>
-                            {countdownText} · {formatUtcTimestamp(contest.start_at, tz)}
-                          </div>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="输入 6 位签到码"
+                                aria-label={`${sess.class_name} 签到码`}
+                                data-testid={`attendance-code-input-${sess.session_id}`}
+                                value={codeInputs[sess.session_id] ?? ""}
+                                onChange={(e) =>
+                                  setCodeInputs((prev) => ({
+                                    ...prev,
+                                    [sess.session_id]: e.target.value,
+                                  }))
+                                }
+                                className="h-10 w-44 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 font-mono text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]"
+                              />
+                              <AppleButton
+                                type="submit"
+                                variant="primary"
+                                size="md"
+                                disabled={submittingSessionId === sess.session_id}
+                                data-testid={`attendance-checkin-submit-${sess.session_id}`}
+                              >
+                                {submittingSessionId === sess.session_id ? "签到中..." : "立即签到"}
+                              </AppleButton>
+                            </form>
+                          ) : (
+                            <div className="mt-2.5 flex items-center gap-1.5 text-[13px] font-medium text-[var(--apple-green)]">
+                              <CheckCircle2 className="h-4 w-4" strokeWidth={1.8} />
+                              <span>
+                                {statusMeta.label}
+                                {sess.checked_in_at
+                                  ? ` · ${formatUtcTimestamp(sess.checked_in_at, tz)}`
+                                  : ""}
+                              </span>
+                            </div>
+                          )}
+
+                          {fb ? (
+                            <div
+                              role="alert"
+                              className={`mt-2.5 rounded-xl px-3 py-2 text-[13px] font-medium ${
+                                fb.type === "success"
+                                  ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
+                                  : "bg-[var(--apple-red-soft)] text-[var(--apple-red)]"
+                              }`}
+                            >
+                              {fb.message}
+                            </div>
+                          ) : null}
                         </div>
                       );
                     })}
                   </div>
                 )}
-              </section>
+              </AppleCard>
+            ) : null}
+
+            <div className="flex items-center justify-between">
+              <AppleSegmentedControl
+                ariaLabel="学习视图切换"
+                layoutId="dashboard-workbench-tabs"
+                options={[
+                  { value: "tasks", label: "作业与比赛" },
+                  { value: "submissions", label: "最近提交" },
+                  { value: "problems", label: "最新题目" },
+                ]}
+                value={activeTab}
+                onChange={setActiveTab}
+              />
             </div>
-          ) : null}
 
-          <div className="home-two-col">
-            <section className="card" data-testid="dashboard-practice-summary">
-              <div className="card-header-row">
-                <div>
-                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                    Practice Summary
-                  </h2>
-                  <p className="muted-note">
-                    Live progress from <span className="mono">user_problem_status</span> and graded
-                    submissions.
-                  </p>
-                </div>
-                <Link
-                  href={`/profile/${encodeURIComponent(user.username)}`}
-                  className="btn btn-sm"
-                >
-                  Full Analytics
-                </Link>
-              </div>
-
-              <div className="card-grid" style={{ marginBottom: 12 }}>
-                <div className="limit-chip">
-                  <span className="stat-label">Solved (AC)</span>
-                  <strong data-testid="dashboard-distinct-ac-count">
-                    {practiceSummary.distinct_ac_count}
-                  </strong>
-                </div>
-                <div className="limit-chip">
-                  <span className="stat-label">Attempted</span>
-                  <strong data-testid="dashboard-attempted-count">
-                    {practiceSummary.attempted_count}
-                  </strong>
-                </div>
-                <div className="limit-chip">
-                  <span className="stat-label">Total Submissions</span>
-                  <strong data-testid="dashboard-total-submissions">
-                    {practiceSummary.total_submissions}
-                  </strong>
-                </div>
-              </div>
-
-              <div className="pill-list">
-                <span className="badge badge-success">
-                  Easy: {practiceSummary.difficulty_breakdown.easy}
-                </span>
-                <span className="badge badge-warning">
-                  Medium: {practiceSummary.difficulty_breakdown.medium}
-                </span>
-                <span className="badge badge-danger">
-                  Hard: {practiceSummary.difficulty_breakdown.hard}
-                </span>
-              </div>
-            </section>
-
-            <section className="card" data-testid="dashboard-recent-submissions">
-              <div className="card-header-row">
-                <div>
-                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                    Recent Submissions
-                  </h2>
-                  <p className="muted-note">Latest graded submissions across all problems.</p>
-                </div>
-                <Link
-                  href={`/profile/${encodeURIComponent(user.username)}`}
-                  className="btn btn-sm"
-                >
-                  View History
-                </Link>
-              </div>
-
-              {recentSubmissions.length === 0 ? (
-                <p className="muted-note">
-                  No submissions yet. Open a problem to submit your first solution.
-                </p>
-              ) : (
-                <div className="table-wrap">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Problem</th>
-                        <th>Verdict</th>
-                        <th>Time / Mem</th>
-                        <th>Detail</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {recentSubmissions.map((sub) => (
-                        <tr
-                          key={sub.submission_id}
-                          data-testid={`dashboard-submission-row-${sub.submission_id}`}
-                        >
-                          <td>
-                            {sub.can_view_problem_statement ? (
-                              <Link
-                                href={`/problems/${encodeURIComponent(sub.problem_code)}`}
-                                className="text-link"
-                              >
-                                <span className="mono">{sub.problem_code}</span> · {sub.problem_title}
-                              </Link>
-                            ) : (
-                              <span>
-                                <span className="mono">{sub.problem_code}</span> · {sub.problem_title}
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            <span
-                              className={`ws-verdict-pill ${verdictToneClass(sub.verdict ?? sub.status)}`}
-                            >
-                              {sub.verdict ?? sub.status}
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={APPLE_SPRING_SNAPPY}
+                className="space-y-5"
+              >
+                {activeTab === "tasks" ? (
+                  <>
+                    {isFeatureEnabled("assignmentsAndContests") && user.role === "student" ? (
+                      <AppleCard data-testid="dashboard-upcoming-assignments">
+                        <div className="mb-4 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                              <ClipboardCheck className="h-4 w-4" strokeWidth={1.8} />
                             </span>
-                          </td>
-                          <td className="mono" style={{ fontSize: 12 }}>
-                            {sub.time_ms !== null ? `${sub.time_ms} ms` : "—"} ·{" "}
-                            {formatSubmissionMemoryKb(sub.memory_kb)}
-                          </td>
-                          <td>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() => void handleOpenSubmissionDetail(sub.submission_id)}
+                            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                              待完成作业
+                            </h2>
+                          </div>
+                          <Link
+                            href="/assignments"
+                            className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+                          >
+                            全部作业
+                          </Link>
+                        </div>
+
+                        {upcomingAssignments.length === 0 ? (
+                          <div
+                            data-ui-state="empty"
+                            className="flex items-center justify-between rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+                          >
+                            <span>暂无待完成作业</span>
+                            <Link
+                              href="/assignments"
+                              className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
                             >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
+                              查看历史作业
+                            </Link>
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {upcomingAssignments.map((asgn) => {
+                              const completedTotal = asgn.completed_on_time + asgn.completed_late;
+                              const pctWidth = computeProgressBarPercent(asgn.completion_rate);
+                              return (
+                                <div
+                                  key={asgn.assignment_id}
+                                  data-testid={`dashboard-assignment-item-${asgn.assignment_id}`}
+                                  className="rounded-2xl bg-[var(--apple-surface-secondary)] p-3.5"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <Link
+                                      href={`/assignments/${asgn.assignment_id}`}
+                                      className="truncate text-[14px] font-semibold text-[var(--apple-ink)] hover:text-[var(--apple-blue)]"
+                                    >
+                                      {asgn.title}
+                                    </Link>
+                                    <div className="flex items-center gap-1.5">
+                                      <AppleBadge tone={asgn.hard_deadline ? "red" : "blue"}>
+                                        {asgn.hard_deadline ? "硬截止" : "软截止"}
+                                      </AppleBadge>
+                                      {asgn.is_overdue ? (
+                                        <AppleBadge tone="red">已逾期</AppleBadge>
+                                      ) : null}
+                                    </div>
+                                  </div>
+                                  <div className="apple-tabular mt-2 flex items-center justify-between font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                                    <span>截止 {formatAssignmentTimestamp(asgn.due_at, tz)}</span>
+                                    <span>
+                                      {completedTotal}/{asgn.total_problems} ·{" "}
+                                      {formatCompletionPercent(asgn.completion_rate)}
+                                    </span>
+                                  </div>
+                                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--apple-surface-tertiary)]">
+                                    <div
+                                      className="h-full rounded-full bg-[var(--apple-green)] transition-all"
+                                      style={{ width: `${pctWidth}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </AppleCard>
+                    ) : null}
+
+                    {isFeatureEnabled("assignmentsAndContests") ? (
+                      <AppleCard data-testid="dashboard-upcoming-contests">
+                        <div className="mb-4 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                              <Trophy className="h-4 w-4" strokeWidth={1.8} />
+                            </span>
+                            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                              近期比赛
+                            </h2>
+                          </div>
+                          <Link
+                            href="/contests"
+                            className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+                          >
+                            全部比赛
+                          </Link>
+                        </div>
+
+                        {upcomingContests.length === 0 ? (
+                          <div
+                            data-ui-state="empty"
+                            className="flex items-center justify-between rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+                          >
+                            <span>暂无近期比赛</span>
+                            <Link
+                              href="/contests"
+                              className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+                            >
+                              浏览历史比赛
+                            </Link>
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {upcomingContests.map((contest) => {
+                              const isRunning = contest.effective_phase === "running";
+                              const modeMeta =
+                                SCORING_MODE_META[contest.scoring_mode as ContestScoringMode] ?? null;
+                              const countdownText = isRunning
+                                ? `距结束 ${formatContestCountdown(contest.end_at, nowServerMs)}`
+                                : `距开始 ${formatContestCountdown(contest.start_at, nowServerMs)}`;
+                              return (
+                                <div
+                                  key={contest.contest_id}
+                                  data-testid={`dashboard-contest-item-${contest.contest_id}`}
+                                  className={`rounded-2xl border p-3.5 ${
+                                    isRunning
+                                      ? "border-[var(--apple-green)]/30 bg-[var(--apple-green-soft)]/50"
+                                      : "border-transparent bg-[var(--apple-surface-secondary)]"
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-3">
+                                    <div className="min-w-0">
+                                      <div className="truncate text-[14px] font-semibold text-[var(--apple-ink)]">
+                                        {contest.title}
+                                      </div>
+                                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                        <AppleBadge tone="neutral">
+                                          {modeMeta
+                                            ? modeMeta.shortLabel
+                                            : contest.scoring_mode.toUpperCase()}
+                                        </AppleBadge>
+                                        <AppleBadge tone={isRunning ? "green" : "blue"}>
+                                          {isRunning ? "进行中" : "即将开始"}
+                                        </AppleBadge>
+                                        {contest.is_exam_mode ? (
+                                          <AppleBadge
+                                            tone="red"
+                                            data-testid={`dashboard-contest-exam-badge-${contest.contest_id}`}
+                                          >
+                                            考试模式
+                                          </AppleBadge>
+                                        ) : null}
+                                        {contest.is_enrolled ? (
+                                          <AppleBadge tone="green">已报名</AppleBadge>
+                                        ) : null}
+                                      </div>
+                                    </div>
+                                    <Link
+                                      href={`/contests/${contest.contest_id}`}
+                                      data-testid={`dashboard-contest-enter-${contest.contest_id}`}
+                                      className={`shrink-0 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors ${
+                                        isRunning
+                                          ? "bg-[var(--apple-blue)] text-white hover:bg-[var(--apple-blue-hover)]"
+                                          : "border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
+                                      }`}
+                                    >
+                                      {isRunning ? "立即进入" : "查看"}
+                                    </Link>
+                                  </div>
+                                  <div className="apple-tabular mt-2 flex items-center gap-1.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                                    <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                    <span>{countdownText}</span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </AppleCard>
+                    ) : null}
+                  </>
+                ) : null}
+
+                {activeTab === "submissions" ? (
+                  <AppleCard data-testid="dashboard-recent-submissions">
+                    <div className="mb-4 flex items-center justify-between gap-2">
+                      <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                        最近提交
+                      </h2>
+                      <Link
+                        href={`/profile/${encodeURIComponent(user.username)}`}
+                        className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+                      >
+                        全部记录
+                      </Link>
+                    </div>
+
+                    {recentSubmissions.length === 0 ? (
+                      <div
+                        data-ui-state="empty"
+                        className="flex items-center justify-between rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+                      >
+                        <span>还没有提交记录</span>
+                        <Link
+                          href="/problems"
+                          className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+                        >
+                          做第一道题
+                        </Link>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[var(--apple-glass-border)]">
+                        {recentSubmissions.map((sub) => (
+                          <div
+                            key={sub.submission_id}
+                            data-testid={`dashboard-submission-row-${sub.submission_id}`}
+                            className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                          >
+                            <div className="min-w-0">
+                              {sub.can_view_problem_statement ? (
+                                <Link
+                                  href={`/problems/${encodeURIComponent(sub.problem_code)}`}
+                                  className="block truncate text-[14px] font-medium text-[var(--apple-ink)] hover:text-[var(--apple-blue)]"
+                                >
+                                  <span className="font-mono text-[var(--apple-ink-secondary)]">
+                                    {sub.problem_code}
+                                  </span>{" "}
+                                  {sub.problem_title}
+                                </Link>
+                              ) : (
+                                <div className="truncate text-[14px] font-medium text-[var(--apple-ink)]">
+                                  <span className="font-mono text-[var(--apple-ink-secondary)]">
+                                    {sub.problem_code}
+                                  </span>{" "}
+                                  {sub.problem_title}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-2.5">
+                              <AppleBadge tone={verdictTone(sub.verdict ?? sub.status)}>
+                                {sub.verdict ?? sub.status}
+                              </AppleBadge>
+                              <span className="apple-tabular hidden font-mono text-[12px] text-[var(--apple-ink-secondary)] sm:inline">
+                                {sub.time_ms !== null ? `${sub.time_ms} ms` : "—"} ·{" "}
+                                {formatSubmissionMemoryKb(sub.memory_kb)}
+                              </span>
+                              <AppleButton
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => void handleOpenSubmissionDetail(sub.submission_id)}
+                              >
+                                查看
+                              </AppleButton>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </AppleCard>
+                ) : null}
+
+                {activeTab === "problems" ? (
+                  <AppleCard data-testid="dashboard-recent-problems">
+                    <div className="mb-4 flex items-center justify-between gap-2">
+                      <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                        最新题目
+                      </h2>
+                      <Link
+                        href="/problems"
+                        className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+                      >
+                        进入题库
+                      </Link>
+                    </div>
+
+                    {recentProblems.length === 0 ? (
+                      <div
+                        data-ui-state="empty"
+                        className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+                      >
+                        暂无已发布题目
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[var(--apple-glass-border)]">
+                        {recentProblems.map((prob) => {
+                          const diff = difficultyMetaZh(prob.difficulty);
+                          return (
+                            <Link
+                              key={prob.id}
+                              href={`/problems/${prob.problem_code}`}
+                              className="flex items-center justify-between gap-3 py-3 transition-colors first:pt-0 last:pb-0 hover:text-[var(--apple-blue)]"
+                            >
+                              <div className="min-w-0 truncate text-[14px] font-medium text-[var(--apple-ink)]">
+                                <span className="mr-2 font-mono text-[var(--apple-ink-secondary)]">
+                                  {prob.problem_code}
+                                </span>
+                                {prob.title}
+                              </div>
+                              <AppleBadge tone={diff.tone}>{diff.label}</AppleBadge>
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </AppleCard>
+                ) : null}
+              </motion.div>
+            </AnimatePresence>
           </div>
 
-          <div className="home-two-col">
-            <section className="card" data-testid="dashboard-daily-checkin">
-              <div className="card-header-row">
-                <div>
-                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                    Daily Check-in &amp; Fortune
+          <aside className="space-y-5 xl:col-span-4">
+            <AppleCard data-testid="dashboard-daily-checkin">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                    <Flame className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                    每日打卡
                   </h2>
-                  <p className="muted-note">
-                    Personal daily streak in <span className="mono">{tz}</span> (separate from
-                    class attendance).
-                  </p>
                 </div>
                 {daily ? (
-                  <span className="badge badge-accent" data-testid="daily-checkin-streak">
-                    Streak: {daily.streak} {daily.streak === 1 ? "day" : "days"}
-                  </span>
+                  <AppleBadge tone="orange" data-testid="daily-checkin-streak">
+                    连续 {daily.streak} 天
+                  </AppleBadge>
                 ) : null}
               </div>
 
               {dailyError ? (
-                <div className="alert alert-danger" role="alert" style={{ marginBottom: 12 }}>
+                <div
+                  role="alert"
+                  className="mb-3 rounded-xl bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
+                >
                   {dailyError}
                 </div>
               ) : null}
 
               {daily ? (
                 daily.checked_in && daily.fortune ? (
-                  <div data-testid="daily-fortune-card">
-                    <div className="fortune-banner">
+                  <div data-testid="daily-fortune-card" className="space-y-4">
+                    <div className="flex items-center justify-between rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3.5">
                       <div>
-                        <div className="stat-label">Today&apos;s Fortune ({daily.checkin_date})</div>
-                        <div className="fortune-level" data-testid="daily-fortune-level">
+                        <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                          今日运势 · {daily.checkin_date}
+                        </div>
+                        <div
+                          data-testid="daily-fortune-level"
+                          className="apple-display mt-1 text-[26px] font-bold text-[var(--apple-blue)]"
+                        >
                           {daily.fortune.level}
                         </div>
                       </div>
-                      <div style={{ textAlign: "right" }}>
-                        <div className="stat-label">Total Check-ins</div>
-                        <div className="stat-value" style={{ marginTop: 2, fontSize: 20 }}>
+                      <div className="text-right">
+                        <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                          累计打卡
+                        </div>
+                        <div className="apple-tabular mt-0.5 text-[22px] font-semibold text-[var(--apple-ink)]">
                           {daily.total_checkins}
                         </div>
                       </div>
                     </div>
 
-                    <div className="fortune-columns">
-                      <div className="fortune-column" data-testid="daily-fortune-good">
-                        <h3 className="fortune-column-title good">宜 · Recommended</h3>
-                        {daily.fortune.good.map((item) => (
-                          <div key={item.title} className="fortune-item">
-                            <div className="fortune-item-title">{item.title}</div>
-                            <div className="fortune-item-detail">{item.detail}</div>
-                          </div>
-                        ))}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div
+                        data-testid="daily-fortune-good"
+                        className="rounded-2xl bg-[var(--apple-green-soft)] p-3"
+                      >
+                        <div className="mb-2 text-[12px] font-bold text-[var(--apple-green)]">宜</div>
+                        <div className="space-y-2">
+                          {daily.fortune.good.map((item) => (
+                            <div key={item.title}>
+                              <div className="text-[13px] font-semibold text-[var(--apple-ink)]">
+                                {item.title}
+                              </div>
+                              <div className="text-[11px] text-[var(--apple-ink-secondary)]">
+                                {item.detail}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                      <div className="fortune-column" data-testid="daily-fortune-bad">
-                        <h3 className="fortune-column-title bad">忌 · Avoid</h3>
-                        {daily.fortune.bad.map((item) => (
-                          <div key={item.title} className="fortune-item">
-                            <div className="fortune-item-title">{item.title}</div>
-                            <div className="fortune-item-detail">{item.detail}</div>
-                          </div>
-                        ))}
+                      <div
+                        data-testid="daily-fortune-bad"
+                        className="rounded-2xl bg-[var(--apple-red-soft)] p-3"
+                      >
+                        <div className="mb-2 text-[12px] font-bold text-[var(--apple-red)]">忌</div>
+                        <div className="space-y-2">
+                          {daily.fortune.bad.map((item) => (
+                            <div key={item.title}>
+                              <div className="text-[13px] font-semibold text-[var(--apple-ink)]">
+                                {item.title}
+                              </div>
+                              <div className="text-[11px] text-[var(--apple-ink-secondary)]">
+                                {item.detail}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   </div>
                 ) : (
-                  <div className="section-stack" style={{ gap: 12 }}>
-                    <p style={{ margin: 0, color: "var(--text-secondary)" }}>
-                      Date: <span className="mono">{daily.checkin_date}</span> · Total check-ins:{" "}
-                      <strong>{daily.total_checkins}</strong>. Check in today to extend your
-                      consecutive streak and draw today&apos;s algorithm fortune.
-                    </p>
+                  <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--apple-surface-secondary)] p-4">
                     <div>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={checkingInDaily}
-                        data-testid="daily-checkin-btn"
-                        onClick={() => void handleDailyCheckin()}
-                      >
-                        {checkingInDaily ? "Checking in..." : "Daily Check-in"}
-                      </button>
+                      <div className="apple-tabular text-[20px] font-semibold text-[var(--apple-ink)]">
+                        累计 {daily.total_checkins} 天
+                      </div>
+                      <div className="mt-0.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                        {daily.checkin_date}
+                      </div>
                     </div>
+                    <AppleButton
+                      variant="primary"
+                      size="md"
+                      disabled={checkingInDaily}
+                      data-testid="daily-checkin-btn"
+                      onClick={() => void handleDailyCheckin()}
+                    >
+                      <Sparkles className="h-4 w-4" strokeWidth={1.8} />
+                      <span>{checkingInDaily ? "打卡中..." : "立即打卡"}</span>
+                    </AppleButton>
                   </div>
                 )
               ) : null}
-            </section>
+            </AppleCard>
 
-            <section className="card" data-testid="dashboard-recent-problems">
-              <div className="card-header-row">
-                <div>
-                  <h2 className="section-heading" style={{ marginBottom: 2 }}>
-                    Recent Published Problems
-                  </h2>
-                  <p className="muted-note">
-                    Preferred language: <span className="mono">{user.preferred_language}</span>
-                  </p>
-                </div>
-                <Link href="/problems" className="btn btn-sm">
-                  All Problems
+            <AppleCard data-testid="dashboard-practice-summary">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                  刷题统计
+                </h2>
+                <Link
+                  href={`/profile/${encodeURIComponent(user.username)}`}
+                  className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+                >
+                  详细分析
                 </Link>
               </div>
 
-              {recentProblems.length === 0 ? (
-                <p className="muted-note">No published problems available yet.</p>
-              ) : (
-                <div className="table-wrap">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Code</th>
-                        <th>Title</th>
-                        <th>Difficulty</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {recentProblems.map((prob) => (
-                        <tr key={prob.id}>
-                          <td className="mono">
-                            <Link href={`/problems/${prob.problem_code}`} className="text-link">
-                              {prob.problem_code}
-                            </Link>
-                          </td>
-                          <td>
-                            <Link href={`/problems/${prob.problem_code}`} className="text-link">
-                              {prob.title}
-                            </Link>
-                          </td>
-                          <td>
-                            <span
-                              className={`badge ${
-                                prob.difficulty === "easy"
-                                  ? "badge-success"
-                                  : prob.difficulty === "hard"
-                                    ? "badge-danger"
-                                    : "badge-warning"
-                              }`}
-                            >
-                              {prob.difficulty}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-3 py-3 text-center">
+                  <div
+                    data-testid="dashboard-distinct-ac-count"
+                    className="apple-tabular text-[22px] font-semibold text-[var(--apple-green)]"
+                  >
+                    {practiceSummary.distinct_ac_count}
+                  </div>
+                  <div className="mt-1 text-[11px] font-medium text-[var(--apple-ink-secondary)]">
+                    已通过 AC
+                  </div>
                 </div>
-              )}
-            </section>
-          </div>
-        </>
+                <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-3 py-3 text-center">
+                  <div
+                    data-testid="dashboard-attempted-count"
+                    className="apple-tabular text-[22px] font-semibold text-[var(--apple-ink)]"
+                  >
+                    {practiceSummary.attempted_count}
+                  </div>
+                  <div className="mt-1 text-[11px] font-medium text-[var(--apple-ink-secondary)]">
+                    已尝试
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-3 py-3 text-center">
+                  <div
+                    data-testid="dashboard-total-submissions"
+                    className="apple-tabular text-[22px] font-semibold text-[var(--apple-ink)]"
+                  >
+                    {practiceSummary.total_submissions}
+                  </div>
+                  <div className="mt-1 text-[11px] font-medium text-[var(--apple-ink-secondary)]">
+                    总提交
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 flex flex-wrap gap-2">
+                <AppleBadge tone="green">简单 {practiceSummary.difficulty_breakdown.easy}</AppleBadge>
+                <AppleBadge tone="orange">中等 {practiceSummary.difficulty_breakdown.medium}</AppleBadge>
+                <AppleBadge tone="red">困难 {practiceSummary.difficulty_breakdown.hard}</AppleBadge>
+              </div>
+            </AppleCard>
+
+            {data && (!isSuperAdmin || actingOrgId !== null) ? (
+              <HomeActivityCards key={scopeKey} compact />
+            ) : null}
+          </aside>
+        </div>
       )}
 
       {drawerOpen ? (
@@ -967,14 +1099,9 @@ export function DashboardHomeView() {
           submission={drawerDetail}
           loading={drawerLoading}
           error={drawerError}
-          onClose={() => {
-            drawerControllerRef.current?.abort();
-            setDrawerOpen(false);
-            setDrawerDetail(null);
-            setDrawerError(null);
-          }}
+          onClose={closeDrawer}
         />
       ) : null}
-    </div>
+    </motion.div>
   );
 }

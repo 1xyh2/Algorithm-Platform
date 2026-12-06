@@ -174,7 +174,7 @@ def test_api_worker_and_web_health_and_readiness_endpoints() -> None:
 
             proxied_web = client.get(f"{nginx_url}/", follow_redirects=True)
             assert proxied_web.status_code == 200
-            assert "Algorithm Platform" in proxied_web.text
+            assert "Luogu Father" in proxied_web.text
 
 
 def test_seed_cli_is_idempotent_against_real_mysql() -> None:

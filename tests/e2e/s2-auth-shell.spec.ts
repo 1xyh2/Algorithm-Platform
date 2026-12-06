@@ -1,5 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import {
+  exitActingOrg,
+  fillForcedChangePassword,
+  loginViaUi,
+  signOutViaUi,
+  switchActingOrg,
+  switchRoleSpace,
+} from "./auth-shell-helpers";
+
 const ENV = {
   superAdminUsername: process.env.E2E_SUPER_ADMIN_USERNAME || "admin",
   superAdminPassword: process.env.E2E_SUPER_ADMIN_PASSWORD || "",
@@ -14,9 +23,10 @@ const ENV = {
   orgBetaSlug: process.env.E2E_ORG_BETA_SLUG || "haidian-algo",
 };
 
-const studentNav = [
-  "Home", "Problems", "Coding Workspace", "Assignments", "Contests", "Code Templates", "Discussions",
-];
+const studentNavZh = ["首页", "题库", "在线编程", "作业", "比赛", "代码模板", "讨论区"];
+const teachNavZh = ["教学总览", "班级", "题库管理", "课堂点名", "教学看板", "作业与比赛"];
+const orgNavZh = ["机构总览", "教师", "学生", "班级", "导入令牌", "设置与审计"];
+const adminNavZh = ["平台总览", "机构", "公共题库", "导入令牌", "公开审核", "审计日志", "系统健康"];
 
 async function assertNoPlaceholderText(page: Page): Promise<void> {
   const bodyText = await page.locator("body").innerText();
@@ -24,35 +34,48 @@ async function assertNoPlaceholderText(page: Page): Promise<void> {
   expect(bodyText).not.toMatch(/phase 1a shell route/i);
 }
 
-async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
-}
-
-test("unauthenticated visits redirect to /login?next=... with no org selector", async ({ page }) => {
+test("unauthenticated visits redirect to /login?next=... with Chinese Apple card and no org selector", async ({
+  page,
+}) => {
   await page.goto("/teach");
   await expect(page).toHaveURL(/\/login\?next=%2Fteach/);
-  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-  await expect(page.getByLabel("Username")).toBeVisible();
-  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "登录" })).toBeVisible();
+  await expect(page.getByLabel("用户名")).toBeVisible();
+  await expect(page.getByLabel("密码", { exact: true })).toBeVisible();
   await expect(page.locator("select")).toHaveCount(0);
   await assertNoPlaceholderText(page);
+
+  await loginViaUi(page, ENV.studentUsername, "WrongPass#9999");
+  await expect(page.getByTestId("login-error-alert")).toContainText("用户名或密码错误");
 });
 
-test("student role-home redirect, filtered Option A nav, and unified 403 page", async ({ page }) => {
+test("student role-home redirect, Chinese sidebar nav, theme toggle, and unified 403 page", async ({
+  page,
+}) => {
   await page.goto("/login?next=//evil.com");
   await loginViaUi(page, ENV.studentUsername, ENV.defaultPassword);
   await expect(page).toHaveURL(/\/dashboard$/);
 
   const canvasBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  expect(canvasBg).toBe("rgb(244, 247, 251)");
+  expect(canvasBg).toBe("rgb(245, 245, 247)");
 
-  const primaryNav = page.getByRole("navigation", { name: "Primary navigation" });
+  const primaryNav = page.getByRole("navigation", { name: "主导航" });
   const navLabels = await primaryNav.locator("a").allTextContents();
-  expect(navLabels).toEqual(studentNav);
+  expect(navLabels).toEqual(studentNavZh);
+  await expect(page.getByTestId("role-space-switcher")).toHaveCount(0);
   await expect(page.getByTestId("acting-org-banner")).toHaveCount(0);
+  await expect(page.getByTestId("user-role-badge")).toContainText("学生");
   await assertNoPlaceholderText(page);
+
+  await page.getByTestId("sidebar-collapse-btn").click();
+  await expect(page.getByTestId("sidebar-collapse-btn")).toHaveAttribute("aria-label", "展开侧边栏");
+  await page.getByTestId("sidebar-collapse-btn").click();
+  await expect(page.getByTestId("sidebar-collapse-btn")).toHaveAttribute("aria-label", "收起侧边栏");
+
+  await page.getByRole("button", { name: "切换深色外观" }).first().click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "切换浅色外观" }).first().click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
   await page.goto("/problems");
   await expect(page.getByRole("heading", { name: "Problems" })).toBeVisible();
@@ -61,30 +84,33 @@ test("student role-home redirect, filtered Option A nav, and unified 403 page", 
   await page.goto("/org");
   await expect(page).toHaveURL(/\/403\?from=%2Forg/);
   await expect(page.getByTestId("forbidden-page")).toBeVisible();
-  await expect(page.getByText("403 Forbidden")).toBeVisible();
-  await page.getByRole("link", { name: "Return to Home" }).click();
+  await expect(page.getByText("403 无权访问")).toBeVisible();
+  await page.getByRole("link", { name: "返回首页" }).click();
   await expect(page).toHaveURL(/\/dashboard$/);
 
   await page.goto("/admin");
   await expect(page).toHaveURL(/\/403\?from=%2Fadmin/);
 });
 
-test("teacher login respects ?next= and shows compact /teach sub-nav", async ({ page }) => {
+test("teacher login respects ?next= and shows study + teach role spaces", async ({ page }) => {
   await page.goto("/teach/classes");
   await expect(page).toHaveURL(/\/login\?next=%2Fteach%2Fclasses/);
 
   await loginViaUi(page, ENV.teacherUsername, ENV.defaultPassword);
   await expect(page).toHaveURL(/\/teach\/classes$/);
 
-  const primaryNav = page.getByRole("navigation", { name: "Primary navigation" });
-  const navLabels = await primaryNav.locator("a").allTextContents();
-  expect(navLabels).toEqual([...studentNav, "Teaching"]);
+  const switcher = page.getByTestId("role-space-switcher");
+  await expect(switcher).toBeVisible();
+  expect(await switcher.locator("button").allTextContents()).toEqual(["学习空间", "教学空间"]);
 
-  const subNav = page.getByRole("navigation", { name: "Section navigation" });
-  const subLabels = await subNav.locator("a").allTextContents();
-  expect(subLabels).toEqual(["Overview", "Classes", "Problems", "Attendance", "Teaching Board", "Assignments & Contests"]);
+  const primaryNav = page.getByRole("navigation", { name: "主导航" });
+  expect(await primaryNav.locator("a").allTextContents()).toEqual(teachNavZh);
   await expect(page.getByRole("main").getByText(ENV.orgAlphaName)).toBeVisible();
   await assertNoPlaceholderText(page);
+
+  await switchRoleSpace(page, "study");
+  await expect(page).toHaveURL(/\/dashboard$/);
+  expect(await primaryNav.locator("a").allTextContents()).toEqual(studentNavZh);
 
   await page.goto("/workspace");
   await expect(page.getByRole("heading", { name: "Coding Workspace" })).toBeVisible();
@@ -94,30 +120,25 @@ test("teacher login respects ?next= and shows compact /teach sub-nav", async ({ 
   await expect(page).toHaveURL(/\/403\?from=%2Forg/);
 });
 
-test("org admin lands on /org and retains Teaching superset navigation", async ({ page }) => {
+test("org admin lands on /org, hides 学习空间, and retains 机构管理 + 教学空间", async ({ page }) => {
   await page.goto("/login");
   await loginViaUi(page, ENV.orgAdminUsername, ENV.defaultPassword);
   await expect(page).toHaveURL(/\/org$/);
 
-  const primaryNav = page.getByRole("navigation", { name: "Primary navigation" });
-  const navLabels = await primaryNav.locator("a").allTextContents();
-  expect(navLabels).toEqual([...studentNav, "Teaching", "Org Admin"]);
+  const switcher = page.getByTestId("role-space-switcher");
+  await expect(switcher).toBeVisible();
+  expect(await switcher.locator("button").allTextContents()).toEqual(["机构管理", "教学空间"]);
+  await expect(page.getByTestId("role-space-btn-study")).toHaveCount(0);
 
-  const subNav = page.getByRole("navigation", { name: "Section navigation" });
-  expect(await subNav.locator("a").allTextContents()).toEqual([
-    "Overview",
-    "Teachers",
-    "Students",
-    "Classes",
-    "Import API Tokens",
-    "Settings & Audit Logs",
-  ]);
+  const primaryNav = page.getByRole("navigation", { name: "主导航" });
+  expect(await primaryNav.locator("a").allTextContents()).toEqual(orgNavZh);
   await expect(page.getByText(ENV.orgAlphaName).first()).toBeVisible();
   await expect(page.getByText(ENV.studentUsername)).toBeVisible();
   await assertNoPlaceholderText(page);
 
-  await primaryNav.getByRole("link", { name: "Teaching" }).click();
+  await switchRoleSpace(page, "teach");
   await expect(page).toHaveURL(/\/teach$/);
+  expect(await primaryNav.locator("a").allTextContents()).toEqual(teachNavZh);
   await expect(page.getByText(ENV.orgAlphaName).first()).toBeVisible();
 
   await page.goto("/admin");
@@ -130,28 +151,25 @@ test("forced password change gates all routes until password is updated", async 
   await page.goto("/login");
   await loginViaUi(page, ENV.forcedPwUsername, ENV.defaultPassword);
   await expect(page).toHaveURL(/\/change-password/);
-  await expect(page.getByRole("heading", { name: "Password change required" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "请修改初始密码" })).toBeVisible();
 
   await page.goto("/dashboard");
   await expect(page).toHaveURL(/\/change-password/);
 
-  await page.getByLabel("Current password").fill(ENV.defaultPassword);
-  await page.getByLabel("New password", { exact: true }).fill(rotatedPassword);
-  await page.getByLabel("Confirm new password").fill(rotatedPassword);
-  await page.getByRole("button", { name: "Update Password" }).click();
+  await fillForcedChangePassword(page, ENV.defaultPassword, rotatedPassword);
 
   await expect(page).toHaveURL(/\/dashboard$/);
-  await expect(page.getByTestId("user-role-badge")).toContainText("Student");
+  await expect(page.getByTestId("user-role-badge")).toContainText("学生");
   await assertNoPlaceholderText(page);
 
-  await page.getByRole("button", { name: "Sign Out" }).click();
+  await signOutViaUi(page);
   await expect(page).toHaveURL(/\/login$/);
 
   await loginViaUi(page, ENV.forcedPwUsername, rotatedPassword);
   await expect(page).toHaveURL(/\/dashboard$/);
 });
 
-test("super admin X-Acting-Org-Id banner enter, switch, tab isolation, and exit", async ({
+test("super admin hides 学习空间, enters/switches/exits localized acting-org capsule with tab isolation", async ({
   browser,
 }) => {
   expect(ENV.superAdminPassword.length).toBeGreaterThan(0);
@@ -164,32 +182,29 @@ test("super admin X-Acting-Org-Id banner enter, switch, tab isolation, and exit"
     await loginViaUi(tab1, ENV.superAdminUsername, ENV.superAdminPassword);
     await expect(tab1).toHaveURL(/\/admin$/);
 
-    const primaryNav = tab1.getByRole("navigation", { name: "Primary navigation" });
-    expect(await primaryNav.locator("a").allTextContents()).toEqual([
-      ...studentNav,
-      "Teaching",
-      "Org Admin",
-      "Platform Admin",
+    const switcher = tab1.getByTestId("role-space-switcher");
+    await expect(switcher).toBeVisible();
+    expect(await switcher.locator("button").allTextContents()).toEqual([
+      "平台管理",
+      "机构管理",
+      "教学空间",
     ]);
+    await expect(tab1.getByTestId("role-space-btn-study")).toHaveCount(0);
 
-    const subNav = tab1.getByRole("navigation", { name: "Section navigation" });
-    expect(await subNav.locator("a").allTextContents()).toEqual([
-      "Overview",
-      "Organizations",
-      "Public Problems",
-      "Import API Tokens",
-      "Promotion Governance",
-      "Audit Logs",
-      "System Health",
-    ]);
+    const primaryNav = tab1.getByRole("navigation", { name: "主导航" });
+    expect(await primaryNav.locator("a").allTextContents()).toEqual(adminNavZh);
     await expect(tab1.getByTestId("acting-org-banner")).toHaveCount(0);
     await assertNoPlaceholderText(tab1);
 
-    await primaryNav.getByRole("link", { name: "Org Admin" }).click();
+    await switchRoleSpace(tab1, "org");
     await expect(tab1).toHaveURL(/\/org$/);
-    await expect(tab1.getByTestId("acting-org-required-card")).toBeVisible();
+    const requiredCard = tab1.getByTestId("acting-org-required-card");
+    await expect(requiredCard).toBeVisible();
+    await expect(requiredCard).toContainText("请选择目标机构");
+    await expect(requiredCard).not.toContainText("X-Acting-Org-Id");
+    await expect(requiredCard).not.toContainText("org_id = NULL");
 
-    await primaryNav.getByRole("link", { name: "Platform Admin" }).click();
+    await switchRoleSpace(tab1, "admin");
     await expect(tab1).toHaveURL(/\/admin$/);
 
     const alphaRow = tab1.getByTestId(`admin-org-row-${ENV.orgAlphaSlug}`);
@@ -198,22 +213,20 @@ test("super admin X-Acting-Org-Id banner enter, switch, tab isolation, and exit"
 
     const banner = tab1.getByTestId("acting-org-banner");
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText("X-Acting-Org-Id:");
-    await expect(banner).toContainText(ENV.orgAlphaName);
+    await expect(banner).toContainText(`当前视角：${ENV.orgAlphaName}`);
+    await expect(banner).not.toContainText("X-Acting-Org-Id");
     const storedAlpha = await tab1.evaluate(() =>
       window.sessionStorage.getItem("algo_acting_org_id"),
     );
     expect(storedAlpha).toBeTruthy();
 
-    await primaryNav.getByRole("link", { name: "Org Admin" }).click();
+    await switchRoleSpace(tab1, "org");
     await expect(tab1).toHaveURL(/\/org$/);
     await expect(banner).toBeVisible();
     await expect(tab1.getByText(ENV.studentUsername)).toBeVisible();
 
-    await banner.getByLabel("Switch Organization").selectOption({
-      label: `${ENV.orgBetaName} (${ENV.orgBetaSlug})`,
-    });
-    await expect(banner).toContainText(ENV.orgBetaName);
+    await switchActingOrg(tab1, { label: `${ENV.orgBetaName} (${ENV.orgBetaSlug})` });
+    await expect(banner).toContainText(`当前视角：${ENV.orgBetaName}`);
     await expect(tab1.locator(".card", { hasText: ENV.orgBetaName }).first()).toBeVisible();
 
     const tab2 = await context.newPage();
@@ -226,7 +239,7 @@ test("super admin X-Acting-Org-Id banner enter, switch, tab isolation, and exit"
     await expect(tab2.getByTestId("acting-org-banner")).toHaveCount(0);
     await tab2.close();
 
-    await banner.getByRole("button", { name: "Exit Context" }).click();
+    await exitActingOrg(tab1);
     await expect(tab1.getByTestId("acting-org-banner")).toHaveCount(0);
     const cleared = await tab1.evaluate(() =>
       window.sessionStorage.getItem("algo_acting_org_id"),
@@ -238,7 +251,7 @@ test("super admin X-Acting-Org-Id banner enter, switch, tab isolation, and exit"
   }
 });
 
-test("switching X-Acting-Org-Id clears stale org data immediately and ignores slow prior-org responses", async ({
+test("switching acting org clears stale org data immediately and ignores slow prior-org responses", async ({
   page,
 }) => {
   expect(ENV.superAdminPassword.length).toBeGreaterThan(0);
@@ -258,7 +271,7 @@ test("switching X-Acting-Org-Id clears stale org data immediately and ignores sl
   const banner = page.getByTestId("acting-org-banner");
   await expect(banner).toContainText(ENV.orgAlphaName);
 
-  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Org Admin" }).click();
+  await switchRoleSpace(page, "org");
   await expect(page).toHaveURL(/\/org$/);
   await expect(page.getByRole("main").getByText(ENV.studentUsername)).toBeVisible();
 
@@ -294,7 +307,7 @@ test("switching X-Acting-Org-Id clears stale org data immediately and ignores sl
     }
   });
 
-  await banner.getByLabel("Switch Organization").selectOption(betaId);
+  await switchActingOrg(page, betaId);
   await expect(page.getByTestId("org-context-loading")).toBeVisible();
   await expect(page.getByRole("main").getByText(ENV.studentUsername)).toHaveCount(0);
   await expect(page.getByRole("main").getByText(ENV.orgAlphaName)).toHaveCount(0);
@@ -305,12 +318,12 @@ test("switching X-Acting-Org-Id clears stale org data immediately and ignores sl
   await expect(page.getByRole("main").getByText(ENV.studentUsername)).toHaveCount(0);
 
   delayAlpha = true;
-  await banner.getByLabel("Switch Organization").selectOption(alphaId);
+  await switchActingOrg(page, alphaId);
   await slowAlphaStarted;
   await expect(page.getByTestId("org-context-loading")).toBeVisible();
   await expect(page.getByRole("main").getByText("e2e_student_b")).toHaveCount(0);
 
-  await banner.getByLabel("Switch Organization").selectOption(betaId);
+  await switchActingOrg(page, betaId);
   await expect(page.getByRole("main").getByText("e2e_student_b")).toBeVisible();
 
   releaseSlowAlpha!();

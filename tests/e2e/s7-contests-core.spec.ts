@@ -21,9 +21,9 @@ const AC_CPP_SOURCE = [
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByLabel("用户名").fill(username);
+  await page.getByLabel("密码", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "登录" }).click();
 }
 
 async function waitForMonacoReady(page: Page): Promise<void> {
@@ -80,13 +80,9 @@ test("a teacher publishes a private contest problem and a student submits an acc
     await loginViaUi(teacherPage, TEACHER_USERNAME, DEFAULT_PASSWORD);
     await expect(teacherPage).toHaveURL(/\/teach$/);
 
-    const teacherNav = teacherPage.getByRole("navigation", { name: "Primary navigation" });
-    const teachingNav = teacherPage.getByRole("navigation", { name: "Section navigation" });
-    for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
-      await expect(teacherNav.locator(`a[href="${href}"]`)).toBeVisible();
-    }
-    await expect(teachingNav.locator('a[href="/teach/board"]')).toBeVisible();
-    await teachingNav.locator('a[href="/teach/assignments"]').click();
+    const teacherNav = teacherPage.getByRole("navigation", { name: "主导航" });
+    await expect(teacherNav.locator('a[href="/teach/board"]')).toBeVisible();
+    await teacherNav.locator('a[href="/teach/assignments"]').click();
     await expect(teacherPage.getByTestId("teach-assignments-view")).toBeVisible();
     await teacherPage.getByTestId("teach-tab-contests").click();
     await expect(teacherPage.getByTestId("teach-contests-panel")).toBeVisible();
@@ -118,7 +114,7 @@ test("a teacher publishes a private contest problem and a student submits an acc
     // Student logs in and verifies nav links
     await loginViaUi(studentPage, STUDENT_USERNAME, DEFAULT_PASSWORD);
     await expect(studentPage).toHaveURL(/\/dashboard$/);
-    const studentNav = studentPage.getByRole("navigation", { name: "Primary navigation" });
+    const studentNav = studentPage.getByRole("navigation", { name: "主导航" });
     for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
       await expect(studentNav.locator(`a[href="${href}"]`)).toBeVisible();
     }

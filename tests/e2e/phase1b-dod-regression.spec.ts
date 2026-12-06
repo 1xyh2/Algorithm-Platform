@@ -111,9 +111,9 @@ async function assertNoPlaceholderText(page: Page): Promise<void> {
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByLabel("用户名").fill(username);
+  await page.getByLabel("密码", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "登录" }).click();
 }
 
 async function loginWithPasswordSetup(
@@ -125,10 +125,10 @@ async function loginWithPasswordSetup(
 ): Promise<void> {
   await loginViaUi(page, username, initialPassword);
   await expect(page).toHaveURL(/\/change-password/);
-  await page.getByLabel("Current password").fill(initialPassword);
-  await page.getByLabel("New password", { exact: true }).fill(finalPassword);
-  await page.getByLabel("Confirm new password").fill(finalPassword);
-  await page.getByRole("button", { name: "Update Password" }).click();
+  await page.getByLabel("当前密码").fill(initialPassword);
+  await page.getByLabel("新密码", { exact: true }).fill(finalPassword);
+  await page.getByLabel("确认新密码").fill(finalPassword);
+  await page.getByRole("button", { name: "更新密码" }).click();
   await expect(page).toHaveURL(expectedHome);
 }
 
@@ -743,11 +743,11 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
     });
 
     await expect(stu1Page).toHaveURL(/\/login/, { timeout: 15000 });
-    await stu1Page.getByLabel("Username").fill(stu1User);
-    await stu1Page.getByLabel("Password").fill(studentPass);
-    await stu1Page.getByRole("button", { name: "Sign In" }).click();
-    await expect(stu1Page.locator('.alert-danger[role="alert"]')).toContainText(
-      /not active|inactive|suspended/i,
+    await stu1Page.getByLabel("用户名").fill(stu1User);
+    await stu1Page.getByLabel("密码", { exact: true }).fill(studentPass);
+    await stu1Page.getByRole("button", { name: "登录" }).click();
+    await expect(stu1Page.getByTestId("login-error-alert")).toContainText(
+      /停用|暂停|归档/,
       { timeout: 10000 },
     );
 

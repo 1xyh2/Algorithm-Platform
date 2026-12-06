@@ -2,6 +2,13 @@ import { readFile } from "node:fs/promises";
 
 import { expect, test, type Page } from "@playwright/test";
 
+import {
+  fillForcedChangePassword,
+  loginViaUi,
+  signOutViaUi,
+  switchActingOrg,
+} from "./auth-shell-helpers";
+
 const SUPER_ADMIN_USERNAME = process.env.E2E_SUPER_ADMIN_USERNAME || "admin";
 const SUPER_ADMIN_PASSWORD = process.env.E2E_SUPER_ADMIN_PASSWORD || "";
 
@@ -9,12 +16,6 @@ async function assertNoPlaceholderText(page: Page): Promise<void> {
   const bodyText = await page.locator("body").innerText();
   expect(bodyText).not.toMatch(/coming soon/i);
   expect(bodyText).not.toMatch(/phase 1a shell route/i);
-}
-
-async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
 }
 
 test("Super Admin creates Org -> Org Admin changes password -> creates Class -> bulk CSV import -> imported student logs in", async ({
@@ -66,15 +67,12 @@ test("Super Admin creates Org -> Org Admin changes password -> creates Class -> 
 
   await expect(page.getByTestId(`admin-org-row-${orgSlug}`)).toBeVisible();
 
-  await page.getByRole("button", { name: "Sign Out" }).click();
+  await signOutViaUi(page);
   await expect(page).toHaveURL(/\/login$/);
 
   await loginViaUi(page, orgAdminUsername, orgAdminTempPassword);
   await expect(page).toHaveURL(/\/change-password/);
-  await page.getByLabel("Current password").fill(orgAdminTempPassword);
-  await page.getByLabel("New password", { exact: true }).fill(orgAdminNewPassword);
-  await page.getByLabel("Confirm new password").fill(orgAdminNewPassword);
-  await page.getByRole("button", { name: "Update Password" }).click();
+  await fillForcedChangePassword(page, orgAdminTempPassword, orgAdminNewPassword);
   await expect(page).toHaveURL(/\/org$/);
 
   await page.goto("/org/teachers");
@@ -138,15 +136,12 @@ test("Super Admin creates Org -> Org Admin changes password -> creates Class -> 
   await expect(page.getByTestId(`teach-roster-row-${student1Username}`)).toBeVisible();
   await expect(page.getByTestId(`teach-roster-row-${student2Username}`)).toBeVisible();
 
-  await page.getByRole("button", { name: "Sign Out" }).click();
+  await signOutViaUi(page);
   await expect(page).toHaveURL(/\/login$/);
 
   await loginViaUi(page, student1Username, student1TempPassword);
   await expect(page).toHaveURL(/\/change-password/);
-  await page.getByLabel("Current password").fill(student1TempPassword);
-  await page.getByLabel("New password", { exact: true }).fill(student1NewPassword);
-  await page.getByLabel("Confirm new password").fill(student1NewPassword);
-  await page.getByRole("button", { name: "Update Password" }).click();
+  await fillForcedChangePassword(page, student1TempPassword, student1NewPassword);
   await expect(page).toHaveURL(/\/dashboard$/);
   await expect(page.getByTestId("user-role-badge")).toContainText("Alice Lin");
 });
@@ -233,13 +228,13 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await page.locator("#teach-new-student-username").fill("draft_alpha_student");
   await expect(page.getByTestId("bulk-import-submit")).toBeEnabled();
 
-  await banner.getByLabel("Switch Organization").selectOption(orgBId);
+  await switchActingOrg(page, orgBId);
   await expect(page.getByRole("heading", { name: clsBName })).toBeVisible();
   await expect(page.getByTestId("bulk-import-submit")).toBeDisabled();
   await expect(page.getByTestId("bulk-import-file-input")).toHaveValue("");
   await expect(page.locator("#teach-new-student-username")).toHaveValue("");
 
-  await banner.getByLabel("Switch Organization").selectOption(orgAId);
+  await switchActingOrg(page, orgAId);
   await expect(page.getByRole("heading", { name: clsAName })).toBeVisible();
 
   let releaseBulk!: () => void;
@@ -277,7 +272,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await page.getByTestId("bulk-import-submit").click();
   await bulkStarted;
 
-  await banner.getByLabel("Switch Organization").selectOption(orgBId);
+  await switchActingOrg(page, orgBId);
   await expect(page.getByRole("heading", { name: clsBName })).toBeVisible();
 
   releaseBulk();
@@ -292,7 +287,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await expect(page.getByTestId("bulk-import-submit")).toHaveText("Import Students");
   await page.unroute(bulkPattern);
 
-  await banner.getByLabel("Switch Organization").selectOption(orgAId);
+  await switchActingOrg(page, orgAId);
   await page.goto("/org/students");
   await expect(page.getByRole("main")).toContainText(orgAName);
 
@@ -328,7 +323,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await page.getByTestId("create-student-submit").click();
   await createStudentStarted;
 
-  await banner.getByLabel("Switch Organization").selectOption(orgBId);
+  await switchActingOrg(page, orgBId);
   await expect(page.getByRole("main")).toContainText(orgBName);
 
   releaseCreateStudent();
@@ -343,7 +338,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await expect(page.getByTestId("create-student-submit")).toHaveText("Create Student");
   await page.unroute(orgStudentsPattern);
 
-  await banner.getByLabel("Switch Organization").selectOption(orgAId);
+  await switchActingOrg(page, orgAId);
   await page.goto("/org/classes");
   await expect(page.getByRole("heading", { name: clsAName })).toBeVisible();
 
@@ -378,7 +373,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await page.getByTestId("create-class-submit").click();
   await createClassStarted;
 
-  await banner.getByLabel("Switch Organization").selectOption(orgBId);
+  await switchActingOrg(page, orgBId);
   await expect(page.getByRole("heading", { name: clsBName })).toBeVisible();
 
   releaseCreateClass();

@@ -103,9 +103,9 @@ async function assertNoPlaceholderText(page: Page): Promise<void> {
 
 async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByLabel("用户名").fill(username);
+  await page.getByLabel("密码", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "登录" }).click();
 }
 
 async function waitForMonacoReady(page: Page): Promise<void> {
@@ -189,18 +189,17 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await orgRow.getByRole("button", { name: "Enter Context" }).click();
     const banner = adminPage.getByTestId("acting-org-banner");
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText("X-Acting-Org-Id:");
-    await expect(banner).toContainText(orgName);
+    await expect(banner).toContainText(`当前视角：${orgName}`);
     await assertNoPlaceholderText(adminPage);
-    await banner.getByRole("button", { name: "Exit Context" }).click();
+    await banner.getByTestId("acting-org-exit-btn").click();
     await expect(banner).toHaveCount(0);
 
     await loginViaUi(teacherPage, orgAdminUser, orgAdminTempPass);
     await expect(teacherPage).toHaveURL(/\/change-password/);
-    await teacherPage.getByLabel("Current password").fill(orgAdminTempPass);
-    await teacherPage.getByLabel("New password", { exact: true }).fill(orgAdminPass);
-    await teacherPage.getByLabel("Confirm new password").fill(orgAdminPass);
-    await teacherPage.getByRole("button", { name: "Update Password" }).click();
+    await teacherPage.getByLabel("当前密码").fill(orgAdminTempPass);
+    await teacherPage.getByLabel("新密码", { exact: true }).fill(orgAdminPass);
+    await teacherPage.getByLabel("确认新密码").fill(orgAdminPass);
+    await teacherPage.getByRole("button", { name: "更新密码" }).click();
     await expect(teacherPage).toHaveURL(/\/org$/);
     await assertNoPlaceholderText(teacherPage);
 
@@ -313,10 +312,10 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
 
     await loginViaUi(studentPage, stu1User, stu1TempPass);
     await expect(studentPage).toHaveURL(/\/change-password/);
-    await studentPage.getByLabel("Current password").fill(stu1TempPass);
-    await studentPage.getByLabel("New password", { exact: true }).fill(stu1Pass);
-    await studentPage.getByLabel("Confirm new password").fill(stu1Pass);
-    await studentPage.getByRole("button", { name: "Update Password" }).click();
+    await studentPage.getByLabel("当前密码").fill(stu1TempPass);
+    await studentPage.getByLabel("新密码", { exact: true }).fill(stu1Pass);
+    await studentPage.getByLabel("确认新密码").fill(stu1Pass);
+    await studentPage.getByRole("button", { name: "更新密码" }).click();
     await expect(studentPage).toHaveURL(/\/dashboard$/);
     await assertNoPlaceholderText(studentPage);
 
@@ -326,7 +325,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     const activeCard = studentPage.getByTestId("dashboard-active-attendance");
     await activeCard.locator('input[data-testid^="attendance-code-input-"]').first().fill(checkinCode);
     await activeCard.locator('button[data-testid^="attendance-checkin-submit-"]').first().click();
-    await expect(activeCard).toContainText(/Checked in successfully \(present\)/i);
+    await expect(activeCard).toContainText("签到成功（已出勤）");
 
     await teacherPage.reload();
     await teacherPage.getByTestId(`override-status-${stu2User}`).selectOption("excused");
@@ -444,8 +443,10 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
 
     await studentPage.goto("/dashboard");
     await expect(studentPage.getByTestId("dashboard-distinct-ac-count")).toHaveText("1");
+    await studentPage.getByRole("tab", { name: "最近提交" }).click();
     await expect(studentPage.getByTestId("dashboard-recent-submissions")).toContainText(problemCode);
 
+    await studentPage.getByTestId("user-role-badge").click();
     await studentPage.getByTestId("nav-my-profile-link").click();
     await expect(studentPage).toHaveURL(new RegExp(`/profile/${stu1User}$`));
     await assertNoPlaceholderText(studentPage);

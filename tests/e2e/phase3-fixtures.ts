@@ -16,9 +16,9 @@ async function signedIn(browser: Browser, role: Role, use: (page: Page) => Promi
   try {
     const [username, home] = accounts[role];
     await page.goto("/login");
-    await page.getByLabel("Username").fill(username);
-    await page.getByLabel("Password").fill("E2eInitPass#2026");
-    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.getByLabel("用户名").fill(username);
+    await page.getByLabel("密码", { exact: true }).fill("E2eInitPass#2026");
+    await page.getByRole("button", { name: "登录" }).click();
     await expect(page).toHaveURL(new RegExp(home + "$"));
     await use(page);
   } finally {

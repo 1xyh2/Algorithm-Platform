@@ -1,4 +1,5 @@
 import { clearActingOrgId, readActingOrgId } from "@/lib/acting-org";
+import { localizeApiError } from "@/lib/error-messages-zh";
 import type {
   ActingOrg,
   AdminContextResponse,
@@ -79,6 +80,7 @@ function notifyUnauthenticatedIfSessionExpired(path: string, status: number): vo
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly rawMessage: string;
   readonly payload?: Record<string, unknown>;
   readonly retryAfter?: number | null;
 
@@ -93,9 +95,24 @@ export class ApiClientError extends Error {
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
+    this.rawMessage = detail;
     this.payload = payload;
     this.retryAfter = retryAfter;
   }
+
+  get localizedMessage(): string {
+    return localizeApiError(this.rawMessage, "操作失败，请稍后重试", this.code);
+  }
+}
+
+export function getLocalizedApiError(err: unknown, fallback = "操作失败，请稍后重试"): string {
+  if (err instanceof ApiClientError) {
+    return localizeApiError(err.rawMessage, fallback, err.code);
+  }
+  if (err instanceof Error) {
+    return localizeApiError(err.message, fallback);
+  }
+  return fallback;
 }
 
 export function isAbortError(err: unknown): boolean {

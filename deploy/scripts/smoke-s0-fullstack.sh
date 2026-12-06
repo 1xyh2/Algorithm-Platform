@@ -680,7 +680,7 @@ with urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/api/v1/readyz", time
 
 with urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/?view=home", timeout=5) as r:
     html = r.read().decode("utf-8")
-    assert r.status == 200 and "Algorithm Platform" in html
+    assert r.status == 200 and "Luogu Father" in html
 
 try:
     urllib.request.urlopen(f"http://127.0.0.1:{nginx_port}/api/v1/custom-runs/probe?sse=1", timeout=5)

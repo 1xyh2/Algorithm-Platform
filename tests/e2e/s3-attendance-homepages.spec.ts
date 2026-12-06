@@ -1,5 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import {
+  gotoAndLoginViaUi,
+  signOutViaUi,
+  switchActingOrg,
+  switchRoleSpace,
+} from "./auth-shell-helpers";
+
 const SUPER_ADMIN_USERNAME = process.env.E2E_SUPER_ADMIN_USERNAME || "admin";
 const SUPER_ADMIN_PASSWORD = process.env.E2E_SUPER_ADMIN_PASSWORD || "";
 const ORG_ADMIN_USERNAME = process.env.E2E_ORG_ADMIN_USERNAME || "e2e_org_admin_a";
@@ -14,13 +21,6 @@ async function assertNoPlaceholderText(page: Page): Promise<void> {
   expect(bodyText).not.toMatch(/phase 1a shell route/i);
 }
 
-async function loginViaUi(page: Page, username: string, password: string): Promise<void> {
-  await page.goto("/login");
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
-}
-
 test("Dual-track attendance flow: teacher starts session, student daily check-in + attendance check-in, teacher override + audit log + CSV export", async ({
   browser,
 }) => {
@@ -32,7 +32,7 @@ test("Dual-track attendance flow: teacher starts session, student daily check-in
     const teacherPage = await teacherContext.newPage();
     const studentPage = await studentContext.newPage();
 
-    await loginViaUi(teacherPage, TEACHER_USERNAME, DEFAULT_PASSWORD);
+    await gotoAndLoginViaUi(teacherPage, TEACHER_USERNAME, DEFAULT_PASSWORD);
     await expect(teacherPage).toHaveURL(/\/teach$/);
     await expect(teacherPage.getByTestId("teach-today-attendance-card")).toBeVisible();
     await expect(teacherPage.getByTestId("teach-problem-queue-card")).toBeVisible();
@@ -60,7 +60,7 @@ test("Dual-track attendance flow: teacher starts session, student daily check-in
       teacherPage.getByTestId(`attendance-record-row-${SECOND_STUDENT_USERNAME}`),
     ).toBeVisible();
 
-    await loginViaUi(studentPage, STUDENT_USERNAME, DEFAULT_PASSWORD);
+    await gotoAndLoginViaUi(studentPage, STUDENT_USERNAME, DEFAULT_PASSWORD);
     await expect(studentPage).toHaveURL(/\/dashboard$/);
     await assertNoPlaceholderText(studentPage);
 
@@ -75,7 +75,7 @@ test("Dual-track attendance flow: teacher starts session, student daily check-in
       await studentPage.getByTestId("daily-fortune-level").innerText()
     ).trim();
     expect(["大吉", "中吉", "小吉", "平", "小凶", "大凶"]).toContain(fortuneLevelBeforeReload);
-    await expect(studentPage.getByTestId("daily-checkin-streak")).toContainText(/Streak: [1-9]/);
+    await expect(studentPage.getByTestId("daily-checkin-streak")).toContainText(/连续 [1-9]\d* 天/);
 
     await studentPage.reload();
     await expect(studentPage.getByTestId("daily-fortune-level")).toHaveText(
@@ -92,11 +92,18 @@ test("Dual-track attendance flow: teacher starts session, student daily check-in
     const wrongCode = checkinCode === "000000" ? "999999" : "000000";
     await codeInput.fill(wrongCode);
     await submitBtn.click();
-    await expect(activeCard).toContainText(/Invalid check-in code/i);
+    await expect(activeCard).toContainText("签到码不正确");
 
     await codeInput.fill(checkinCode);
     await submitBtn.click();
-    await expect(activeCard).toContainText(/Checked in successfully \(present\)/i);
+    await expect(activeCard).toContainText("签到成功（已出勤）");
+
+    await studentPage.getByRole("tab", { name: "最近提交" }).click();
+    await expect(studentPage.getByTestId("dashboard-recent-submissions")).toBeVisible();
+    await studentPage.getByRole("tab", { name: "最新题目" }).click();
+    await expect(studentPage.getByTestId("dashboard-recent-problems")).toBeVisible();
+    await studentPage.getByRole("tab", { name: "作业与比赛" }).click();
+    await expect(studentPage.getByTestId("dashboard-upcoming-assignments")).toBeVisible();
 
     await teacherPage.reload();
     await expect(
@@ -155,7 +162,7 @@ test("Org Admin /org and Super Admin /admin homepages render live metrics and Ju
 }) => {
   expect(SUPER_ADMIN_PASSWORD.length).toBeGreaterThan(0);
 
-  await loginViaUi(page, ORG_ADMIN_USERNAME, DEFAULT_PASSWORD);
+  await gotoAndLoginViaUi(page, ORG_ADMIN_USERNAME, DEFAULT_PASSWORD);
   await expect(page).toHaveURL(/\/org$/);
   await expect(page.getByTestId("org-classes-stat")).toBeVisible();
   await expect(page.getByTestId("org-roster-stat")).toBeVisible();
@@ -163,10 +170,10 @@ test("Org Admin /org and Super Admin /admin homepages render live metrics and Ju
   await expect(page.getByTestId("org-switch-teach-btn")).toBeVisible();
   await assertNoPlaceholderText(page);
 
-  await page.getByRole("button", { name: "Sign Out" }).click();
+  await signOutViaUi(page);
   await expect(page).toHaveURL(/\/login$/);
 
-  await loginViaUi(page, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
+  await gotoAndLoginViaUi(page, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
   await expect(page).toHaveURL(/\/admin$/);
   await expect(page.getByTestId("admin-orgs-stat")).toBeVisible();
   await expect(page.getByTestId("admin-problems-stat")).toBeVisible();
@@ -180,7 +187,7 @@ test("Org Admin /org and Super Admin /admin homepages render live metrics and Ju
   const banner = page.getByTestId("acting-org-banner");
   await expect(banner).toContainText("Xinghuo OI Academy");
 
-  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Teaching" }).click();
+  await switchRoleSpace(page, "teach");
   await expect(page).toHaveURL(/\/teach$/);
   const classFilter = page.getByTestId("teach-home-class-filter");
   await expect(classFilter).toBeVisible();
@@ -189,9 +196,7 @@ test("Org Admin /org and Super Admin /admin homepages render live metrics and Ju
   await classFilter.selectOption(firstClassOption!);
   await expect(page.getByTestId("teach-today-attendance-card")).toBeVisible();
 
-  await banner.getByLabel("Switch Organization").selectOption({
-    label: "Haidian Algo Club (haidian-algo)",
-  });
+  await switchActingOrg(page, { label: "Haidian Algo Club (haidian-algo)" });
   await expect(banner).toContainText("Haidian Algo Club");
   await expect(page.getByTestId("teach-today-attendance-card")).toBeVisible();
   await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
@@ -203,7 +208,7 @@ test("TeachAttendanceView hides stale session overrides during switches and rese
 }) => {
   expect(SUPER_ADMIN_PASSWORD.length).toBeGreaterThan(0);
 
-  await loginViaUi(page, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
+  await gotoAndLoginViaUi(page, SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD);
   await expect(page).toHaveURL(/\/admin$/);
 
   await page.getByTestId("admin-org-row-xinghuo-oi").getByRole("button", { name: "Enter Context" }).click();
@@ -281,14 +286,10 @@ test("TeachAttendanceView hides stale session overrides during switches and rese
   await expect(page.getByTestId("attendance-export-csv-btn")).toBeDisabled();
   await expect(page.getByTestId("start-attendance-session-btn")).toBeDisabled();
 
-  await banner.getByLabel("Switch Organization").selectOption({
-    label: "Haidian Algo Club (haidian-algo)",
-  });
+  await switchActingOrg(page, { label: "Haidian Algo Club (haidian-algo)" });
   await expect(banner).toContainText("Haidian Algo Club");
 
-  await banner.getByLabel("Switch Organization").selectOption({
-    label: "Xinghuo OI Academy (xinghuo-oi)",
-  });
+  await switchActingOrg(page, { label: "Xinghuo OI Academy (xinghuo-oi)" });
   await expect(banner).toContainText("Xinghuo OI Academy");
 
   releaseExportGate();

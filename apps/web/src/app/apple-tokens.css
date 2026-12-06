@@ -1,0 +1,140 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  --apple-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --apple-font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --apple-canvas: #f5f5f7;
+  --apple-surface: #ffffff;
+  --apple-surface-secondary: #f2f2f7;
+  --apple-surface-tertiary: #e5e5ea;
+
+  --apple-glass-bg: rgba(255, 255, 255, 0.74);
+  --apple-glass-thick: rgba(245, 245, 247, 0.84);
+  --apple-glass-border: rgba(0, 0, 0, 0.08);
+  --apple-glass-highlight: rgba(255, 255, 255, 0.72);
+
+  --apple-ink: #1d1d1f;
+  --apple-ink-secondary: #6e6e73;
+  --apple-ink-tertiary: #86868b;
+
+  --apple-blue: #0071e3;
+  --apple-blue-hover: #0077ed;
+  --apple-blue-soft: rgba(0, 113, 227, 0.1);
+  --apple-green: #248a3d;
+  --apple-green-soft: rgba(36, 138, 61, 0.11);
+  --apple-orange: #c93400;
+  --apple-orange-soft: rgba(255, 149, 0, 0.14);
+  --apple-red: #d70015;
+  --apple-red-soft: rgba(215, 0, 21, 0.1);
+  --apple-purple: #8944ab;
+  --apple-purple-soft: rgba(137, 68, 171, 0.11);
+
+  --apple-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 1px rgba(0, 0, 0, 0.02);
+  --apple-shadow-card: 0 4px 20px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --apple-shadow-float: 0 18px 48px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+[data-theme="dark"] {
+  --apple-canvas: #000000;
+  --apple-surface: #1c1c1e;
+  --apple-surface-secondary: #2c2c2e;
+  --apple-surface-tertiary: #3a3a3c;
+
+  --apple-glass-bg: rgba(28, 28, 30, 0.76);
+  --apple-glass-thick: rgba(20, 20, 22, 0.86);
+  --apple-glass-border: rgba(255, 255, 255, 0.12);
+  --apple-glass-highlight: rgba(255, 255, 255, 0.08);
+
+  --apple-ink: #f5f5f7;
+  --apple-ink-secondary: #a1a1a6;
+  --apple-ink-tertiary: #6e6e73;
+
+  --apple-blue: #0a84ff;
+  --apple-blue-hover: #409cff;
+  --apple-blue-soft: rgba(10, 132, 255, 0.18);
+  --apple-green: #30d158;
+  --apple-green-soft: rgba(48, 209, 88, 0.18);
+  --apple-orange: #ff9f0a;
+  --apple-orange-soft: rgba(255, 159, 10, 0.18);
+  --apple-red: #ff453a;
+  --apple-red-soft: rgba(255, 69, 58, 0.18);
+  --apple-purple: #bf5af2;
+  --apple-purple-soft: rgba(191, 90, 242, 0.18);
+
+  --apple-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --apple-shadow-card: 0 8px 28px rgba(0, 0, 0, 0.42), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+  --apple-shadow-float: 0 24px 64px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
+}
+
+@theme inline {
+  --font-sans: var(--apple-font-sans);
+  --font-mono: var(--apple-font-mono);
+}
+
+.apple-surface-root {
+  background-color: var(--apple-canvas);
+  color: var(--apple-ink);
+  font-family: var(--apple-font-sans);
+  transition: background-color 220ms ease, color 220ms ease;
+}
+
+.apple-glass {
+  background: var(--apple-glass-bg);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--apple-glass-border);
+  box-shadow: inset 0 1px 0 var(--apple-glass-highlight), var(--apple-shadow-card);
+}
+
+.apple-glass-thick {
+  background: var(--apple-glass-thick);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border-color: var(--apple-glass-border);
+}
+
+.apple-display {
+  letter-spacing: -0.025em;
+  line-height: 1.08;
+  font-optical-sizing: auto;
+}
+
+.apple-heading {
+  letter-spacing: -0.015em;
+  line-height: 1.22;
+}
+
+.apple-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .apple-glass,
+  .apple-glass-thick {
+    background: var(--apple-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --apple-glass-bg: #ffffff;
+    --apple-glass-thick: #f5f5f7;
+    --apple-glass-border: rgba(0, 0, 0, 0.28);
+  }
+  [data-theme="dark"] {
+    --apple-glass-bg: #1c1c1e;
+    --apple-glass-thick: #141416;
+    --apple-glass-border: rgba(255, 255, 255, 0.34);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apple-surface-root {
+    transition: none;
+  }
+}

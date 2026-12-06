@@ -20,11 +20,7 @@ export default async function ChangePasswordPage({ searchParams }: ChangePasswor
   const safeNext = sanitizeNextPath(rawNext);
 
   if (session.user.must_change_password) {
-    return (
-      <main className="auth-shell">
-        <ChangePasswordForm user={session.user} nextPath={safeNext} forced />
-      </main>
-    );
+    return <ChangePasswordForm user={session.user} nextPath={safeNext} forced />;
   }
 
   return (
