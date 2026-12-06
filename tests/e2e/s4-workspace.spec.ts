@@ -67,7 +67,7 @@ test("Lazy problem workspace creation on /problems/[id], offline Monaco, and jum
   );
 
   await page.getByTestId("workspace-language-select").selectOption("java21");
-  await expect(page.getByTestId("java-filename-hint")).toContainText("Java 主类");
+  await expect(page.getByTestId("java-filename-hint")).toContainText("Main.java");
   await page.getByTestId("workspace-language-select").selectOption("cpp20");
 
   const browseTree = (await (await page.request.get("/api/v1/workspace/tree")).json()) as {

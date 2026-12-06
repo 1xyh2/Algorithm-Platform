@@ -121,7 +121,7 @@ export function CustomRunDrawer({
     <section
       aria-label="自测运行控制台"
       data-testid="custom-run-drawer"
-      className={`apple-glass-thick flex shrink-0 flex-col border-t ${open ? "lg:max-h-[46%]" : ""}`}
+      className={`apple-glass-thick flex min-w-0 shrink-0 flex-col border-t ${open ? "lg:max-h-[46%]" : ""}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -245,7 +245,7 @@ export function CustomRunDrawer({
             transition={APPLE_SPRING_DEFAULT}
             className="overflow-hidden border-t border-[var(--apple-glass-border)]"
           >
-            <div className="grid max-h-[340px] grid-cols-1 gap-3 overflow-y-auto bg-[var(--apple-canvas)]/70 p-3.5 md:grid-cols-[minmax(220px,44%)_minmax(260px,56%)] lg:max-h-[320px]">
+            <div className="grid max-h-[340px] grid-cols-1 gap-3 overflow-y-auto bg-[var(--apple-canvas)]/70 p-3.5 md:grid-cols-[minmax(0,44%)_minmax(0,56%)] lg:max-h-[320px]">
               <div className="flex min-w-0 flex-col gap-2.5">
                 <label className="flex flex-col gap-1">
                   <span className="text-[12px] font-semibold text-[var(--apple-ink-secondary)]">

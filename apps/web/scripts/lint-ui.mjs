@@ -217,6 +217,7 @@ export function isDisallowedEnglishPhrase(rawText) {
   const cleaned = rawText
     .replace(/Luogu Father/g, " ")
     .replace(/C\+\+/g, " ")
+    .replace(/\b[A-Za-z_][A-Za-z0-9_-]*\.(?:cpp|cc|cxx|hpp|h|c|py|java|go)\b/g, " ")
     .replace(
       /\b(?:OI|AC|WA|TLE|MLE|RE|CE|OLE|PE|SE|PA|CF|ICPC|IOI|SPJ|API|ID|ms|KB|MB|GB|KiB|MiB|GiB)\b/g,
       " ",

@@ -248,7 +248,7 @@ export function MonacoCodeEditor({
       data-monaco-ready={ready ? "true" : "false"}
       data-monaco-language={monacoLanguage}
       data-tree-locked={policyHooks.isWorkspaceTreeLocked ? "true" : "false"}
-      className="relative flex min-h-[340px] flex-1 flex-col bg-[var(--apple-surface)] lg:min-h-[180px]"
+      className="relative flex min-h-[340px] min-w-0 flex-1 flex-col bg-[var(--apple-surface)] lg:min-h-[180px]"
     >
       {remoteLock !== null ? (
         <div
@@ -260,7 +260,7 @@ export function MonacoCodeEditor({
           <span>{remoteLock.banner}</span>
         </div>
       ) : null}
-      <div className="relative min-h-[340px] flex-1 lg:min-h-0">
+      <div className="relative min-h-[340px] min-w-0 flex-1 overflow-hidden lg:min-h-0">
         <Editor
           height="100%"
           path={modelPath}

@@ -1729,7 +1729,7 @@ export function WorkspaceEditorPane({
   return (
     <div
       data-testid="workspace-editor-pane"
-      className="flex min-h-[480px] flex-1 flex-col bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden"
+      className="flex min-h-[480px] min-w-0 flex-1 flex-col bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden"
     >
       <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1796,7 +1796,7 @@ export function WorkspaceEditorPane({
 
           {langSpec.filenameHint ? (
             <AppleBadge tone="blue" data-testid="java-filename-hint" className="font-mono">
-              编译入口：Java 主类
+              编译入口：Main.java
             </AppleBadge>
           ) : null}
 

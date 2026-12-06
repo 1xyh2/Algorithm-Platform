@@ -11,7 +11,11 @@ import {
   type SubmissionDetail,
   type SubmissionStatus,
 } from "@/lib/submission-api";
-import { formatSubmissionStatusZh, getSubmissionBadgeTone } from "@/lib/submission-status";
+import {
+  formatSubmissionStatusZh,
+  getSubmissionBadgeTone,
+  type SubmissionBadgeTone,
+} from "@/lib/submission-status";
 
 export type SubmissionPhase =
   | { kind: "idle" }
@@ -58,6 +62,23 @@ function formatStageProgressZh(
   return base;
 }
 
+const SUBMISSION_BADGE_TONE_CLASSES: Record<SubmissionBadgeTone, string> = {
+  green: "bg-[#e6f6ec] text-[#146c2e] dark:bg-[#10351d] dark:text-[#6ee7b7]",
+  blue: "bg-[#e8f2ff] text-[#0055b3] dark:bg-[#0d2847] dark:text-[#93c5fd]",
+  red: "bg-[#fdecec] text-[#b31412] dark:bg-[#3f1417] dark:text-[#fca5a5]",
+  orange: "bg-[#fff3e0] text-[#9a3412] dark:bg-[#3d230a] dark:text-[#fdba74]",
+  neutral: "bg-[#f2f2f7] text-[#3a3a3c] dark:bg-[#2c2c2e] dark:text-[#e5e5ea]",
+};
+
+const SUBMISSION_BANNER_TONE_CLASSES: Record<"blue" | "red", string> = {
+  blue: "border-[#b6d4fe] bg-[#e8f2ff] text-[#0055b3] dark:border-[#1e4b7a] dark:bg-[#0d2847] dark:text-[#93c5fd]",
+  red: "border-[#f5c2c7] bg-[#fdecec] text-[#b31412] dark:border-[#6e2228] dark:bg-[#3f1417] dark:text-[#fca5a5]",
+};
+
+function submissionBadgeToneClass(tone: SubmissionBadgeTone): string {
+  return SUBMISSION_BADGE_TONE_CLASSES[tone];
+}
+
 function caseTileStyle(verdict: string): string {
   const tone = getSubmissionBadgeTone(verdict);
   if (tone === "green") return "border-[var(--apple-green)]/25 bg-[var(--apple-green-soft)]";
@@ -92,7 +113,7 @@ export function SubmissionStatusPanel({
     <section
       aria-label="提交评测状态"
       data-testid="submission-status-panel"
-      className={`apple-glass-thick flex shrink-0 flex-col border-t ${open ? "lg:max-h-[44%]" : ""}`}
+      className={`apple-glass-thick flex min-w-0 shrink-0 flex-col border-t ${open ? "lg:max-h-[44%]" : ""}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -117,7 +138,7 @@ export function SubmissionStatusPanel({
             <span
               data-testid="submission-stage-badge"
               data-status="submitting"
-              className="inline-flex items-center rounded-full bg-[var(--apple-blue-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--apple-blue)]"
+              className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${submissionBadgeToneClass("blue")}`}
             >
               提交中...
             </span>
@@ -132,7 +153,9 @@ export function SubmissionStatusPanel({
               <span
                 data-testid="submission-stage-badge"
                 data-status={phase.status}
-                className="apple-tabular inline-flex items-center rounded-full bg-[var(--apple-blue-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--apple-blue)]"
+                className={`apple-tabular inline-flex items-center rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${submissionBadgeToneClass(
+                  getSubmissionBadgeTone(null, phase.status),
+                )}`}
               >
                 {formatStageProgressZh(phase.status, phase.judgedCases, phase.totalCases)}
               </span>
@@ -156,7 +179,7 @@ export function SubmissionStatusPanel({
                 <span
                   data-testid="submission-blind-badge"
                   data-blind-masked="true"
-                  className="inline-flex items-center rounded-full bg-[var(--apple-blue-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--apple-blue)]"
+                  className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${submissionBadgeToneClass("blue")}`}
                 >
                   已记录（OI 赛制隐藏）
                 </span>
@@ -165,22 +188,18 @@ export function SubmissionStatusPanel({
                   <span
                     data-testid="submission-verdict-badge"
                     data-verdict={phase.result.verdict ?? ""}
-                    className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${
-                      getSubmissionBadgeTone(phase.result.verdict, phase.result.status) === "green"
-                        ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
-                        : getSubmissionBadgeTone(phase.result.verdict, phase.result.status) ===
-                            "red"
-                          ? "bg-[var(--apple-red-soft)] text-[var(--apple-red)]"
-                          : getSubmissionBadgeTone(phase.result.verdict, phase.result.status) ===
-                              "orange"
-                            ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
-                            : "bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]"
-                    }`}
+                    className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${submissionBadgeToneClass(
+                      getSubmissionBadgeTone(phase.result.verdict, phase.result.status),
+                    )}`}
                   >
                     {formatSubmissionStatusZh(phase.result.verdict, phase.result.status)}
                   </span>
                   {phase.result.raw_score !== null && phase.result.max_score !== null ? (
-                    <AppleBadge tone="neutral" data-testid="submission-score" className="font-mono">
+                    <AppleBadge
+                      tone="neutral"
+                      data-testid="submission-score"
+                      className="font-mono !bg-[#f2f2f7] !text-[#3a3a3c] dark:!bg-[#2c2c2e] dark:!text-[#e5e5ea]"
+                    >
                       {phase.result.raw_score} / {phase.result.max_score}
                     </AppleBadge>
                   ) : null}
@@ -211,7 +230,7 @@ export function SubmissionStatusPanel({
             <span
               data-testid="submission-stage-badge"
               data-status="error"
-              className="inline-flex items-center rounded-full bg-[var(--apple-red-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--apple-red)]"
+              className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${submissionBadgeToneClass("red")}`}
             >
               提交失败
             </span>
@@ -272,7 +291,7 @@ export function SubmissionStatusPanel({
                 <div
                   role="alert"
                   data-testid="submission-error"
-                  className="rounded-xl border border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--apple-red)]"
+                  className={`rounded-xl border px-3.5 py-2.5 text-[12.5px] font-medium ${SUBMISSION_BANNER_TONE_CLASSES.red}`}
                 >
                   {phase.message}
                 </div>
@@ -281,7 +300,7 @@ export function SubmissionStatusPanel({
               {phase.kind === "submitting" ? (
                 <div
                   data-testid="submission-waiting"
-                  className="rounded-xl border border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-blue)]"
+                  className={`rounded-xl border px-3.5 py-2.5 text-[13px] font-medium ${SUBMISSION_BANNER_TONE_CLASSES.blue}`}
                 >
                   正在保存工作区代码并提交评测...
                 </div>
@@ -290,7 +309,7 @@ export function SubmissionStatusPanel({
               {phase.kind === "waiting" && casesToShow.length === 0 ? (
                 <div
                   data-testid="submission-waiting"
-                  className="rounded-xl border border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-blue)]"
+                  className={`rounded-xl border px-3.5 py-2.5 text-[13px] font-medium ${SUBMISSION_BANNER_TONE_CLASSES.blue}`}
                 >
                   提交 #{phase.submissionId}{" "}
                   {formatStageProgressZh(phase.status, phase.judgedCases, phase.totalCases)}...
@@ -300,7 +319,7 @@ export function SubmissionStatusPanel({
               {finished && isBlindMasked ? (
                 <div
                   data-testid="submission-blind-notice"
-                  className="rounded-xl border border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-blue)]"
+                  className={`rounded-xl border px-3.5 py-2.5 text-[13px] font-medium ${SUBMISSION_BANNER_TONE_CLASSES.blue}`}
                 >
                   本场 OI 比赛处于盲测模式，提交已记录并在后台评测，比赛结束前隐藏结果与得分，仅以最后一次提交计分。
                 </div>
@@ -310,7 +329,7 @@ export function SubmissionStatusPanel({
                 <div
                   role="alert"
                   data-testid="submission-system-error"
-                  className="rounded-xl border border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--apple-red)]"
+                  className={`rounded-xl border px-3.5 py-2.5 text-[12.5px] font-medium ${SUBMISSION_BANNER_TONE_CLASSES.red}`}
                 >
                   {finished.error_message}
                 </div>

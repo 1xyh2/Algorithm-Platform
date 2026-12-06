@@ -23,14 +23,20 @@ import {
   isAbortError,
 } from "@/lib/api-client";
 import {
+  PROBLEM_BANK_PAGE_SIZE,
+  fetchAllMatchingProblems,
+  filterAndPaginateProblems,
+  type PaginatedProblemsSlice,
+  type UserSolveFilter,
+} from "@/lib/problem-bank-filter";
+import {
   hasRoleAtLeast,
   type ProblemDifficulty,
+  type ProblemListItem,
   type ProblemListResponse,
   type SourcePlatform,
   type TopicTagSummary,
 } from "@/lib/types";
-
-type UserSolveFilter = "" | "ac" | "attempted" | "unattempted";
 
 const DIFFICULTY_META: Record<
   ProblemDifficulty,
@@ -57,10 +63,17 @@ const SOURCE_PLATFORM_LABEL: Record<string, string> = {
   atcoder: "AT",
 };
 
-interface LoadedProblemBankState {
-  scopeKey: string;
-  data: ProblemListResponse;
-}
+type LoadedProblemBankState =
+  | {
+      mode: "paged";
+      scopeKey: string;
+      data: ProblemListResponse;
+    }
+  | {
+      mode: "full";
+      scopeKey: string;
+      allItems: ProblemListItem[];
+    };
 
 export function ProblemBankView() {
   const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
@@ -151,6 +164,9 @@ export function ProblemBankView() {
     }));
   }, [tags]);
 
+  const isSolveFilterActive = solveStatus !== "";
+  const pagedRequestPage = isSolveFilterActive ? 1 : page;
+
   const loadProblems = useCallback(async () => {
     listControllerRef.current?.abort();
     listControllerRef.current = null;
@@ -173,19 +189,42 @@ export function ProblemBankView() {
     try {
       const parsedTagId = selectedTagId ? Number.parseInt(selectedTagId, 10) : NaN;
       const parsedYear = contestYear.trim() ? Number.parseInt(contestYear.trim(), 10) : NaN;
+      const baseParams = {
+        q: appliedSearch,
+        difficulty,
+        tag_ids: Number.isInteger(parsedTagId) && parsedTagId > 0 ? [parsedTagId] : undefined,
+        contest_series: contestSeries.trim() || undefined,
+        contest_year:
+          Number.isInteger(parsedYear) && parsedYear >= 1970 && parsedYear <= 2100
+            ? parsedYear
+            : undefined,
+        source_platform: sourcePlatform,
+      };
+
+      if (isSolveFilterActive) {
+        const allItems = await fetchAllMatchingProblems({
+          baseParams,
+          fetchPage: fetchProblems,
+          actingOrgId: targetOrgId,
+          signal: controller.signal,
+        });
+        if (
+          controller.signal.aborted ||
+          reqId !== reqIdRef.current ||
+          epoch !== scopeEpochRef.current
+        ) {
+          return;
+        }
+        setLoaded({ mode: "full", scopeKey, allItems });
+        setLoading(false);
+        return;
+      }
+
       const data = await fetchProblems(
         {
-          q: appliedSearch,
-          difficulty,
-          tag_ids: Number.isInteger(parsedTagId) && parsedTagId > 0 ? [parsedTagId] : undefined,
-          contest_series: contestSeries.trim() || undefined,
-          contest_year:
-            Number.isInteger(parsedYear) && parsedYear >= 1970 && parsedYear <= 2100
-              ? parsedYear
-              : undefined,
-          source_platform: sourcePlatform,
-          page,
-          page_size: 20,
+          ...baseParams,
+          page: pagedRequestPage,
+          page_size: PROBLEM_BANK_PAGE_SIZE,
         },
         targetOrgId,
         controller.signal,
@@ -197,7 +236,7 @@ export function ProblemBankView() {
       ) {
         return;
       }
-      setLoaded({ scopeKey, data });
+      setLoaded({ mode: "paged", scopeKey, data });
       setLoading(false);
     } catch (err: unknown) {
       if (
@@ -217,7 +256,8 @@ export function ProblemBankView() {
     contestSeries,
     contestYear,
     difficulty,
-    page,
+    isSolveFilterActive,
+    pagedRequestPage,
     scopeKey,
     selectedTagId,
     sourcePlatform,
@@ -234,16 +274,36 @@ export function ProblemBankView() {
     };
   }, [loadProblems]);
 
-  const result =
-    !waitingForInitialOrg && !switchingOrg && loaded?.scopeKey === scopeKey ? loaded.data : null;
-
-  const visibleItems = useMemo(() => {
-    const items = result?.items ?? [];
-    if (!solveStatus) {
-      return items;
+  const viewData = useMemo<PaginatedProblemsSlice | null>(() => {
+    if (waitingForInitialOrg || switchingOrg || !loaded || loaded.scopeKey !== scopeKey) {
+      return null;
     }
-    return items.filter((item) => (item.user_status ?? "unattempted") === solveStatus);
-  }, [result, solveStatus]);
+    if (solveStatus) {
+      if (loaded.mode !== "full") {
+        return null;
+      }
+      return filterAndPaginateProblems(
+        loaded.allItems,
+        solveStatus,
+        page,
+        PROBLEM_BANK_PAGE_SIZE,
+      );
+    }
+    if (loaded.mode !== "paged") {
+      return null;
+    }
+    const pageSize = Math.max(1, loaded.data.page_size || PROBLEM_BANK_PAGE_SIZE);
+    const totalPages = Math.max(1, Math.ceil(loaded.data.total / pageSize));
+    return {
+      items: loaded.data.items,
+      total: loaded.data.total,
+      page: Math.min(Math.max(1, page), totalPages),
+      pageSize,
+      totalPages,
+    };
+  }, [loaded, page, scopeKey, solveStatus, switchingOrg, waitingForInitialOrg]);
+
+  const visibleItems = viewData?.items ?? [];
 
   const handleSearchSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -263,7 +323,8 @@ export function ProblemBankView() {
     setPage(1);
   };
 
-  const totalPages = result ? Math.max(1, Math.ceil(result.total / result.page_size)) : 1;
+  const totalPages = viewData?.totalPages ?? 1;
+  const currentPage = viewData?.page ?? page;
   const hasActiveFilters = Boolean(
     appliedSearch ||
       difficulty ||
@@ -279,9 +340,9 @@ export function ProblemBankView() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">题库</h1>
-          {result ? (
+          {viewData ? (
             <AppleBadge tone="blue" className="apple-tabular">
-              共 {result.total} 题
+              共 {viewData.total} 题
             </AppleBadge>
           ) : null}
         </div>
@@ -385,7 +446,10 @@ export function ProblemBankView() {
                 id="problem-filter-status"
                 value={solveStatus}
                 data-testid="problem-filter-status"
-                onChange={(e) => setSolveStatus(e.target.value as UserSolveFilter)}
+                onChange={(e) => {
+                  setSolveStatus(e.target.value as UserSolveFilter);
+                  setPage(1);
+                }}
                 className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
               >
                 <option value="">全部状态</option>
@@ -508,23 +572,23 @@ export function ProblemBankView() {
             <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
               题目列表
             </h2>
-            {result ? (
+            {viewData ? (
               <span
                 data-ui-meta
                 className="apple-tabular text-[12px] font-medium text-[var(--apple-ink-secondary)]"
               >
-                {solveStatus ? `当前页 ${visibleItems.length} 题` : `共 ${result.total} 题`}
+                共 {viewData.total} 题
               </span>
             ) : null}
           </div>
 
-          {result && totalPages > 1 ? (
+          {viewData && totalPages > 1 ? (
             <div className="flex items-center gap-2">
               <AppleButton
                 variant="secondary"
                 size="sm"
-                disabled={page <= 1 || loading}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={currentPage <= 1 || loading}
+                onClick={() => setPage((p) => Math.max(1, Math.min(p, totalPages) - 1))}
               >
                 <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
                 <span>上一页</span>
@@ -533,13 +597,13 @@ export function ProblemBankView() {
                 data-ui-meta
                 className="apple-tabular px-1.5 text-[12px] font-medium text-[var(--apple-ink-secondary)]"
               >
-                第 {page} / {totalPages} 页
+                第 {currentPage} / {totalPages} 页
               </span>
               <AppleButton
                 variant="secondary"
                 size="sm"
-                disabled={page >= totalPages || loading}
-                onClick={() => setPage((p) => p + 1)}
+                disabled={currentPage >= totalPages || loading}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               >
                 <span>下一页</span>
                 <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -548,11 +612,11 @@ export function ProblemBankView() {
           ) : null}
         </div>
 
-        {loading && !result ? (
+        {loading && !viewData ? (
           <div className="px-5 py-12 text-center text-[14px] text-[var(--apple-ink-secondary)]">
             正在加载题库...
           </div>
-        ) : result && visibleItems.length === 0 ? (
+        ) : viewData && visibleItems.length === 0 ? (
           <div
             data-testid="problem-bank-empty"
             data-ui-state="empty"

@@ -479,11 +479,11 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
   return (
     <div
       data-testid="problem-detail-view"
-      className="grid flex-1 grid-cols-1 bg-[var(--apple-canvas)] lg:h-full lg:min-h-0 lg:grid-cols-[minmax(380px,46%)_minmax(420px,54%)] lg:overflow-hidden"
+      className="grid min-w-0 w-full flex-1 grid-cols-1 bg-[var(--apple-canvas)] lg:h-full lg:min-h-0 lg:grid-cols-[minmax(300px,45%)_minmax(0,1fr)] lg:overflow-hidden"
     >
       <section
         aria-label="题目详情"
-        className="flex flex-col gap-3.5 bg-[var(--apple-canvas)] px-4 pt-4 pb-8 sm:px-5 lg:min-h-0 lg:overflow-y-auto lg:border-r lg:border-[var(--apple-glass-border)]"
+        className="flex min-w-0 flex-col gap-3.5 bg-[var(--apple-canvas)] px-4 pt-4 pb-8 sm:px-5 lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:border-r lg:border-[var(--apple-glass-border)]"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -749,7 +749,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
 
       <section
         aria-label="在线编程区"
-        className="flex min-h-[540px] flex-col border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden lg:border-t-0"
+        className="flex min-h-[540px] min-w-0 flex-col border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden lg:border-t-0"
       >
         <WorkspaceLiveBar
           userRole={user.role}
