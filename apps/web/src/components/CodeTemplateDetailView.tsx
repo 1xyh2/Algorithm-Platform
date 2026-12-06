@@ -567,7 +567,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
           </p>
           <Link
             href="/contests"
-            className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+            className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
           >
             返回比赛
           </Link>
@@ -722,7 +722,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
                 <Link
                   href={`/workspace?template=${template.id}`}
                   data-testid="template-open-workspace-link"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-3.5 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.24)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-3.5 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.24)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
                 >
                   <Code2 className="h-3.5 w-3.5" strokeWidth={1.8} />
                   <span>导入在线编程</span>
@@ -1340,7 +1340,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
                           }
                           className={`cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
                             selected
-                              ? "bg-[var(--apple-blue)] text-white"
+                              ? "bg-[var(--apple-blue-solid)] text-white hover:bg-[var(--apple-blue-solid-hover)]"
                               : "bg-[var(--apple-surface)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
                           }`}
                         >

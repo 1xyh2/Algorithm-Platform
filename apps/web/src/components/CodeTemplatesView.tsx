@@ -413,7 +413,7 @@ export function CodeTemplatesView() {
             </p>
             <Link
               href="/contests"
-              className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+              className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               返回比赛
             </Link>
@@ -744,7 +744,7 @@ export function CodeTemplatesView() {
                               onClick={() => void handleToggleCardUpvote(tpl.id, tpl.my_upvoted)}
                               className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-medium apple-tabular transition-colors ${
                                 tpl.my_upvoted
-                                  ? "bg-[var(--apple-blue)] text-white"
+                                  ? "bg-[var(--apple-blue-solid)] text-white hover:bg-[var(--apple-blue-solid-hover)]"
                                   : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
                               }`}
                             >
@@ -932,7 +932,7 @@ export function CodeTemplatesView() {
                           onClick={() => handleToggleCreateTag(tag.id)}
                           className={`cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
                             selected
-                              ? "bg-[var(--apple-blue)] text-white"
+                              ? "bg-[var(--apple-blue-solid)] text-white hover:bg-[var(--apple-blue-solid-hover)]"
                               : "bg-[var(--apple-surface)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
                           }`}
                         >

@@ -540,7 +540,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
         <div className="flex flex-wrap items-center gap-2">
           <Link
             href={`/profile/${encodeURIComponent(user.username)}`}
-            className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+            className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
           >
             我的主页
           </Link>

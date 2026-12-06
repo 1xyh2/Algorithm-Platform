@@ -392,7 +392,7 @@ export function DiscussionsView() {
             </p>
             <Link
               href="/contests"
-              className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+              className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               返回比赛
             </Link>
@@ -469,7 +469,7 @@ export function DiscussionsView() {
                       }}
                       className={`cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
                         active
-                          ? "bg-[var(--apple-blue)] text-white"
+                          ? "bg-[var(--apple-blue-solid)] text-white hover:bg-[var(--apple-blue-solid-hover)]"
                           : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
                       }`}
                     >
@@ -715,7 +715,7 @@ export function DiscussionsView() {
                           onClick={() => void handleUpvoteToggle(thread.id, thread.my_upvoted)}
                           className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium apple-tabular transition-colors ${
                             thread.my_upvoted
-                              ? "bg-[var(--apple-blue)] text-white"
+                              ? "bg-[var(--apple-blue-solid)] text-white hover:bg-[var(--apple-blue-solid-hover)]"
                               : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
                           }`}
                         >

@@ -67,7 +67,7 @@ test("students publish, revise and import a template before a teacher demotes it
   await peer.keyboard.press("Control+End");
   await peer.keyboard.insertText(" // localcopy");
   await peer.getByTestId("workspace-save-btn").click();
-  await expect(peer.getByTestId("workspace-save-indicator")).toHaveText("Saved");
+  await expect(peer.getByTestId("workspace-save-indicator")).toHaveText("已保存");
   await teacher.reload();
   await expect(teacher.getByTestId("template-code-viewer").locator("code")).toHaveText(code);
   await expect(teacher.getByTestId("template-detail-rev")).toHaveText("r3");

@@ -590,7 +590,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
           </p>
           <Link
             href="/contests"
-            className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+            className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
           >
             返回比赛
           </Link>
@@ -639,7 +639,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
           </p>
           <Link
             href="/discussions"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--apple-blue)] px-4 text-[13.5px] font-medium text-white"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
           >
             <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
             <span>返回讨论区</span>
