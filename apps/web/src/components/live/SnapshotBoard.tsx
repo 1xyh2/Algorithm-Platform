@@ -43,7 +43,7 @@ export function SnapshotBoard({ scene }: { scene: Record<string, unknown> }) {
                 onClick={() => setPage(p.id)}
                 className={`cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
                   active
-                    ? "bg-[var(--apple-blue)] text-white shadow-[0_2px_8px_rgba(0,113,227,0.28)]"
+                    ? "bg-[var(--apple-blue-solid)] text-white shadow-[0_2px_8px_rgba(0,113,227,0.28)]"
                     : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:bg-[var(--apple-surface-tertiary)] hover:text-[var(--apple-ink)]"
                 }`}
               >

@@ -98,7 +98,7 @@ export default async function Snapshots({ params }: { params: Promise<{ id: stri
                   <div className="mt-auto pt-1">
                     <Link
                       href={`${path}/${snapshot.id}`}
-                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-blue)] hover:text-white"
+                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-blue-solid)] hover:text-white"
                     >
                       <span>查看白板</span>
                       <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -122,7 +122,7 @@ export default async function Snapshots({ params }: { params: Promise<{ id: stri
             </div>
             <Link
               href={backHref}
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
               <span>{backLabel}</span>

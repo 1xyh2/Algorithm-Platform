@@ -157,7 +157,7 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
           </h1>
           <Link
             href="/contests"
-            className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+            className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
           >
             <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
             <span>返回比赛列表</span>
@@ -185,7 +185,7 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
           </div>
           <Link
             href="/dashboard"
-            className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+            className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
           >
             <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
             <span>返回学习首页</span>
@@ -363,7 +363,7 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                 <Link
                   href={`/classes/${detail.class_id}/whiteboard-snapshots`}
-                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
                 >
                   <Layers className="h-4 w-4" strokeWidth={1.8} />
                   <span>查看白板快照</span>
@@ -396,7 +396,7 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
               <AppleBadge tone="neutral">广播舞台待机中</AppleBadge>
               <Link
                 href="/workspace"
-                className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+                className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
               >
                 <Code2 className="h-4 w-4" strokeWidth={1.8} />
                 <span>前往在线编程共享代码</span>

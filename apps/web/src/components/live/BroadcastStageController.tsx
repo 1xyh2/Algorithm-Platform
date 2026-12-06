@@ -208,7 +208,7 @@ export function BroadcastStageController({
                     className={`cursor-pointer rounded-xl border px-3 py-2 text-[12.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                       active
                         ? mode === "idle"
-                          ? "border-transparent bg-[var(--apple-blue)] text-white shadow-[0_2px_8px_rgba(0,113,227,0.25)]"
+                          ? "border-transparent bg-[var(--apple-blue-solid)] text-white shadow-[0_2px_8px_rgba(0,113,227,0.25)] hover:bg-[var(--apple-blue-solid-hover)]"
                           : "border-transparent bg-[#e11d48] text-white shadow-[0_2px_8px_rgba(225,29,72,0.28)]"
                         : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                     }`}

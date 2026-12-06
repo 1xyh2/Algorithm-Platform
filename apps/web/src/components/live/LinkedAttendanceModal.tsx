@@ -200,7 +200,7 @@ export function LinkedAttendanceModal({
                 <div>
                   <Link
                     href="/teach/attendance"
-                    className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
                   >
                     <span>查看完整点名册</span>
                     <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.8} />
