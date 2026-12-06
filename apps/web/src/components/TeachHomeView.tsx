@@ -183,15 +183,15 @@ export function TeachHomeView() {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={APPLE_SPRING_DEFAULT}
-      className="space-y-5"
+      className="min-w-0 max-w-full space-y-5"
     >
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-4">
         <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
           教学总览
         </h1>
 
         {current ? (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-2 sm:w-auto">
             <select
               id="teach-home-class-filter"
               aria-label="按班级筛选"
@@ -204,7 +204,7 @@ export function TeachHomeView() {
                   classId: raw ? Number.parseInt(raw, 10) : null,
                 });
               }}
-              className="h-9 min-w-[180px] cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]"
+              className="h-9 w-full min-w-0 max-w-full cursor-pointer truncate rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] sm:w-auto sm:min-w-[180px] sm:max-w-[280px]"
             >
               <option value="">全部班级（{current.classes.length}）</option>
               {current.classes.map((cls) => (
@@ -216,7 +216,7 @@ export function TeachHomeView() {
 
             <Link
               href="/teach/attendance"
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--apple-blue)] px-3.5 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.24)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--apple-blue-solid)] px-3.5 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.24)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               <UserCheck className="h-4 w-4" strokeWidth={1.8} />
               <span>课堂点名</span>
@@ -280,8 +280,8 @@ export function TeachHomeView() {
         </div>
       ) : current ? (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <AppleCard>
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <AppleCard className="min-w-0 max-w-full">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
                   当前机构
@@ -301,7 +301,7 @@ export function TeachHomeView() {
               </div>
             </AppleCard>
 
-            <AppleCard data-testid="teach-today-attendance-card">
+            <AppleCard data-testid="teach-today-attendance-card" className="min-w-0 max-w-full">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
                   今日课堂点名
@@ -330,7 +330,7 @@ export function TeachHomeView() {
               </div>
             </AppleCard>
 
-            <AppleCard>
+            <AppleCard className="min-w-0 max-w-full">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
                   待完善题目
@@ -351,7 +351,7 @@ export function TeachHomeView() {
               </div>
             </AppleCard>
 
-            <AppleCard>
+            <AppleCard className="min-w-0 max-w-full">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
                   待关注学生
@@ -376,10 +376,10 @@ export function TeachHomeView() {
           <HomeActivityCards key={scopeKey} classId={selectedClassId} />
 
           {isFeatureEnabled("assignmentsAndContests") ? (
-            <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+            <div className="grid min-w-0 max-w-full grid-cols-1 gap-5 xl:grid-cols-12">
               <AppleCard
                 data-testid="teach-ongoing-assignments-card"
-                className="xl:col-span-6"
+                className="min-w-0 max-w-full xl:col-span-6"
               >
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
@@ -401,7 +401,7 @@ export function TeachHomeView() {
                 {(current.ongoing_assignments ?? []).length === 0 ? (
                   <div
                     data-ui-state="empty"
-                    className="flex items-center justify-between rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
                   >
                     <span>当前范围暂无进行中作业</span>
                     <Link
@@ -474,7 +474,10 @@ export function TeachHomeView() {
                 )}
               </AppleCard>
 
-              <AppleCard data-testid="teach-active-contests-card" className="xl:col-span-6">
+              <AppleCard
+                data-testid="teach-active-contests-card"
+                className="min-w-0 max-w-full xl:col-span-6"
+              >
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
@@ -495,7 +498,7 @@ export function TeachHomeView() {
                 {(current.active_contests ?? []).length === 0 ? (
                   <div
                     data-ui-state="empty"
-                    className="flex items-center justify-between rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
                   >
                     <span>当前范围暂无近期比赛</span>
                     <Link
@@ -584,8 +587,11 @@ export function TeachHomeView() {
             </div>
           ) : null}
 
-          <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-            <AppleCard data-testid="teach-attention-card" className="xl:col-span-7">
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-5 xl:grid-cols-12">
+            <AppleCard
+              data-testid="teach-attention-card"
+              className="min-w-0 max-w-full xl:col-span-7"
+            >
               <div className="mb-4 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-red-soft)] text-[var(--apple-red)]">
@@ -642,7 +648,7 @@ export function TeachHomeView() {
                               {student.username}
                             </div>
                           </td>
-                          <td className="py-3 pr-3 align-top text-[var(--apple-ink)]">
+                          <td className="py-3 pr-3 align-top break-words text-[var(--apple-ink)]">
                             {student.class_name}
                           </td>
                           <td className="apple-tabular py-3 pr-3 align-top font-mono text-[var(--apple-ink)]">
@@ -675,8 +681,8 @@ export function TeachHomeView() {
               )}
             </AppleCard>
 
-            <div className="space-y-5 xl:col-span-5">
-              <AppleCard data-testid="teach-problem-queue-card">
+            <div className="min-w-0 max-w-full space-y-5 xl:col-span-5">
+              <AppleCard data-testid="teach-problem-queue-card" className="min-w-0 max-w-full">
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
@@ -744,7 +750,7 @@ export function TeachHomeView() {
                 )}
               </AppleCard>
 
-              <AppleCard>
+              <AppleCard className="min-w-0 max-w-full">
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
@@ -789,13 +795,13 @@ export function TeachHomeView() {
                           return (
                             <tr key={sess.id}>
                               <td className="py-3 pr-3 align-top">
-                                <div className="font-semibold text-[var(--apple-ink)]">
+                                <div className="break-words font-semibold text-[var(--apple-ink)]">
                                   {sess.class_name}
                                 </div>
                                 {sess.title ? (
                                   <div
                                     data-ui-meta
-                                    className="mt-0.5 text-[12px] text-[var(--apple-ink-secondary)]"
+                                    className="mt-0.5 break-words text-[12px] text-[var(--apple-ink-secondary)]"
                                   >
                                     {sess.title}
                                   </div>

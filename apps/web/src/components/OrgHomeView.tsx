@@ -165,7 +165,7 @@ export function OrgHomeView() {
           <Link
             href="/teach"
             data-testid="org-switch-teach-btn"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--apple-blue)] px-3.5 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.24)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--apple-blue-solid)] px-3.5 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.24)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
           >
             <Presentation className="h-4 w-4" strokeWidth={1.8} />
             <span>切换至教学空间</span>

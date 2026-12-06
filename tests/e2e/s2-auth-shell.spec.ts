@@ -227,7 +227,9 @@ test("super admin hides 学习空间, enters/switches/exits localized acting-org
 
     await switchActingOrg(tab1, { label: `${ENV.orgBetaName} (${ENV.orgBetaSlug})` });
     await expect(banner).toContainText(`当前视角：${ENV.orgBetaName}`);
-    await expect(tab1.getByTestId("org-identity-card")).toContainText(ENV.orgBetaName);
+    const orgIdentityCard = tab1.getByTestId("org-identity-card");
+    await expect(orgIdentityCard).toBeVisible();
+    await expect(orgIdentityCard).toContainText(ENV.orgBetaName);
 
     const tab2 = await context.newPage();
     await tab2.goto("/admin");
