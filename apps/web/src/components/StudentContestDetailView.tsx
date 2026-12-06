@@ -30,7 +30,7 @@ import {
 } from "@/lib/contest-api";
 import {
   canStudentViewContestStandings,
-  formatContestCountdown,
+  formatContestCountdownZh,
   formatContestTimestamp,
   isUpsolvingActive,
   parseUtcIsoMs,
@@ -246,7 +246,7 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
           <div>
             <Link
               href="/contests"
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>返回比赛列表</span>
@@ -265,9 +265,9 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
   const isRunning = contest.effective_status === "running";
   const countdownText =
     contest.effective_status === "scheduled"
-      ? `距开始 ${formatContestCountdown(contest.start_at, nowMs)}`
+      ? `距开始 ${formatContestCountdownZh(contest.start_at, nowMs)}`
       : isRunning
-        ? `距结束 ${formatContestCountdown(contest.end_at, nowMs)}`
+        ? `距结束 ${formatContestCountdownZh(contest.end_at, nowMs)}`
         : contest.effective_status === "finalized"
           ? "已终榜"
           : "已结束";
@@ -341,7 +341,7 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
             <Link
               href={`/contests/${contest.id}/standings`}
               data-testid="student-open-standings-btn"
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.22)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-4 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.22)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               <Trophy className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>排行榜</span>
@@ -637,7 +637,7 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
                                 <Link
                                   href={`/contests/${contest.id}/problems/${prob.label}`}
                                   data-testid={`open-contest-problem-${prob.label}`}
-                                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+                                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
                                 >
                                   <Code2 className="h-3.5 w-3.5" strokeWidth={1.8} />
                                   <span>{upsolvingOpen ? "去补题" : "去解题"}</span>

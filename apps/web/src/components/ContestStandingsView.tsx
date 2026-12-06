@@ -22,7 +22,7 @@ import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motio
 import { ApiClientError, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import { fetchContestStandings, unfreezeTeachContest } from "@/lib/contest-api";
 import {
-  formatContestCountdown,
+  formatContestCountdownZh,
   formatContestTimestamp,
   parseUtcIsoMs,
   type ContestScoringMode,
@@ -73,10 +73,10 @@ function formatStandingsCountdownZh(
   nowMs: number,
 ): string {
   if (standings.effective_status === "scheduled") {
-    return `距开始 ${formatContestCountdown(standings.start_at, nowMs)}`;
+    return `距开始 ${formatContestCountdownZh(standings.start_at, nowMs)}`;
   }
   if (standings.effective_status === "running") {
-    const remaining = formatContestCountdown(standings.end_at, nowMs);
+    const remaining = formatContestCountdownZh(standings.end_at, nowMs);
     return standings.is_frozen ? `封榜中 · 距结束 ${remaining}` : `距结束 ${remaining}`;
   }
   if (standings.is_finalized || standings.effective_status === "finalized") {
@@ -377,7 +377,7 @@ export function ContestStandingsView({ contestId }: ContestStandingsViewProps) {
           <div>
             <Link
               href={`/contests/${contestId}`}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>返回比赛</span>

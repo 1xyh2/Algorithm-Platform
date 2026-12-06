@@ -27,7 +27,7 @@ import { getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import { fetchStudentContests } from "@/lib/contest-api";
 import {
   SCORING_MODE_META,
-  formatContestCountdown,
+  formatContestCountdownZh,
   formatContestTimestamp,
   isUpsolvingActive,
   parseUtcIsoMs,
@@ -213,7 +213,7 @@ export function StudentContestsView() {
             <span>当前暂无可参加的比赛</span>
             <Link
               href="/problems"
-              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-4 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               <span>去题库练习</span>
               <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -245,9 +245,9 @@ export function StudentContestsView() {
             );
             const countdownLabel =
               contest.effective_status === "scheduled"
-                ? `距开始 ${formatContestCountdown(contest.start_at, nowMs)}`
+                ? `距开始 ${formatContestCountdownZh(contest.start_at, nowMs)}`
                 : isRunning
-                  ? `距结束 ${formatContestCountdown(contest.end_at, nowMs)}`
+                  ? `距结束 ${formatContestCountdownZh(contest.end_at, nowMs)}`
                   : null;
 
             return (
@@ -330,7 +330,7 @@ export function StudentContestsView() {
                     data-testid={`student-open-contest-${contest.id}`}
                     className={`inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-[13px] font-medium transition-colors ${
                       isRunning || !contest.is_enrolled
-                        ? "bg-[var(--apple-blue)] text-white shadow-[0_2px_10px_rgba(0,113,227,0.22)] hover:bg-[var(--apple-blue-hover)]"
+                        ? "bg-[var(--apple-blue-solid)] text-white shadow-[0_2px_10px_rgba(0,113,227,0.22)] hover:bg-[var(--apple-blue-solid-hover)]"
                         : "border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                     }`}
                   >

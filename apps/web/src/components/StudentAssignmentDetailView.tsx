@@ -92,7 +92,7 @@ export function StudentAssignmentDetailView({ assignmentId }: StudentAssignmentD
         <div>
           <Link
             href="/assignments"
-            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
             <span>返回我的作业</span>
@@ -256,7 +256,7 @@ export function StudentAssignmentDetailView({ assignmentId }: StudentAssignmentD
                       <Link
                         href={`/problems/${encodeURIComponent(prob.problem_code)}`}
                         data-testid={`student-solve-problem-${prob.problem_code}`}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
                       >
                         <Code2 className="h-3.5 w-3.5" strokeWidth={1.8} />
                         <span>去解题</span>

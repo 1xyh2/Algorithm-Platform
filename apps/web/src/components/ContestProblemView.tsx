@@ -35,7 +35,7 @@ import {
 import {
   SCORING_MODE_META,
   canStudentViewContestStandings,
-  formatContestCountdown,
+  formatContestCountdownZh,
   formatContestTimestamp,
   isUpsolvingActive,
   parseUtcIsoMs,
@@ -61,7 +61,6 @@ import {
   normalizeWorkspaceLanguage,
   type WorkspaceLanguage,
 } from "@/lib/workspace-domain";
-import "./workspace.css";
 
 interface ContestProblemViewProps {
   contestId: number;
@@ -424,6 +423,23 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
               }
               setSubPhase({ kind: "finished", result: snap, transport: "polling" });
               void refreshSubmissions();
+            } else {
+              setSubPhase((prev) =>
+                prev.kind !== "waiting" || prev.submissionId !== created.id
+                  ? prev
+                  : {
+                      ...prev,
+                      status: snap.status,
+                      passedCases: snap.passed_cases ?? prev.passedCases,
+                      judgedCases: snap.case_results?.length ?? prev.judgedCases,
+                      totalCases: snap.total_cases || prev.totalCases,
+                      liveCases:
+                        !snap.blind_masked && snap.case_results
+                          ? snap.case_results
+                          : prev.liveCases,
+                      transport: "polling",
+                    },
+              );
             }
           } catch {
             return;
@@ -530,7 +546,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
           <div>
             <Link
               href={`/contests/${contestId}`}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>返回比赛</span>
@@ -556,12 +572,12 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[minmax(360px,46%)_minmax(420px,54%)] lg:overflow-hidden"
+      className="grid min-w-0 w-full flex-1 grid-cols-1 bg-[var(--apple-canvas)] lg:h-full lg:min-h-0 lg:grid-cols-[minmax(300px,45%)_minmax(0,1fr)] lg:overflow-hidden"
       data-testid="contest-problem-view"
     >
       <section
         aria-label="比赛题目描述"
-        className="flex min-h-0 flex-col gap-3.5 border-b border-[var(--apple-glass-border)] bg-[var(--apple-canvas)] p-4 sm:p-5 lg:overflow-y-auto lg:border-r lg:border-b-0"
+        className="flex min-w-0 flex-col gap-3.5 border-b border-[var(--apple-glass-border)] bg-[var(--apple-canvas)] p-4 sm:p-5 lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:border-r lg:border-b-0"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -602,18 +618,22 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
             className={`apple-tabular inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-mono text-[12.5px] font-semibold ${
               isRunning
                 ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
-                : isUpsolvingMode
-                  ? "bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]"
-                  : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)]"
+                : detail.effective_status === "scheduled"
+                  ? "bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]"
+                  : isUpsolvingMode
+                    ? "bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]"
+                    : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)]"
             }`}
           >
             <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} />
             <span>
-              {isRunning
-                ? `距结束 ${formatContestCountdown(detail.end_at, nowMs)}`
-                : isUpsolvingMode
-                  ? "赛后补题"
-                  : "已结束"}
+              {detail.effective_status === "scheduled"
+                ? `距开始 ${formatContestCountdownZh(detail.start_at, nowMs)}`
+                : isRunning
+                  ? `距结束 ${formatContestCountdownZh(detail.end_at, nowMs)}`
+                  : isUpsolvingMode
+                    ? "赛后补题"
+                    : "已结束"}
             </span>
           </span>
         </div>
@@ -629,7 +649,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
                   data-testid={`contest-nav-problem-${item.label}`}
                   className={`apple-tabular inline-flex h-8 min-w-8 items-center justify-center rounded-full px-2.5 font-mono text-[13px] font-semibold transition-colors ${
                     active
-                      ? "bg-[var(--apple-blue)] text-white shadow-[0_2px_8px_rgba(0,113,227,0.28)]"
+                      ? "bg-[var(--apple-blue-solid)] text-white shadow-[0_2px_8px_rgba(0,113,227,0.28)] hover:bg-[var(--apple-blue-solid-hover)]"
                       : "border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-secondary)]"
                   }`}
                 >
@@ -732,9 +752,9 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
         ) : null}
 
         {leftTab === "statement" ? (
-          <AppleCard className="flex-1">
+          <div className="min-w-0">
             <ProblemStatementPanel problem={detail.problem} />
-          </AppleCard>
+          </div>
         ) : (
           <AppleCard
             data-testid="contest-problem-submissions-list"
@@ -814,11 +834,11 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
 
       <section
         aria-label="比赛代码编辑器"
-        className="flex min-h-[560px] flex-col bg-[#0f172a] text-slate-100 lg:min-h-0 lg:overflow-hidden"
+        className="flex min-h-[540px] min-w-0 flex-col border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden lg:border-t-0"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800 bg-[#0b1120] px-4 py-2.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="apple-tabular rounded-lg bg-slate-800/80 px-2.5 py-1 font-mono text-[12.5px] font-semibold text-slate-200">
+        <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="apple-tabular rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 py-1 font-mono text-[12px] font-semibold text-[var(--apple-ink)]">
               比赛 #{detail.contest_id} / {detail.label}
             </span>
             <select
@@ -826,7 +846,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
               value={language}
               onChange={(event) => setLanguage(event.target.value as WorkspaceLanguage)}
               data-testid="contest-language-select"
-              className="h-8 cursor-pointer rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-[13px] font-medium text-slate-100 outline-none focus:border-[var(--apple-blue)]"
+              className="h-8 cursor-pointer rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[12.5px] font-medium text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)]"
             >
               {LANGUAGE_ORDER.map((lang) => (
                 <option key={lang} value={lang}>
@@ -842,7 +862,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
               onClick={() => void handleRunCustom()}
               disabled={isRunningCustom}
               data-testid="contest-custom-run-btn"
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800 px-3.5 text-[13px] font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5" strokeWidth={2} />
               <span>{isRunningCustom ? "运行中..." : "自测运行"}</span>
@@ -853,7 +873,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
               disabled={!canSubmit || isSubmitting}
               data-testid="contest-submit-btn"
               data-upsolving={isUpsolvingMode ? "true" : "false"}
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.3)] transition-colors hover:bg-[var(--apple-blue-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-3.5 text-[12.5px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.3)] transition-colors hover:bg-[var(--apple-blue-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" strokeWidth={2} />
               <span>
@@ -868,10 +888,10 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
             role="alertdialog"
             aria-label="确认 OI 赛制提交"
             data-testid="oi-blind-confirm-box"
-            className="mx-3 mt-3 space-y-3 rounded-2xl border border-amber-500/40 bg-amber-950/70 px-4 py-3 text-[13px] text-amber-100"
+            className="mx-3 mt-3 shrink-0 space-y-3 rounded-2xl border border-[var(--apple-orange)]/30 bg-[var(--apple-orange-soft)] px-4 py-3 text-[13px] text-[var(--apple-ink)]"
           >
             <div className="flex items-start gap-2.5 leading-relaxed">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" strokeWidth={2} />
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--apple-orange)]" strokeWidth={2} />
               <div>
                 <strong className="font-semibold">确认 OI 赛制提交：</strong>
                 比赛结束前评测结果将保持隐藏，且<strong className="font-semibold">仅最后一次提交计分</strong>
@@ -899,15 +919,13 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
           </div>
         ) : null}
 
-        <div className="relative flex min-h-[280px] flex-1 flex-col">
-          <MonacoCodeEditor
-            value={sourceCode}
-            language={language}
-            modelPath={modelPath}
-            onChange={handleCodeChange}
-            policyHooks={editorPolicyHooks}
-          />
-        </div>
+        <MonacoCodeEditor
+          value={sourceCode}
+          language={language}
+          modelPath={modelPath}
+          onChange={handleCodeChange}
+          policyHooks={editorPolicyHooks}
+        />
 
         <SubmissionStatusPanel
           phase={subPhase}

@@ -107,7 +107,7 @@ export function StudentAssignmentsView() {
             <span>当前暂无待完成的作业</span>
             <Link
               href="/problems"
-              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-hover)]"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-4 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
             >
               <span>前往题库</span>
               <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -161,7 +161,7 @@ export function StudentAssignmentsView() {
 
                   <Link
                     href={`/assignments/${item.id}`}
-                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.22)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-4 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.22)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
                   >
                     <span>进入作业</span>
                     <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
