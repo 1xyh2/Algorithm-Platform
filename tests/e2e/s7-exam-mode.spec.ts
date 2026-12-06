@@ -79,6 +79,7 @@ test("Exam Mode workspace lock, in-contest Custom Run & OI submit, single-device
     await expect(deviceAPage.getByTestId("student-exam-mode-banner")).toBeVisible({
       timeout: 15000,
     });
+    await expect(deviceAPage.getByTestId("student-exam-mode-banner")).toContainText("考试模式进行中");
     await expect(deviceAPage.getByTestId("student-open-standings-btn")).toHaveCount(0);
 
     const hiddenStandings = await deviceAPage.request.get(
@@ -117,6 +118,9 @@ test("Exam Mode workspace lock, in-contest Custom Run & OI submit, single-device
     await expect(deviceAPage.getByTestId("contest-problem-exam-banner")).toBeVisible({
       timeout: 15000,
     });
+    await expect(deviceAPage.getByTestId("contest-problem-exam-banner")).toContainText(
+      "考试模式进行中",
+    );
     await expect(deviceAPage.getByTestId("monaco-code-editor")).toHaveAttribute(
       "data-tree-locked",
       "true",
@@ -137,6 +141,7 @@ test("Exam Mode workspace lock, in-contest Custom Run & OI submit, single-device
 
     await deviceAPage.getByTestId("contest-submit-btn").click();
     await expect(deviceAPage.getByTestId("oi-blind-confirm-box")).toBeVisible({ timeout: 10000 });
+    await expect(deviceAPage.getByTestId("oi-blind-confirm-box")).toContainText("确认 OI 赛制提交");
     await deviceAPage.getByTestId("oi-confirm-submit-btn").click();
     await expect(deviceAPage.getByTestId("submission-blind-badge")).toBeVisible({
       timeout: 45000,

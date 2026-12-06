@@ -13,11 +13,23 @@ export const SCAN_TARGETS = [
   path.join(WEB_ROOT, "src/components/DashboardHomeView.tsx"),
   path.join(WEB_ROOT, "src/components/HomeActivityCards.tsx"),
   path.join(WEB_ROOT, "src/components/SubmissionDetailDrawer.tsx"),
+  path.join(WEB_ROOT, "src/components/StudentAssignmentsView.tsx"),
+  path.join(WEB_ROOT, "src/components/StudentAssignmentDetailView.tsx"),
+  path.join(WEB_ROOT, "src/components/StudentContestsView.tsx"),
+  path.join(WEB_ROOT, "src/components/StudentContestDetailView.tsx"),
+  path.join(WEB_ROOT, "src/components/ContestProblemView.tsx"),
+  path.join(WEB_ROOT, "src/components/ContestStandingsView.tsx"),
   path.join(WEB_ROOT, "src/app/page.tsx"),
   path.join(WEB_ROOT, "src/app/login/page.tsx"),
   path.join(WEB_ROOT, "src/app/change-password/page.tsx"),
   path.join(WEB_ROOT, "src/app/403/page.tsx"),
   path.join(WEB_ROOT, "src/app/dashboard/page.tsx"),
+  path.join(WEB_ROOT, "src/app/assignments/page.tsx"),
+  path.join(WEB_ROOT, "src/app/assignments/[id]/page.tsx"),
+  path.join(WEB_ROOT, "src/app/contests/page.tsx"),
+  path.join(WEB_ROOT, "src/app/contests/[id]/page.tsx"),
+  path.join(WEB_ROOT, "src/app/contests/[id]/problems/[label]/page.tsx"),
+  path.join(WEB_ROOT, "src/app/contests/[id]/standings/page.tsx"),
 ];
 
 const FORBIDDEN_SUBTITLE_CLASSES = /\b(page-subtitle|muted-note|auth-subtitle)\b/;
