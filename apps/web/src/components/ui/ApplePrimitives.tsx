@@ -23,7 +23,7 @@ interface AppleButtonProps {
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    "bg-[var(--apple-blue)] text-white hover:bg-[var(--apple-blue-hover)] shadow-[0_2px_10px_rgba(0,113,227,0.28)] border border-transparent",
+    "bg-[var(--apple-blue-solid)] text-white hover:bg-[var(--apple-blue-solid-hover)] shadow-[0_2px_10px_rgba(0,113,227,0.28)] border border-transparent",
   secondary:
     "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)] border border-[var(--apple-glass-border)]",
   ghost:
@@ -117,7 +117,7 @@ export function AppleCard({
         : "bg-[var(--apple-surface)] border border-[var(--apple-glass-border)] shadow-[var(--apple-shadow-card)]";
 
   return (
-    <section data-testid={dataTestId} className={`rounded-[22px] p-5 ${surface} ${className}`}>
+    <section data-testid={dataTestId} className={`min-w-0 rounded-[22px] p-5 ${surface} ${className}`}>
       {children}
     </section>
   );

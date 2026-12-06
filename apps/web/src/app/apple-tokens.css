@@ -22,6 +22,8 @@
 
   --apple-blue: #0071e3;
   --apple-blue-hover: #0077ed;
+  --apple-blue-solid: #0071e3;
+  --apple-blue-solid-hover: #0062c4;
   --apple-blue-soft: rgba(0, 113, 227, 0.1);
   --apple-green: #248a3d;
   --apple-green-soft: rgba(36, 138, 61, 0.11);
@@ -54,6 +56,8 @@
 
   --apple-blue: #0a84ff;
   --apple-blue-hover: #409cff;
+  --apple-blue-solid: #0066cc;
+  --apple-blue-solid-hover: #0071e3;
   --apple-blue-soft: rgba(10, 132, 255, 0.18);
   --apple-green: #30d158;
   --apple-green-soft: rgba(48, 209, 88, 0.18);
