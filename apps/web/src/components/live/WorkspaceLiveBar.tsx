@@ -1,8 +1,25 @@
 "use client";
 
+import {
+  ExternalLink,
+  Hand,
+  MessageSquare,
+  Radio,
+  Share2,
+  ShieldAlert,
+  Square,
+  UserCheck,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
+import {
+  formatForceStopReasonZh,
+  formatStageModeShortZh,
+  formatWsStatusZh,
+} from "@/components/live/live-labels";
+import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
 import { ApiClientError, isAbortError } from "@/lib/api-client";
 import {
   buildLiveSessionWsUrl,
@@ -25,8 +42,6 @@ import {
 import { LiveSessionWsClient } from "@/lib/live-ws-client";
 import type { UserRole } from "@/lib/types";
 import type { LiveShareAdapter } from "@/lib/workspace-seams";
-
-import "./live.css";
 
 export interface WorkspaceLiveBarProps {
   userRole: UserRole;
@@ -406,7 +421,7 @@ export function WorkspaceLiveBar({
     ) {
       liveShareBridge.setRemoteEditLock(
         true,
-        `${liveState.studentSelf.takeover.teacher_name} has Floor Control (read-only · click Reclaim Control anytime)`,
+        `${liveState.studentSelf.takeover.teacher_name} 正在接管编辑（只读 · 可随时点击「收回控制权」）`,
       );
       return;
     }
@@ -519,7 +534,8 @@ export function WorkspaceLiveBar({
   }
 
   const { studentSelf } = liveState;
-  const canShare = liveState.connectionStatus === "connected" && activeFileKey !== null && currentFileKey !== null;
+  const canShare =
+    liveState.connectionStatus === "connected" && activeFileKey !== null && currentFileKey !== null;
 
   const handleStartSharing = () => {
     if (!canShare || currentFileKey === null) {
@@ -589,24 +605,36 @@ export function WorkspaceLiveBar({
     liveShareBridge?.focus?.();
   };
 
-  const barClass = studentSelf.under_takeover
-    ? "lb-bar takeover"
+  const barToneClass = studentSelf.under_takeover
+    ? "border-b border-[var(--apple-orange)]/30 bg-[var(--apple-orange-soft)] text-[var(--apple-ink)]"
     : studentSelf.sharing
-      ? "lb-bar sharing"
-      : "lb-bar";
+      ? "border-b border-[var(--apple-green)]/30 bg-[var(--apple-green-soft)] text-[var(--apple-ink)]"
+      : "border-b border-[var(--apple-blue)]/20 bg-[var(--apple-blue-soft)] text-[var(--apple-ink)]";
 
   return (
-    <div data-testid="workspace-live-bar">
-      <div className={barClass}>
-        <div className="lb-group">
-          <span className="tb-dot tb-dot-live" aria-hidden="true" />
-          <strong>Live Class:</strong>
+    <div data-testid="workspace-live-bar" className="shrink-0">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2.5 px-4 py-2 text-[13px] backdrop-blur-xl ${barToneClass}`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            aria-hidden="true"
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              studentSelf.under_takeover
+                ? "bg-[var(--apple-orange)]"
+                : studentSelf.sharing
+                  ? "bg-[var(--apple-green)] shadow-[0_0_0_2px_rgba(36,138,61,0.28)]"
+                  : "bg-[var(--apple-blue)]"
+            }`}
+          />
+          <strong className="font-semibold text-[var(--apple-ink)]">直播课堂</strong>
+
           {sessions.length > 1 ? (
             <select
-              aria-label="Select active live class"
-              className="ws-select"
+              aria-label="选择进行中的直播课堂"
               value={activeSession.public_id}
               onChange={(event) => setSelectedPublicId(event.target.value)}
+              className="h-7 cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[12px] font-medium text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
             >
               {sessions.map((sess) => (
                 <option key={sess.public_id} value={sess.public_id}>
@@ -616,177 +644,207 @@ export function WorkspaceLiveBar({
               ))}
             </select>
           ) : (
-            <span>
+            <span className="font-medium text-[var(--apple-ink)]">
               {activeSession.class_name}
               {activeSession.title ? ` · ${activeSession.title}` : ""}
             </span>
           )}
-          <span
-            className="ws-quota-pill"
-            style={{ color: "#e2e8f0" }}
+
+          <AppleBadge
+            tone={
+              studentSelf.under_takeover
+                ? "orange"
+                : studentSelf.sharing
+                  ? "green"
+                  : "neutral"
+            }
             data-testid="live-bar-status"
           >
             {studentSelf.under_takeover
-              ? "Teacher Editing"
+              ? "教师接管编辑中"
               : studentSelf.sharing
                 ? sharingMatchesActiveFile
-                  ? `Sharing ${activeFileName ?? "active file"} (${studentSelf.cadence_ms}ms)`
-                  : `Sharing another file (${studentSelf.cadence_ms}ms)`
+                  ? `正在共享 ${activeFileName ?? "当前文件"}（${studentSelf.cadence_ms} ms）`
+                  : `正在共享其他文件（${studentSelf.cadence_ms} ms）`
                 : liveState.connectionStatus === "connected"
-                  ? "Connected · Private (not sharing)"
-                  : liveState.connectionStatus}
-          </span>
+                  ? "已连接 · 未共享"
+                  : formatWsStatusZh(liveState.connectionStatus)}
+          </AppleBadge>
+
           {liveState.stage.mode !== "idle" ? (
-            <span className="tb-badge tb-badge-onair" data-testid="live-bar-stage-pill">
-              Stage: {liveState.stage.mode}
-            </span>
+            <AppleBadge
+              tone="red"
+              data-testid="live-bar-stage-pill"
+              className="!bg-[#e11d48] !text-white"
+            >
+              <Radio className="h-3 w-3" strokeWidth={2} />
+              <span>广播中：{formatStageModeShortZh(liveState.stage.mode)}</span>
+            </AppleBadge>
           ) : null}
         </div>
 
-        <div className="lb-group">
+        <div className="flex flex-wrap items-center gap-2">
           {!studentSelf.sharing ? (
-            <button
+            <AppleButton
               type="button"
-              className="lb-btn lb-btn-primary"
+              variant="primary"
+              size="sm"
               data-testid="live-start-sharing-btn"
               disabled={!canShare}
-              title={
-                activeFileKey === null
-                  ? "Open a source file first to share it"
-                  : "Opt in to share your current active file with your teacher"
-              }
               onClick={handleStartSharing}
             >
-              Start Sharing
-            </button>
+              <Share2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>开始共享</span>
+            </AppleButton>
           ) : (
-            <button
+            <AppleButton
               type="button"
-              className="lb-btn lb-btn-danger"
+              variant="danger"
+              size="sm"
               data-testid="live-stop-sharing-btn"
               onClick={handleStopSharing}
+              className="!bg-[var(--apple-red)] !text-white hover:opacity-90"
             >
-              Stop Sharing
-            </button>
+              <Square className="h-3 w-3" strokeWidth={2} />
+              <span>停止共享</span>
+            </AppleButton>
           )}
 
-          <button
+          <AppleButton
             type="button"
-            className="lb-btn"
+            variant="secondary"
+            size="sm"
             data-testid="live-raise-hand-btn"
             disabled={liveState.connectionStatus !== "connected"}
             onClick={handleToggleRaiseHand}
+            className={
+              studentSelf.hand_raised
+                ? "!border-[var(--apple-red)]/35 !bg-[var(--apple-red-soft)] !text-[var(--apple-red)]"
+                : ""
+            }
           >
-            {studentSelf.hand_raised ? "Lower Hand" : "Raise Hand"}
-          </button>
+            <Hand className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>{studentSelf.hand_raised ? "取消举手" : "举手提问"}</span>
+          </AppleButton>
 
           <Link
             href={`/live/${encodeURIComponent(activeSession.public_id)}`}
-            className="lb-btn"
             data-testid="live-open-broadcast-link"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
           >
-            Open Broadcast Stage
+            <ExternalLink className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <span>打开广播舞台</span>
           </Link>
         </div>
       </div>
 
       {studentSelf.under_takeover && studentSelf.takeover ? (
         <div
-          className="lb-takeover-alert"
           role="alert"
           data-testid="live-takeover-lock-banner"
+          className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-orange)]/40 bg-[var(--apple-orange-soft)] px-4 py-2.5 text-[13px] font-medium text-[var(--apple-orange)]"
         >
-          <span>
-            <strong>Floor Control Active:</strong> {studentSelf.takeover.teacher_name} is editing
-            your file. Your editor is locked read-only; press <strong>Ctrl+Z</strong> after
-            reclaiming to undo remote edits.
+          <span className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={1.8} />
+            <span>
+              <strong>教师接管编辑中：</strong>
+              {studentSelf.takeover.teacher_name} 正在修改当前代码，编辑器暂时锁定只读；收回控制权后可在编辑器中撤销远程修改。
+            </span>
           </span>
-          <div className="lb-group">
-            <button
+          <div className="flex flex-wrap items-center gap-2">
+            <AppleButton
               type="button"
-              className="lb-btn lb-btn-danger"
+              variant="danger"
+              size="sm"
               data-testid="live-reclaim-control-btn"
               onClick={() => handleReclaim(false)}
+              className="!bg-[var(--apple-red)] !text-white"
             >
-              Reclaim Control
-            </button>
-            <button
+              收回控制权
+            </AppleButton>
+            <AppleButton
               type="button"
-              className="lb-btn"
-              style={{ background: "#92400e", borderColor: "#78350f" }}
+              variant="secondary"
+              size="sm"
               data-testid="live-reclaim-stop-btn"
               onClick={() => handleReclaim(true)}
             >
-              Reclaim &amp; Stop Sharing
-            </button>
+              收回并停止共享
+            </AppleButton>
           </div>
         </div>
       ) : null}
 
       {studentSelf.pending_invite && !studentSelf.sharing ? (
         <div
-          className="lb-invite-banner"
           role="status"
           data-testid="live-share-invite-banner"
+          className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-blue)]/25 bg-[var(--apple-surface)] px-4 py-2 text-[13px] text-[var(--apple-ink)]"
         >
-          <span>
-            <strong>{studentSelf.pending_invite.teacher_name}</strong> invited you to share your
-            current file
-            {studentSelf.pending_invite.message
-              ? `: "${studentSelf.pending_invite.message}"`
-              : "."}{" "}
-            (Opt-in required; nothing is shared automatically.)
+          <span className="flex items-center gap-2">
+            <UserCheck className="h-4 w-4 shrink-0 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <span>
+              <strong>{studentSelf.pending_invite.teacher_name}</strong> 邀请你共享当前代码
+              {studentSelf.pending_invite.message
+                ? `：「${studentSelf.pending_invite.message}」`
+                : "。"}
+            </span>
           </span>
-          <div className="lb-group">
-            <button
+          <div className="flex items-center gap-2">
+            <AppleButton
               type="button"
-              className="tb-btn tb-btn-xs tb-btn-primary"
+              variant="primary"
+              size="sm"
               data-testid="live-accept-invite-btn"
               disabled={!canShare}
               onClick={handleStartSharing}
             >
-              Accept &amp; Share
-            </button>
-            <button
+              接受并共享
+            </AppleButton>
+            <AppleButton
               type="button"
-              className="tb-btn tb-btn-xs"
+              variant="ghost"
+              size="sm"
               data-testid="live-dismiss-invite-btn"
               onClick={() => dispatch({ kind: "local.dismiss_invite" })}
             >
-              Dismiss
-            </button>
+              <X className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>忽略</span>
+            </AppleButton>
           </div>
         </div>
       ) : null}
 
       {studentSelf.last_force_stop && !studentSelf.sharing ? (
         <div
-          className="lb-invite-banner"
-          style={{ background: "#fef2f2", color: "#991b1b", borderBottomColor: "#fecaca" }}
           role="status"
           data-testid="live-force-stop-banner"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-4 py-2 text-[12.5px] font-medium text-[var(--apple-red)]"
         >
           <span>
-            Sharing was stopped by <strong>{studentSelf.last_force_stop.teacher_name}</strong> (
-            {studentSelf.last_force_stop.reason}).
+            共享已由 <strong>{studentSelf.last_force_stop.teacher_name}</strong> 停止（
+            {formatForceStopReasonZh(studentSelf.last_force_stop.reason)}）。
           </span>
         </div>
       ) : null}
 
       {studentSelf.sharing && studentSelf.annotations.length > 0 ? (
-        <div className="lb-annotations-strip" data-testid="live-bar-annotations">
-          <strong style={{ color: "#93c5fd" }}>
-            Teacher Notes ({studentSelf.annotations.length}):
-          </strong>
+        <div
+          data-testid="live-bar-annotations"
+          className="flex flex-wrap items-center gap-2 border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-4 py-2 text-[12px]"
+        >
+          <span className="inline-flex items-center gap-1 font-semibold text-[var(--apple-blue)]">
+            <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>教师批注（{studentSelf.annotations.length}）</span>
+          </span>
           {studentSelf.annotations.map((ann) => (
             <span
               key={ann.id}
-              className="tb-route-pill"
-              style={{ background: "#1e293b", color: "#f8fafc", borderColor: "#334155" }}
               data-testid={`live-bar-annotation-${ann.id}`}
+              className="rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 py-0.5 font-mono text-[11.5px] text-[var(--apple-ink)]"
             >
-              L{ann.line}
-              {ann.end_line > ann.line ? `–${ann.end_line}` : ""}: {ann.message}
+              第 {ann.line}
+              {ann.end_line > ann.line ? `–${ann.end_line}` : ""} 行：{ann.message}
             </span>
           ))}
         </div>

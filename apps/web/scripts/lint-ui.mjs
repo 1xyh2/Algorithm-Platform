@@ -7,6 +7,7 @@ import ts from "typescript";
 export const WEB_ROOT = path.resolve(import.meta.dirname, "..");
 export const SCAN_TARGETS = [
   path.join(WEB_ROOT, "src/components/ui"),
+  path.join(WEB_ROOT, "src/components/live"),
   path.join(WEB_ROOT, "src/components/AppShell.tsx"),
   path.join(WEB_ROOT, "src/components/LoginForm.tsx"),
   path.join(WEB_ROOT, "src/components/ChangePasswordForm.tsx"),
@@ -18,6 +19,10 @@ export const SCAN_TARGETS = [
   path.join(WEB_ROOT, "src/app/change-password/page.tsx"),
   path.join(WEB_ROOT, "src/app/403/page.tsx"),
   path.join(WEB_ROOT, "src/app/dashboard/page.tsx"),
+  path.join(WEB_ROOT, "src/app/live/[sessionId]/page.tsx"),
+  path.join(WEB_ROOT, "src/app/teach/board/page.tsx"),
+  path.join(WEB_ROOT, "src/app/classes/[id]/whiteboard-snapshots/page.tsx"),
+  path.join(WEB_ROOT, "src/app/classes/[id]/whiteboard-snapshots/[snapshotId]/page.tsx"),
 ];
 
 const FORBIDDEN_SUBTITLE_CLASSES = /\b(page-subtitle|muted-note|auth-subtitle)\b/;

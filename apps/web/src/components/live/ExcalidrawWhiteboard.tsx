@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { BookmarkPlus, Eye, Shapes } from "lucide-react";
 import {
   CaptureUpdateAction,
   Excalidraw,
@@ -19,8 +20,11 @@ import type {
   LibraryItems,
   Zoom,
 } from "@excalidraw/excalidraw/types";
+
+import { AppleButton } from "@/components/ui/ApplePrimitives";
+import { useTheme } from "@/components/ui/ThemeProvider";
 import { readActingOrgId } from "@/lib/acting-org";
-import { uploadMediaAsset } from "@/lib/api-client";
+import { getLocalizedApiError, uploadMediaAsset } from "@/lib/api-client";
 import type { LiveWhiteboardState } from "@/lib/live-session-domain";
 import type { LiveSessionWsClient } from "@/lib/live-ws-client";
 import { newerElement, whiteboardAssetUrl, type ElementVersion } from "@/lib/whiteboard-sync";
@@ -46,7 +50,7 @@ async function readImage(id: string, url: string, signal: AbortSignal): Promise<
     signal,
     headers: org ? { "X-Acting-Org-Id": String(org) } : {},
   });
-  if (!response.ok) throw new Error("Could not load whiteboard image.");
+  if (!response.ok) throw new Error("白板图片加载失败。");
   const blob = await response.blob();
   const dataURL = await new Promise<BinaryFileData["dataURL"]>((resolve, reject) => {
     const reader = new FileReader();
@@ -62,7 +66,15 @@ async function readImage(id: string, url: string, signal: AbortSignal): Promise<
   };
 }
 
-export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLeave, changingPage }: Props) {
+export function ExcalidrawWhiteboard({
+  board,
+  client,
+  review,
+  save,
+  prepareToLeave,
+  changingPage,
+}: Props) {
+  const { resolvedTheme } = useTheme();
   const editor = useRef<ExcalidrawImperativeAPI | null>(null);
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [error, setError] = useState("");
@@ -93,14 +105,14 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
     const controller = new AbortController();
     fetch("/excalidraw/algorithm-stencils.excalidrawlib", { signal: controller.signal })
       .then(async (response) => {
-        if (!response.ok) throw new Error("Could not load algorithm stencils.");
+        if (!response.ok) throw new Error("算法图元库加载失败。");
         return loadLibraryFromBlob(await response.blob(), "published");
       })
       .then((items) => {
         if (!controller.signal.aborted) setStencils(items);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setError("Could not load algorithm stencils.");
+        if (!controller.signal.aborted) setError("算法图元库加载失败。");
       });
     return () => controller.abort();
   }, [api, client]);
@@ -140,7 +152,7 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
             if (!controller.signal.aborted) api.addFiles([file]);
           })
           .catch(() => {
-            if (!controller.signal.aborted) setError("Could not load whiteboard image.");
+            if (!controller.signal.aborted) setError("白板图片加载失败。");
           });
       }
     }
@@ -162,9 +174,7 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
         const json = JSON.stringify(el);
         const size = new TextEncoder().encode(json).length + 256;
         if (size > 62 * 1024 || /data:image\//i.test(json)) {
-          setError(
-            "This element exceeds the whiteboard message limit or contains inline image data.",
-          );
+          setError("该元素超出白板单条消息大小限制或包含内联图片数据。");
           continue;
         }
         if (bytes + size > 62 * 1024) {
@@ -193,27 +203,27 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
         let uploading = pendingUploads.current;
         while (mounted) {
           if (uploadFailures.current !== failures)
-            throw new Error("Image upload failed. Paste the image again before changing pages.");
+            throw new Error("图片上传失败，请重新粘贴图片后再切换页面。");
           if (!client.isOpen())
-            throw new Error("Could not sync this page. Check your connection and try again.");
+            throw new Error("当前页面同步失败，请检查网络连接后重试。");
 
-          const pending = api.getSceneElementsIncludingDeleted().filter(
-            (el) => newerElement(el, confirmed.current.get(el.id)),
-          );
+          const pending = api
+            .getSceneElementsIncludingDeleted()
+            .filter((el) => newerElement(el, confirmed.current.get(el.id)));
           if (!pending.length && !pendingUploads.current) return;
           if (pending.length < remaining || uploading !== pendingUploads.current)
             lastProgress = Date.now();
           uploading = pendingUploads.current;
           if (uploading && Date.now() - lastProgress >= 60_000)
-            throw new Error("Image upload is still pending. Try changing pages when it finishes.");
+            throw new Error("图片仍在上传中，请等待完成后再切换页面。");
           if (!uploading && Date.now() - lastProgress >= 5000)
-            throw new Error("Your edits have not been confirmed. Try changing pages again.");
+            throw new Error("当前修改尚未同步确认，请重试切换页面。");
           remaining = pending.length;
           dirty.current = true;
           flush();
           await new Promise((resolve) => setTimeout(resolve, 55));
         }
-        throw new Error("The whiteboard page changed.");
+        throw new Error("白板页面已切换。");
       };
     }
     const initial = initialViewport.current;
@@ -276,16 +286,16 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
 
   async function saveSnapshot() {
     if (!api || !save) return;
-    const confirmed = new Map(
+    const confirmedMap = new Map(
       board.elements.map((el) => [
         el.id,
         { version: Number(el.version), versionNonce: Number(el.versionNonce ?? 0) },
       ]),
     );
     if (
-      api.getSceneElementsIncludingDeleted().some((el) => newerElement(el, confirmed.get(el.id)))
+      api.getSceneElementsIncludingDeleted().some((el) => newerElement(el, confirmedMap.get(el.id)))
     ) {
-      setError("Wait for your edits to sync before saving the snapshot.");
+      setError("请等待编辑内容同步完成后再保存快照。");
       return;
     }
     setError("");
@@ -304,93 +314,139 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
       }
       await save(label.trim() || undefined, asset);
       setShowSave(false);
+      setLabel("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save snapshot.");
+      setError(getLocalizedApiError(err, "保存快照失败，请稍后重试。"));
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <div className="wb-canvas" inert={changingPage}>
-      {error && <div role="alert">{error}</div>}
-      {save && (
-        <div className="wb-actions">
-          <select
-            aria-label="Insert algorithm stencil"
-            value=""
-            onChange={(e) => {
-              const item = stencils.find((stencil) => stencil.id === e.target.value);
-              if (!item || !api) return;
-              const { width, height, zoom, scrollX, scrollY } = api.getAppState();
-              const [left, top, right, bottom] = getCommonBounds(item.elements);
-              const dx = width / (2 * zoom.value) - scrollX - (left + right) / 2;
-              const dy = height / (2 * zoom.value) - scrollY - (top + bottom) / 2;
-              const groupId = crypto.getRandomValues(new Uint32Array(4)).join("-");
-              const copies = item.elements.map((el) => ({
-                ...el,
-                id: `${groupId}-${el.id}`,
-                index: null,
-                x: el.x + dx,
-                y: el.y + dy,
-                groupIds: [groupId],
-              }));
-              api.updateScene({
-                elements: [...api.getSceneElementsIncludingDeleted(), ...copies],
-                appState: {
-                  selectedElementIds: Object.fromEntries(copies.map((el) => [el.id, true])),
-                },
-                captureUpdate: CaptureUpdateAction.IMMEDIATELY,
-              });
-              api.setActiveTool({ type: "selection" });
-            }}
-          >
-            <option value="">Insert algorithm stencil</option>
-            {stencils.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
-          </select>
+    <div className="flex min-h-[280px] min-w-0 flex-1 flex-col" inert={changingPage}>
+      {error ? (
+        <div
+          role="alert"
+          className="border-b border-[var(--apple-red)]/20 bg-[var(--apple-red-soft)] px-4 py-2 text-[13px] font-medium text-[var(--apple-red)]"
+        >
+          {error}
+        </div>
+      ) : null}
+
+      {save ? (
+        <div className="flex flex-wrap items-center gap-2.5 border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 py-2">
+          <div className="inline-flex items-center gap-1.5">
+            <Shapes className="h-3.5 w-3.5 text-[var(--apple-ink-secondary)]" strokeWidth={1.8} />
+            <select
+              aria-label="插入算法图元"
+              value=""
+              onChange={(e) => {
+                const item = stencils.find((stencil) => stencil.id === e.target.value);
+                if (!item || !api) return;
+                const { width, height, zoom, scrollX, scrollY } = api.getAppState();
+                const [left, top, right, bottom] = getCommonBounds(item.elements);
+                const dx = width / (2 * zoom.value) - scrollX - (left + right) / 2;
+                const dy = height / (2 * zoom.value) - scrollY - (top + bottom) / 2;
+                const groupId = crypto.getRandomValues(new Uint32Array(4)).join("-");
+                const copies = item.elements.map((el) => ({
+                  ...el,
+                  id: `${groupId}-${el.id}`,
+                  index: null,
+                  x: el.x + dx,
+                  y: el.y + dy,
+                  groupIds: [groupId],
+                }));
+                api.updateScene({
+                  elements: [...api.getSceneElementsIncludingDeleted(), ...copies],
+                  appState: {
+                    selectedElementIds: Object.fromEntries(copies.map((el) => [el.id, true])),
+                  },
+                  captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+                });
+                api.setActiveTool({ type: "selection" });
+              }}
+              className="h-8 cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+            >
+              <option value="">插入算法图元</option>
+              {stencils.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {showSave ? (
             <form
+              className="flex flex-wrap items-center gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
                 void saveSnapshot();
               }}
             >
               <input
-                aria-label="Snapshot label"
-                placeholder="Snapshot label"
+                aria-label="快照备注"
+                placeholder="快照备注（可选）"
                 maxLength={160}
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
+                className="h-8 w-44 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] text-[var(--apple-ink)] outline-none placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
               />
-              <label>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
                 <input
                   type="checkbox"
                   checked={preview}
                   onChange={(e) => setPreview(e.target.checked)}
-                />{" "}
-                PNG preview
+                  className="h-3.5 w-3.5 accent-[var(--apple-blue)]"
+                />
+                <span>生成预览图</span>
               </label>
-              <button disabled={saving}>Save</button>
-              <button type="button" onClick={() => setShowSave(false)}>
-                Cancel
-              </button>
+              <AppleButton type="submit" variant="primary" size="sm" disabled={saving}>
+                {saving ? "保存中..." : "保存"}
+              </AppleButton>
+              <AppleButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setShowSave(false)}
+              >
+                取消
+              </AppleButton>
             </form>
           ) : (
-            <button data-testid="wb-save-snapshot-btn" onClick={() => setShowSave(true)}>
-              Save Snapshot
-            </button>
+            <AppleButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="wb-save-snapshot-btn"
+              onClick={() => setShowSave(true)}
+            >
+              <BookmarkPlus className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>保存快照</span>
+            </AppleButton>
           )}
         </div>
-      )}
-      {!client && !review && !following && (
-        <button onClick={() => setFollowing(true)}>Return to Teacher View</button>
-      )}
+      ) : null}
+
+      {!client && !review && !following ? (
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--apple-blue)]/20 bg-[var(--apple-blue-soft)] px-3.5 py-1.5">
+          <span className="text-[12.5px] font-medium text-[var(--apple-blue)]">
+            已切换为自由浏览视角
+          </span>
+          <AppleButton
+            type="button"
+            variant="primary"
+            size="sm"
+            onClick={() => setFollowing(true)}
+          >
+            <Eye className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>回到教师视角</span>
+          </AppleButton>
+        </div>
+      ) : null}
+
       <div
-        className="wb-surface"
+        className="relative flex min-h-[240px] min-w-0 flex-1 flex-col overflow-hidden [&>.excalidraw]:absolute [&>.excalidraw]:inset-0"
         onPasteCapture={(event) => {
           if (event.clipboardData.files.length) return;
           const html = event.clipboardData.getData("text/html");
@@ -409,7 +465,7 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
           if (hasRemoteImage) {
             event.preventDefault();
             event.stopPropagation();
-            setError("Upload the image file to add it to the whiteboard.");
+            setError("请直接上传图片文件以添加到白板。");
           }
         }}
         onWheelCapture={startManualNavigation}
@@ -420,6 +476,7 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
           excalidrawAPI={(instance) => {
             editor.current = instance;
           }}
+          theme={resolvedTheme}
           viewModeEnabled={!client}
           validateEmbeddable={false}
           onPaste={async ({ files }) => {
@@ -429,7 +486,7 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
               for (const [id, file] of Object.entries(files ?? {})) {
                 if (uploaded.current.has(id) || whiteboardAssetUrl(board.files[id])) continue;
                 if (!/^data:image\/(png|jpeg|gif|webp);base64,/i.test(file.dataURL)) {
-                  throw new Error("Paste a PNG, JPEG, GIF or WebP image.");
+                  throw new Error("仅支持粘贴常见图片格式。");
                 }
                 const blob = await (await fetch(file.dataURL)).blob();
                 const asset = await uploadMediaAsset(
@@ -440,7 +497,7 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
               return true;
             } catch (err) {
               uploadFailures.current++;
-              setError(err instanceof Error ? err.message : "Could not upload pasted image.");
+              setError(getLocalizedApiError(err, "粘贴图片上传失败。"));
               return false;
             } finally {
               pendingUploads.current--;
@@ -454,7 +511,7 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
               return asset.public_id;
             } catch (err) {
               uploadFailures.current++;
-              setError(err instanceof Error ? err.message : "Could not upload pasted image.");
+              setError(getLocalizedApiError(err, "粘贴图片上传失败。"));
               throw err;
             } finally {
               pendingUploads.current--;
@@ -490,22 +547,22 @@ export function ExcalidrawWhiteboard({ board, client, review, save, prepareToLea
         >
           <DefaultSidebar.Trigger style={{ display: "none" }} />
           <MainMenu>
-            {client && (
+            {client ? (
               <MainMenu.Item onSelect={() => api?.setActiveTool({ type: "laser" })}>
-                Laser pointer
+                激光笔
               </MainMenu.Item>
-            )}
+            ) : null}
           </MainMenu>
         </Excalidraw>
-        {showLaser && pointer && pointer.page_id === page && (
+        {showLaser && pointer && pointer.page_id === page ? (
           <span
-            className="wb-laser"
+            className="wb-laser pointer-events-none absolute z-[4] h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.85)]"
             style={{
               left: (pointer.x + localView.scrollX) * localView.zoom,
               top: (pointer.y + localView.scrollY) * localView.zoom,
             }}
           />
-        )}
+        ) : null}
       </div>
     </div>
   );

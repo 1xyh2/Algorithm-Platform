@@ -1,8 +1,23 @@
 "use client";
 
-import { useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Hand,
+  Monitor,
+  Radio,
+  Square,
+  UserPlus,
+  X,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { CodeHighlightLines } from "@/components/live/CodeHighlightLines";
+import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
 import type {
   GridFilterMode,
   GridViewResult,
@@ -29,19 +44,19 @@ export interface LiveGridPanelProps {
   onInviteStudent: (studentId: number, message?: string) => void;
 }
 
-const SCALE_CLASS: Record<GridViewResult["scaleMode"], string> = {
-  empty: "scale-single",
-  single: "scale-single",
-  grid_3x2: "scale-3x2",
-  grid_4x3: "scale-4x3",
+const GRID_COLUMNS_CLASS: Record<GridViewResult["scaleMode"], string> = {
+  empty: "grid-cols-1",
+  single: "grid-cols-1",
+  grid_3x2: "grid-cols-1 md:grid-cols-2 xl:grid-cols-3",
+  grid_4x3: "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4",
 };
 
-function verdictBadgeClass(verdict: string | null): string {
-  if (!verdict) {
-    return "tb-badge";
-  }
-  return verdict === "AC" ? "tb-badge tb-badge-ac" : "tb-badge tb-badge-err";
-}
+const PREVIEW_HEIGHT_CLASS: Record<GridViewResult["scaleMode"], string> = {
+  empty: "min-h-[140px] max-h-[180px] text-[11.5px]",
+  single: "min-h-[300px] max-h-[460px] overflow-auto text-[12.5px]",
+  grid_3x2: "min-h-[132px] max-h-[164px] overflow-hidden text-[11.5px]",
+  grid_4x3: "min-h-[98px] max-h-[116px] overflow-hidden text-[11px]",
+};
 
 export function LiveGridPanel({
   gridView,
@@ -61,6 +76,29 @@ export function LiveGridPanel({
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteMessage, setInviteMessage] = useState("");
   const [recentlyInvitedIds, setRecentlyInvitedIds] = useState<Record<number, boolean>>({});
+  const inviteWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!inviteOpen) {
+      return;
+    }
+    const onPointerDown = (event: MouseEvent) => {
+      if (inviteWrapRef.current && !inviteWrapRef.current.contains(event.target as Node)) {
+        setInviteOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setInviteOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [inviteOpen]);
 
   const sharingIds = new Set(gridView.filtered.map((item) => item.student_id));
   for (const item of gridView.visibleItems) {
@@ -75,191 +113,221 @@ export function LiveGridPanel({
     setRecentlyInvitedIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
+  const filterTabs: Array<{ value: GridFilterMode; label: string }> = [
+    { value: "all", label: `全部（${gridView.counts.all}）` },
+    { value: "hand_raised", label: `已举手（${gridView.counts.hand_raised}）` },
+    { value: "not_ac", label: `未 AC（${gridView.counts.not_ac}）` },
+    { value: "typing", label: `输入中（${gridView.counts.typing}）` },
+  ];
+
   return (
-    <div className="tb-workspace-body" data-testid="live-grid-panel">
-      <div className="tb-subbar">
-        <div className="tb-topbar-group">
-          <div className="tb-segmented" role="tablist" aria-label="Grid student filters">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === "all"}
-              className={filter === "all" ? "active" : ""}
-              data-testid="grid-filter-all"
-              onClick={() => onFilterChange("all")}
-            >
-              All ({gridView.counts.all})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === "hand_raised"}
-              className={filter === "hand_raised" ? "active" : ""}
-              data-testid="grid-filter-hand_raised"
-              onClick={() => onFilterChange("hand_raised")}
-            >
-              Hand Raised ({gridView.counts.hand_raised})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === "not_ac"}
-              className={filter === "not_ac" ? "active" : ""}
-              data-testid="grid-filter-not_ac"
-              onClick={() => onFilterChange("not_ac")}
-            >
-              Not AC ({gridView.counts.not_ac})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === "typing"}
-              className={filter === "typing" ? "active" : ""}
-              data-testid="grid-filter-typing"
-              onClick={() => onFilterChange("typing")}
-            >
-              Typing ({gridView.counts.typing})
-            </button>
+    <div
+      className="relative flex min-h-0 flex-1 flex-col lg:overflow-hidden"
+      data-testid="live-grid-panel"
+    >
+      <div className="apple-glass-thick flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-glass-border)] px-4 py-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div
+            role="tablist"
+            aria-label="学生代码筛选"
+            className="inline-flex flex-wrap items-center gap-0.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
+          >
+            {filterTabs.map((tab) => {
+              const active = filter === tab.value;
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`grid-filter-${tab.value}`}
+                  onClick={() => onFilterChange(tab.value)}
+                  className={`apple-tabular cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
+                      : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
-          <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-            Subscribed: {gridView.visibleStudentIds.length}/12 · 500ms lightweight preview
-          </span>
+          <AppleBadge tone="neutral">已订阅 {gridView.visibleStudentIds.length}/12</AppleBadge>
         </div>
 
-        <div className="tb-topbar-group">
+        <div className="flex flex-wrap items-center gap-2">
           {gridView.totalPages > 1 ? (
-            <div className="tb-topbar-group" data-testid="grid-pagination">
-              <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                Page {gridView.page} / {gridView.totalPages} (12/page)
+            <div className="flex items-center gap-1.5" data-testid="grid-pagination">
+              <span className="apple-tabular text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                第 {gridView.page} / {gridView.totalPages} 页
               </span>
-              <button
+              <AppleButton
                 type="button"
-                className="tb-btn tb-btn-xs"
+                variant="secondary"
+                size="sm"
                 data-testid="grid-page-prev"
                 disabled={gridView.page <= 1}
                 onClick={() => onPageChange(gridView.page - 1)}
+                className="!h-7 !px-2.5"
               >
-                Prev
-              </button>
-              <button
+                <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>上一页</span>
+              </AppleButton>
+              <AppleButton
                 type="button"
-                className="tb-btn tb-btn-xs"
+                variant="secondary"
+                size="sm"
                 data-testid="grid-page-next"
                 disabled={gridView.page >= gridView.totalPages}
                 onClick={() => onPageChange(gridView.page + 1)}
+                className="!h-7 !px-2.5"
               >
-                Next
-              </button>
+                <span>下一页</span>
+                <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+              </AppleButton>
             </div>
           ) : null}
 
-          <div className="tb-invite-popover">
-            <button
+          <div className="relative" ref={inviteWrapRef}>
+            <AppleButton
               type="button"
-              className="tb-btn tb-btn-xs"
+              variant="secondary"
+              size="sm"
               data-testid="grid-invite-menu-btn"
               onClick={() => setInviteOpen((prev) => !prev)}
             >
-              Invite to Share ({activeClassStudents.length})
-            </button>
-            {inviteOpen ? (
-              <div
-                className="tb-invite-menu"
-                role="dialog"
-                aria-label="Invite student to share code"
-                data-testid="grid-invite-popover"
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    marginBottom: 4,
-                  }}
+              <UserPlus className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>邀请共享（{activeClassStudents.length}）</span>
+            </AppleButton>
+
+            <AnimatePresence>
+              {inviteOpen ? (
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95, y: -6 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.96, y: -4 }}
+                  transition={APPLE_SPRING_SNAPPY}
+                  style={{ transformOrigin: "top right" }}
+                  role="dialog"
+                  aria-label="邀请学生共享代码"
+                  data-testid="grid-invite-popover"
+                  className="apple-glass absolute right-0 z-30 mt-2 flex max-h-[340px] w-[320px] max-w-[calc(100vw-2rem)] flex-col gap-2.5 overflow-y-auto rounded-2xl p-3.5 shadow-[var(--apple-shadow-float)]"
                 >
-                  <strong style={{ fontSize: 12.5 }}>Invite Enrolled Student</strong>
-                  <button
-                    type="button"
-                    className="tb-btn tb-btn-xs"
-                    onClick={() => setInviteOpen(false)}
-                  >
-                    Close
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  className="input"
-                  style={{ fontSize: 12, padding: "4px 8px" }}
-                  placeholder="Optional note (e.g. Please share your DP solution)"
-                  data-testid="grid-invite-message-input"
-                  value={inviteMessage}
-                  onChange={(event) => setInviteMessage(event.target.value)}
-                />
-                {activeClassStudents.length === 0 ? (
-                  <p className="muted-note" style={{ margin: "6px 0" }}>
-                    No enrolled students in this class.
-                  </p>
-                ) : (
-                  activeClassStudents.map((stu) => {
-                    const alreadySharing = sharingIds.has(stu.user_id);
-                    const invited = Boolean(recentlyInvitedIds[stu.user_id]);
-                    return (
-                      <div
-                        key={stu.user_id}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 6,
-                          padding: "4px 0",
-                          borderTop: "1px solid var(--border)",
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 12, fontWeight: 600 }}>{stu.display_name}</div>
-                          <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                            {stu.username}
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="text-[13.5px] font-semibold text-[var(--apple-ink)]">
+                      邀请班级学生
+                    </strong>
+                    <AppleButton
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label="关闭邀请窗口"
+                      onClick={() => setInviteOpen(false)}
+                      className="!h-7 !px-2"
+                    >
+                      <X className="h-3.5 w-3.5" strokeWidth={1.8} />
+                      <span>关闭</span>
+                    </AppleButton>
+                  </div>
+
+                  <input
+                    type="text"
+                    placeholder="附言（可选，例如：请分享一下思路）"
+                    data-testid="grid-invite-message-input"
+                    value={inviteMessage}
+                    onChange={(event) => setInviteMessage(event.target.value)}
+                    className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] text-[var(--apple-ink)] outline-none placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
+                  />
+
+                  {activeClassStudents.length === 0 ? (
+                    <div
+                      data-ui-state="empty"
+                      className="rounded-xl bg-[var(--apple-surface-secondary)] px-3 py-4 text-center text-[13px] text-[var(--apple-ink-secondary)]"
+                    >
+                      当前班级暂无在校学生
+                    </div>
+                  ) : (
+                    <div className="flex flex-col divide-y divide-[var(--apple-glass-border)]">
+                      {activeClassStudents.map((stu) => {
+                        const alreadySharing = sharingIds.has(stu.user_id);
+                        const invited = Boolean(recentlyInvitedIds[stu.user_id]);
+                        return (
+                          <div
+                            key={stu.user_id}
+                            className="flex items-center justify-between gap-2 py-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-[13px] font-semibold text-[var(--apple-ink)]">
+                                {stu.display_name}
+                              </div>
+                              <div
+                                data-ui-meta
+                                className="truncate font-mono text-[11px] text-[var(--apple-ink-secondary)]"
+                              >
+                                {stu.username}
+                              </div>
+                            </div>
+                            <AppleButton
+                              type="button"
+                              variant={alreadySharing ? "secondary" : "primary"}
+                              size="sm"
+                              data-testid={`invite-student-btn-${stu.user_id}`}
+                              disabled={alreadySharing}
+                              onClick={() => handleInvite(stu.user_id)}
+                              className="!h-7 !px-2.5 !text-[12px]"
+                            >
+                              {alreadySharing ? "共享中" : invited ? "已邀请" : "邀请"}
+                            </AppleButton>
                           </div>
-                        </div>
-                        <button
-                          type="button"
-                          className="tb-btn tb-btn-xs tb-btn-primary"
-                          data-testid={`invite-student-btn-${stu.user_id}`}
-                          disabled={alreadySharing}
-                          onClick={() => handleInvite(stu.user_id)}
-                        >
-                          {alreadySharing ? "Sharing" : invited ? "Invited" : "Invite"}
-                        </button>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            ) : null}
+                        );
+                      })}
+                    </div>
+                  )}
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
           </div>
         </div>
       </div>
 
-      <div className="tb-grid-scroll">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {gridView.visibleItems.length === 0 ? (
           <div
-            className="tb-wb-canvas-placeholder"
-            style={{ margin: 0, minHeight: 280 }}
             data-testid="live-grid-empty"
+            data-ui-state="empty"
+            className="apple-glass mx-auto flex min-h-[280px] max-w-[520px] flex-col items-center justify-center gap-4 rounded-[24px] p-8 text-center"
           >
-            <strong style={{ fontSize: 15, color: "var(--text-primary)" }}>
-              {gridView.counts.all === 0
-                ? "Waiting for students to opt in and share code"
-                : "No sharing students match the selected filter"}
-            </strong>
-            <p style={{ margin: 0, maxWidth: 460, fontSize: 13 }}>
-              Students in this class see an opt-in live bar in Coding Workspace and Problem View.
-              Use Invite to Share above to prompt a student without silent snooping.
-            </p>
+            <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+              <Monitor className="h-6 w-6" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              {gridView.counts.all === 0 ? "等待学生主动共享代码" : "当前筛选条件下暂无学生"}
+            </h2>
+            {gridView.counts.all === 0 && activeClassStudents.length > 0 ? (
+              <AppleButton
+                type="button"
+                variant="primary"
+                size="md"
+                onClick={() => setInviteOpen(true)}
+              >
+                <UserPlus className="h-4 w-4" strokeWidth={1.8} />
+                <span>邀请学生共享</span>
+              </AppleButton>
+            ) : gridView.counts.all > 0 ? (
+              <AppleButton
+                type="button"
+                variant="secondary"
+                size="md"
+                onClick={() => onFilterChange("all")}
+              >
+                查看全部学生
+              </AppleButton>
+            ) : null}
           </div>
         ) : (
           <div
-            className={`tb-grid ${SCALE_CLASS[gridView.scaleMode]}`}
+            className={`grid gap-3.5 ${GRID_COLUMNS_CLASS[gridView.scaleMode]}`}
             data-testid="live-student-grid"
             data-grid-scale={gridView.scaleMode}
           >
@@ -272,56 +340,67 @@ export function LiveGridPanel({
                 stage.student_id === student.student_id;
               const isReconnecting = student.status === "reconnecting";
 
-              const cardClasses = [
-                "tb-card",
-                isFocused ? "is-focused" : "",
-                isOnStage ? "is-broadcast" : "",
-                student.hand_raised ? "is-hand-raised" : "",
-                isReconnecting ? "is-reconnecting" : "",
-              ]
-                .filter(Boolean)
-                .join(" ");
+              const cardRing = isOnStage
+                ? "border-[#e11d48] ring-2 ring-[#e11d48]/20"
+                : isFocused
+                  ? "border-[var(--apple-blue)] ring-2 ring-[var(--apple-blue)]/20"
+                  : student.hand_raised
+                    ? "border-[var(--apple-red)]/60"
+                    : "border-[var(--apple-glass-border)] hover:border-[var(--apple-blue)]/60";
 
               return (
                 <article
                   key={student.student_id}
-                  className={cardClasses}
                   data-testid={`live-grid-card-${student.student_id}`}
                   data-share-status={student.status}
                   data-hand-raised={student.hand_raised ? "true" : "false"}
                   onClick={() => onFocusStudent(student.student_id)}
+                  className={`flex cursor-pointer flex-col overflow-hidden rounded-[18px] border-[1.5px] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-card)] transition-all ${cardRing} ${
+                    isReconnecting ? "border-dashed opacity-70" : ""
+                  }`}
                 >
-                  <div className="tb-card-head">
-                    <div className="tb-card-name">
-                      <span>{student.display_name}</span>
-                      <span className="tb-route-pill">{student.username}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 py-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="truncate text-[13px] font-semibold text-[var(--apple-ink)]">
+                        {student.display_name}
+                      </span>
+                      <span className="rounded-md bg-[var(--apple-surface-secondary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--apple-ink-secondary)]">
+                        {student.username}
+                      </span>
                       {isOnStage ? (
-                        <span className="tb-badge tb-badge-onair">
-                          ON AIR{stage.anonymous ? " (Anon)" : ""}
-                        </span>
+                        <AppleBadge tone="red" className="!bg-[#e11d48] !text-white">
+                          <Radio className="h-3 w-3" strokeWidth={2} />
+                          <span>广播中{stage.anonymous ? "（匿名）" : ""}</span>
+                        </AppleBadge>
                       ) : null}
                       {student.takeover ? (
-                        <span className="tb-badge tb-badge-takeover">
-                          Takeover: {student.takeover.teacher_name}
-                        </span>
+                        <AppleBadge tone="orange">
+                          接管：{student.takeover.teacher_name}
+                        </AppleBadge>
                       ) : null}
                     </div>
-                    <div className="tb-topbar-group" style={{ gap: 4 }}>
+
+                    <div className="flex flex-wrap items-center gap-1">
                       {student.latest_verdict ? (
-                        <span className={verdictBadgeClass(student.latest_verdict)}>
+                        <AppleBadge tone={student.latest_verdict === "AC" ? "green" : "red"}>
                           {student.latest_verdict}
-                        </span>
+                        </AppleBadge>
                       ) : null}
                       {student.hand_raised ? (
-                        <span className="tb-badge tb-badge-hand">Hand Raised</span>
+                        <AppleBadge tone="red">
+                          <Hand className="h-3 w-3" strokeWidth={2} />
+                          <span>已举手</span>
+                        </AppleBadge>
                       ) : null}
                       {isReconnecting ? (
-                        <span className="tb-badge tb-badge-reconnecting">Reconnecting (30s)</span>
+                        <AppleBadge tone="neutral">重连中</AppleBadge>
                       ) : null}
                     </div>
                   </div>
 
-                  <div className="tb-card-preview">
+                  <div
+                    className={`bg-[#15171c] px-2.5 py-2 font-mono leading-relaxed text-slate-200 ${PREVIEW_HEIGHT_CLASS[gridView.scaleMode]}`}
+                  >
                     {snapshot ? (
                       <CodeHighlightLines
                         code={snapshot.code}
@@ -329,45 +408,58 @@ export function LiveGridPanel({
                         maxLines={previewMaxLines}
                       />
                     ) : (
-                      <div style={{ color: "#94a3b8" }}>Loading code snapshot...</div>
+                      <div data-ui-state="empty" className="py-2 text-[13px] text-slate-400">
+                        正在加载代码快照...
+                      </div>
                     )}
                   </div>
 
-                  <div className="tb-card-foot">
-                    <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                      {student.file_name ?? `${student.language} draft`}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/65 px-3 py-2">
+                    <span
+                      data-ui-meta
+                      className="apple-tabular truncate font-mono text-[11.5px] text-[var(--apple-ink-secondary)]"
+                    >
+                      {student.file_name ?? `${student.language} 草稿`}
                       {student.problem_code ? ` · ${student.problem_code}` : ""}
-                      {anns.length > 0 ? ` · ${anns.length} note${anns.length > 1 ? "s" : ""}` : ""}
+                      {anns.length > 0 ? ` · ${anns.length} 条批注` : ""}
                     </span>
                     <div
-                      className="tb-topbar-group"
-                      style={{ gap: 4 }}
+                      className="flex flex-wrap items-center gap-1"
                       onClick={(event) => event.stopPropagation()}
                     >
-                      <button
+                      <AppleButton
                         type="button"
-                        className="tb-btn tb-btn-xs"
+                        variant="secondary"
+                        size="sm"
                         data-testid={`card-focus-btn-${student.student_id}`}
                         onClick={() => onFocusStudent(student.student_id)}
+                        className="!h-7 !px-2.5 !text-[12px]"
                       >
-                        Focus
-                      </button>
-                      <button
+                        <Eye className="h-3 w-3" strokeWidth={1.8} />
+                        <span>巡视</span>
+                      </AppleButton>
+                      <AppleButton
                         type="button"
-                        className="tb-btn tb-btn-xs tb-btn-broadcast-soft"
+                        variant="secondary"
+                        size="sm"
                         data-testid={`card-showcase-anon-btn-${student.student_id}`}
                         onClick={() => onShowcaseStudent(student.student_id, true)}
+                        className="!h-7 !px-2.5 !text-[12px] !border-[#e11d48]/25 !bg-[var(--apple-red-soft)] !text-[var(--apple-red)]"
                       >
-                        Showcase Anon
-                      </button>
-                      <button
+                        <EyeOff className="h-3 w-3" strokeWidth={1.8} />
+                        <span>匿名上台</span>
+                      </AppleButton>
+                      <AppleButton
                         type="button"
-                        className="tb-btn tb-btn-xs tb-btn-danger-soft"
+                        variant="danger"
+                        size="sm"
                         data-testid={`card-force-stop-btn-${student.student_id}`}
                         onClick={() => onForceStopStudent(student.student_id)}
+                        className="!h-7 !px-2.5 !text-[12px]"
                       >
-                        Force Stop
-                      </button>
+                        <Square className="h-3 w-3" strokeWidth={2} />
+                        <span>停止共享</span>
+                      </AppleButton>
                     </div>
                   </div>
                 </article>
