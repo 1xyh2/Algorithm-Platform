@@ -9,11 +9,11 @@ import {
 } from "../src/lib/profile-domain.ts";
 
 test("formatContestPercentile renders hidden exam badge text and Top X% labels", () => {
-  assert.equal(formatContestPercentile(12.5, false), "Top 12.5%");
-  assert.equal(formatContestPercentile(100, false), "Top 100.0%");
+  assert.equal(formatContestPercentile(12.5, false), "前 12.5%");
+  assert.equal(formatContestPercentile(100, false), "前 100.0%");
   assert.equal(formatContestPercentile(null, false), "—");
-  assert.equal(formatContestPercentile(12.5, true), "Hidden (Exam Mode)");
-  assert.equal(formatContestPercentile(null, true), "Hidden (Exam Mode)");
+  assert.equal(formatContestPercentile(12.5, true), "考试模式隐藏");
+  assert.equal(formatContestPercentile(null, true), "考试模式隐藏");
 });
 
 test("buildPercentileTrendChartModel maps lower Top % higher on Y-axis and handles 0/1/N points", () => {

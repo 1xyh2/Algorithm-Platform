@@ -1,5 +1,17 @@
 "use client";
 
+import { motion } from "motion/react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CalendarClock,
+  EyeOff,
+  Play,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Trophy,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -9,7 +21,9 @@ import { MonacoCodeEditor } from "@/components/MonacoCodeEditor";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { SubmissionStatusPanel, type SubmissionPhase } from "@/components/SubmissionStatusPanel";
-import { ApiClientError, isAbortError } from "@/lib/api-client";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { ApiClientError, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   createContestSubmission,
   createContestUpsolveSubmission,
@@ -21,7 +35,7 @@ import {
 import {
   SCORING_MODE_META,
   canStudentViewContestStandings,
-  formatContestCountdown,
+  formatContestCountdownZh,
   formatContestTimestamp,
   isUpsolvingActive,
   parseUtcIsoMs,
@@ -38,17 +52,15 @@ import {
   fetchSubmissionDetail,
   formatSubmissionMemoryKb,
   submissionEventsUrl,
-  verdictToneClass,
   type SubmissionDetail,
   type SubmissionProgressPayload,
 } from "@/lib/submission-api";
+import { formatSubmissionStatusZh, getSubmissionBadgeTone } from "@/lib/submission-status";
 import {
   WORKSPACE_LANGUAGES,
   normalizeWorkspaceLanguage,
   type WorkspaceLanguage,
 } from "@/lib/workspace-domain";
-import "./contests.css";
-import "./workspace.css";
 
 interface ContestProblemViewProps {
   contestId: number;
@@ -62,6 +74,10 @@ const LANGUAGE_ORDER: readonly WorkspaceLanguage[] = [
   "java21",
   "go",
 ];
+
+function buildContestModelPath(contestId: number, label: string, extension: string): string {
+  return `contest-${contestId}-${label}${extension}`;
+}
 
 function draftStorageKey(
   userId: number,
@@ -93,6 +109,18 @@ function writeDraft(key: string, value: string): void {
   } catch {
     return;
   }
+}
+
+function localizeProblemActionError(err: unknown, fallback: string): string {
+  if (err instanceof ApiClientError) {
+    if (err.code === "CONTEST_ENDED") {
+      return "比赛已结束，已停止正式提交";
+    }
+    if (err.status === 404) {
+      return "题目暂不可访问或比赛尚未开赛";
+    }
+  }
+  return getLocalizedApiError(err, fallback);
 }
 
 export function ContestProblemView({ contestId, label }: ContestProblemViewProps) {
@@ -131,6 +159,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
   const [customRunPhase, setCustomRunPhase] = useState<CustomRunPhase>({ kind: "idle" });
   const customRunEsRef = useRef<EventSource | null>(null);
   const customRunPollRef = useRef<number | null>(null);
+  const sampleSeededKeyRef = useRef<string | null>(null);
 
   const [oiConfirmOpen, setOiConfirmOpen] = useState(false);
   const [subPanelOpen, setSubPanelOpen] = useState(true);
@@ -198,20 +227,22 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
         setClockOffsetMs(srv - Date.now());
         setNowMs(srv);
       }
-      const firstSample = probDetail.problem.statements.find((s) => s.samples.length > 0)?.samples[0];
-      if (firstSample && !customRunStdin) {
-        setCustomRunStdin(firstSample.input);
-        setCustomRunExpected(firstSample.output);
+      const seedKey = `${contestId}:${normalizedLabel}`;
+      if (sampleSeededKeyRef.current !== seedKey) {
+        sampleSeededKeyRef.current = seedKey;
+        const firstSample = probDetail.problem.statements.find((s) => s.samples.length > 0)?.samples[0];
+        setCustomRunStdin(firstSample?.input ?? "");
+        setCustomRunExpected(firstSample?.output ?? "");
       }
       setLoading(false);
     } catch (err: unknown) {
       if (isAbortError(err)) {
         return;
       }
-      setError(err instanceof ApiClientError ? err.message : "Failed to load contest problem");
+      setError(localizeProblemActionError(err, "比赛题目加载失败"));
       setLoading(false);
     }
-  }, [contestId, customRunStdin, isSuperAdmin, loadingOrgs, normalizedLabel, switchingOrg, targetOrgId, user.role]);
+  }, [contestId, isSuperAdmin, loadingOrgs, normalizedLabel, switchingOrg, targetOrgId, user.role]);
 
   useEffect(() => {
     void loadProblem();
@@ -318,7 +349,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
     } catch (err: unknown) {
       setCustomRunPhase({
         kind: "error",
-        message: err instanceof ApiClientError ? err.message : "Custom run failed",
+        message: getLocalizedApiError(err, "自测运行失败"),
       });
     }
   };
@@ -392,6 +423,23 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
               }
               setSubPhase({ kind: "finished", result: snap, transport: "polling" });
               void refreshSubmissions();
+            } else {
+              setSubPhase((prev) =>
+                prev.kind !== "waiting" || prev.submissionId !== created.id
+                  ? prev
+                  : {
+                      ...prev,
+                      status: snap.status,
+                      passedCases: snap.passed_cases ?? prev.passedCases,
+                      judgedCases: snap.case_results?.length ?? prev.judgedCases,
+                      totalCases: snap.total_cases || prev.totalCases,
+                      liveCases:
+                        !snap.blind_masked && snap.case_results
+                          ? snap.case_results
+                          : prev.liveCases,
+                      transport: "polling",
+                    },
+              );
             }
           } catch {
             return;
@@ -445,7 +493,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
     } catch (err: unknown) {
       setSubPhase({
         kind: "error",
-        message: err instanceof ApiClientError ? err.message : "Submission failed",
+        message: localizeProblemActionError(err, "提交失败，请稍后重试"),
       });
     }
   };
@@ -466,7 +514,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
       const snap = await fetchSubmissionDetail(submissionId, targetOrgId);
       setSelectedSub(snap);
     } catch (err: unknown) {
-      setSubDetailError(err instanceof ApiClientError ? err.message : "Failed to load submission");
+      setSubDetailError(getLocalizedApiError(err, "提交详情加载失败"));
     } finally {
       setLoadingSubDetail(false);
     }
@@ -474,185 +522,304 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
 
   if (loading) {
     return (
-      <div className="app-main" data-testid="contest-problem-view">
-        <div className="card">
-          <p className="muted-note">Loading contest problem...</p>
-        </div>
+      <div className="mx-auto w-full max-w-[1280px] p-5" data-testid="contest-problem-view">
+        <AppleCard>
+          <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载比赛题目...</div>
+        </AppleCard>
       </div>
     );
   }
 
   if (error || !detail) {
     return (
-      <div className="app-main" data-testid="contest-problem-view">
-        <div className="card error-card">
-          <h1 className="page-title">Contest Problem Unavailable</h1>
-          <p className="muted-note">{error ?? "Problem not available."}</p>
-          <Link href={`/contests/${contestId}`} className="btn btn-primary btn-sm">
-            Back to Contest
-          </Link>
-        </div>
+      <div className="mx-auto w-full max-w-[1280px] p-5" data-testid="contest-problem-view">
+        <AppleCard className="max-w-[560px] space-y-4">
+          <h1 className="apple-heading text-[20px] font-semibold text-[var(--apple-ink)]">
+            题目暂不可访问
+          </h1>
+          <div
+            role="alert"
+            className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          >
+            {error ?? "未找到该比赛题目。"}
+          </div>
+          <div>
+            <Link
+              href={`/contests/${contestId}`}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>返回比赛</span>
+            </Link>
+          </div>
+        </AppleCard>
       </div>
     );
   }
 
   const modeMeta = SCORING_MODE_META[detail.scoring_mode];
   const isUpsolvingMode = isUpsolvingActive(detail.effective_status, detail.upsolving_enabled);
-  const canSubmit = detail.effective_status === "running" || isUpsolvingMode;
+  const isRunning = detail.effective_status === "running";
+  const canSubmit = isRunning || isUpsolvingMode;
   const isSubmitting = subPhase.kind === "submitting" || subPhase.kind === "waiting";
   const isRunningCustom = customRunPhase.kind === "submitting" || customRunPhase.kind === "waiting";
   const canViewStandings = canStudentViewContestStandings(detail, user.role);
+  const modelPath = buildContestModelPath(
+    contestId,
+    detail.label,
+    WORKSPACE_LANGUAGES[language].extension,
+  );
 
   return (
-    <div className="problem-split-shell" data-testid="contest-problem-view">
-      <section className="problem-split-left" aria-label="Contest problem statement">
-        <div className="row-actions" style={{ justifyContent: "space-between", marginBottom: 10 }}>
-          <div className="row-actions">
-            <Link href={`/contests/${contestId}`} className="btn btn-sm">
-              ← {detail.contest_title}
+    <div
+      className="grid min-w-0 w-full flex-1 grid-cols-1 bg-[var(--apple-canvas)] lg:h-full lg:min-h-0 lg:grid-cols-[minmax(300px,45%)_minmax(0,1fr)] lg:overflow-hidden"
+      data-testid="contest-problem-view"
+    >
+      <section
+        aria-label="比赛题目描述"
+        className="flex min-w-0 flex-col gap-3.5 border-b border-[var(--apple-glass-border)] bg-[var(--apple-canvas)] p-4 sm:p-5 lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:border-r lg:border-b-0"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Link
+              href={`/contests/${contestId}`}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span className="max-w-[200px] truncate">{detail.contest_title}</span>
             </Link>
             {canViewStandings ? (
-              <Link href={`/contests/${contestId}/standings`} className="btn btn-sm">
-                Standings
+              <Link
+                href={`/contests/${contestId}/standings`}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+              >
+                <Trophy className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
+                <span>排行榜</span>
               </Link>
             ) : null}
-            <span className="contest-mode-pill">{modeMeta.shortLabel}</span>
-            <span className="contest-mode-pill mono">Max {detail.max_score} pts</span>
-            {detail.is_exam_mode ? <span className="contest-exam-pill">Exam Mode</span> : null}
+            <AppleBadge tone="neutral">{modeMeta.shortLabel}</AppleBadge>
+            <AppleBadge tone="neutral">满分 {detail.max_score}</AppleBadge>
+            {detail.is_exam_mode ? (
+              <AppleBadge tone="red">
+                <ShieldAlert className="h-3 w-3" strokeWidth={2} />
+                <span>考试模式</span>
+              </AppleBadge>
+            ) : null}
             {isUpsolvingMode ? (
-              <span className="contest-upsolving-pill" data-testid="contest-problem-upsolving-pill">
-                Upsolving
-              </span>
+              <AppleBadge tone="purple" data-testid="contest-problem-upsolving-pill">
+                <Sparkles className="h-3 w-3" strokeWidth={2} />
+                <span>赛后补题</span>
+              </AppleBadge>
             ) : null}
           </div>
-          <span className="contest-countdown-chip" data-testid="contest-problem-countdown">
-            {detail.effective_status === "running"
-              ? `Ends in ${formatContestCountdown(detail.end_at, nowMs)}`
-              : isUpsolvingMode
-                ? "Upsolving Open"
-                : "Ended"}
+
+          <span
+            data-testid="contest-problem-countdown"
+            className={`apple-tabular inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-mono text-[12.5px] font-semibold ${
+              isRunning
+                ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
+                : detail.effective_status === "scheduled"
+                  ? "bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]"
+                  : isUpsolvingMode
+                    ? "bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]"
+                    : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)]"
+            }`}
+          >
+            <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>
+              {detail.effective_status === "scheduled"
+                ? `距开始 ${formatContestCountdownZh(detail.start_at, nowMs)}`
+                : isRunning
+                  ? `距结束 ${formatContestCountdownZh(detail.end_at, nowMs)}`
+                  : isUpsolvingMode
+                    ? "赛后补题"
+                    : "已结束"}
+            </span>
           </span>
         </div>
 
-        <div className="row-actions" style={{ justifyContent: "space-between", marginBottom: 12 }}>
-          <div className="contest-problem-nav-pills">
-            {detail.problem_nav.map((item) => (
-              <Link
-                key={item.label}
-                href={`/contests/${contestId}/problems/${item.label}`}
-                className={`btn btn-sm ${item.label === detail.label ? "btn-primary" : ""}`}
-                data-testid={`contest-nav-problem-${item.label}`}
-              >
-                {item.label}
-              </Link>
-            ))}
-          </div>
-          <div className="problem-left-tabs" role="tablist">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <nav aria-label="比赛题目导航" className="flex flex-wrap items-center gap-1.5">
+            {detail.problem_nav.map((item) => {
+              const active = item.label === detail.label;
+              return (
+                <Link
+                  key={item.label}
+                  href={`/contests/${contestId}/problems/${item.label}`}
+                  data-testid={`contest-nav-problem-${item.label}`}
+                  className={`apple-tabular inline-flex h-8 min-w-8 items-center justify-center rounded-full px-2.5 font-mono text-[13px] font-semibold transition-colors ${
+                    active
+                      ? "bg-[var(--apple-blue-solid)] text-white shadow-[0_2px_8px_rgba(0,113,227,0.28)] hover:bg-[var(--apple-blue-solid-hover)]"
+                      : "border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-secondary)]"
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+          </nav>
+
+          <div
+            role="tablist"
+            aria-label="题目视图切换"
+            className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
+          >
             <button
               type="button"
               role="tab"
               aria-selected={leftTab === "statement"}
-              className={`btn btn-sm ${leftTab === "statement" ? "btn-primary" : ""}`}
               onClick={() => setLeftTab("statement")}
+              className={`relative z-10 cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                leftTab === "statement"
+                  ? "text-[var(--apple-ink)]"
+                  : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+              }`}
             >
-              Statement
+              {leftTab === "statement" ? (
+                <motion.span
+                  layoutId="contest-problem-left-tab"
+                  transition={APPLE_SPRING_SNAPPY}
+                  className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                />
+              ) : null}
+              题目描述
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={leftTab === "submissions"}
-              className={`btn btn-sm ${leftTab === "submissions" ? "btn-primary" : ""}`}
-              onClick={() => setLeftTab("submissions")}
               data-testid="contest-problem-submissions-tab"
+              onClick={() => setLeftTab("submissions")}
+              className={`relative z-10 cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                leftTab === "submissions"
+                  ? "text-[var(--apple-ink)]"
+                  : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+              }`}
             >
-              Submissions ({submissions.length})
+              {leftTab === "submissions" ? (
+                <motion.span
+                  layoutId="contest-problem-left-tab"
+                  transition={APPLE_SPRING_SNAPPY}
+                  className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                />
+              ) : null}
+              提交记录（{submissions.length}）
             </button>
           </div>
         </div>
 
-        {detail.is_exam_mode && detail.effective_status === "running" ? (
-          <div className="contest-exam-banner" data-testid="contest-problem-exam-banner">
+        {detail.is_exam_mode && isRunning ? (
+          <div
+            data-testid="contest-problem-exam-banner"
+            className="flex items-start gap-2.5 rounded-2xl border border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--apple-red)]"
+          >
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
             <div>
-              <strong>Exam Mode Active:</strong>{" "}
+              <strong className="font-semibold">考试模式进行中：</strong>
               {detail.lock_workspace_tree
-                ? "External Coding Workspace is locked while this exam runs; in-contest editing, Custom Run, and submissions remain available here."
-                : "Submissions are audited for proctoring review."}
-              {detail.single_device_lock ? " Single-device lock is active." : ""}
+                ? "外部在线编程文件树已锁定，赛内编辑、自测运行与代码提交可正常使用。"
+                : "本场提交均纳入监考审计。"}
+              {detail.single_device_lock ? " 单设备会话锁已开启。" : ""}
             </div>
           </div>
         ) : null}
 
         {detail.oi_blind_active ? (
-          <div className="contest-warning-box" data-testid="contest-oi-blind-banner">
-            <strong>OI Blind Mode:</strong> Verdicts and scores stay hidden until contest end. Only
-            your <strong>last submission</strong> counts toward scoring.
+          <div
+            data-testid="contest-oi-blind-banner"
+            className="flex items-start gap-2.5 rounded-2xl border border-[var(--apple-orange)]/25 bg-[var(--apple-orange-soft)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--apple-orange)]"
+          >
+            <EyeOff className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+            <div>
+              <strong className="font-semibold">OI 赛制隐藏模式：</strong>
+              比赛结束前不公开评测结果与得分，仅<strong className="font-semibold">最后一次提交</strong>
+              计入最终成绩。
+            </div>
           </div>
         ) : null}
 
         {isUpsolvingMode ? (
-          <div className="contest-upsolving-banner" data-testid="contest-upsolving-banner">
-            <strong>Upsolving Mode:</strong> Submissions update your personal practice progress
-            without modifying finalized contest standings.
+          <div
+            data-testid="contest-upsolving-banner"
+            className="flex items-start gap-2.5 rounded-2xl border border-[var(--apple-purple)]/25 bg-[var(--apple-purple-soft)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--apple-purple)]"
+          >
+            <Sparkles className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+            <div>
+              <strong className="font-semibold">赛后补题模式：</strong>
+              提交将更新个人练习进度，不影响已终榜的比赛排名。
+            </div>
           </div>
         ) : null}
 
         {leftTab === "statement" ? (
-          <ProblemStatementPanel problem={detail.problem} />
+          <div className="min-w-0">
+            <ProblemStatementPanel problem={detail.problem} />
+          </div>
         ) : (
-          <section className="card" data-testid="contest-problem-submissions-list">
+          <AppleCard
+            data-testid="contest-problem-submissions-list"
+            className={submissions.length === 0 ? "" : "overflow-hidden p-0"}
+          >
             {submissions.length === 0 ? (
-              <p className="muted-note">No submissions yet for problem {detail.label}.</p>
+              <div
+                data-ui-state="empty"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+              >
+                题目 {detail.label} 暂无提交记录
+              </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left">
                   <thead>
-                    <tr>
-                      <th>ID</th>
-                      <th>Verdict</th>
-                      <th>Score</th>
-                      <th>Language</th>
-                      <th>Time / Memory</th>
-                      <th>Submitted</th>
+                    <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/70 text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                      <th className="px-4 py-3">编号</th>
+                      <th className="px-3 py-3">评测结果</th>
+                      <th className="px-3 py-3">得分</th>
+                      <th className="px-3 py-3">语言</th>
+                      <th className="px-3 py-3">耗时 / 内存</th>
+                      <th className="px-4 py-3 text-right">提交时间</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-[var(--apple-glass-border)]">
                     {submissions.map((sub) => (
                       <tr
                         key={sub.id}
-                        style={{ cursor: "pointer" }}
                         onClick={() => void handleInspectSubmission(sub.id)}
+                        className="cursor-pointer transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                       >
-                        <td className="mono">
-                          #{sub.id}{" "}
-                          {sub.context_type === "upsolving" ? (
-                            <span className="contest-upsolving-pill">Upsolve</span>
-                          ) : null}
+                        <td className="apple-tabular px-4 py-3 font-mono text-[13px] font-medium text-[var(--apple-ink)]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>#{sub.id}</span>
+                            {sub.context_type === "upsolving" ? (
+                              <AppleBadge tone="purple">赛后补题</AppleBadge>
+                            ) : null}
+                          </span>
                         </td>
-                        <td>
+                        <td className="px-3 py-3">
                           {sub.blind_masked ? (
-                            <span className="ws-verdict-pill pending">OI Blind</span>
+                            <AppleBadge tone="blue">OI 隐藏</AppleBadge>
                           ) : (
-                            <span
-                              className={`ws-verdict-pill ${verdictToneClass(sub.verdict ?? sub.status)}`}
-                            >
-                              {sub.verdict ?? sub.status}
-                            </span>
+                            <AppleBadge tone={getSubmissionBadgeTone(sub.verdict, sub.status)}>
+                              {formatSubmissionStatusZh(sub.verdict, sub.status)}
+                            </AppleBadge>
                           )}
                         </td>
-                        <td className="mono">
+                        <td className="apple-tabular px-3 py-3 font-mono text-[13px] text-[var(--apple-ink)]">
                           {sub.blind_masked
-                            ? "Hidden"
+                            ? "已隐藏"
                             : sub.raw_score !== null && sub.max_score !== null
                               ? `${sub.raw_score}/${sub.max_score}`
                               : `${sub.passed_cases ?? 0}/${sub.total_cases}`}
                         </td>
-                        <td className="mono">{sub.language}</td>
-                        <td className="mono">
-                          {sub.blind_masked
-                            ? "Hidden"
-                            : `${sub.time_ms !== null ? `${sub.time_ms} ms` : "-"} / ${formatSubmissionMemoryKb(sub.memory_kb)}`}
+                        <td className="px-3 py-3 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
+                          {sub.language}
                         </td>
-                        <td className="muted-note mono">
+                        <td className="apple-tabular px-3 py-3 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
+                          {sub.blind_masked
+                            ? "已隐藏"
+                            : `${sub.time_ms !== null ? `${sub.time_ms} ms` : "—"} / ${formatSubmissionMemoryKb(sub.memory_kb)}`}
+                        </td>
+                        <td className="apple-tabular px-4 py-3 text-right font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                           {formatContestTimestamp(sub.created_at, tz)}
                         </td>
                       </tr>
@@ -661,121 +828,129 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
                 </table>
               </div>
             )}
-          </section>
+          </AppleCard>
         )}
       </section>
 
-      <section className="problem-split-right" aria-label="Contest coding editor">
-        <div className="contest-editor-shell">
-          <div className="ws-editor-toolbar">
-            <div className="ws-editor-toolbar-group">
-              <span className="ws-file-crumb mono">
-                Contest #{detail.contest_id} / {detail.label}
+      <section
+        aria-label="比赛代码编辑器"
+        className="flex min-h-[540px] min-w-0 flex-col border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden lg:border-t-0"
+      >
+        <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="apple-tabular rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 py-1 font-mono text-[12px] font-semibold text-[var(--apple-ink)]">
+              比赛 #{detail.contest_id} / {detail.label}
+            </span>
+            <select
+              aria-label="编程语言"
+              value={language}
+              onChange={(event) => setLanguage(event.target.value as WorkspaceLanguage)}
+              data-testid="contest-language-select"
+              className="h-8 cursor-pointer rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[12.5px] font-medium text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)]"
+            >
+              {LANGUAGE_ORDER.map((lang) => (
+                <option key={lang} value={lang}>
+                  {WORKSPACE_LANGUAGES[lang].label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleRunCustom()}
+              disabled={isRunningCustom}
+              data-testid="contest-custom-run-btn"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>{isRunningCustom ? "运行中..." : "自测运行"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSubmitClick}
+              disabled={!canSubmit || isSubmitting}
+              data-testid="contest-submit-btn"
+              data-upsolving={isUpsolvingMode ? "true" : "false"}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-3.5 text-[12.5px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.3)] transition-colors hover:bg-[var(--apple-blue-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Send className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>
+                {isSubmitting ? "评测中..." : isUpsolvingMode ? "补题提交" : "提交代码"}
               </span>
-              <select
-                aria-label="Language"
-                className="ws-select"
-                value={language}
-                onChange={(event) => setLanguage(event.target.value as WorkspaceLanguage)}
-                data-testid="contest-language-select"
-              >
-                {LANGUAGE_ORDER.map((lang) => (
-                  <option key={lang} value={lang}>
-                    {WORKSPACE_LANGUAGES[lang].label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="ws-editor-toolbar-group">
-              <button
-                type="button"
-                className="ws-btn"
-                onClick={() => void handleRunCustom()}
-                disabled={isRunningCustom}
-                data-testid="contest-custom-run-btn"
-              >
-                {isRunningCustom ? "Running..." : "Custom Run"}
-              </button>
-              <button
-                type="button"
-                className="ws-btn ws-btn-primary"
-                onClick={handleSubmitClick}
-                disabled={!canSubmit || isSubmitting}
-                data-testid="contest-submit-btn"
-                data-upsolving={isUpsolvingMode ? "true" : "false"}
-              >
-                {isSubmitting
-                  ? "Judging..."
-                  : isUpsolvingMode
-                    ? "Submit Upsolve"
-                    : "Submit"}
-              </button>
-            </div>
+            </button>
           </div>
-
-          {oiConfirmOpen ? (
-            <div className="contest-oi-confirm-box" role="alertdialog" data-testid="oi-blind-confirm-box">
-              <div>
-                <strong>Confirm OI Blind Submission:</strong> Results will stay hidden until the
-                contest ends, and <strong>only your last submission counts</strong> toward your score
-                (overwriting earlier submissions for problem {detail.label}).
-              </div>
-              <div className="row-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => void executeContestSubmit()}
-                  data-testid="oi-confirm-submit-btn"
-                >
-                  Confirm &amp; Submit
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setOiConfirmOpen(false)}
-                  data-testid="oi-cancel-submit-btn"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          <div className="contest-editor-body">
-            <MonacoCodeEditor
-              value={sourceCode}
-              language={language}
-              modelPath={`contest-${contestId}-${detail.label}${WORKSPACE_LANGUAGES[language].extension}`}
-              onChange={handleCodeChange}
-              policyHooks={editorPolicyHooks}
-            />
-          </div>
-
-          <SubmissionStatusPanel
-            phase={subPhase}
-            open={subPanelOpen}
-            onToggleOpen={() => setSubPanelOpen((prev) => !prev)}
-            onDismiss={() => setSubPhase({ kind: "idle" })}
-            onInspectDetail={(snap) => setSelectedSub(snap)}
-          />
-
-          <CustomRunDrawer
-            open={customRunOpen}
-            onToggleOpen={() => setCustomRunOpen((prev) => !prev)}
-            phase={customRunPhase}
-            samples={problemSamples}
-            stdin={customRunStdin}
-            expectedOutput={customRunExpected}
-            onStdinChange={setCustomRunStdin}
-            onExpectedOutputChange={setCustomRunExpected}
-            onApplySample={(sample) => {
-              setCustomRunStdin(sample.input);
-              setCustomRunExpected(sample.output);
-            }}
-            onRun={() => void handleRunCustom()}
-            runDisabled={isRunningCustom}
-          />
         </div>
+
+        {oiConfirmOpen ? (
+          <div
+            role="alertdialog"
+            aria-label="确认 OI 赛制提交"
+            data-testid="oi-blind-confirm-box"
+            className="mx-3 mt-3 shrink-0 space-y-3 rounded-2xl border border-[var(--apple-orange)]/30 bg-[var(--apple-orange-soft)] px-4 py-3 text-[13px] text-[var(--apple-ink)]"
+          >
+            <div className="flex items-start gap-2.5 leading-relaxed">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--apple-orange)]" strokeWidth={2} />
+              <div>
+                <strong className="font-semibold">确认 OI 赛制提交：</strong>
+                比赛结束前评测结果将保持隐藏，且<strong className="font-semibold">仅最后一次提交计分</strong>
+                （会覆盖题目 {detail.label} 之前的提交）。
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <AppleButton
+                variant="primary"
+                size="sm"
+                onClick={() => void executeContestSubmit()}
+                data-testid="oi-confirm-submit-btn"
+              >
+                确认提交
+              </AppleButton>
+              <AppleButton
+                variant="secondary"
+                size="sm"
+                onClick={() => setOiConfirmOpen(false)}
+                data-testid="oi-cancel-submit-btn"
+              >
+                取消
+              </AppleButton>
+            </div>
+          </div>
+        ) : null}
+
+        <MonacoCodeEditor
+          value={sourceCode}
+          language={language}
+          modelPath={modelPath}
+          onChange={handleCodeChange}
+          policyHooks={editorPolicyHooks}
+        />
+
+        <SubmissionStatusPanel
+          phase={subPhase}
+          open={subPanelOpen}
+          onToggleOpen={() => setSubPanelOpen((prev) => !prev)}
+          onDismiss={() => setSubPhase({ kind: "idle" })}
+          onInspectDetail={(snap) => setSelectedSub(snap)}
+        />
+
+        <CustomRunDrawer
+          open={customRunOpen}
+          onToggleOpen={() => setCustomRunOpen((prev) => !prev)}
+          phase={customRunPhase}
+          samples={problemSamples}
+          stdin={customRunStdin}
+          expectedOutput={customRunExpected}
+          onStdinChange={setCustomRunStdin}
+          onExpectedOutputChange={setCustomRunExpected}
+          onApplySample={(sample) => {
+            setCustomRunStdin(sample.input);
+            setCustomRunExpected(sample.output);
+          }}
+          onRun={() => void handleRunCustom()}
+          runDisabled={isRunningCustom}
+        />
       </section>
 
       <SubmissionDetailDrawer

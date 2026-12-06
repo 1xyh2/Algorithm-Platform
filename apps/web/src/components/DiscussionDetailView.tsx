@@ -1,12 +1,30 @@
 "use client";
 
+import { motion } from "motion/react";
+import {
+  ArrowLeft,
+  ArrowUp,
+  BookOpen,
+  Building2,
+  CheckCircle2,
+  Lock,
+  MessageSquare,
+  Pencil,
+  Pin,
+  Reply,
+  RotateCcw,
+  Trash2,
+  Unlock,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
 import { MarkdownLatexRenderer } from "@/components/MarkdownLatexRenderer";
-import { ApiClientError, isAbortError } from "@/lib/api-client";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
+import { ApiClientError, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   createDiscussionReply,
   fetchDiscussionClasses,
@@ -43,8 +61,6 @@ import {
 import { hasRoleAtLeast } from "@/lib/types";
 import { useDiscussionRefresh } from "@/lib/use-discussion-refresh";
 
-import "./discussions.css";
-
 interface DiscussionDetailViewProps {
   threadId: number;
 }
@@ -58,6 +74,42 @@ interface EditingReplyState {
   replyId: number;
   content: string;
   updatedAt: string;
+}
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13.5px] text-[var(--apple-ink)] placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:outline-none transition-colors";
+
+function categoryBadgeTone(
+  tone: "qa" | "solution" | "share" | "announcement",
+): "blue" | "green" | "purple" | "orange" {
+  if (tone === "solution") return "green";
+  if (tone === "share") return "purple";
+  if (tone === "announcement") return "orange";
+  return "blue";
+}
+
+function localizeDiscussionError(err: unknown, fallback: string): string {
+  if (err instanceof ApiClientError) {
+    if (err.code === "EXAM_MODE_ACTIVE") {
+      return "考试模式进行中，讨论区暂已禁用";
+    }
+    if (err.code === PROBLEM_DISCUSSION_LOCKED_CODE) {
+      return PROBLEM_DISCUSSION_LOCKED_MESSAGE;
+    }
+    if (err.code === "THREAD_LOCKED") {
+      return "该讨论已锁定，暂不允许回复";
+    }
+    if (err.code === "UGC_RAW_HTML_FORBIDDEN") {
+      return "内容不支持原始网页标签，请使用标准排版语法";
+    }
+    if (err.code === "DISCUSSION_NOT_FOUND" || err.status === 404) {
+      return "未找到该讨论主题";
+    }
+    if (err.status === 409) {
+      return "内容已被其他人更新，请刷新页面后再试";
+    }
+  }
+  return getLocalizedApiError(err, fallback);
 }
 
 export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
@@ -116,9 +168,12 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
   }, [isSuperAdmin, loadingOrgs, needsActingOrg, switchingOrg, targetOrgId]);
 
   const hideRestrictedThread = useCallback((err: unknown) => {
-    if (!(err instanceof ApiClientError) || ![
-      "EXAM_MODE_ACTIVE", PROBLEM_DISCUSSION_LOCKED_CODE, "DISCUSSION_NOT_FOUND", "ORG_INACTIVE",
-    ].includes(err.code)) {
+    if (
+      !(err instanceof ApiClientError) ||
+      !["EXAM_MODE_ACTIVE", PROBLEM_DISCUSSION_LOCKED_CODE, "DISCUSSION_NOT_FOUND", "ORG_INACTIVE"].includes(
+        err.code,
+      )
+    ) {
       return false;
     }
     controllerRef.current?.abort();
@@ -130,78 +185,82 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     setEditingReply(null);
     setReplyTo(null);
     setLoading(false);
-    setError(err.message);
+    setError(localizeDiscussionError(err, "当前讨论暂不可访问"));
     setExamLocked(err.code === "EXAM_MODE_ACTIVE");
-    setContestLockedMsg(err.code === PROBLEM_DISCUSSION_LOCKED_CODE
-      ? err.message || PROBLEM_DISCUSSION_LOCKED_MESSAGE : null);
+    setContestLockedMsg(
+      err.code === PROBLEM_DISCUSSION_LOCKED_CODE ? PROBLEM_DISCUSSION_LOCKED_MESSAGE : null,
+    );
     return true;
   }, []);
 
-  const loadThreadAndReplies = useCallback(async (background = false) => {
-    if ((isSuperAdmin && loadingOrgs) || switchingOrg) {
-      return;
-    }
-    if (needsActingOrg) {
-      setThread(null);
-      setRepliesData(null);
-      setLoading(false);
-      setError(null);
-      setContestLockedMsg(null);
-      setExamLocked(false);
-      return;
-    }
-
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    const seq = ++reqSeqRef.current;
-
-    if (!background) setLoading(true);
-    try {
-      const [detail, replies] = await Promise.all([
-        fetchDiscussionDetail(threadId, targetOrgId, controller.signal),
-        fetchDiscussionReplies(
-          threadId,
-          { include_deleted: isAdmin ? includeDeletedReplies : false },
-          targetOrgId,
-          controller.signal,
-        ),
-      ]);
-      if (seq !== reqSeqRef.current || controller.signal.aborted) {
+  const loadThreadAndReplies = useCallback(
+    async (background = false) => {
+      if ((isSuperAdmin && loadingOrgs) || switchingOrg) {
         return;
       }
-      setExamLocked(false);
-      setContestLockedMsg(null);
-      setError(null);
-      setThread(detail);
-      setRepliesData(replies);
-    } catch (err: unknown) {
-      if (seq !== reqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
-        return;
-      }
-      if (!hideRestrictedThread(err)) {
+      if (needsActingOrg) {
         setThread(null);
         setRepliesData(null);
+        setLoading(false);
+        setError(null);
         setContestLockedMsg(null);
         setExamLocked(false);
-        setError(err instanceof Error ? err.message : "Discussion thread not found");
+        return;
       }
-    } finally {
-      if (seq === reqSeqRef.current) {
-        setLoading(false);
+
+      controllerRef.current?.abort();
+      const controller = new AbortController();
+      controllerRef.current = controller;
+      const seq = ++reqSeqRef.current;
+
+      if (!background) setLoading(true);
+      try {
+        const [detail, replies] = await Promise.all([
+          fetchDiscussionDetail(threadId, targetOrgId, controller.signal),
+          fetchDiscussionReplies(
+            threadId,
+            { include_deleted: isAdmin ? includeDeletedReplies : false },
+            targetOrgId,
+            controller.signal,
+          ),
+        ]);
+        if (seq !== reqSeqRef.current || controller.signal.aborted) {
+          return;
+        }
+        setExamLocked(false);
+        setContestLockedMsg(null);
+        setError(null);
+        setThread(detail);
+        setRepliesData(replies);
+      } catch (err: unknown) {
+        if (seq !== reqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
+          return;
+        }
+        if (!hideRestrictedThread(err)) {
+          setThread(null);
+          setRepliesData(null);
+          setContestLockedMsg(null);
+          setExamLocked(false);
+          setError(localizeDiscussionError(err, "未找到该讨论主题"));
+        }
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+        }
       }
-    }
-  }, [
-    hideRestrictedThread,
-    includeDeletedReplies,
-    isAdmin,
-    isSuperAdmin,
-    loadingOrgs,
-    needsActingOrg,
-    switchingOrg,
-    targetOrgId,
-    threadId,
-  ]);
+    },
+    [
+      hideRestrictedThread,
+      includeDeletedReplies,
+      isAdmin,
+      isSuperAdmin,
+      loadingOrgs,
+      needsActingOrg,
+      switchingOrg,
+      targetOrgId,
+      threadId,
+    ],
+  );
 
   useEffect(() => {
     void loadThreadAndReplies();
@@ -260,16 +319,12 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     setActionBusy(true);
     try {
       const updated = await updateDiscussion(thread.id, patch, targetOrgId);
-      setThread((current) => current?.id === updated.id ? updated : current);
+      setThread((current) => (current?.id === updated.id ? updated : current));
       setEditingThread(false);
-      setActionNotice("Discussion updated.");
+      setActionNotice("讨论内容已更新。");
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setEditError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to save changes",
-      );
+      setEditError(localizeDiscussionError(err, "保存修改失败"));
     } finally {
       setActionBusy(false);
     }
@@ -286,7 +341,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       );
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setError(err instanceof Error ? err.message : "Failed to toggle upvote");
+      setError(localizeDiscussionError(err, "更新赞同状态失败"));
     }
   };
 
@@ -298,11 +353,11 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     setError(null);
     try {
       const updated = await pinDiscussion(thread.id, !thread.is_pinned, null, targetOrgId);
-      setThread((current) => current?.id === updated.id ? updated : current);
-      setActionNotice(updated.is_pinned ? "Thread pinned." : "Thread unpinned.");
+      setThread((current) => (current?.id === updated.id ? updated : current));
+      setActionNotice(updated.is_pinned ? "已置顶该讨论。" : "已取消置顶。");
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setError(err instanceof Error ? err.message : "Failed to toggle pin");
+      setError(localizeDiscussionError(err, "更新置顶状态失败"));
     } finally {
       setActionBusy(false);
     }
@@ -316,11 +371,11 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     setError(null);
     try {
       const updated = await lockDiscussion(thread.id, !thread.is_locked, null, targetOrgId);
-      setThread((current) => current?.id === updated.id ? updated : current);
-      setActionNotice(updated.is_locked ? "Thread locked (read-only)." : "Thread unlocked.");
+      setThread((current) => (current?.id === updated.id ? updated : current));
+      setActionNotice(updated.is_locked ? "已锁定该讨论（只读）。" : "已解锁该讨论。");
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setError(err instanceof Error ? err.message : "Failed to toggle lock");
+      setError(localizeDiscussionError(err, "更新锁定状态失败"));
     } finally {
       setActionBusy(false);
     }
@@ -330,17 +385,17 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     if (!thread) {
       return;
     }
-    const reason = window.prompt("Optional reason for deleting this discussion thread:", "");
+    const reason = window.prompt("请输入删除该讨论的原因（可选）：", "");
     if (reason === null) return;
     setActionBusy(true);
     setError(null);
     try {
       await softDeleteDiscussion(thread.id, reason, targetOrgId);
-      setActionNotice("Thread deleted.");
+      setActionNotice("该讨论已删除。");
       await loadThreadAndReplies();
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setError(err instanceof Error ? err.message : "Failed to delete discussion");
+      setError(localizeDiscussionError(err, "删除讨论失败"));
     } finally {
       setActionBusy(false);
     }
@@ -355,11 +410,11 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     try {
       const restored = await restoreDiscussion(thread.id, null, targetOrgId);
       setThread(restored);
-      setActionNotice("Thread restored.");
+      setActionNotice("讨论已恢复。");
       await loadThreadAndReplies();
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setError(err instanceof Error ? err.message : "Failed to restore discussion");
+      setError(localizeDiscussionError(err, "恢复讨论失败"));
     } finally {
       setActionBusy(false);
     }
@@ -392,11 +447,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       await loadThreadAndReplies();
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setReplyError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to post reply",
-      );
+      setReplyError(localizeDiscussionError(err, "发表回复失败"));
     } finally {
       setPostingReply(false);
     }
@@ -429,11 +480,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       await loadThreadAndReplies();
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setReplyError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to edit reply",
-      );
+      setReplyError(localizeDiscussionError(err, "保存回复失败"));
     } finally {
       setSavingReplyEdit(false);
     }
@@ -443,14 +490,14 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
     if (!thread) {
       return;
     }
-    const reason = window.prompt("Optional reason for deleting this reply:", "");
+    const reason = window.prompt("请输入删除该回复的原因（可选）：", "");
     if (reason === null) return;
     try {
       await softDeleteDiscussionReply(thread.id, replyId, reason, targetOrgId);
       await loadThreadAndReplies();
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setReplyError(err instanceof Error ? err.message : "Failed to delete reply");
+      setReplyError(localizeDiscussionError(err, "删除回复失败"));
     }
   };
 
@@ -463,7 +510,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       await loadThreadAndReplies();
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setReplyError(err instanceof Error ? err.message : "Failed to restore reply");
+      setReplyError(localizeDiscussionError(err, "恢复回复失败"));
     }
   };
 
@@ -476,7 +523,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       await loadThreadAndReplies();
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setReplyError(err instanceof Error ? err.message : "Failed to update reply upvote");
+      setReplyError(localizeDiscussionError(err, "更新回复赞同失败"));
     }
   };
 
@@ -492,88 +539,112 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
         null,
         targetOrgId,
       );
-      setThread((current) => current?.id === updated.id ? updated : current);
+      setThread((current) => (current?.id === updated.id ? updated : current));
       await loadThreadAndReplies();
     } catch (err: unknown) {
       if (hideRestrictedThread(err)) return;
-      setReplyError(err instanceof Error ? err.message : "Failed to update accepted answer");
+      setReplyError(localizeDiscussionError(err, "更新采纳状态失败"));
     }
   };
 
   if (needsActingOrg) {
     return (
-      <div className="app-main" data-testid="discussion-detail-view">
-        <div className="card">
-          <p className="muted-note">
-            Select an Acting Organization in the top bar to view this discussion thread.
-          </p>
-        </div>
+      <div data-testid="discussion-detail-view">
+        <AppleCard>
+          <div
+            data-ui-state="empty"
+            className="flex items-center gap-3 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+          >
+            <Building2 className="h-5 w-5 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <span>请先在顶部切换所属机构，再查看讨论详情。</span>
+          </div>
+        </AppleCard>
       </div>
     );
   }
 
   if (loading) {
     return (
-      <div className="app-main" data-testid="discussion-detail-view">
-        <div className="card">
-          <p className="muted-note">Loading discussion...</p>
-        </div>
+      <div data-testid="discussion-detail-view">
+        <AppleCard>
+          <div className="py-8 text-center text-[14px] text-[var(--apple-ink-secondary)]">
+            正在加载讨论详情...
+          </div>
+        </AppleCard>
       </div>
     );
   }
 
   if (examLocked) {
     return (
-      <div className="app-main" data-testid="discussion-detail-view">
-        <div className="card error-card" data-testid="discussion-exam-locked">
-          <h1 className="page-title" style={{ marginBottom: 8 }}>
-            Exam Mode Active
-          </h1>
-          <p className="page-subtitle" style={{ marginBottom: 16 }}>
-            {error ?? "Discussions are disabled during an active Exam Mode contest."}
+      <div data-testid="discussion-detail-view">
+        <AppleCard data-testid="discussion-exam-locked" className="mx-auto max-w-lg space-y-4">
+          <div className="flex items-center gap-2.5 text-[var(--apple-orange)]">
+            <Lock className="h-5 w-5" strokeWidth={1.8} />
+            <h1 className="apple-heading text-[20px] font-semibold text-[var(--apple-ink)]">
+              考试模式进行中
+            </h1>
+          </div>
+          <p role="alert" className="text-[14px] text-[var(--apple-ink-secondary)]">
+            {error ?? "考试模式期间讨论区暂已禁用。"}
           </p>
-          <Link href="/contests" className="btn btn-primary">
-            Return to Contests
+          <Link
+            href="/contests"
+            className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
+          >
+            返回比赛
           </Link>
-        </div>
+        </AppleCard>
       </div>
     );
   }
 
   if (contestLockedMsg) {
     return (
-      <div className="app-main" data-testid="discussion-detail-view">
-        <div className="card" data-testid="discussion-contest-locked-card">
-          <div className="disc-contest-lock-box" role="status">
-            <strong>{contestLockedMsg}</strong>
-            <span style={{ fontSize: 13 }}>
-              Access restores automatically once the organization contest ends.
-            </span>
+      <div data-testid="discussion-detail-view">
+        <AppleCard data-testid="discussion-contest-locked-card" className="mx-auto max-w-xl space-y-4">
+          <div
+            role="status"
+            className="space-y-1.5 rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3.5 text-[var(--apple-orange)]"
+          >
+            <div className="flex items-center gap-2 text-[14.5px] font-semibold">
+              <Lock className="h-4 w-4 shrink-0" strokeWidth={2} />
+              <span>{contestLockedMsg}</span>
+            </div>
+            <div className="text-[13px]">本机构比赛结束后将自动恢复访问。</div>
           </div>
-          <div style={{ marginTop: 14 }}>
-            <Link href="/discussions" className="btn">
-              Back to Discussions
+          <div>
+            <Link
+              href="/discussions"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13.5px] font-medium text-[var(--apple-ink)]"
+            >
+              <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
+              <span>返回讨论区</span>
             </Link>
           </div>
-        </div>
+        </AppleCard>
       </div>
     );
   }
 
   if (!thread) {
     return (
-      <div className="app-main" data-testid="discussion-detail-view">
-        <div className="card error-card">
-          <h1 className="page-title" style={{ marginBottom: 8 }}>
-            Discussion Unavailable
+      <div data-testid="discussion-detail-view">
+        <AppleCard className="mx-auto max-w-lg space-y-4">
+          <h1 className="apple-heading text-[20px] font-semibold text-[var(--apple-ink)]">
+            讨论不可访问
           </h1>
-          <p className="page-subtitle" style={{ marginBottom: 16 }}>
-            {error ?? "Discussion thread not found."}
+          <p role="alert" className="text-[14px] text-[var(--apple-ink-secondary)]">
+            {error ?? "未找到该讨论主题。"}
           </p>
-          <Link href="/discussions" className="btn btn-primary">
-            Back to Discussions
+          <Link
+            href="/discussions"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
+          >
+            <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
+            <span>返回讨论区</span>
           </Link>
-        </div>
+        </AppleCard>
       </div>
     );
   }
@@ -582,41 +653,44 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
   const allowedCategories = getAllowedCategoriesForRole(isTeacherOrAbove);
 
   const renderReplyControls = (item: DiscussionReplyItem | DiscussionReplyChild) => (
-    <div className="row-actions" style={{ gap: 6, flexWrap: "wrap" }}>
+    <div className="flex flex-wrap items-center gap-1.5">
       {!item.is_deleted ? (
-        <button
-          type="button"
-          className={`btn btn-sm ${item.my_upvoted ? "btn-primary" : ""}`}
+        <AppleButton
+          variant={item.my_upvoted ? "primary" : "ghost"}
+          size="sm"
           data-testid={`reply-upvote-${item.id}`}
           onClick={() => void handleReplyUpvote(item.id, item.my_upvoted)}
         >
-          ▲ {item.upvote_count}
-        </button>
+          <ArrowUp className="h-3 w-3" strokeWidth={2.2} />
+          <span>{item.upvote_count}</span>
+        </AppleButton>
       ) : null}
       {!item.is_deleted && thread.can_reply ? (
-        <button
-          type="button"
-          className="btn btn-sm"
+        <AppleButton
+          variant="ghost"
+          size="sm"
           data-testid={`reply-to-btn-${item.id}`}
           onClick={() => setReplyTo({ replyId: item.id, username: item.author.username })}
         >
-          Reply
-        </button>
+          <Reply className="h-3.5 w-3.5" strokeWidth={1.8} />
+          <span>回复</span>
+        </AppleButton>
       ) : null}
       {item.can_accept ? (
-        <button
-          type="button"
-          className={`btn btn-sm ${item.is_accepted ? "btn-primary" : ""}`}
+        <AppleButton
+          variant={item.is_accepted ? "primary" : "secondary"}
+          size="sm"
           data-testid={`reply-accept-btn-${item.id}`}
           onClick={() => void handleToggleAcceptedAnswer(item.id, item.is_accepted)}
         >
-          {item.is_accepted ? "✓ Accepted Answer" : "Accept Answer"}
-        </button>
+          <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+          <span>{item.is_accepted ? "已采纳" : "采纳回复"}</span>
+        </AppleButton>
       ) : null}
       {item.can_edit ? (
-        <button
-          type="button"
-          className="btn btn-sm"
+        <AppleButton
+          variant="ghost"
+          size="sm"
           data-testid={`reply-edit-btn-${item.id}`}
           onClick={() =>
             setEditingReply({
@@ -626,314 +700,417 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
             })
           }
         >
-          Edit
-        </button>
+          编辑
+        </AppleButton>
       ) : null}
       {item.can_delete ? (
-        <button
-          type="button"
-          className="btn btn-sm"
+        <AppleButton
+          variant="ghost"
+          size="sm"
           data-testid={`reply-delete-btn-${item.id}`}
           onClick={() => void handleDeleteReply(item.id)}
         >
-          Delete
-        </button>
+          删除
+        </AppleButton>
       ) : null}
       {item.can_restore ? (
-        <button
-          type="button"
-          className="btn btn-sm btn-primary"
+        <AppleButton
+          variant="primary"
+          size="sm"
           data-testid={`reply-restore-btn-${item.id}`}
           onClick={() => void handleRestoreReply(item.id)}
         >
-          Restore
-        </button>
+          恢复
+        </AppleButton>
       ) : null}
     </div>
   );
 
   return (
-    <div className="app-main disc-page" data-testid="discussion-detail-view">
-      <div className="row-actions" style={{ justifyContent: "space-between" }}>
-        <div className="row-actions">
-          <Link href="/discussions" className="btn btn-sm">
-            Back to Discussions
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+      data-testid="discussion-detail-view"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/discussions"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink-secondary)] shadow-[var(--apple-shadow-sm)] transition-colors hover:text-[var(--apple-ink)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>返回讨论区</span>
           </Link>
           {thread.problem ? (
-            <Link href={`/problems/${thread.problem.problem_code}`} className="btn btn-sm">
-              Problem {thread.problem.problem_code}
+            <Link
+              href={`/problems/${thread.problem.problem_code}`}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 font-mono text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] transition-colors hover:text-[var(--apple-blue)]"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
+              <span>题目 {thread.problem.problem_code}</span>
             </Link>
           ) : null}
         </div>
-        <div className="row-actions">
+
+        <div className="flex flex-wrap items-center gap-2">
           {!thread.deleted_at ? (
-            <button
-              type="button"
-              className={`btn btn-sm ${thread.my_upvoted ? "btn-primary" : ""}`}
+            <AppleButton
+              variant={thread.my_upvoted ? "primary" : "secondary"}
+              size="sm"
               data-testid="detail-upvote-btn"
               onClick={() => void handleToggleThreadUpvote()}
             >
-              ▲ Upvote ({thread.upvote_count})
-            </button>
+              <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.2} />
+              <span>赞同 ({thread.upvote_count})</span>
+            </AppleButton>
           ) : null}
           {thread.can_pin ? (
-            <button
-              type="button"
-              className="btn btn-sm"
+            <AppleButton
+              variant="secondary"
+              size="sm"
               disabled={actionBusy}
               data-testid="detail-pin-btn"
               onClick={() => void handleTogglePin()}
             >
-              {thread.is_pinned ? "Unpin" : "Pin"}
-            </button>
+              <Pin className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>{thread.is_pinned ? "取消置顶" : "置顶"}</span>
+            </AppleButton>
           ) : null}
           {thread.can_lock ? (
-            <button
-              type="button"
-              className="btn btn-sm"
+            <AppleButton
+              variant="secondary"
+              size="sm"
               disabled={actionBusy}
               data-testid="detail-lock-btn"
               onClick={() => void handleToggleLock()}
             >
-              {thread.is_locked ? "Unlock" : "Lock"}
-            </button>
+              {thread.is_locked ? (
+                <Unlock className="h-3.5 w-3.5" strokeWidth={1.8} />
+              ) : (
+                <Lock className="h-3.5 w-3.5" strokeWidth={1.8} />
+              )}
+              <span>{thread.is_locked ? "解锁" : "锁定"}</span>
+            </AppleButton>
           ) : null}
           {thread.can_edit ? (
-            <button
-              type="button"
-              className="btn btn-sm"
+            <AppleButton
+              variant="secondary"
+              size="sm"
               disabled={actionBusy}
               data-testid="detail-edit-btn"
               onClick={openThreadEdit}
             >
-              Edit
-            </button>
+              <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>编辑</span>
+            </AppleButton>
           ) : null}
           {thread.can_delete ? (
-            <button
-              type="button"
-              className="btn btn-sm"
+            <AppleButton
+              variant="danger"
+              size="sm"
               disabled={actionBusy}
               data-testid="detail-delete-btn"
               onClick={() => void handleDeleteThread()}
             >
-              Delete
-            </button>
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>删除</span>
+            </AppleButton>
           ) : null}
           {thread.can_restore ? (
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
+            <AppleButton
+              variant="primary"
+              size="sm"
               disabled={actionBusy}
               data-testid="detail-restore-btn"
               onClick={() => void handleRestoreThread()}
             >
-              Restore Thread
-            </button>
+              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>恢复讨论</span>
+            </AppleButton>
           ) : null}
         </div>
       </div>
 
       {thread.locked_by_active_contest ? (
         <div
-          className="disc-contest-lock-box"
           role="status"
           data-testid="detail-contest-lock-banner"
+          className="space-y-1 rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[var(--apple-orange)]"
         >
-          <strong>{thread.lock_message ?? PROBLEM_DISCUSSION_LOCKED_MESSAGE}</strong>
-          <span style={{ fontSize: 12.5 }}>
-            Active contest lock: students in this organization are blocked from viewing or posting
-            in this problem discussion until the contest ends.
-          </span>
+          <div className="flex items-center gap-2 text-[14px] font-semibold">
+            <Lock className="h-4 w-4 shrink-0" strokeWidth={2} />
+            <span>{thread.lock_message ?? PROBLEM_DISCUSSION_LOCKED_MESSAGE}</span>
+          </div>
+          <div className="text-[13px]">
+            比赛进行期间本机构学生暂不可查看或回复，教师与管理员可正常管理。
+          </div>
         </div>
       ) : null}
 
       {thread.deleted_at ? (
-        <div className="alert alert-danger" role="status" data-testid="detail-deleted-banner">
-          This discussion thread is soft-deleted (deleted {new Date(thread.deleted_at).toLocaleString()}).
-          Attached assets are preserved for Admin restore.
+        <div
+          role="status"
+          data-testid="detail-deleted-banner"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
+        >
+          该讨论已于 {new Date(thread.deleted_at).toLocaleString("zh-CN")} 软删除，管理员可随时恢复。
         </div>
       ) : null}
 
       {actionNotice ? (
-        <div className="alert alert-success" role="status" data-testid="detail-notice">
+        <div
+          role="status"
+          data-testid="detail-notice"
+          className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-green)]"
+        >
           {actionNotice}
         </div>
       ) : null}
 
       {error ? (
-        <div className="alert alert-danger" role="alert">
+        <div
+          role="alert"
+          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
+        >
           {error}
         </div>
       ) : null}
 
-      <article className="card">
-        <div className="disc-badges" style={{ marginBottom: 8 }}>
-          {thread.is_pinned ? <span className="disc-badge pinned">Pinned</span> : null}
-          <span className={`disc-badge ${catMeta.tone}`}>{catMeta.label}</span>
-          {thread.problem ? (
-            <Link href={`/problems/${thread.problem.problem_code}`} className="disc-badge">
-              {thread.problem.problem_code} · {thread.problem.title}
-            </Link>
-          ) : null}
-          {thread.classroom ? (
-            <span className="disc-badge">Class: {thread.classroom.name}</span>
-          ) : null}
-          {thread.accepted_reply_id ? (
-            <span className="disc-badge accepted">Accepted Answer</span>
-          ) : null}
-          {thread.is_locked ? <span className="disc-badge locked">Locked</span> : null}
+      <AppleCard className="space-y-4">
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {thread.is_pinned ? (
+              <AppleBadge tone="orange">
+                <Pin className="h-3 w-3" strokeWidth={2} />
+                <span>置顶</span>
+              </AppleBadge>
+            ) : null}
+            <AppleBadge tone={categoryBadgeTone(catMeta.tone)}>{catMeta.label}</AppleBadge>
+            {thread.problem ? (
+              <Link
+                href={`/problems/${thread.problem.problem_code}`}
+                className="inline-flex items-center rounded-full bg-[var(--apple-surface-secondary)] px-2.5 py-0.5 font-mono text-[12px] font-medium text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
+              >
+                {thread.problem.problem_code} · {thread.problem.title}
+              </Link>
+            ) : null}
+            {thread.classroom ? (
+              <AppleBadge tone="neutral">班级：{thread.classroom.name}</AppleBadge>
+            ) : null}
+            {thread.accepted_reply_id ? (
+              <AppleBadge tone="green">
+                <CheckCircle2 className="h-3 w-3" strokeWidth={2} />
+                <span>已采纳</span>
+              </AppleBadge>
+            ) : null}
+            {thread.is_locked ? (
+              <AppleBadge tone="orange">
+                <Lock className="h-3 w-3" strokeWidth={2} />
+                <span>已锁定</span>
+              </AppleBadge>
+            ) : null}
+          </div>
+
+          <h1
+            className="apple-display text-[24px] font-semibold text-[var(--apple-ink)]"
+            data-testid="detail-title"
+          >
+            {thread.title}
+          </h1>
+
+          <div className="apple-tabular text-[13px] text-[var(--apple-ink-secondary)]">
+            <strong className="font-medium text-[var(--apple-ink)]">
+              {thread.author.display_name}
+            </strong>{" "}
+            (@{thread.author.username}) · 发布于 {new Date(thread.created_at).toLocaleString("zh-CN")}{" "}
+            · 更新于 {new Date(thread.updated_at).toLocaleString("zh-CN")}
+          </div>
         </div>
 
-        <h1 className="page-title" style={{ marginBottom: 6 }} data-testid="detail-title">
-          {thread.title}
-        </h1>
-        <p className="muted-note" style={{ marginTop: 0, marginBottom: 14 }}>
-          Posted by <strong>{thread.author.display_name}</strong> (@{thread.author.username}) ·{" "}
-          {new Date(thread.created_at).toLocaleString()} · Updated{" "}
-          {new Date(thread.updated_at).toLocaleString()}
-        </p>
-
-        {editingThread ? (
-          <form onSubmit={handleThreadEditSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {editError ? (
-              <div className="alert alert-danger" role="alert">
-                {editError}
-              </div>
-            ) : null}
-            <div className="row-actions" style={{ gap: 10, flexWrap: "wrap" }}>
-              <label className="field" style={{ flex: 2, minWidth: 220, margin: 0 }}>
-                <span>Title</span>
-                <input
-                  type="text"
-                  className="input"
-                  maxLength={200}
-                  data-testid="edit-disc-title"
-                  value={editTitle}
-                  onChange={(event) => setEditTitle(event.target.value)}
-                />
-              </label>
-              <label className="field" style={{ flex: 1, minWidth: 140, margin: 0 }}>
-                <span>Category</span>
-                <select
-                  className="select"
-                  data-testid="edit-disc-category"
-                  value={editCategory}
-                  onChange={(event) => setEditCategory(event.target.value as DiscussionCategory)}
+        <div className="border-t border-[var(--apple-glass-border)] pt-4">
+          {editingThread ? (
+            <form onSubmit={handleThreadEditSubmit} className="space-y-4">
+              {editError ? (
+                <div
+                  role="alert"
+                  className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
                 >
-                  {allowedCategories.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {DISCUSSION_CATEGORY_META[cat].label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {thread.scope_type === "org_forum" ? (
-                <label className="field" style={{ flex: 1, minWidth: 150, margin: 0 }}>
-                  <span>Class Scope</span>
+                  {editError}
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                <label className="block space-y-1.5 sm:col-span-6">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    标题
+                  </span>
+                  <input
+                    type="text"
+                    className={INPUT_CLASS}
+                    maxLength={200}
+                    data-testid="edit-disc-title"
+                    value={editTitle}
+                    onChange={(event) => setEditTitle(event.target.value)}
+                  />
+                </label>
+
+                <label className="block space-y-1.5 sm:col-span-3">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    分类
+                  </span>
                   <select
-                    className="select"
-                    value={editClassId}
-                    onChange={(event) => setEditClassId(event.target.value)}
+                    className={INPUT_CLASS}
+                    data-testid="edit-disc-category"
+                    value={editCategory}
+                    onChange={(event) => setEditCategory(event.target.value as DiscussionCategory)}
                   >
-                    <option value="">Organization-wide</option>
-                    {classes.map((cls) => (
-                      <option key={cls.id} value={String(cls.id)}>
-                        {cls.name}
+                    {allowedCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {DISCUSSION_CATEGORY_META[cat].label}
                       </option>
                     ))}
                   </select>
                 </label>
-              ) : null}
-            </div>
-            <MarkdownLatexEditor
-              id="edit-discussion-content"
-              label="Content"
-              value={editContent}
-              onChange={setEditContent}
-              rows={8}
-              allowImageUpload
-              allowExternalImages={false}
-              actingOrgId={targetOrgId}
-              testIdPrefix="edit-disc-editor"
-            />
-            <div className="row-actions" style={{ justifyContent: "flex-end" }}>
-              <button type="button" className="btn" onClick={() => setEditingThread(false)}>
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={actionBusy}
-                data-testid="edit-disc-save-btn"
-              >
-                {actionBusy ? "Saving..." : "Save Changes"}
-              </button>
-            </div>
-          </form>
-        ) : (
-          <div data-testid="detail-content">
-            <MarkdownLatexRenderer content={thread.content} allowExternalImages={false} />
-          </div>
-        )}
-      </article>
 
-      <section className="card" data-testid="discussion-replies-section">
-        <div className="card-header-row" style={{ marginBottom: 12 }}>
-          <h2 className="section-heading" style={{ margin: 0 }}>
-            Replies ({repliesData?.total_active_count ?? thread.reply_count})
-          </h2>
+                {thread.scope_type === "org_forum" ? (
+                  <label className="block space-y-1.5 sm:col-span-3">
+                    <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                      班级范围
+                    </span>
+                    <select
+                      className={INPUT_CLASS}
+                      value={editClassId}
+                      onChange={(event) => setEditClassId(event.target.value)}
+                    >
+                      <option value="">全机构可见</option>
+                      {classes.map((cls) => (
+                        <option key={cls.id} value={String(cls.id)}>
+                          {cls.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+
+              <MarkdownLatexEditor
+                id="edit-discussion-content"
+                label="正文内容"
+                value={editContent}
+                onChange={setEditContent}
+                rows={8}
+                allowImageUpload
+                allowExternalImages={false}
+                actingOrgId={targetOrgId}
+                testIdPrefix="edit-disc-editor"
+              />
+
+              <div className="flex justify-end gap-2">
+                <AppleButton variant="secondary" size="sm" onClick={() => setEditingThread(false)}>
+                  取消
+                </AppleButton>
+                <AppleButton
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={actionBusy}
+                  data-testid="edit-disc-save-btn"
+                >
+                  {actionBusy ? "正在保存..." : "保存修改"}
+                </AppleButton>
+              </div>
+            </form>
+          ) : (
+            <div data-testid="detail-content">
+              <MarkdownLatexRenderer content={thread.content} allowExternalImages={false} />
+            </div>
+          )}
+        </div>
+      </AppleCard>
+
+      <AppleCard data-testid="discussion-replies-section" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <MessageSquare className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
+              全部回复 ({repliesData?.total_active_count ?? thread.reply_count})
+            </h2>
+          </div>
+
           {isAdmin ? (
-            <label className="row-actions" style={{ gap: 6, fontSize: 13, cursor: "pointer" }}>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-[var(--apple-ink)]">
               <input
                 type="checkbox"
+                className="h-4 w-4 rounded accent-[var(--apple-blue)]"
                 checked={includeDeletedReplies}
                 data-testid="replies-include-deleted-toggle"
                 onChange={(event) => setIncludeDeletedReplies(event.target.checked)}
               />
-              <span>Show deleted replies</span>
+              <span>显示已删除回复</span>
             </label>
           ) : null}
         </div>
 
         {replyError ? (
-          <div className="alert alert-danger" role="alert" style={{ marginBottom: 12 }}>
+          <div
+            role="alert"
+            className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
+          >
             {replyError}
           </div>
         ) : null}
 
         {!repliesData || repliesData.items.length === 0 ? (
-          <p className="muted-note" data-testid="replies-empty">
-            No replies yet.
-          </p>
+          <div
+            data-ui-state="empty"
+            data-testid="replies-empty"
+            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[13.5px] text-[var(--apple-ink-secondary)]"
+          >
+            暂无回复
+          </div>
         ) : (
-          <div className="disc-list" data-testid="replies-list">
+          <div className="space-y-3" data-testid="replies-list">
             {repliesData.items.map((root) => (
               <div
                 key={root.id}
-                className={`disc-reply-card ${root.is_accepted ? "accepted" : ""} ${root.is_deleted ? "tombstone" : ""}`}
                 data-testid={`reply-card-${root.id}`}
+                className={`space-y-3 rounded-2xl border p-4 ${
+                  root.is_deleted
+                    ? "border-dashed border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/60 opacity-80"
+                    : root.is_accepted
+                      ? "border-[var(--apple-green)]/40 bg-[var(--apple-green-soft)]/35"
+                      : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]"
+                }`}
               >
-                <div className="disc-card-head">
-                  <div className="disc-badges">
-                    <strong>{root.author.display_name}</strong>
-                    <span className="muted-note">@{root.author.username}</span>
-                    <span className="muted-note">{new Date(root.created_at).toLocaleString()}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                    <strong className="font-semibold text-[var(--apple-ink)]">
+                      {root.author.display_name}
+                    </strong>
+                    <span className="text-[var(--apple-ink-secondary)]">
+                      @{root.author.username}
+                    </span>
+                    <span className="apple-tabular text-[var(--apple-ink-secondary)]">
+                      {new Date(root.created_at).toLocaleString("zh-CN")}
+                    </span>
                     {root.is_accepted ? (
-                      <span className="disc-badge accepted" data-testid={`reply-accepted-badge-${root.id}`}>
-                        Accepted Answer
-                      </span>
+                      <AppleBadge tone="green" data-testid={`reply-accepted-badge-${root.id}`}>
+                        <CheckCircle2 className="h-3 w-3" strokeWidth={2} />
+                        <span>已采纳回复</span>
+                      </AppleBadge>
                     ) : null}
-                    {root.is_deleted ? <span className="disc-badge danger">Deleted</span> : null}
+                    {root.is_deleted ? <AppleBadge tone="red">已删除</AppleBadge> : null}
                   </div>
                   {renderReplyControls(root)}
                 </div>
 
                 {editingReply && editingReply.replyId === root.id ? (
-                  <form onSubmit={handleSaveReplyEdit} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <form onSubmit={handleSaveReplyEdit} className="space-y-3">
                     <MarkdownLatexEditor
                       id={`edit-reply-${root.id}`}
-                      label="Edit Reply"
+                      label="编辑回复"
                       value={editingReply.content}
                       onChange={(next) =>
                         setEditingReply((prev) => (prev ? { ...prev, content: next } : prev))
@@ -943,61 +1120,76 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
                       allowExternalImages={false}
                       actingOrgId={targetOrgId}
                     />
-                    <div className="row-actions" style={{ justifyContent: "flex-end" }}>
-                      <button type="button" className="btn btn-sm" onClick={() => setEditingReply(null)}>
-                        Cancel
-                      </button>
-                      <button type="submit" className="btn btn-sm btn-primary" disabled={savingReplyEdit}>
-                        {savingReplyEdit ? "Saving..." : "Save Reply"}
-                      </button>
+                    <div className="flex justify-end gap-2">
+                      <AppleButton
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setEditingReply(null)}
+                      >
+                        取消
+                      </AppleButton>
+                      <AppleButton
+                        type="submit"
+                        variant="primary"
+                        size="sm"
+                        disabled={savingReplyEdit}
+                      >
+                        {savingReplyEdit ? "正在保存..." : "保存回复"}
+                      </AppleButton>
                     </div>
                   </form>
                 ) : root.is_deleted ? (
-                  <p className="muted-note" style={{ margin: 0, fontStyle: "italic" }}>
-                    {root.content}
+                  <p className="text-[13.5px] italic text-[var(--apple-ink-secondary)]">
+                    该回复已删除
                   </p>
                 ) : (
                   <MarkdownLatexRenderer content={root.content} allowExternalImages={false} />
                 )}
 
                 {root.replies.length > 0 ? (
-                  <div className="disc-children-list" data-testid={`reply-children-${root.id}`}>
+                  <div
+                    className="space-y-2.5 border-l-2 border-[var(--apple-glass-border)] pl-4"
+                    data-testid={`reply-children-${root.id}`}
+                  >
                     {root.replies.map((child) => (
                       <div
                         key={child.id}
-                        className={`disc-child-card ${child.is_accepted ? "accepted" : ""}`}
                         data-testid={`reply-card-${child.id}`}
+                        className={`space-y-2 rounded-xl border p-3.5 ${
+                          child.is_deleted
+                            ? "border-dashed border-[var(--apple-glass-border)] bg-[var(--apple-surface)]/50 opacity-80"
+                            : child.is_accepted
+                              ? "border-[var(--apple-green)]/40 bg-[var(--apple-green-soft)]/35"
+                              : "border-[var(--apple-glass-border)] bg-[var(--apple-surface)]"
+                        }`}
                       >
-                        <div className="disc-card-head">
-                          <div className="disc-badges">
-                            <strong>{child.author.display_name}</strong>
-                            <span className="muted-note">@{child.author.username}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+                            <strong className="font-semibold text-[var(--apple-ink)]">
+                              {child.author.display_name}
+                            </strong>
+                            <span className="text-[var(--apple-ink-secondary)]">
+                              @{child.author.username}
+                            </span>
                             {child.reply_to_user ? (
-                              <span className="disc-reply-to-chip">
-                                → @{child.reply_to_user.username}
-                              </span>
+                              <AppleBadge tone="blue">→ @{child.reply_to_user.username}</AppleBadge>
                             ) : null}
-                            <span className="muted-note">
-                              {new Date(child.created_at).toLocaleString()}
+                            <span className="apple-tabular text-[var(--apple-ink-secondary)]">
+                              {new Date(child.created_at).toLocaleString("zh-CN")}
                             </span>
                             {child.is_accepted ? (
-                              <span className="disc-badge accepted">Accepted Answer</span>
+                              <AppleBadge tone="green">已采纳回复</AppleBadge>
                             ) : null}
-                            {child.is_deleted ? (
-                              <span className="disc-badge danger">Deleted</span>
-                            ) : null}
+                            {child.is_deleted ? <AppleBadge tone="red">已删除</AppleBadge> : null}
                           </div>
                           {renderReplyControls(child)}
                         </div>
 
                         {editingReply && editingReply.replyId === child.id ? (
-                          <form
-                            onSubmit={handleSaveReplyEdit}
-                            style={{ display: "flex", flexDirection: "column", gap: 8 }}
-                          >
+                          <form onSubmit={handleSaveReplyEdit} className="space-y-3">
                             <MarkdownLatexEditor
                               id={`edit-reply-${child.id}`}
-                              label="Edit Reply"
+                              label="编辑回复"
                               value={editingReply.content}
                               onChange={(next) =>
                                 setEditingReply((prev) =>
@@ -1009,26 +1201,27 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
                               allowExternalImages={false}
                               actingOrgId={targetOrgId}
                             />
-                            <div className="row-actions" style={{ justifyContent: "flex-end" }}>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
+                            <div className="flex justify-end gap-2">
+                              <AppleButton
+                                variant="secondary"
+                                size="sm"
                                 onClick={() => setEditingReply(null)}
                               >
-                                Cancel
-                              </button>
-                              <button
+                                取消
+                              </AppleButton>
+                              <AppleButton
                                 type="submit"
-                                className="btn btn-sm btn-primary"
+                                variant="primary"
+                                size="sm"
                                 disabled={savingReplyEdit}
                               >
-                                {savingReplyEdit ? "Saving..." : "Save Reply"}
-                              </button>
+                                {savingReplyEdit ? "正在保存..." : "保存回复"}
+                              </AppleButton>
                             </div>
                           </form>
                         ) : child.is_deleted ? (
-                          <p className="muted-note" style={{ margin: 0, fontStyle: "italic" }}>
-                            {child.content}
+                          <p className="text-[13px] italic text-[var(--apple-ink-secondary)]">
+                            该回复已删除
                           </p>
                         ) : (
                           <MarkdownLatexRenderer
@@ -1045,41 +1238,50 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
           </div>
         )}
 
-        <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+        <div className="border-t border-[var(--apple-glass-border)] pt-4">
           {thread.is_locked ? (
-            <div className="disc-contest-lock-box" role="status" data-testid="thread-locked-notice">
-              <strong>This discussion thread is locked.</strong>
-              <span style={{ fontSize: 12.5 }}>
-                New replies and reply edits are disabled until a Teacher or Admin unlocks the
-                thread.
-              </span>
+            <div
+              role="status"
+              data-testid="thread-locked-notice"
+              className="space-y-1 rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[var(--apple-orange)]"
+            >
+              <div className="flex items-center gap-2 text-[14px] font-semibold">
+                <Lock className="h-4 w-4" strokeWidth={2} />
+                <span>该讨论已锁定</span>
+              </div>
+              <div className="text-[13px]">解锁前暂不支持新增或编辑回复。</div>
             </div>
           ) : thread.deleted_at ? (
-            <p className="muted-note">Restore this thread before posting new replies.</p>
+            <div
+              data-ui-state="empty"
+              className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3 text-[13.5px] text-[var(--apple-ink-secondary)]"
+            >
+              请先恢复该讨论，再发表新回复。
+            </div>
           ) : (
             <form
               onSubmit={handleReplySubmit}
               data-testid="reply-composer-form"
-              style={{ display: "flex", flexDirection: "column", gap: 10 }}
+              className="space-y-3"
             >
               {replyTo ? (
-                <div className="row-actions" style={{ justifyContent: "space-between" }}>
-                  <span className="disc-reply-to-chip" data-testid="reply-target-indicator">
-                    Replying to @{replyTo.username} (#{replyTo.replyId})
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--apple-blue-soft)] px-3.5 py-2 text-[13px] font-medium text-[var(--apple-blue)]">
+                  <span data-testid="reply-target-indicator">
+                    正在回复 @{replyTo.username} (#{replyTo.replyId})
                   </span>
                   <button
                     type="button"
-                    className="btn btn-sm"
                     onClick={() => setReplyTo(null)}
+                    className="cursor-pointer rounded-full px-2 py-0.5 text-[12px] hover:bg-[var(--apple-surface)]/50"
                   >
-                    Cancel Reply Target
+                    取消指定回复
                   </button>
                 </div>
               ) : null}
 
               <MarkdownLatexEditor
                 id="new-discussion-reply"
-                label={replyTo ? `Reply to @${replyTo.username}` : "Add a Reply"}
+                label={replyTo ? `回复 @${replyTo.username}` : "发表回复"}
                 value={replyDraft}
                 onChange={setReplyDraft}
                 rows={5}
@@ -1089,20 +1291,21 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
                 testIdPrefix="reply-composer-editor"
               />
 
-              <div className="row-actions" style={{ justifyContent: "flex-end" }}>
-                <button
+              <div className="flex justify-end">
+                <AppleButton
                   type="submit"
-                  className="btn btn-primary"
+                  variant="primary"
+                  size="md"
                   disabled={postingReply || !replyDraft.trim()}
                   data-testid="reply-composer-submit"
                 >
-                  {postingReply ? "Posting..." : "Post Reply"}
-                </button>
+                  {postingReply ? "正在提交..." : "发表回复"}
+                </AppleButton>
               </div>
             </form>
           )}
         </div>
-      </section>
-    </div>
+      </AppleCard>
+    </motion.div>
   );
 }

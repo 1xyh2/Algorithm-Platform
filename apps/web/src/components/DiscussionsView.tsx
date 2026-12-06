@@ -1,12 +1,29 @@
 "use client";
 
+import { AnimatePresence, motion } from "motion/react";
+import {
+  ArrowUp,
+  Building2,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Lock,
+  MessageSquare,
+  Pin,
+  Plus,
+  Search,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
 import { ModerationLogsDrawer } from "@/components/ModerationLogsDrawer";
-import { ApiClientError, isAbortError } from "@/lib/api-client";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { ApiClientError, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   createDiscussion,
   fetchDiscussionClasses,
@@ -28,11 +45,42 @@ import {
 import { hasRoleAtLeast } from "@/lib/types";
 import { useDiscussionRefresh } from "@/lib/use-discussion-refresh";
 
-import "./discussions.css";
-
 interface LoadedDiscussionsState {
   scopeKey: string;
   data: DiscussionThreadListResponse;
+}
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13.5px] text-[var(--apple-ink)] placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:outline-none transition-colors";
+
+const SCOPE_TABS: readonly { id: DiscussionScopeFilter; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "org_forum", label: "机构论坛" },
+  { id: "problem", label: "题目讨论" },
+];
+
+function categoryBadgeTone(
+  tone: "qa" | "solution" | "share" | "announcement",
+): "blue" | "green" | "purple" | "orange" {
+  if (tone === "solution") return "green";
+  if (tone === "share") return "purple";
+  if (tone === "announcement") return "orange";
+  return "blue";
+}
+
+function localizeDiscussionError(err: unknown, fallback: string): string {
+  if (err instanceof ApiClientError) {
+    if (err.code === "EXAM_MODE_ACTIVE") {
+      return "考试模式进行中，讨论区暂已禁用";
+    }
+    if (err.code === "UGC_RAW_HTML_FORBIDDEN") {
+      return "内容不支持原始网页标签，请使用标准排版语法";
+    }
+    if (err.code === "PROBLEM_NOT_FOUND") {
+      return "未找到对应题目编号";
+    }
+  }
+  return getLocalizedApiError(err, fallback);
 }
 
 export function DiscussionsView() {
@@ -79,6 +127,17 @@ export function DiscussionsView() {
   const controllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    if (!createOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !creating) {
+        setCreateOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [createOpen, creating]);
+
+  useEffect(() => {
     if ((isSuperAdmin && loadingOrgs) || switchingOrg || needsActingOrg) {
       setClasses([]);
       return;
@@ -98,76 +157,79 @@ export function DiscussionsView() {
     return () => controller.abort();
   }, [isSuperAdmin, loadingOrgs, needsActingOrg, switchingOrg, targetOrgId]);
 
-  const loadDiscussions = useCallback(async (background = false) => {
-    if ((isSuperAdmin && loadingOrgs) || switchingOrg) {
-      return;
-    }
-    if (needsActingOrg) {
-      setLoaded(null);
-      setLoading(false);
-      setError(null);
-      setExamLocked(false);
-      return;
-    }
-
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    const seq = ++reqSeqRef.current;
-
-    if (!background) setLoading(true);
-    try {
-      const data = await fetchDiscussions(
-        {
-          scope_type: scopeTab,
-          class_id: classId ? Number(classId) : undefined,
-          category,
-          q: appliedSearch || undefined,
-          sort,
-          include_deleted: isAdmin ? includeDeleted : false,
-          page,
-          page_size: 20,
-        },
-        targetOrgId,
-        controller.signal,
-      );
-      if (seq === reqSeqRef.current && !controller.signal.aborted) {
-        setExamLocked(false);
-        setError(null);
-        setLoaded({ scopeKey, data });
-      }
-    } catch (err: unknown) {
-      if (seq !== reqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
+  const loadDiscussions = useCallback(
+    async (background = false) => {
+      if ((isSuperAdmin && loadingOrgs) || switchingOrg) {
         return;
       }
-      setLoaded(null);
-      if (err instanceof ApiClientError && err.code === "EXAM_MODE_ACTIVE") {
-        setExamLocked(true);
-        setError(err.message);
-      } else {
-        setError(err instanceof Error ? err.message : "Failed to load discussions");
-      }
-    } finally {
-      if (seq === reqSeqRef.current) {
+      if (needsActingOrg) {
+        setLoaded(null);
         setLoading(false);
+        setError(null);
+        setExamLocked(false);
+        return;
       }
-    }
-  }, [
-    appliedSearch,
-    category,
-    classId,
-    includeDeleted,
-    isAdmin,
-    isSuperAdmin,
-    loadingOrgs,
-    needsActingOrg,
-    page,
-    scopeKey,
-    scopeTab,
-    sort,
-    switchingOrg,
-    targetOrgId,
-  ]);
+
+      controllerRef.current?.abort();
+      const controller = new AbortController();
+      controllerRef.current = controller;
+      const seq = ++reqSeqRef.current;
+
+      if (!background) setLoading(true);
+      try {
+        const data = await fetchDiscussions(
+          {
+            scope_type: scopeTab,
+            class_id: classId ? Number(classId) : undefined,
+            category,
+            q: appliedSearch || undefined,
+            sort,
+            include_deleted: isAdmin ? includeDeleted : false,
+            page,
+            page_size: 20,
+          },
+          targetOrgId,
+          controller.signal,
+        );
+        if (seq === reqSeqRef.current && !controller.signal.aborted) {
+          setExamLocked(false);
+          setError(null);
+          setLoaded({ scopeKey, data });
+        }
+      } catch (err: unknown) {
+        if (seq !== reqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
+          return;
+        }
+        setLoaded(null);
+        if (err instanceof ApiClientError && err.code === "EXAM_MODE_ACTIVE") {
+          setExamLocked(true);
+          setError(localizeDiscussionError(err, "考试模式进行中，讨论区暂已禁用"));
+        } else {
+          setError(localizeDiscussionError(err, "加载讨论列表失败"));
+        }
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [
+      appliedSearch,
+      category,
+      classId,
+      includeDeleted,
+      isAdmin,
+      isSuperAdmin,
+      loadingOrgs,
+      needsActingOrg,
+      page,
+      scopeKey,
+      scopeTab,
+      sort,
+      switchingOrg,
+      targetOrgId,
+    ],
+  );
 
   useEffect(() => {
     void loadDiscussions();
@@ -206,7 +268,7 @@ export function DiscussionsView() {
         setLoaded(null);
         await loadDiscussions();
       }
-      setError(err instanceof Error ? err.message : "Failed to update upvote");
+      setError(localizeDiscussionError(err, "更新赞同状态失败"));
     }
   };
 
@@ -248,11 +310,7 @@ export function DiscussionsView() {
       setPage(1);
       await loadDiscussions();
     } catch (err: unknown) {
-      setCreateError(
-        err instanceof ApiClientError || err instanceof Error
-          ? err.message
-          : "Failed to create discussion",
-      );
+      setCreateError(localizeDiscussionError(err, "发布讨论失败"));
     } finally {
       setCreating(false);
     }
@@ -265,108 +323,193 @@ export function DiscussionsView() {
     : 1;
 
   return (
-    <div className="app-main disc-page" data-testid="discussions-view">
-      <div className="disc-header">
-        <div>
-          <h1 className="page-title" style={{ marginBottom: 4 }}>
-            Discussions
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+      data-testid="discussions-view"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+            <MessageSquare className="h-5 w-5" strokeWidth={1.8} />
+          </span>
+          <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+            讨论区
           </h1>
-          <p className="page-subtitle" style={{ margin: 0 }}>
-            Organization-isolated forum threads, class Q&amp;A, announcements, and problem discussions.
-          </p>
         </div>
-        <div className="row-actions">
+        <div className="flex flex-wrap items-center gap-2">
           {isTeacherOrAbove && !needsActingOrg ? (
-            <button
-              type="button"
-              className="btn"
+            <AppleButton
+              variant="secondary"
+              size="md"
               data-testid="open-moderation-logs-btn"
               onClick={() => setModLogsOpen(true)}
             >
-              Moderation Logs
-            </button>
+              <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
+              <span>管理日志</span>
+            </AppleButton>
           ) : null}
           {!examLocked && !needsActingOrg ? (
-            <button
-              type="button"
-              className="btn btn-primary"
+            <AppleButton
+              variant="primary"
+              size="md"
               data-testid="new-discussion-btn"
               onClick={() => {
                 setCreateError(null);
                 setCreateOpen(true);
               }}
             >
-              + New Discussion
-            </button>
+              <Plus className="h-4 w-4" strokeWidth={2} />
+              <span>发起讨论</span>
+            </AppleButton>
           ) : null}
         </div>
       </div>
 
       {needsActingOrg ? (
-        <div className="card" data-testid="discussions-needs-org">
-          <p className="muted-note">
-            Select an Acting Organization in the top bar to browse or moderate its discussions.
-          </p>
-        </div>
+        <AppleCard data-testid="discussions-needs-org">
+          <div
+            data-ui-state="empty"
+            className="flex items-center gap-3 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+          >
+            <Building2 className="h-5 w-5 shrink-0 text-[var(--apple-blue)]" strokeWidth={1.8} />
+            <span>请先在顶部切换所属机构，再浏览或管理讨论区。</span>
+          </div>
+        </AppleCard>
       ) : examLocked ? (
-        <div className="card error-card" data-testid="discussions-exam-locked">
-          <h2 className="section-heading" style={{ marginTop: 0 }}>
-            Exam Mode Active
-          </h2>
-          <p className="muted-note">{error ?? "Discussions are disabled during an active Exam Mode contest."}</p>
-        </div>
+        <AppleCard data-testid="discussions-exam-locked" className="mx-auto max-w-lg">
+          <div className="flex flex-col items-start gap-4">
+            <div className="flex items-center gap-2.5 text-[var(--apple-orange)]">
+              <Lock className="h-5 w-5" strokeWidth={1.8} />
+              <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
+                考试模式进行中
+              </h2>
+            </div>
+            <p role="alert" className="text-[14px] text-[var(--apple-ink-secondary)]">
+              {error ?? "考试模式期间讨论区暂已禁用。"}
+            </p>
+            <Link
+              href="/contests"
+              className="inline-flex h-9 items-center rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
+            >
+              返回比赛
+            </Link>
+          </div>
+        </AppleCard>
       ) : (
         <>
-          <div className="card">
-            <div className="disc-scope-tabs" role="tablist" aria-label="Discussion scope">
-              {(
-                [
-                  { id: "all", label: "All" },
-                  { id: "org_forum", label: "Org Forum" },
-                  { id: "problem", label: "Problem Discussions" },
-                ] as const
-              ).map((tab) => (
+          <AppleCard className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div
+                role="tablist"
+                aria-label="讨论范围"
+                className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
+              >
+                {SCOPE_TABS.map((tab) => {
+                  const active = scopeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`disc-scope-tab-${tab.id}`}
+                      onClick={() => {
+                        setScopeTab(tab.id);
+                        if (tab.id === "problem") {
+                          setClassId("");
+                        }
+                        setPage(1);
+                      }}
+                      className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? "text-[var(--apple-ink)]"
+                          : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                      }`}
+                    >
+                      {active ? (
+                        <motion.span
+                          layoutId="disc-scope-pill"
+                          transition={APPLE_SPRING_SNAPPY}
+                          className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                        />
+                      ) : null}
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="快捷分类筛选">
                 <button
-                  key={tab.id}
                   type="button"
-                  role="tab"
-                  aria-selected={scopeTab === tab.id}
-                  data-testid={`disc-scope-tab-${tab.id}`}
-                  className={`btn btn-sm ${scopeTab === tab.id ? "btn-primary" : ""}`}
                   onClick={() => {
-                    setScopeTab(tab.id);
-                    if (tab.id === "problem") {
-                      setClassId("");
-                    }
+                    setCategory("");
                     setPage(1);
                   }}
+                  className={`cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
+                    category === ""
+                      ? "bg-[var(--apple-ink)] text-[var(--apple-surface)]"
+                      : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                  }`}
                 >
-                  {tab.label}
+                  全部
                 </button>
-              ))}
+                {DISCUSSION_CATEGORY_ORDER.map((cat) => {
+                  const active = category === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => {
+                        setCategory(active ? "" : cat);
+                        setPage(1);
+                      }}
+                      className={`cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
+                        active
+                          ? "bg-[var(--apple-blue-solid)] text-white hover:bg-[var(--apple-blue-solid-hover)]"
+                          : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                      }`}
+                    >
+                      {DISCUSSION_CATEGORY_META[cat].label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <form
-              className="disc-filter-bar"
-              style={{ marginTop: 12 }}
               onSubmit={handleFilterSubmit}
+              className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end"
             >
-              <label className="field" style={{ margin: 0 }}>
-                <span>Search (Chinese / English)</span>
-                <input
-                  type="search"
-                  className="input"
-                  placeholder="e.g. 线段树, Dijkstra, DP"
-                  data-testid="disc-search-input"
-                  value={searchInput}
-                  onChange={(event) => setSearchInput(event.target.value)}
-                />
+              <label className="block space-y-1.5 lg:col-span-4">
+                <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                  关键词搜索
+                </span>
+                <div className="relative">
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--apple-ink-tertiary)]"
+                    strokeWidth={1.8}
+                  />
+                  <input
+                    type="search"
+                    className={`${INPUT_CLASS} pl-9`}
+                    placeholder="搜索线段树、并查集、题号或正文..."
+                    data-testid="disc-search-input"
+                    value={searchInput}
+                    onChange={(event) => setSearchInput(event.target.value)}
+                  />
+                </div>
               </label>
 
-              <label className="field" style={{ margin: 0 }}>
-                <span>Class</span>
+              <label className="block space-y-1.5 lg:col-span-2">
+                <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                  班级
+                </span>
                 <select
-                  className="select"
+                  className={INPUT_CLASS}
                   data-testid="disc-class-filter"
                   value={classId}
                   disabled={scopeTab === "problem"}
@@ -375,7 +518,7 @@ export function DiscussionsView() {
                     setPage(1);
                   }}
                 >
-                  <option value="">All Classes</option>
+                  <option value="">全部班级</option>
                   {classes.map((cls) => (
                     <option key={cls.id} value={String(cls.id)}>
                       {cls.name}
@@ -384,10 +527,12 @@ export function DiscussionsView() {
                 </select>
               </label>
 
-              <label className="field" style={{ margin: 0 }}>
-                <span>Category</span>
+              <label className="block space-y-1.5 lg:col-span-2">
+                <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                  分类
+                </span>
                 <select
-                  className="select"
+                  className={INPUT_CLASS}
                   data-testid="disc-category-filter"
                   value={category}
                   onChange={(event) => {
@@ -395,7 +540,7 @@ export function DiscussionsView() {
                     setPage(1);
                   }}
                 >
-                  <option value="">All Categories</option>
+                  <option value="">全部分类</option>
                   {DISCUSSION_CATEGORY_ORDER.map((cat) => (
                     <option key={cat} value={cat}>
                       {DISCUSSION_CATEGORY_META[cat].label}
@@ -404,10 +549,12 @@ export function DiscussionsView() {
                 </select>
               </label>
 
-              <label className="field" style={{ margin: 0 }}>
-                <span>Sort</span>
+              <label className="block space-y-1.5 lg:col-span-2">
+                <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                  排序
+                </span>
                 <select
-                  className="select"
+                  className={INPUT_CLASS}
                   data-testid="disc-sort-select"
                   value={sort}
                   onChange={(event) => {
@@ -415,22 +562,31 @@ export function DiscussionsView() {
                     setPage(1);
                   }}
                 >
-                  <option value="activity">Recent Activity</option>
-                  <option value="newest">Newest</option>
-                  <option value="upvotes">Most Upvoted</option>
+                  <option value="activity">最近活跃</option>
+                  <option value="newest">最新发布</option>
+                  <option value="upvotes">最多赞同</option>
                 </select>
               </label>
 
-              <button type="submit" className="btn btn-primary" data-testid="disc-search-submit">
-                Search
-              </button>
+              <div className="lg:col-span-2">
+                <AppleButton
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  fullWidth
+                  data-testid="disc-search-submit"
+                >
+                  搜索
+                </AppleButton>
+              </div>
             </form>
 
             {isAdmin ? (
-              <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
-                <label className="row-actions" style={{ gap: 6, fontSize: 13, cursor: "pointer" }}>
+              <div className="border-t border-[var(--apple-glass-border)] pt-3">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-[var(--apple-ink)]">
                   <input
                     type="checkbox"
+                    className="h-4 w-4 rounded accent-[var(--apple-blue)]"
                     checked={includeDeleted}
                     data-testid="disc-include-deleted-toggle"
                     onChange={(event) => {
@@ -438,99 +594,153 @@ export function DiscussionsView() {
                       setPage(1);
                     }}
                   />
-                  <span>Include soft-deleted threads (Admin)</span>
+                  <span>包含已删除讨论</span>
                 </label>
               </div>
             ) : null}
-          </div>
+          </AppleCard>
 
           {error ? (
-            <div className="alert alert-danger" role="alert" data-testid="discussions-error">
+            <div
+              role="alert"
+              data-testid="discussions-error"
+              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
+            >
               {error}
             </div>
           ) : null}
 
           {loading && !currentData ? (
-            <div className="card">
-              <p className="muted-note">Loading discussions...</p>
-            </div>
+            <AppleCard>
+              <div className="py-8 text-center text-[14px] text-[var(--apple-ink-secondary)]">
+                正在加载讨论区...
+              </div>
+            </AppleCard>
           ) : !currentData || currentData.items.length === 0 ? (
-            <div className="card" data-testid="discussions-empty">
-              <p className="muted-note">No discussion threads match the current filters.</p>
-            </div>
+            <AppleCard data-testid="discussions-empty">
+              <div
+                data-ui-state="empty"
+                className="flex flex-col items-center justify-center gap-3 py-10 text-center"
+              >
+                <MessageSquare
+                  className="h-8 w-8 text-[var(--apple-ink-tertiary)]"
+                  strokeWidth={1.6}
+                />
+                <div className="text-[14px] font-medium text-[var(--apple-ink-secondary)]">
+                  暂无符合条件的讨论
+                </div>
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setCreateError(null);
+                    setCreateOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>发起首篇讨论</span>
+                </AppleButton>
+              </div>
+            </AppleCard>
           ) : (
-            <div className="disc-list" data-testid="discussions-list">
+            <div className="space-y-3" data-testid="discussions-list">
               {currentData.items.map((thread) => {
                 const catMeta = DISCUSSION_CATEGORY_META[thread.category];
                 return (
                   <article
                     key={thread.id}
-                    className={`disc-card ${thread.is_pinned ? "pinned" : ""} ${thread.deleted_at ? "deleted" : ""}`}
                     data-testid={`discussion-card-${thread.id}`}
+                    className={`rounded-[22px] border p-5 transition-shadow hover:shadow-[var(--apple-shadow-card)] ${
+                      thread.deleted_at
+                        ? "border-[var(--apple-red)]/30 bg-[var(--apple-red-soft)]/50"
+                        : thread.is_pinned
+                          ? "border-[var(--apple-blue)]/30 bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                          : "border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                    }`}
                   >
-                    <div className="disc-card-head">
-                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0 flex-1 space-y-2">
                         <Link
                           href={`/discussions/${thread.id}`}
-                          className="disc-card-title"
                           data-testid={`discussion-link-${thread.id}`}
+                          className="block text-[16.5px] font-semibold text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
                         >
                           {thread.title}
                         </Link>
-                        <div className="disc-badges">
+
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {thread.is_pinned ? (
-                            <span className="disc-badge pinned" data-testid={`discussion-pinned-${thread.id}`}>
-                              Pinned
-                            </span>
+                            <AppleBadge tone="orange" data-testid={`discussion-pinned-${thread.id}`}>
+                              <Pin className="h-3 w-3" strokeWidth={2} />
+                              <span>置顶</span>
+                            </AppleBadge>
                           ) : null}
-                          <span className={`disc-badge ${catMeta.tone}`}>{catMeta.label}</span>
+                          <AppleBadge tone={categoryBadgeTone(catMeta.tone)}>
+                            {catMeta.label}
+                          </AppleBadge>
                           {thread.problem ? (
                             <Link
                               href={`/problems/${thread.problem.problem_code}`}
-                              className="disc-badge"
+                              className="inline-flex items-center rounded-full bg-[var(--apple-surface-secondary)] px-2.5 py-0.5 font-mono text-[12px] font-medium text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
                             >
                               {thread.problem.problem_code} · {thread.problem.title}
                             </Link>
                           ) : null}
                           {thread.classroom ? (
-                            <span className="disc-badge">Class: {thread.classroom.name}</span>
+                            <AppleBadge tone="neutral">班级：{thread.classroom.name}</AppleBadge>
                           ) : null}
                           {thread.accepted_reply_id ? (
-                            <span className="disc-badge accepted">Accepted Answer</span>
+                            <AppleBadge tone="green">
+                              <CheckCircle2 className="h-3 w-3" strokeWidth={2} />
+                              <span>已采纳</span>
+                            </AppleBadge>
                           ) : null}
                           {thread.is_locked ? (
-                            <span className="disc-badge locked">Locked</span>
+                            <AppleBadge tone="orange">
+                              <Lock className="h-3 w-3" strokeWidth={2} />
+                              <span>已锁定</span>
+                            </AppleBadge>
                           ) : null}
                           {thread.locked_by_active_contest ? (
-                            <span className="disc-badge locked">Contest Auto-Locked (Students)</span>
+                            <AppleBadge tone="orange">比赛期间自动锁定</AppleBadge>
                           ) : null}
-                          {thread.deleted_at ? (
-                            <span className="disc-badge danger">Deleted</span>
-                          ) : null}
+                          {thread.deleted_at ? <AppleBadge tone="red">已删除</AppleBadge> : null}
                         </div>
                       </div>
 
                       {!thread.deleted_at ? (
                         <button
                           type="button"
-                          className={`btn btn-sm ${thread.my_upvoted ? "btn-primary" : ""}`}
                           data-testid={`discussion-upvote-${thread.id}`}
                           onClick={() => void handleUpvoteToggle(thread.id, thread.my_upvoted)}
+                          className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium apple-tabular transition-colors ${
+                            thread.my_upvoted
+                              ? "bg-[var(--apple-blue-solid)] text-white hover:bg-[var(--apple-blue-solid-hover)]"
+                              : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                          }`}
                         >
-                          ▲ {thread.upvote_count}
+                          <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.2} />
+                          <span>{thread.upvote_count}</span>
                         </button>
                       ) : null}
                     </div>
 
-                    <p className="disc-excerpt">{thread.content_excerpt}</p>
+                    {thread.content_excerpt ? (
+                      <p className="mt-2.5 line-clamp-2 text-[13.5px] leading-relaxed text-[var(--apple-ink-secondary)]">
+                        {thread.content_excerpt}
+                      </p>
+                    ) : null}
 
-                    <div className="disc-meta-row">
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--apple-glass-border)] pt-2.5 text-[12.5px] text-[var(--apple-ink-secondary)]">
                       <span>
-                        By <strong>{thread.author.display_name}</strong> (@{thread.author.username})
+                        <strong className="font-medium text-[var(--apple-ink)]">
+                          {thread.author.display_name}
+                        </strong>{" "}
+                        (@{thread.author.username})
                       </span>
-                      <span>
-                        {thread.reply_count} {thread.reply_count === 1 ? "reply" : "replies"} ·
-                        Active {new Date(thread.last_activity_at).toLocaleString()}
+                      <span className="apple-tabular">
+                        {thread.reply_count} 条回复 · 活跃于{" "}
+                        {new Date(thread.last_activity_at).toLocaleString("zh-CN")}
                       </span>
                     </div>
                   </article>
@@ -540,165 +750,212 @@ export function DiscussionsView() {
           )}
 
           {currentData && totalPages > 1 ? (
-            <div className="row-actions" style={{ justifyContent: "space-between" }}>
-              <span className="muted-note">
-                Page {currentData.page} of {totalPages} ({currentData.total} threads)
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <span className="apple-tabular text-[13px] text-[var(--apple-ink-secondary)]">
+                第 {currentData.page} / {totalPages} 页 · 共 {currentData.total} 篇讨论
               </span>
-              <div className="row-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm"
+              <div className="flex items-center gap-2">
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                 >
-                  Previous
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
+                  <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>上一页</span>
+                </AppleButton>
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
                   disabled={page >= totalPages}
                   onClick={() => setPage((p) => p + 1)}
                 >
-                  Next
-                </button>
+                  <span>下一页</span>
+                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </AppleButton>
               </div>
             </div>
           ) : null}
         </>
       )}
 
-      {createOpen ? (
-        <div
-          className="disc-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="New Discussion Thread"
-          data-testid="create-discussion-modal"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) {
-              setCreateOpen(false);
-            }
-          }}
-        >
-          <form className="disc-modal" onSubmit={handleCreateSubmit}>
-            <div className="card-header-row">
-              <h2 className="section-heading" style={{ margin: 0 }}>
-                New Discussion Thread
-              </h2>
-              <button type="button" className="btn btn-sm" onClick={() => setCreateOpen(false)}>
-                Close
-              </button>
-            </div>
-
-            {createError ? (
-              <div className="alert alert-danger" role="alert" data-testid="create-discussion-error">
-                {createError}
-              </div>
-            ) : null}
-
-            <div className="row-actions" style={{ gap: 12, flexWrap: "wrap" }}>
-              <label className="field" style={{ flex: 1, minWidth: 160, margin: 0 }}>
-                <span>Scope</span>
-                <select
-                  className="select"
-                  data-testid="create-disc-scope"
-                  value={createScope}
-                  onChange={(event) => setCreateScope(event.target.value as DiscussionScopeType)}
+      <AnimatePresence>
+        {createOpen ? (
+          <motion.div
+            key="create-discussion-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="发起新讨论"
+            data-testid="create-discussion-modal"
+            onClick={(event) => {
+              if (event.target === event.currentTarget && !creating) {
+                setCreateOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          >
+            <motion.form
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              transition={APPLE_SPRING_DEFAULT}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleCreateSubmit}
+              className="apple-glass-thick flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-[26px] border shadow-[var(--apple-shadow-float)]"
+            >
+              <div className="flex items-center justify-between border-b border-[var(--apple-glass-border)] px-6 py-4">
+                <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
+                  发起新讨论
+                </h2>
+                <AppleButton
+                  variant="ghost"
+                  size="sm"
+                  aria-label="关闭弹窗"
+                  disabled={creating}
+                  onClick={() => setCreateOpen(false)}
                 >
-                  <option value="org_forum">Org Forum</option>
-                  <option value="problem">Problem Discussion</option>
-                </select>
-              </label>
+                  <X className="h-4 w-4" strokeWidth={1.8} />
+                  <span>关闭</span>
+                </AppleButton>
+              </div>
 
-              {createScope === "problem" ? (
-                <label className="field" style={{ flex: 1, minWidth: 160, margin: 0 }}>
-                  <span>Problem Code</span>
+              <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+                {createError ? (
+                  <div
+                    role="alert"
+                    data-testid="create-discussion-error"
+                    className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
+                  >
+                    {createError}
+                  </div>
+                ) : null}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="block space-y-1.5">
+                    <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                      讨论范围
+                    </span>
+                    <select
+                      className={INPUT_CLASS}
+                      data-testid="create-disc-scope"
+                      value={createScope}
+                      onChange={(event) => setCreateScope(event.target.value as DiscussionScopeType)}
+                    >
+                      <option value="org_forum">机构论坛</option>
+                      <option value="problem">题目讨论</option>
+                    </select>
+                  </label>
+
+                  {createScope === "problem" ? (
+                    <label className="block space-y-1.5">
+                      <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                        题目编号
+                      </span>
+                      <input
+                        type="text"
+                        className={`${INPUT_CLASS} font-mono`}
+                        placeholder="如 P1001"
+                        data-testid="create-disc-problem-code"
+                        value={createProblemCode}
+                        onChange={(event) => setCreateProblemCode(event.target.value)}
+                      />
+                    </label>
+                  ) : (
+                    <label className="block space-y-1.5">
+                      <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                        所属班级（可选）
+                      </span>
+                      <select
+                        className={INPUT_CLASS}
+                        data-testid="create-disc-class"
+                        value={createClassId}
+                        onChange={(event) => setCreateClassId(event.target.value)}
+                      >
+                        <option value="">全机构可见</option>
+                        {classes.map((cls) => (
+                          <option key={cls.id} value={String(cls.id)}>
+                            {cls.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  <label className="block space-y-1.5">
+                    <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                      分类
+                    </span>
+                    <select
+                      className={INPUT_CLASS}
+                      data-testid="create-disc-category"
+                      value={createCategory}
+                      onChange={(event) =>
+                        setCreateCategory(event.target.value as DiscussionCategory)
+                      }
+                    >
+                      {allowedCreateCategories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {DISCUSSION_CATEGORY_META[cat].label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="block space-y-1.5">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    标题
+                  </span>
                   <input
                     type="text"
-                    className="input"
-                    placeholder="e.g. P1001"
-                    data-testid="create-disc-problem-code"
-                    value={createProblemCode}
-                    onChange={(event) => setCreateProblemCode(event.target.value)}
+                    className={INPUT_CLASS}
+                    maxLength={200}
+                    placeholder="概括你的问题、题解思路或通知主题..."
+                    data-testid="create-disc-title"
+                    value={createTitle}
+                    onChange={(event) => setCreateTitle(event.target.value)}
                   />
                 </label>
-              ) : (
-                <label className="field" style={{ flex: 1, minWidth: 160, margin: 0 }}>
-                  <span>Class Scope (Optional)</span>
-                  <select
-                    className="select"
-                    data-testid="create-disc-class"
-                    value={createClassId}
-                    onChange={(event) => setCreateClassId(event.target.value)}
-                  >
-                    <option value="">Organization-wide</option>
-                    {classes.map((cls) => (
-                      <option key={cls.id} value={String(cls.id)}>
-                        {cls.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
 
-              <label className="field" style={{ flex: 1, minWidth: 160, margin: 0 }}>
-                <span>Category</span>
-                <select
-                  className="select"
-                  data-testid="create-disc-category"
-                  value={createCategory}
-                  onChange={(event) => setCreateCategory(event.target.value as DiscussionCategory)}
+                <MarkdownLatexEditor
+                  id="create-discussion-content"
+                  label="讨论内容（支持数学公式与粘贴上传图片）"
+                  value={createContent}
+                  onChange={setCreateContent}
+                  rows={8}
+                  allowImageUpload
+                  allowExternalImages={false}
+                  actingOrgId={targetOrgId}
+                  testIdPrefix="create-disc-editor"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-[var(--apple-glass-border)] px-6 py-4">
+                <AppleButton
+                  variant="secondary"
+                  size="md"
+                  disabled={creating}
+                  onClick={() => setCreateOpen(false)}
                 >
-                  {allowedCreateCategories.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {DISCUSSION_CATEGORY_META[cat].label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            <label className="field" style={{ margin: 0 }}>
-              <span>Title</span>
-              <input
-                type="text"
-                className="input"
-                maxLength={200}
-                placeholder="Summarize your question, solution, or announcement..."
-                data-testid="create-disc-title"
-                value={createTitle}
-                onChange={(event) => setCreateTitle(event.target.value)}
-              />
-            </label>
-
-            <MarkdownLatexEditor
-              id="create-discussion-content"
-              label="Content (Markdown + LaTeX; paste or drop PNG/JPEG/WebP/GIF images)"
-              value={createContent}
-              onChange={setCreateContent}
-              rows={8}
-              allowImageUpload
-              allowExternalImages={false}
-              actingOrgId={targetOrgId}
-              testIdPrefix="create-disc-editor"
-            />
-
-            <div className="row-actions" style={{ justifyContent: "flex-end" }}>
-              <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={creating}
-                data-testid="create-disc-submit"
-              >
-                {creating ? "Publishing..." : "Publish Thread"}
-              </button>
-            </div>
-          </form>
-        </div>
-      ) : null}
+                  取消
+                </AppleButton>
+                <AppleButton
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  disabled={creating}
+                  data-testid="create-disc-submit"
+                >
+                  {creating ? "正在发布..." : "发布讨论"}
+                </AppleButton>
+              </div>
+            </motion.form>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       <ModerationLogsDrawer
         open={modLogsOpen}
@@ -707,6 +964,6 @@ export function DiscussionsView() {
         actingOrgId={targetOrgId}
         onRestored={() => void loadDiscussions()}
       />
-    </div>
+    </motion.div>
   );
 }

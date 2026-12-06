@@ -206,41 +206,41 @@ export function validateClientAvatarUrl(raw: string): string | null {
     return null;
   }
   if (cleaned.length > PROFILE_AVATAR_URL_MAX_LENGTH) {
-    return `Avatar URL must be at most ${PROFILE_AVATAR_URL_MAX_LENGTH} characters.`;
+    return `头像链接长度不能超过 ${PROFILE_AVATAR_URL_MAX_LENGTH} 个字符。`;
   }
   if (CONTROL_OR_SPACE_RE.test(cleaned)) {
-    return "Avatar URL cannot contain whitespace or control characters.";
+    return "头像链接不能包含空格或控制字符。";
   }
   if (cleaned.startsWith("/")) {
     if (cleaned.startsWith("//") || cleaned.includes("..") || cleaned.includes("\\")) {
-      return "Relative avatar URL must point to /api/v1/assets/...";
+      return "站内头像链接格式无效。";
     }
     if (!SAFE_ASSET_PATH_RE.test(cleaned)) {
-      return "Relative avatar URL must point to /api/v1/assets/...";
+      return "站内头像链接格式无效。";
     }
     return null;
   }
   try {
     const parsed = new URL(cleaned);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return "Avatar URL must use http://, https://, or /api/v1/assets/...";
+      return "头像链接仅支持标准网页图片地址或站内资源路径。";
     }
     if (!parsed.hostname || parsed.username || parsed.password) {
-      return "Avatar URL must include a valid host without embedded credentials.";
+      return "头像链接须包含有效域名且不能附带凭据。";
     }
     return null;
   } catch {
-    return "Avatar URL must be a valid http(s) URL or /api/v1/assets/... path.";
+    return "请输入有效的头像图片链接。";
   }
 }
 
 export function validateClientBio(raw: string): string | null {
   const cleaned = raw.trim();
   if (BIO_CONTROL_RE.test(cleaned)) {
-    return "Bio cannot contain control characters.";
+    return "个人简介不能包含控制字符。";
   }
   if (cleaned.length > PROFILE_BIO_MAX_LENGTH) {
-    return `Bio must be at most ${PROFILE_BIO_MAX_LENGTH} characters.`;
+    return `个人简介不能超过 ${PROFILE_BIO_MAX_LENGTH} 个字符。`;
   }
   return null;
 }
@@ -352,12 +352,12 @@ export function formatContestPercentile(
   rankHidden: boolean,
 ): string {
   if (rankHidden) {
-    return "Hidden (Exam Mode)";
+    return "考试模式隐藏";
   }
   if (percentile === null || !Number.isFinite(percentile)) {
     return "—";
   }
-  return `Top ${percentile.toFixed(1)}%`;
+  return `前 ${percentile.toFixed(1)}%`;
 }
 
 export function computeProgressBarPercent(rate: number): number {
@@ -414,7 +414,7 @@ export function buildPercentileTrendChartModel(
   };
 
   const gridLines: PercentileTrendGridLine[] = [0, 25, 50, 75, 100].map((val) => ({
-    label: `Top ${val}%`,
+    label: `前 ${val}%`,
     value: val,
     y: yForPercentile(val),
   }));
