@@ -105,15 +105,15 @@ test("buildTemplateWorkspaceFilename sanitizes titles into valid workspace filen
 
 test("getTemplateBadgeLabel distinguishes Teacher Verified, Member Contribution, and Private", () => {
   assert.deepEqual(getTemplateBadgeLabel({ visibility: "org_shared", is_verified: true }), {
-    label: "Teacher Verified",
+    label: "教师认证",
     tone: "verified",
   });
   assert.deepEqual(getTemplateBadgeLabel({ visibility: "org_shared", is_verified: false }), {
-    label: "Member Contribution",
+    label: "成员共享",
     tone: "community",
   });
   assert.deepEqual(getTemplateBadgeLabel({ visibility: "private", is_verified: false }), {
-    label: "Private",
+    label: "私有",
     tone: "private",
   });
 });

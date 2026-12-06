@@ -65,7 +65,7 @@ test("a denied reply hides an open discussion until access returns", async ({ pa
     status: 403, json: { code: "THREAD_LOCKED", detail: "This thread is read-only" },
   }), { times: 1 });
   await page.getByTestId("reply-composer-submit").click();
-  await expect(page.getByText("This thread is read-only")).toBeVisible();
+  await expect(page.getByText("该讨论已锁定，暂不允许回复")).toBeVisible();
   await expect(content).toBeVisible();
   await draft.focus();
 
