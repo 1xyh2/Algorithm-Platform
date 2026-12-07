@@ -1,8 +1,14 @@
 "use client";
 
+import { motion } from "motion/react";
+import { Check, Copy, Download, KeyRound, X } from "lucide-react";
 import { useState } from "react";
 
-import { ROLE_LABELS, type CredentialReceiptItem } from "@/lib/types";
+import { AppleButton } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { consoleBadgeClass } from "@/lib/console-contrast";
+import { ROLE_LABELS_ZH } from "@/lib/navigation-spaces";
+import type { CredentialReceiptItem } from "@/lib/types";
 
 export interface ReceiptPayload {
   title: string;
@@ -43,76 +49,110 @@ export function CredentialReceiptPanel({ receipt, onDismiss }: CredentialReceipt
   };
 
   return (
-    <section
-      className="receipt-panel"
+    <motion.section
+      initial={{ opacity: 0, y: -8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_SNAPPY}
       role="status"
       aria-live="polite"
       data-testid="credential-receipt-panel"
+      className="rounded-[22px] border border-[#fed7aa] bg-[#fff3e0] p-5 shadow-[var(--apple-shadow-card)] dark:border-[#7c2d12] dark:bg-[#3d230a]"
     >
-      <div className="card-header-row" style={{ marginBottom: 6 }}>
-        <div>
-          <h2>{receipt.title}</h2>
-          <p className="muted-note" style={{ color: "#92400e" }}>
-            {receipt.subtitle ??
-              "Save these one-time temporary credentials now. Plaintext passwords are never stored and cannot be viewed again."}
-          </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[var(--apple-surface)] text-[#9a3412] shadow-[var(--apple-shadow-sm)] dark:text-[#fdba74]">
+            <KeyRound className="h-4 w-4" strokeWidth={1.8} />
+          </span>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                {receipt.title}
+              </h2>
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#fed7aa] bg-white px-2.5 py-0.5 text-[12px] font-medium whitespace-nowrap text-[#9a3412] dark:border-[#7c2d12] dark:bg-[#1c1c1e] dark:text-[#fdba74]">
+                仅展示一次
+              </span>
+            </div>
+            <p className="text-[13px] font-medium text-[#9a3412] dark:text-[#fdba74]">
+              {receipt.subtitle ?? "请立即保存或导出临时密码，关闭后无法再次查看明文。"}
+            </p>
+          </div>
         </div>
-        <div className="row-actions">
-          <button
-            type="button"
-            className="btn btn-sm"
+
+        <div className="flex flex-wrap items-center gap-2">
+          <AppleButton
+            variant="secondary"
+            size="sm"
             onClick={() => void handleCopy()}
             data-testid="receipt-copy-btn"
           >
-            {copied ? "Copied CSV" : "Copy CSV"}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-[#146c2e] dark:text-[#6ee7b7]" strokeWidth={1.8} />
+            ) : (
+              <Copy className="h-3.5 w-3.5" strokeWidth={1.8} />
+            )}
+            <span>{copied ? "已复制" : "复制凭据"}</span>
+          </AppleButton>
+          <AppleButton
+            variant="primary"
+            size="sm"
             onClick={handleDownload}
             data-testid="receipt-download-btn"
           >
-            Download CSV
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
+            <Download className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>下载凭据</span>
+          </AppleButton>
+          <AppleButton
+            variant="ghost"
+            size="sm"
+            className="text-[#3a3a3c]! hover:bg-black/5! dark:text-[#e5e5ea]! dark:hover:bg-white/10!"
             onClick={onDismiss}
             data-testid="receipt-dismiss-btn"
           >
-            Dismiss
-          </button>
+            <X className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>关闭</span>
+          </AppleButton>
         </div>
       </div>
 
-      <div className="receipt-table-wrap">
-        <table className="data-table">
+      <div className="mt-4 overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]">
+        <table className="w-full border-collapse text-left text-[13px]">
           <thead>
-            <tr>
-              <th>Username</th>
-              <th>Display Name</th>
-              <th>Role</th>
-              <th>Temporary Password</th>
-              <th>First Login</th>
+            <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+              <th className="px-3.5 py-2.5">用户名</th>
+              <th className="px-3.5 py-2.5">姓名</th>
+              <th className="px-3.5 py-2.5">角色</th>
+              <th className="px-3.5 py-2.5">临时密码</th>
+              <th className="px-3.5 py-2.5">首次登录</th>
             </tr>
           </thead>
           <tbody>
             {receipt.items.map((item) => (
-              <tr key={`${item.user_id}-${item.username}`} data-testid={`receipt-row-${item.username}`}>
-                <td className="mono">{item.username}</td>
-                <td>{item.display_name}</td>
-                <td>{ROLE_LABELS[item.role]}</td>
-                <td className="mono" data-testid={`receipt-password-${item.username}`}>
+              <tr
+                key={`${item.user_id}-${item.username}`}
+                data-testid={`receipt-row-${item.username}`}
+                className="border-b border-[var(--apple-glass-border)] last:border-b-0"
+              >
+                <td className="px-3.5 py-3 font-mono font-medium text-[var(--apple-ink)]">
+                  {item.username}
+                </td>
+                <td className="px-3.5 py-3 text-[var(--apple-ink)]">{item.display_name}</td>
+                <td className="px-3.5 py-3">
+                  <span className={consoleBadgeClass("blue")}>{ROLE_LABELS_ZH[item.role]}</span>
+                </td>
+                <td
+                  className="apple-tabular select-all px-3.5 py-3 font-mono font-semibold text-[var(--apple-ink)]"
+                  data-testid={`receipt-password-${item.username}`}
+                >
                   {item.temporary_password}
                 </td>
-                <td>
-                  <span className="badge badge-warning">Must change password</span>
+                <td className="px-3.5 py-3">
+                  <span className={consoleBadgeClass("orange")}>须修改密码</span>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-    </section>
+    </motion.section>
   );
 }

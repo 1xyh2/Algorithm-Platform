@@ -1,28 +1,46 @@
 "use client";
 
-import { Building2 } from "lucide-react";
+import { motion } from "motion/react";
+import { Building2, Compass, ShieldCheck, Users } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
-  ApiClientError,
+  CONSOLE_BANNER_TONES,
+  CONSOLE_ICON_TONES,
+  consoleBadgeClass,
+} from "@/lib/console-contrast";
+import {
   fetchAdminContext,
   fetchOrgContext,
   fetchOrgMembers,
   fetchTeachContext,
+  getLocalizedApiError,
   isAbortError,
 } from "@/lib/api-client";
 import { localizeApiError } from "@/lib/error-messages-zh";
+import { ROLE_LABELS_ZH } from "@/lib/navigation-spaces";
 import {
-  ROLE_LABELS,
   hasRoleAtLeast,
   type AdminContextResponse,
   type OrgContextResponse,
   type TeachContextResponse,
   type UserSummary,
 } from "@/lib/types";
+
+function orgStatusMetaZh(status: string): { label: string; tone: "green" | "orange" | "red" } {
+  if (status === "active") return { label: "正常", tone: "green" };
+  if (status === "suspended") return { label: "已暂停", tone: "orange" };
+  return { label: "已归档", tone: "red" };
+}
+
+function userStatusMetaZh(status: string): { label: string; tone: "green" | "red" } {
+  if (status === "active") return { label: "正常", tone: "green" };
+  return { label: "已停用", tone: "red" };
+}
 
 export function ActingOrgRequiredCard({ scopeLabel: _scopeLabel }: { scopeLabel?: string }) {
   const { organizations, loadingOrgs, busy, error, enterOrg } = useActingOrg();
@@ -37,7 +55,9 @@ export function ActingOrgRequiredCard({ scopeLabel: _scopeLabel }: { scopeLabel?
   return (
     <AppleCard data-testid="acting-org-required-card" className="max-w-[560px]">
       <div className="mb-4 flex items-center gap-3">
-        <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+        <span
+          className={`inline-flex h-10 w-10 items-center justify-center rounded-2xl ${CONSOLE_ICON_TONES.orange}`}
+        >
           <Building2 className="h-5 w-5" strokeWidth={1.8} />
         </span>
         <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
@@ -48,7 +68,7 @@ export function ActingOrgRequiredCard({ scopeLabel: _scopeLabel }: { scopeLabel?
       {error ? (
         <div
           role="alert"
-          className="mb-4 rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-red)]"
+          className={`mb-4 rounded-2xl px-4 py-3 text-[13px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {localizeApiError(error, "切换机构视角失败")}
         </div>
@@ -99,60 +119,83 @@ export function DashboardView() {
   const { user, actingOrg } = useActingOrg();
 
   return (
-    <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Welcome, {user.display_name}</h1>
-          <p className="page-subtitle">
-            Signed in as <span className="mono">{user.username}</span> ({ROLE_LABELS[user.role]})
-            {user.org_name ? ` in ${user.org_name}` : " with platform scope"}.
-          </p>
-        </div>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+          {user.display_name} 的工作台
+        </h1>
+        <span className={consoleBadgeClass("blue")}>{ROLE_LABELS_ZH[user.role]}</span>
       </div>
 
-      <div className="card-grid">
-        <section className="card">
-          <div className="stat-label">Account Role</div>
-          <div className="stat-value">{ROLE_LABELS[user.role]}</div>
-          <div className="stat-meta">
-            Organization: {user.org_name ?? (actingOrg ? `${actingOrg.name} (Acting)` : "Platform")}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <AppleCard>
+          <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">账号角色</div>
+          <div className="mt-2 text-[22px] font-semibold text-[var(--apple-ink)]">
+            {ROLE_LABELS_ZH[user.role]}
           </div>
-        </section>
+          <div className="mt-1.5 text-[13px] text-[var(--apple-ink-secondary)]">
+            {user.org_name ?? (actingOrg ? `${actingOrg.name}（代管）` : "平台范围")}
+          </div>
+        </AppleCard>
 
-        <section className="card">
-          <div className="stat-label">Preferred Language</div>
-          <div className="stat-value mono">{user.preferred_language}</div>
-          <div className="stat-meta">Session authenticated via Redis HTTP-only cookie</div>
-        </section>
+        <AppleCard>
+          <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">默认编程语言</div>
+          <div className="mt-2 font-mono text-[22px] font-semibold text-[var(--apple-ink)]">
+            {user.preferred_language}
+          </div>
+          <div className="mt-1.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
+            {user.username}
+          </div>
+        </AppleCard>
 
-        <section className="card">
-          <div className="stat-label">Quick Navigation</div>
-          <div className="row-actions" style={{ marginTop: 12 }}>
-            <Link href="/problems" className="btn btn-primary btn-sm">
-              Problems
+        <AppleCard>
+          <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">快捷入口</div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Link
+              href="/problems"
+              className="inline-flex h-8 items-center rounded-full bg-[var(--apple-blue-solid)] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
+            >
+              题库
             </Link>
-            <Link href="/workspace" className="btn btn-sm">
-              Coding Workspace
+            <Link
+              href="/workspace"
+              className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
+            >
+              在线编程
             </Link>
             {hasRoleAtLeast(user.role, "teacher") ? (
-              <Link href="/teach" className="btn btn-sm">
-                Teaching
+              <Link
+                href="/teach"
+                className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
+              >
+                教学空间
               </Link>
             ) : null}
             {hasRoleAtLeast(user.role, "org_admin") ? (
-              <Link href="/org" className="btn btn-sm">
-                Org Admin
+              <Link
+                href="/org"
+                className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
+              >
+                机构管理
               </Link>
             ) : null}
             {user.role === "super_admin" ? (
-              <Link href="/admin" className="btn btn-sm">
-                Platform Admin
+              <Link
+                href="/admin"
+                className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
+              >
+                平台管理
               </Link>
             ) : null}
           </div>
-        </section>
+        </AppleCard>
       </div>
-    </div>
+    </motion.div>
   );
 }
 
@@ -208,7 +251,7 @@ export function TeachView({ section }: { section: string }) {
           return;
         }
         setLoaded(null);
-        setError(err instanceof ApiClientError ? err.message : "Failed to load teaching context");
+        setError(getLocalizedApiError(err, "教学上下文加载失败"));
         setLoading(false);
       });
 
@@ -223,53 +266,53 @@ export function TeachView({ section }: { section: string }) {
       : null;
 
   return (
-    <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Teaching · {section}</h1>
-          <p className="page-subtitle">
-            Classroom, problem authoring, and attendance workspace for Teachers and Org Admins.
-          </p>
-        </div>
-      </div>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+    >
+      <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+        教学空间 · {section}
+      </h1>
 
       {waitingForInitialOrg || switchingOrg ? (
-        <section className="card" data-testid="teach-context-loading">
-          Loading teaching context...
-        </section>
+        <AppleCard data-testid="teach-context-loading">正在加载教学上下文...</AppleCard>
       ) : needsActingOrg ? (
-        <ActingOrgRequiredCard scopeLabel="teaching endpoints" />
+        <ActingOrgRequiredCard />
       ) : error ? (
-        <div className="alert alert-danger" role="alert">
+        <div
+          role="alert"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
+        >
           {error}
         </div>
       ) : currentContext ? (
-        <div className="card-grid">
-          <section className="card">
-            <div className="stat-label">Active Organization</div>
-            <div className="stat-value">{currentContext.organization.name}</div>
-            <div className="stat-meta">
-              Slug: <span className="mono">{currentContext.organization.slug}</span> · Timezone:{" "}
-              {currentContext.organization.timezone}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <AppleCard>
+            <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">当前机构</div>
+            <div className="mt-2 text-[22px] font-semibold text-[var(--apple-ink)]">
+              {currentContext.organization.name}
             </div>
-          </section>
-          <section className="card">
-            <div className="stat-label">Actor Scope</div>
-            <div className="stat-value">{ROLE_LABELS[currentContext.actor_role]}</div>
-            <div className="stat-meta">
-              Actor ID: <span className="mono">{currentContext.actor_user_id}</span> ·{" "}
-              {currentContext.is_acting_org
-                ? "Acting via X-Acting-Org-Id"
-                : "Native organization scope"}
+            <div className="mt-1.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
+              {currentContext.organization.slug} · {currentContext.organization.timezone}
             </div>
-          </section>
+          </AppleCard>
+          <AppleCard>
+            <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">当前权限范围</div>
+            <div className="mt-2 text-[22px] font-semibold text-[var(--apple-ink)]">
+              {ROLE_LABELS_ZH[currentContext.actor_role]}
+            </div>
+            <div className="apple-tabular mt-1.5 text-[13px] text-[var(--apple-ink-secondary)]">
+              账号 #{currentContext.actor_user_id} ·{" "}
+              {currentContext.is_acting_org ? "机构代管视角" : "本机构视角"}
+            </div>
+          </AppleCard>
         </div>
       ) : (
-        <section className="card" data-testid="teach-context-loading">
-          Loading teaching context...
-        </section>
+        <AppleCard data-testid="teach-context-loading">正在加载教学上下文...</AppleCard>
       )}
-    </div>
+    </motion.div>
   );
 }
 
@@ -329,9 +372,7 @@ export function OrgView({ section }: { section: string }) {
           return;
         }
         setLoaded(null);
-        setError(
-          err instanceof ApiClientError ? err.message : "Failed to load organization context",
-        );
+        setError(getLocalizedApiError(err, "机构上下文加载失败"));
         setLoading(false);
       });
 
@@ -346,94 +387,116 @@ export function OrgView({ section }: { section: string }) {
       : null;
 
   return (
-    <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Organization Admin · {section}</h1>
-          <p className="page-subtitle">
-            Tenant-isolated roster and class administration for your organization.
-          </p>
-        </div>
-      </div>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+    >
+      <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+        机构管理 · {section}
+      </h1>
 
       {waitingForInitialOrg || switchingOrg ? (
-        <section className="card" data-testid="org-context-loading">
-          Loading organization context...
-        </section>
+        <AppleCard data-testid="org-context-loading">正在加载机构数据...</AppleCard>
       ) : needsActingOrg ? (
-        <ActingOrgRequiredCard scopeLabel="organization administration" />
+        <ActingOrgRequiredCard />
       ) : error ? (
-        <div className="alert alert-danger" role="alert">
+        <div
+          role="alert"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
+        >
           {error}
         </div>
       ) : currentData ? (
         <>
-          <div className="card-grid">
-            <section className="card">
-              <div className="stat-label">Organization</div>
-              <div className="stat-value">{currentData.context.organization.name}</div>
-              <div className="stat-meta">
-                ID: <span className="mono">{currentData.context.organization.id}</span> ·{" "}
-                <span className="mono">{currentData.context.organization.slug}</span>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <AppleCard>
+              <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">机构名称</div>
+              <div className="mt-2 text-[22px] font-semibold text-[var(--apple-ink)]">
+                {currentData.context.organization.name}
               </div>
-            </section>
-            <section className="card">
-              <div className="stat-label">Members</div>
-              <div className="stat-value">{currentData.context.member_count}</div>
-              <div className="stat-meta">
-                Strictly isolated to organization #{currentData.context.organization.id}
+              <div className="apple-tabular mt-1.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
+                ID {currentData.context.organization.id} · {currentData.context.organization.slug}
               </div>
-            </section>
-            <section className="card">
-              <div className="stat-label">Actor Attribution</div>
-              <div className="stat-value">#{currentData.context.actor_user_id}</div>
-              <div className="stat-meta">
-                {ROLE_LABELS[currentData.context.actor_role]}
-                {currentData.context.is_acting_org ? " (X-Acting-Org-Id active)" : ""}
+            </AppleCard>
+            <AppleCard>
+              <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">机构成员</div>
+              <div className="apple-tabular mt-2 text-[28px] font-semibold text-[var(--apple-ink)]">
+                {currentData.context.member_count}
               </div>
-            </section>
+            </AppleCard>
+            <AppleCard>
+              <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">当前操作者</div>
+              <div className="apple-tabular mt-2 text-[22px] font-semibold text-[var(--apple-ink)]">
+                #{currentData.context.actor_user_id}
+              </div>
+              <div className="mt-1.5 text-[13px] text-[var(--apple-ink-secondary)]">
+                {ROLE_LABELS_ZH[currentData.context.actor_role]}
+                {currentData.context.is_acting_org ? "（代管视角）" : ""}
+              </div>
+            </AppleCard>
           </div>
 
-          <section className="card">
-            <h2 style={{ margin: "0 0 12px", fontSize: 16 }}>Organization Members</h2>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Username</th>
-                  <th>Display Name</th>
-                  <th>Role</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {currentData.members.map((member) => (
-                  <tr key={member.id}>
-                    <td className="mono">{member.id}</td>
-                    <td className="mono">{member.username}</td>
-                    <td>{member.display_name}</td>
-                    <td>
-                      <span className="badge badge-accent">{ROLE_LABELS[member.role]}</span>
-                    </td>
-                    <td>
-                      <span
-                        className={`badge ${member.status === "active" ? "badge-success" : "badge-danger"}`}
-                      >
-                        {member.status}
-                      </span>
-                    </td>
+          <AppleCard>
+            <div className="mb-4 flex items-center gap-2.5">
+              <span
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+              >
+                <Users className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                机构成员列表
+              </h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                    <th className="px-3 py-2.5">ID</th>
+                    <th className="px-3 py-2.5">用户名</th>
+                    <th className="px-3 py-2.5">姓名</th>
+                    <th className="px-3 py-2.5">角色</th>
+                    <th className="px-3 py-2.5">状态</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
+                </thead>
+                <tbody>
+                  {currentData.members.map((member) => {
+                    const statusMeta = userStatusMetaZh(member.status);
+                    return (
+                      <tr
+                        key={member.id}
+                        className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
+                      >
+                        <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                          {member.id}
+                        </td>
+                        <td className="px-3 py-3 font-mono text-[var(--apple-ink)]">
+                          {member.username}
+                        </td>
+                        <td className="px-3 py-3 text-[var(--apple-ink)]">{member.display_name}</td>
+                        <td className="px-3 py-3">
+                          <span className={consoleBadgeClass("blue")}>
+                            {ROLE_LABELS_ZH[member.role]}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className={consoleBadgeClass(statusMeta.tone)}>
+                            {statusMeta.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </AppleCard>
         </>
       ) : (
-        <section className="card" data-testid="org-context-loading">
-          Loading organization context...
-        </section>
+        <AppleCard data-testid="org-context-loading">正在加载机构数据...</AppleCard>
       )}
-    </div>
+    </motion.div>
   );
 }
 
@@ -460,9 +523,7 @@ export function AdminView({ section }: { section: string }) {
         if (controller.signal.aborted || requestId !== requestIdRef.current || isAbortError(err)) {
           return;
         }
-        setCtxError(
-          err instanceof ApiClientError ? err.message : "Failed to load platform context",
-        );
+        setCtxError(getLocalizedApiError(err, "平台上下文加载失败"));
       });
 
     return () => {
@@ -471,144 +532,180 @@ export function AdminView({ section }: { section: string }) {
   }, [actingOrgId]);
 
   return (
-    <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Platform Admin · {section}</h1>
-          <p className="page-subtitle">
-            Multi-organization overview and explicit tab-scoped Super Admin context switching.
-          </p>
-        </div>
-      </div>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+    >
+      <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+        平台管理 · {section}
+      </h1>
 
       {error || ctxError ? (
-        <div className="alert alert-danger" role="alert" style={{ marginBottom: 16 }}>
+        <div
+          role="alert"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
+        >
           {error ?? ctxError}
         </div>
       ) : null}
 
-      <div className="card-grid">
-        <section className="card">
-          <div className="stat-label">Organizations</div>
-          <div className="stat-value">{adminCtx ? adminCtx.organization_count : organizations.length}</div>
-          <div className="stat-meta">Multi-organization tenants on this instance</div>
-        </section>
-
-        <section className="card">
-          <div className="stat-label">Total Accounts</div>
-          <div className="stat-value">{adminCtx ? adminCtx.user_count : "-"}</div>
-          <div className="stat-meta">Globally unique usernames across all roles</div>
-        </section>
-
-        <section className="card">
-          <div className="stat-label">Acting Organization</div>
-          <div className="stat-value">{actingOrg ? actingOrg.name : "None"}</div>
-          <div className="stat-meta">
-            {actingOrg
-              ? `Tab-scoped header X-Acting-Org-Id: ${actingOrg.id}`
-              : "Enter an organization below to manage /org or /teach"}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <AppleCard>
+          <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">机构数量</div>
+          <div className="apple-tabular mt-2 text-[28px] font-semibold text-[var(--apple-ink)]">
+            {adminCtx ? adminCtx.organization_count : organizations.length}
           </div>
-        </section>
+        </AppleCard>
+
+        <AppleCard>
+          <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">全平台账号</div>
+          <div className="apple-tabular mt-2 text-[28px] font-semibold text-[var(--apple-ink)]">
+            {adminCtx ? adminCtx.user_count : "—"}
+          </div>
+        </AppleCard>
+
+        <AppleCard>
+          <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">当前代管机构</div>
+          <div className="mt-2 truncate text-[22px] font-semibold text-[var(--apple-ink)]">
+            {actingOrg ? actingOrg.name : "未选择"}
+          </div>
+        </AppleCard>
       </div>
 
-      <section className="card">
-        <h2 style={{ margin: "0 0 12px", fontSize: 16 }}>Organizations</h2>
+      <AppleCard>
+        <div className="mb-4 flex items-center gap-2.5">
+          <span
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+          >
+            <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
+          </span>
+          <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+            机构列表
+          </h2>
+        </div>
         {loadingOrgs ? (
-          <p style={{ margin: 0, color: "var(--text-muted)" }}>Loading organizations...</p>
+          <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载机构列表...</div>
         ) : organizations.length === 0 ? (
-          <p style={{ margin: 0, color: "var(--text-muted)" }}>No organizations provisioned yet.</p>
+          <div
+            data-ui-state="empty"
+            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+          >
+            暂未创建机构
+          </div>
         ) : (
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Name</th>
-                <th>Slug</th>
-                <th>Timezone</th>
-                <th>Status</th>
-                <th>Context</th>
-              </tr>
-            </thead>
-            <tbody>
-              {organizations.map((org) => {
-                const isActive = actingOrg?.id === org.id;
-                return (
-                  <tr key={org.id} data-testid={`admin-org-row-${org.slug}`}>
-                    <td className="mono">{org.id}</td>
-                    <td>{org.name}</td>
-                    <td className="mono">{org.slug}</td>
-                    <td>{org.timezone}</td>
-                    <td>
-                      <span
-                        className={`badge ${org.status === "active" ? "badge-success" : "badge-warning"}`}
-                      >
-                        {org.status}
-                      </span>
-                    </td>
-                    <td>
-                      {isActive ? (
-                        <div className="row-actions">
-                          <span className="badge badge-accent">Active Context</span>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                  <th className="px-3 py-2.5">ID</th>
+                  <th className="px-3 py-2.5">机构名称</th>
+                  <th className="px-3 py-2.5">机构标识</th>
+                  <th className="px-3 py-2.5">时区</th>
+                  <th className="px-3 py-2.5">状态</th>
+                  <th className="px-3 py-2.5">视角切换</th>
+                </tr>
+              </thead>
+              <tbody>
+                {organizations.map((org) => {
+                  const isActive = actingOrg?.id === org.id;
+                  const statusMeta = orgStatusMetaZh(org.status);
+                  return (
+                    <tr
+                      key={org.id}
+                      data-testid={`admin-org-row-${org.slug}`}
+                      className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
+                    >
+                      <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                        {org.id}
+                      </td>
+                      <td className="px-3 py-3 font-medium text-[var(--apple-ink)]">{org.name}</td>
+                      <td className="px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                        {org.slug}
+                      </td>
+                      <td className="px-3 py-3 text-[var(--apple-ink-secondary)]">{org.timezone}</td>
+                      <td className="px-3 py-3">
+                        <span className={consoleBadgeClass(statusMeta.tone)}>
+                          {statusMeta.label}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3">
+                        {isActive ? (
+                          <div className="flex items-center gap-2">
+                            <span className={consoleBadgeClass("blue")}>当前视角</span>
+                            <AppleButton
+                              variant="secondary"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => void exitOrg()}
+                            >
+                              退出视角
+                            </AppleButton>
+                          </div>
+                        ) : (
+                          <AppleButton
+                            variant="primary"
+                            size="sm"
                             disabled={busy}
-                            onClick={() => void exitOrg()}
+                            onClick={() => void enterOrg(org.id)}
                           >
-                            Exit
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          disabled={busy}
-                          onClick={() => void enterOrg(org.id)}
-                        >
-                          Enter Context
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                            进入视角
+                          </AppleButton>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
-      </section>
-    </div>
+      </AppleCard>
+    </motion.div>
   );
 }
 
-export function ModuleShellView({ title, subtitle }: { title: string; subtitle: string }) {
+export function ModuleShellView({ title }: { title: string; subtitle?: string }) {
   const { user, actingOrg } = useActingOrg();
-  const orgLabel =
-    user.org_name ?? (actingOrg ? `${actingOrg.name} (Acting)` : "Platform Scope");
+  const orgLabel = user.org_name ?? (actingOrg ? `${actingOrg.name}（代管）` : "平台范围");
 
   return (
-    <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">{title}</h1>
-          <p className="page-subtitle">{subtitle}</p>
-        </div>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+    >
+      <div className="flex items-center gap-2.5">
+        <span
+          className={`inline-flex h-9 w-9 items-center justify-center rounded-2xl ${CONSOLE_ICON_TONES.blue}`}
+        >
+          <Compass className="h-5 w-5" strokeWidth={1.8} />
+        </span>
+        <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">{title}</h1>
       </div>
 
-      <div className="card-grid">
-        <section className="card">
-          <div className="stat-label">Signed-In Account</div>
-          <div className="stat-value">{user.display_name}</div>
-          <div className="stat-meta">
-            <span className="mono">{user.username}</span> · {ROLE_LABELS[user.role]}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <AppleCard>
+          <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">当前账号</div>
+          <div className="mt-2 text-[22px] font-semibold text-[var(--apple-ink)]">
+            {user.display_name}
           </div>
-        </section>
+          <div className="mt-1.5 flex items-center gap-2 text-[13px] text-[var(--apple-ink-secondary)]">
+            <span className="font-mono">{user.username}</span>
+            <span className={consoleBadgeClass("blue")}>{ROLE_LABELS_ZH[user.role]}</span>
+          </div>
+        </AppleCard>
 
-        <section className="card">
-          <div className="stat-label">Active Scope</div>
-          <div className="stat-value">{orgLabel}</div>
-          <div className="stat-meta">Preferred language: {user.preferred_language}</div>
-        </section>
+        <AppleCard>
+          <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">当前范围</div>
+          <div className="mt-2 text-[22px] font-semibold text-[var(--apple-ink)]">{orgLabel}</div>
+          <div className="mt-1.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
+            {user.preferred_language}
+          </div>
+        </AppleCard>
       </div>
-    </div>
+    </motion.div>
   );
 }

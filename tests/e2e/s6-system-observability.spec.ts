@@ -27,11 +27,12 @@ test("Super Admin opens /admin/system, views live health cards, backup status, a
     await expect(page).toHaveURL(/\/admin$/);
 
     for (const href of [
-      "/assignments",
-      "/contests",
-      "/templates",
-      "/discussions",
+      "/admin/orgs",
+      "/admin/problems",
+      "/admin/import-tokens",
       "/admin/governance",
+      "/admin/audit",
+      "/admin/system",
     ]) {
       await expect(page.locator(`nav a[href="${href}"]`)).toBeVisible();
     }
@@ -56,7 +57,7 @@ test("Super Admin opens /admin/system, views live health cards, backup status, a
       await expect(page.getByTestId(cardId)).toBeVisible({ timeout: 15000 });
     }
 
-    await expect(page.getByTestId("health-card-judge-engine")).toContainText("READY");
+    await expect(page.getByTestId("health-card-judge-engine")).toContainText("就绪");
     await expect(page.getByTestId("health-card-judge-engine")).toContainText("cpp20");
     await expect(page.getByTestId("health-card-judge-engine")).toContainText("python3");
     await expect(page.getByTestId("disk-usage-bar")).toBeVisible();
@@ -72,7 +73,7 @@ test("Super Admin opens /admin/system, views live health cards, backup status, a
     await page.getByTestId("system-test-webhook-btn").click();
     const feedback = page.getByTestId("system-webhook-feedback");
     await expect(feedback).toBeVisible({ timeout: 15000 });
-    await expect(feedback).toContainText(/Test webhook delivered/i);
+    await expect(feedback).toContainText(/测试告警通知已送达/);
     await expect(feedback).not.toContainText(WEBHOOK_SECRET_CANARY);
 
     await page.getByTestId("system-health-refresh-btn").click();
