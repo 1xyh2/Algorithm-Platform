@@ -32,21 +32,21 @@ test("Super Admin cross-org write appears in Org Admin /org/settings audit log, 
 
     const alphaRow = adminPage.getByTestId("admin-org-row-xinghuo-oi");
     await expect(alphaRow).toBeVisible();
-    await alphaRow.getByRole("button", { name: "Enter Context" }).click();
-    await expect(alphaRow.getByRole("button", { name: "Exit Context" })).toBeVisible({
+    await alphaRow.getByRole("button", { name: "进入视角" }).click();
+    await expect(alphaRow.getByRole("button", { name: "退出视角" })).toBeVisible({
       timeout: 15000,
     });
 
     await adminPage.goto("/org/classes");
     await expect(adminPage.locator("#create-class-name")).toBeVisible({ timeout: 15000 });
     await adminPage.locator("#create-class-name").fill(className);
-    await adminPage.getByRole("button", { name: "Create Class" }).click();
+    await adminPage.getByRole("button", { name: "创建班级" }).click();
     await expect(adminPage.getByText(className).first()).toBeVisible({ timeout: 15000 });
 
     await adminPage.goto("/admin/orgs");
     const alphaRowAgain = adminPage.getByTestId("admin-org-row-xinghuo-oi");
-    await alphaRowAgain.getByRole("button", { name: "Exit Context" }).click();
-    await expect(alphaRowAgain.getByRole("button", { name: "Enter Context" })).toBeVisible({
+    await alphaRowAgain.getByRole("button", { name: "退出视角" }).click();
+    await expect(alphaRowAgain.getByRole("button", { name: "进入视角" })).toBeVisible({
       timeout: 15000,
     });
 
@@ -79,7 +79,13 @@ test("Super Admin cross-org write appears in Org Admin /org/settings audit log, 
     await loginViaUi(orgPage, ORG_ADMIN_A_USERNAME, DEFAULT_PASSWORD);
     await expect(orgPage).toHaveURL(/\/org$/);
 
-    for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
+    for (const href of [
+      "/org/teachers",
+      "/org/students",
+      "/org/classes",
+      "/org/import-tokens",
+      "/org/settings",
+    ]) {
       await expect(orgPage.locator(`nav a[href="${href}"]`)).toBeVisible();
     }
 
@@ -94,8 +100,8 @@ test("Super Admin cross-org write appears in Org Admin /org/settings audit log, 
     const auditTable = orgPage.getByTestId("org-audit-logs-table");
     await expect(auditTable).toBeVisible({ timeout: 15000 });
     await expect(auditTable).toContainText("super_admin.org_write");
-    await expect(auditTable).toContainText("super_admin");
-    await expect(auditTable.getByRole("button", { name: /delete|edit/i })).toHaveCount(0);
+    await expect(auditTable).toContainText("超级管理员");
+    await expect(auditTable.getByRole("button", { name: /delete|edit|删除|编辑/i })).toHaveCount(0);
 
     await orgPage.getByTestId("org-export-create-btn").click();
     const downloadBtn = orgPage.locator('[data-testid^="org-export-download-"]').first();
@@ -144,7 +150,7 @@ test("Super Admin edits quotas, suspends org kicking live student to /login, arc
     });
 
     await adminPage.getByTestId("org-status-btn-haidian-algo-suspended").click();
-    await expect(adminPage.getByTestId("admin-org-status-haidian-algo")).toHaveText("suspended", {
+    await expect(adminPage.getByTestId("admin-org-status-haidian-algo")).toHaveText("已暂停", {
       timeout: 15000,
     });
 
@@ -169,7 +175,7 @@ test("Super Admin edits quotas, suspends org kicking live student to /login, arc
     await expect(adminPage.getByTestId("admin-org-row-haidian-algo")).toBeVisible({
       timeout: 15000,
     });
-    await expect(adminPage.getByTestId("admin-org-status-haidian-algo")).toHaveText("archived");
+    await expect(adminPage.getByTestId("admin-org-status-haidian-algo")).toHaveText("已归档");
 
     await adminPage.getByTestId("org-exports-btn-haidian-algo").click();
     await expect(adminPage.getByTestId("admin-org-exports-modal")).toBeVisible();
@@ -186,10 +192,10 @@ test("Super Admin edits quotas, suspends org kicking live student to /login, arc
     expect(archivedZipBytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(
       true,
     );
-    await adminPage.getByTestId("admin-org-exports-modal").getByRole("button", { name: "Close" }).click();
+    await adminPage.getByTestId("admin-org-exports-modal").getByRole("button", { name: "关闭" }).click();
 
     await adminPage.getByTestId("org-status-btn-haidian-algo-active").click();
-    await expect(adminPage.getByTestId("admin-org-status-haidian-algo")).toHaveText("active", {
+    await expect(adminPage.getByTestId("admin-org-status-haidian-algo")).toHaveText("正常", {
       timeout: 15000,
     });
   } finally {

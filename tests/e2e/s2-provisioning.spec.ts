@@ -38,14 +38,14 @@ test("Super Admin creates Org -> Org Admin changes password -> creates Class -> 
   await expect(page).toHaveURL(/\/admin$/);
 
   await page.goto("/admin/orgs");
-  await expect(page.getByRole("heading", { name: /Platform Admin · Organizations/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "机构管理", exact: true })).toBeVisible();
   await assertNoPlaceholderText(page);
 
-  await page.getByLabel("Organization Name").fill(orgName);
-  await page.getByLabel("Organization Slug").fill(orgSlug);
-  await page.getByLabel("IANA Timezone").fill("Asia/Shanghai");
-  await page.getByLabel("Initial Org Admin Username").fill(orgAdminUsername);
-  await page.getByLabel("Initial Org Admin Display Name").fill("Coach Chen");
+  await page.getByLabel("机构名称", { exact: true }).fill(orgName);
+  await page.getByLabel("机构标识", { exact: true }).fill(orgSlug);
+  await page.getByLabel("时区", { exact: true }).fill("Asia/Shanghai");
+  await page.getByLabel("初始机构管理员用户名", { exact: true }).fill(orgAdminUsername);
+  await page.getByLabel("初始机构管理员姓名", { exact: true }).fill("Coach Chen");
   await page.getByTestId("create-organization-submit").click();
 
   const orgReceipt = page.getByTestId("credential-receipt-panel");
@@ -76,18 +76,18 @@ test("Super Admin creates Org -> Org Admin changes password -> creates Class -> 
   await expect(page).toHaveURL(/\/org$/);
 
   await page.goto("/org/teachers");
-  await expect(page.getByRole("heading", { name: /Organization Admin · Teachers/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "教师管理", exact: true })).toBeVisible();
   await assertNoPlaceholderText(page);
 
   await page.goto("/org/students");
-  await expect(page.getByRole("heading", { name: /Organization Admin · Students/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "学生管理", exact: true })).toBeVisible();
   await assertNoPlaceholderText(page);
 
   await page.goto("/org/classes");
-  await expect(page.getByRole("heading", { name: /Organization Admin · Classes/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "班级管理", exact: true })).toBeVisible();
   await assertNoPlaceholderText(page);
 
-  await page.getByLabel("Class Name", { exact: true }).fill(className);
+  await page.getByLabel("班级名称", { exact: true }).fill(className);
   await page.getByTestId("create-class-submit").click();
   await expect(page.getByRole("heading", { name: className })).toBeVisible();
 
@@ -288,6 +288,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await page.unroute(bulkPattern);
 
   await switchActingOrg(page, orgAId);
+  await expect(page.getByTestId("acting-org-banner")).toContainText(orgAName);
   await page.goto("/org/students");
   await expect(page.getByRole("main")).toContainText(orgAName);
 
@@ -335,10 +336,11 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await expect(page.getByRole("main")).not.toContainText(delayedStudentUser);
   await expect(page.locator("#create-student-username")).toHaveValue("");
   await expect(page.getByTestId("create-student-submit")).toBeEnabled();
-  await expect(page.getByTestId("create-student-submit")).toHaveText("Create Student");
+  await expect(page.getByTestId("create-student-submit")).toHaveText("创建学生");
   await page.unroute(orgStudentsPattern);
 
   await switchActingOrg(page, orgAId);
+  await expect(page.getByTestId("acting-org-banner")).toContainText(orgAName);
   await page.goto("/org/classes");
   await expect(page.getByRole("heading", { name: clsAName })).toBeVisible();
 
@@ -384,6 +386,6 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await expect(page.getByRole("main")).not.toContainText(delayedClassName);
   await expect(page.locator("#create-class-name")).toHaveValue("");
   await expect(page.getByTestId("create-class-submit")).toBeEnabled();
-  await expect(page.getByTestId("create-class-submit")).toHaveText("Create Class");
+  await expect(page.getByTestId("create-class-submit")).toHaveText("创建班级");
   await page.unroute(orgClassesPattern);
 });

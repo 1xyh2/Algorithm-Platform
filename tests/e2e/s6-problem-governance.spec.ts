@@ -35,7 +35,13 @@ test("Promotion request -> Super Admin approve -> Teacher edit proposal -> Super
     await loginViaUi(teacherPage, TEACHER_A_USERNAME, DEFAULT_PASSWORD);
     await expect(teacherPage).toHaveURL(/\/teach$/);
 
-    for (const href of ["/assignments", "/contests", "/templates", "/discussions"]) {
+    for (const href of [
+      "/teach/classes",
+      "/teach/problems",
+      "/teach/attendance",
+      "/teach/board",
+      "/teach/assignments",
+    ]) {
       await expect(teacherPage.locator(`nav a[href="${href}"]`)).toBeVisible();
     }
 
@@ -123,7 +129,7 @@ test("Promotion request -> Super Admin approve -> Teacher edit proposal -> Super
 
       if (idx < 2) {
         await expect(stuPage.getByTestId("problem-governance-banner")).toContainText(
-          "Maintainers have been notified",
+          "已通知维护者处理",
           { timeout: 15000 },
         );
       } else {
@@ -143,7 +149,7 @@ test("Promotion request -> Super Admin approve -> Teacher edit proposal -> Super
     await expect(adminPage.getByTestId("admin-reports-queue")).toContainText(AI_PROBLEM_CODE, {
       timeout: 15000,
     });
-    await expect(adminPage.getByTestId("admin-reports-queue")).toContainText("draft", {
+    await expect(adminPage.getByTestId("admin-reports-queue")).toContainText("草稿", {
       timeout: 15000,
     });
   } finally {
