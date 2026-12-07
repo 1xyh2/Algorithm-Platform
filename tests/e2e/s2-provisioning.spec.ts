@@ -211,7 +211,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await expect(orgARow).toBeVisible();
   await orgARow.getByRole("button", { name: "进入机构视角" }).click();
   const banner = page.getByTestId("acting-org-banner");
-  await expect(banner).toContainText(orgAName);
+  await expect(banner).toContainText(`当前视角：${orgAName}`);
 
   await page.goto("/teach/classes");
   await expect(page.getByRole("heading", { name: clsAName })).toBeVisible();
@@ -288,7 +288,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await page.unroute(bulkPattern);
 
   await switchActingOrg(page, orgAId);
-  await expect(page.getByTestId("acting-org-banner")).toContainText(orgAName);
+  await expect(page.getByTestId("acting-org-banner")).toContainText(`当前视角：${orgAName}`);
   await page.goto("/org/students");
   await expect(page.getByRole("main")).toContainText(orgAName);
 
@@ -340,7 +340,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await page.unroute(orgStudentsPattern);
 
   await switchActingOrg(page, orgAId);
-  await expect(page.getByTestId("acting-org-banner")).toContainText(orgAName);
+  await expect(page.getByTestId("acting-org-banner")).toContainText(`当前视角：${orgAName}`);
   await page.goto("/org/classes");
   await expect(page.getByRole("heading", { name: clsAName })).toBeVisible();
 

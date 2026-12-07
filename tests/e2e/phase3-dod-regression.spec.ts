@@ -23,7 +23,7 @@ test("an assigned solution and its problem discussion reach the organization exp
   await teacher.getByTestId(`create-add-problem-${problemCode}`).click();
   await teacher.getByTestId("assignment-create-submit-btn").click();
   await teacher.getByTestId("assignment-publish-btn").click();
-  await expect(teacher.getByTestId("assignment-status-badge")).toHaveText("Published");
+  await expect(teacher.getByTestId("assignment-status-badge")).toHaveText("已发布");
   const assignmentId = Number(new URL(teacher.url()).pathname.split("/").pop());
 
   await student.goto("/login");

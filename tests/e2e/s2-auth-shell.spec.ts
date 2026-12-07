@@ -78,7 +78,7 @@ test("student role-home redirect, Chinese sidebar nav, theme toggle, and unified
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
   await page.goto("/problems");
-  await expect(page.getByRole("heading", { name: "Problems" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "题库" })).toBeVisible();
   await assertNoPlaceholderText(page);
 
   await page.goto("/org");
@@ -113,7 +113,7 @@ test("teacher login respects ?next= and shows study + teach role spaces", async 
   expect(await primaryNav.locator("a").allTextContents()).toEqual(studentNavZh);
 
   await page.goto("/workspace");
-  await expect(page.getByRole("heading", { name: "Coding Workspace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "在线编程" })).toBeVisible();
   await assertNoPlaceholderText(page);
 
   await page.goto("/org");

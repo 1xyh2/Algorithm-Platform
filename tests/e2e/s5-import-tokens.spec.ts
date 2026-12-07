@@ -179,7 +179,7 @@ test("Org Admin issues Import API Token, pushes problem via Bearer endpoint, ver
 
   await page.goto(`/teach/problems?bundle=${encodeURIComponent(problemCode)}`);
   await expect(page.getByTestId("test-bundle-panel")).toBeVisible({ timeout: 15000 });
-  await expect(page.getByTestId("bundle-version-row-1")).toContainText("imported");
+  await expect(page.getByTestId("bundle-version-row-1")).toContainText("批量导入");
   await expect(page.getByTestId("verify-active-bundle-btn")).toBeVisible();
 
   await page.getByTestId("verify-active-bundle-btn").click();

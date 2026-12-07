@@ -77,7 +77,7 @@ test("Teacher authors bilingual problem with uploaded PNG, LaTeX, and XSS payloa
   await expect(page).toHaveURL(/\/teach$/);
 
   await page.goto("/teach/problems");
-  await expect(page.getByRole("heading", { name: /Teaching · Problems/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "题目管理" })).toBeVisible();
 
   await page.getByTestId("create-problem-btn").click();
   await expect(page.getByTestId("problem-authoring-form")).toBeVisible();
@@ -122,7 +122,7 @@ test("Teacher authors bilingual problem with uploaded PNG, LaTeX, and XSS payloa
 
   const managedRow = page.getByTestId(`managed-problem-row-${problemCode}`);
   await expect(managedRow).toBeVisible();
-  await expect(managedRow).toContainText("Missing Test Data");
+  await expect(managedRow).toContainText("缺测试数据");
 
   await page.getByTestId(`edit-problem-${problemCode}`).click();
   await expect(page.getByTestId("problem-authoring-form")).toBeVisible();
@@ -132,7 +132,7 @@ test("Teacher authors bilingual problem with uploaded PNG, LaTeX, and XSS payloa
   await expect(page.getByTestId("language-limit-overrides-section")).toBeHidden();
   await page.getByTestId("problem-strict-limits-checkbox").uncheck();
   await expect(page.getByTestId("language-limit-overrides-section")).toBeVisible();
-  await page.getByRole("button", { name: "Close Editor" }).click();
+  await page.getByRole("button", { name: "关闭编辑器" }).click();
 
   await page.getByTestId(`view-problem-${problemCode}`).click();
   await expect(page).toHaveURL(new RegExp(`/problems/${problemCode}$`));
@@ -249,7 +249,7 @@ test("Super Admin manages Public Problems and two-level Topic Tags on /admin/pro
   await expect(page).toHaveURL(/\/admin$/);
 
   await page.goto("/admin/problems");
-  await expect(page.getByRole("heading", { name: /Platform Admin · Public Problems/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "平台公开题库" })).toBeVisible();
 
   await page.getByTestId("admin-topic-tags-tab").click();
   await expect(page.getByTestId("topic-tag-manager")).toBeVisible();
@@ -308,7 +308,10 @@ test("Super Admin acting-org switch immediately clears Problem Bank and aborts s
     await route.continue().catch(() => {});
   });
 
-  await page.locator("tbody tr", { hasText: "Beta Secret Graph" }).getByRole("button", { name: "Edit" }).click();
+  await page
+    .locator("tbody tr", { hasText: "Beta Secret Graph" })
+    .getByRole("button", { name: "编辑", exact: true })
+    .click();
   await detailSeenPromise;
 
   await page.locator("#acting-org-switcher").selectOption(alphaOptionValue!);

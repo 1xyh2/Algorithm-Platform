@@ -5,105 +5,7 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 
 export const WEB_ROOT = path.resolve(import.meta.dirname, "..");
-export const SCAN_TARGETS = [
-  path.join(WEB_ROOT, "src/components/ui"),
-  path.join(WEB_ROOT, "src/components/live"),
-  path.join(WEB_ROOT, "src/components/AppShell.tsx"),
-  path.join(WEB_ROOT, "src/components/LoginForm.tsx"),
-  path.join(WEB_ROOT, "src/components/ChangePasswordForm.tsx"),
-  path.join(WEB_ROOT, "src/components/DashboardHomeView.tsx"),
-  path.join(WEB_ROOT, "src/components/TeachHomeView.tsx"),
-  path.join(WEB_ROOT, "src/components/OrgHomeView.tsx"),
-  path.join(WEB_ROOT, "src/components/AdminHomeView.tsx"),
-  path.join(WEB_ROOT, "src/components/HomeActivityCards.tsx"),
-  path.join(WEB_ROOT, "src/components/SubmissionDetailDrawer.tsx"),
-  path.join(WEB_ROOT, "src/components/OrgUsersView.tsx"),
-  path.join(WEB_ROOT, "src/components/OrgClassesView.tsx"),
-  path.join(WEB_ROOT, "src/components/OrgSettingsView.tsx"),
-  path.join(WEB_ROOT, "src/components/CredentialReceiptPanel.tsx"),
-  path.join(WEB_ROOT, "src/components/ImportTokensView.tsx"),
-  path.join(WEB_ROOT, "src/components/AdminOrgsView.tsx"),
-  path.join(WEB_ROOT, "src/components/AdminGovernanceView.tsx"),
-  path.join(WEB_ROOT, "src/components/AdminAuditLogsView.tsx"),
-  path.join(WEB_ROOT, "src/components/AdminSystemHealthView.tsx"),
-  path.join(WEB_ROOT, "src/components/RolePortalViews.tsx"),
-  path.join(WEB_ROOT, "src/components/CodeTemplatesView.tsx"),
-  path.join(WEB_ROOT, "src/components/CodeTemplateDetailView.tsx"),
-  path.join(WEB_ROOT, "src/components/TemplateInsertModal.tsx"),
-  path.join(WEB_ROOT, "src/components/ProblemRelatedTemplatesPanel.tsx"),
-  path.join(WEB_ROOT, "src/components/DiscussionsView.tsx"),
-  path.join(WEB_ROOT, "src/components/DiscussionDetailView.tsx"),
-  path.join(WEB_ROOT, "src/components/ProblemDiscussionPanel.tsx"),
-  path.join(WEB_ROOT, "src/components/ModerationLogsDrawer.tsx"),
-  path.join(WEB_ROOT, "src/components/ProfileAnalyticsView.tsx"),
-  path.join(WEB_ROOT, "src/components/StudentAssignmentsView.tsx"),
-  path.join(WEB_ROOT, "src/components/StudentAssignmentDetailView.tsx"),
-  path.join(WEB_ROOT, "src/components/StudentContestsView.tsx"),
-  path.join(WEB_ROOT, "src/components/StudentContestDetailView.tsx"),
-  path.join(WEB_ROOT, "src/components/ContestProblemView.tsx"),
-  path.join(WEB_ROOT, "src/components/ContestStandingsView.tsx"),
-  path.join(WEB_ROOT, "src/app/page.tsx"),
-  path.join(WEB_ROOT, "src/app/login/page.tsx"),
-  path.join(WEB_ROOT, "src/app/change-password/page.tsx"),
-  path.join(WEB_ROOT, "src/app/403/page.tsx"),
-  path.join(WEB_ROOT, "src/app/dashboard/page.tsx"),
-  path.join(WEB_ROOT, "src/app/teach/page.tsx"),
-  path.join(WEB_ROOT, "src/app/org/page.tsx"),
-  path.join(WEB_ROOT, "src/app/org/[section]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/admin/page.tsx"),
-  path.join(WEB_ROOT, "src/app/admin/[section]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/admin/problems/import/page.tsx"),
-  path.join(WEB_ROOT, "src/app/admin/problems/[id]/testdata/page.tsx"),
-  path.join(WEB_ROOT, "src/app/assignments/page.tsx"),
-  path.join(WEB_ROOT, "src/app/assignments/[id]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/contests/page.tsx"),
-  path.join(WEB_ROOT, "src/app/contests/[id]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/contests/[id]/problems/[label]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/contests/[id]/standings/page.tsx"),
-  path.join(WEB_ROOT, "src/app/problems/page.tsx"),
-  path.join(WEB_ROOT, "src/app/problems/[id]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/workspace/page.tsx"),
-  path.join(WEB_ROOT, "src/app/templates/page.tsx"),
-  path.join(WEB_ROOT, "src/app/templates/[id]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/discussions/page.tsx"),
-  path.join(WEB_ROOT, "src/app/discussions/[id]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/profile/[username]/page.tsx"),
-  path.join(WEB_ROOT, "src/components/ProblemBankView.tsx"),
-  path.join(WEB_ROOT, "src/components/ProblemDetailView.tsx"),
-  path.join(WEB_ROOT, "src/components/ProblemStatementPanel.tsx"),
-  path.join(WEB_ROOT, "src/components/BilingualOriginalReferencePane.tsx"),
-  path.join(WEB_ROOT, "src/components/DataIssueReportModal.tsx"),
-  path.join(WEB_ROOT, "src/components/EditProposalModal.tsx"),
-  path.join(WEB_ROOT, "src/components/SubmissionStatusPanel.tsx"),
-  path.join(WEB_ROOT, "src/components/WorkspaceIdeView.tsx"),
-  path.join(WEB_ROOT, "src/components/WorkspaceEditorPane.tsx"),
-  path.join(WEB_ROOT, "src/components/CustomRunDrawer.tsx"),
-  path.join(WEB_ROOT, "src/components/MonacoCodeEditor.tsx"),
-  path.join(WEB_ROOT, "src/components/MarkdownLatexRenderer.tsx"),
-  path.join(WEB_ROOT, "src/components/MarkdownLatexEditor.tsx"),
-  path.join(WEB_ROOT, "src/app/live/[sessionId]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/teach/board/page.tsx"),
-  path.join(WEB_ROOT, "src/app/classes/[id]/whiteboard-snapshots/page.tsx"),
-  path.join(WEB_ROOT, "src/app/classes/[id]/whiteboard-snapshots/[snapshotId]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/teach/[section]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/teach/problems/import/page.tsx"),
-  path.join(WEB_ROOT, "src/app/teach/problems/[id]/testdata/page.tsx"),
-  path.join(WEB_ROOT, "src/app/teach/assignments/page.tsx"),
-  path.join(WEB_ROOT, "src/app/teach/assignments/[id]/page.tsx"),
-  path.join(WEB_ROOT, "src/app/teach/contests/[id]/page.tsx"),
-  path.join(WEB_ROOT, "src/components/TeachClassesView.tsx"),
-  path.join(WEB_ROOT, "src/components/TeachAttendanceView.tsx"),
-  path.join(WEB_ROOT, "src/components/TeachAssignmentsView.tsx"),
-  path.join(WEB_ROOT, "src/components/TeachAssignmentDetailView.tsx"),
-  path.join(WEB_ROOT, "src/components/TeachContestsPanel.tsx"),
-  path.join(WEB_ROOT, "src/components/TeachContestDetailView.tsx"),
-  path.join(WEB_ROOT, "src/components/ProblemManagerView.tsx"),
-  path.join(WEB_ROOT, "src/components/ProblemImportView.tsx"),
-  path.join(WEB_ROOT, "src/components/ProblemTestdataView.tsx"),
-  path.join(WEB_ROOT, "src/components/TestBundlePanel.tsx"),
-  path.join(WEB_ROOT, "src/components/TopicTagManager.tsx"),
-  path.join(WEB_ROOT, "src/components/PromotionRequestModal.tsx"),
-];
+export const SCAN_TARGETS = [path.join(WEB_ROOT, "src")];
 
 const FORBIDDEN_SUBTITLE_CLASSES = /\b(page-subtitle|muted-note|auth-subtitle)\b/;
 const TINY_TEXT_CLASS = /(?:^|\s)(?:[a-z0-9-]+:)*!?(?:text-xs|text-\[1[012]px\])(?=$|\s)/;
@@ -325,32 +227,48 @@ function isScopeContainer(node) {
     ts.isArrowFunction(node) ||
     ts.isMethodDeclaration(node) ||
     ts.isCaseClause(node) ||
-    ts.isDefaultClause(node)
+    ts.isDefaultClause(node) ||
+    ts.isForStatement(node) ||
+    ts.isForOfStatement(node) ||
+    ts.isForInStatement(node) ||
+    ts.isCatchClause(node)
   );
 }
 
-function populateScopeBindings(scopeNode, scopeMap, scopeStack) {
-  const addBinding = (targetMap, name, expr) => {
-    const existing = targetMap.get(name);
-    if (existing === undefined || existing === null) {
-      targetMap.set(name, expr ? [expr] : null);
-    } else if (expr) {
-      existing.push(expr);
-    }
-  };
+function addScopeBinding(targetScope, name, expr, exprScope) {
+  const existing = targetScope.bindings.get(name);
+  const entry = expr ? { expr, scope: exprScope } : null;
+  if (existing === undefined || existing === null) {
+    targetScope.bindings.set(name, entry ? [entry] : null);
+  } else if (entry) {
+    existing.push(entry);
+  }
+}
 
-  const findOwningScopeMap = (name) => {
-    if (scopeMap.has(name)) {
-      return scopeMap;
+function findOwningScope(name, fromScope) {
+  for (let scope = fromScope; scope !== null; scope = scope.parent) {
+    if (scope.bindings.has(name)) {
+      return scope;
     }
-    for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
-      if (scopeStack[i].bindings.has(name)) {
-        return scopeStack[i].bindings;
+  }
+  return null;
+}
+
+function registerDeclarationList(declList, scope) {
+  for (const decl of declList.declarations) {
+    if (ts.isIdentifier(decl.name)) {
+      addScopeBinding(scope, decl.name.text, decl.initializer ?? null, scope);
+    } else {
+      const ids = [];
+      collectBindingIdentifiers(decl.name, ids);
+      for (const id of ids) {
+        scope.bindings.set(id, null);
       }
     }
-    return null;
-  };
+  }
+}
 
+function populateScopeBindings(scopeNode, scope) {
   if (
     ts.isFunctionDeclaration(scopeNode) ||
     ts.isFunctionExpression(scopeNode) ||
@@ -361,15 +279,36 @@ function populateScopeBindings(scopeNode, scopeMap, scopeStack) {
       const ids = [];
       collectBindingIdentifiers(param.name, ids);
       for (const id of ids) {
-        scopeMap.set(id, null);
+        scope.bindings.set(id, null);
       }
     }
   }
 
+  if (
+    (ts.isForStatement(scopeNode) ||
+      ts.isForOfStatement(scopeNode) ||
+      ts.isForInStatement(scopeNode)) &&
+    scopeNode.initializer &&
+    ts.isVariableDeclarationList(scopeNode.initializer)
+  ) {
+    registerDeclarationList(scopeNode.initializer, scope);
+  }
+
+  if (ts.isCatchClause(scopeNode) && scopeNode.variableDeclaration) {
+    const ids = [];
+    collectBindingIdentifiers(scopeNode.variableDeclaration.name, ids);
+    for (const id of ids) {
+      scope.bindings.set(id, null);
+    }
+  }
+
   let statements = null;
-  if (ts.isSourceFile(scopeNode) || ts.isBlock(scopeNode)) {
-    statements = scopeNode.statements;
-  } else if (ts.isCaseClause(scopeNode) || ts.isDefaultClause(scopeNode)) {
+  if (
+    ts.isSourceFile(scopeNode) ||
+    ts.isBlock(scopeNode) ||
+    ts.isCaseClause(scopeNode) ||
+    ts.isDefaultClause(scopeNode)
+  ) {
     statements = scopeNode.statements;
   }
 
@@ -379,17 +318,7 @@ function populateScopeBindings(scopeNode, scopeMap, scopeStack) {
 
   for (const stmt of statements) {
     if (ts.isVariableStatement(stmt)) {
-      for (const decl of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) {
-          addBinding(scopeMap, decl.name.text, decl.initializer ?? null);
-        } else {
-          const ids = [];
-          collectBindingIdentifiers(decl.name, ids);
-          for (const id of ids) {
-            scopeMap.set(id, null);
-          }
-        }
-      }
+      registerDeclarationList(stmt.declarationList, scope);
     } else if (
       ts.isExpressionStatement(stmt) &&
       ts.isBinaryExpression(stmt.expression) &&
@@ -397,15 +326,15 @@ function populateScopeBindings(scopeNode, scopeMap, scopeStack) {
       ts.isIdentifier(stmt.expression.left)
     ) {
       const targetName = stmt.expression.left.text;
-      const owningMap = findOwningScopeMap(targetName);
-      if (owningMap) {
-        addBinding(owningMap, targetName, stmt.expression.right);
+      const owningScope = findOwningScope(targetName, scope);
+      if (owningScope) {
+        addScopeBinding(owningScope, targetName, stmt.expression.right, scope);
       }
     }
   }
 }
 
-function extractStringValues(node, lookupVar = null, visited = new Set()) {
+function extractStringValues(node, currentScope = null, visited = new Set()) {
   if (!node) return [];
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
     return [node.text];
@@ -414,15 +343,15 @@ function extractStringValues(node, lookupVar = null, visited = new Set()) {
     return [
       node.head.text,
       ...node.templateSpans.flatMap((span) => [
-        ...extractStringValues(span.expression, lookupVar, visited),
+        ...extractStringValues(span.expression, currentScope, visited),
         span.literal.text,
       ]),
     ];
   }
   if (ts.isConditionalExpression(node)) {
     return [
-      ...extractStringValues(node.whenTrue, lookupVar, visited),
-      ...extractStringValues(node.whenFalse, lookupVar, visited),
+      ...extractStringValues(node.whenTrue, currentScope, visited),
+      ...extractStringValues(node.whenFalse, currentScope, visited),
     ];
   }
   if (
@@ -432,12 +361,12 @@ function extractStringValues(node, lookupVar = null, visited = new Set()) {
     ts.isNonNullExpression(node) ||
     ts.isTypeAssertionExpression(node)
   ) {
-    return extractStringValues(node.expression, lookupVar, visited);
+    return extractStringValues(node.expression, currentScope, visited);
   }
   if (ts.isBinaryExpression(node)) {
     const op = node.operatorToken.kind;
     if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
-      return extractStringValues(node.right, lookupVar, visited);
+      return extractStringValues(node.right, currentScope, visited);
     }
     if (
       op === ts.SyntaxKind.BarBarToken ||
@@ -445,27 +374,31 @@ function extractStringValues(node, lookupVar = null, visited = new Set()) {
       op === ts.SyntaxKind.PlusToken
     ) {
       return [
-        ...extractStringValues(node.left, lookupVar, visited),
-        ...extractStringValues(node.right, lookupVar, visited),
+        ...extractStringValues(node.left, currentScope, visited),
+        ...extractStringValues(node.right, currentScope, visited),
       ];
     }
     return [];
   }
   if (ts.isJsxExpression(node) && node.expression) {
-    return extractStringValues(node.expression, lookupVar, visited);
+    return extractStringValues(node.expression, currentScope, visited);
   }
-  if (ts.isIdentifier(node) && lookupVar) {
-    const resolved = lookupVar(node.text);
-    if (!resolved || resolved.exprs.length === 0) {
+  if (ts.isIdentifier(node) && currentScope) {
+    const owningScope = findOwningScope(node.text, currentScope);
+    if (!owningScope) {
       return [];
     }
-    const visitKey = `${resolved.scopeId}:${node.text}`;
+    const entries = owningScope.bindings.get(node.text);
+    if (!entries || entries.length === 0) {
+      return [];
+    }
+    const visitKey = `${owningScope.id}:${node.text}`;
     if (visited.has(visitKey)) {
       return [];
     }
     const nextVisited = new Set(visited);
     nextVisited.add(visitKey);
-    return resolved.exprs.flatMap((expr) => extractStringValues(expr, lookupVar, nextVisited));
+    return entries.flatMap((entry) => extractStringValues(entry.expr, entry.scope, nextVisited));
   }
   return [];
 }
@@ -483,15 +416,15 @@ function hasAttr(attrs, name, sourceFile) {
   return getAttrNode(attrs, name, sourceFile) !== null;
 }
 
-function getAttrStringValue(attrs, name, sourceFile, lookupVar = null) {
+function getAttrStringValue(attrs, name, sourceFile, currentScope = null) {
   const prop = getAttrNode(attrs, name, sourceFile);
   if (!prop || !prop.initializer) {
     return "";
   }
-  return extractStringValues(prop.initializer, lookupVar).join(" ");
+  return extractStringValues(prop.initializer, currentScope).join(" ");
 }
 
-function collectDirectStaticText(jsxElement, sourceFile, lookupVar) {
+function collectDirectStaticText(jsxElement, sourceFile, currentScope) {
   const chunks = [];
   for (const child of jsxElement.children) {
     if (ts.isJsxText(child)) {
@@ -500,7 +433,7 @@ function collectDirectStaticText(jsxElement, sourceFile, lookupVar) {
         chunks.push(trimmed);
       }
     } else if (ts.isJsxExpression(child)) {
-      for (const text of extractStringValues(child, lookupVar)) {
+      for (const text of extractStringValues(child, currentScope)) {
         const trimmed = text.replace(/\s+/g, " ").trim();
         if (trimmed) {
           chunks.push(trimmed);
@@ -512,7 +445,7 @@ function collectDirectStaticText(jsxElement, sourceFile, lookupVar) {
         child.openingElement.tagName.getText(sourceFile),
       )
     ) {
-      const nested = collectDirectStaticText(child, sourceFile, lookupVar);
+      const nested = collectDirectStaticText(child, sourceFile, currentScope);
       if (nested) {
         chunks.push(nested);
       }
@@ -521,15 +454,15 @@ function collectDirectStaticText(jsxElement, sourceFile, lookupVar) {
   return chunks.join(" ").trim();
 }
 
-function isExplanatorySmallMutedDiv(jsxElement, className, sourceFile, lookupVar) {
+function isExplanatorySmallMutedDiv(jsxElement, className, sourceFile, currentScope) {
   const attrs = jsxElement.openingElement.attributes;
-  const role = getAttrStringValue(attrs, "role", sourceFile, lookupVar).trim();
-  const uiState = getAttrStringValue(attrs, "data-ui-state", sourceFile, lookupVar).trim();
+  const role = getAttrStringValue(attrs, "role", sourceFile, currentScope).trim();
+  const uiState = getAttrStringValue(attrs, "data-ui-state", sourceFile, currentScope).trim();
   if (role === "alert" || uiState === "empty" || hasAttr(attrs, "data-ui-meta", sourceFile)) {
     return false;
   }
 
-  const staticText = collectDirectStaticText(jsxElement, sourceFile, lookupVar);
+  const staticText = collectDirectStaticText(jsxElement, sourceFile, currentScope);
   if (!staticText) {
     return false;
   }
@@ -560,35 +493,40 @@ export function lintSourceText(content, filePath = "inline.tsx") {
     ts.ScriptKind.TSX,
   );
   const issues = [];
-  const scopeStack = [];
+  let currentScope = null;
   let nextScopeId = 1;
 
   const lineOf = (node) =>
     sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
 
-  const lookupVar = (name) => {
-    for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
-      const scope = scopeStack[i];
-      if (scope.bindings.has(name)) {
-        const exprs = scope.bindings.get(name);
-        return exprs ? { scopeId: scope.id, exprs } : null;
-      }
-    }
-    return null;
-  };
-
   function visit(node) {
-    let pushedScope = false;
+    const prevScope = currentScope;
     if (isScopeContainer(node)) {
-      const scope = { id: nextScopeId++, bindings: new Map() };
-      populateScopeBindings(node, scope.bindings, scopeStack);
-      scopeStack.push(scope);
-      pushedScope = true;
+      const scope = { id: nextScopeId++, parent: currentScope, bindings: new Map() };
+      populateScopeBindings(node, scope);
+      currentScope = scope;
+    } else if (
+      currentScope &&
+      ts.isExpressionStatement(node) &&
+      ts.isBinaryExpression(node.expression) &&
+      node.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.expression.left) &&
+      node.parent &&
+      !ts.isSourceFile(node.parent) &&
+      !ts.isBlock(node.parent) &&
+      !ts.isCaseClause(node.parent) &&
+      !ts.isDefaultClause(node.parent)
+    ) {
+      const targetName = node.expression.left.text;
+      const owningScope = findOwningScope(targetName, currentScope);
+      if (owningScope) {
+        addScopeBinding(owningScope, targetName, node.expression.right, currentScope);
+      }
     }
 
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tagName = node.tagName.getText(sourceFile);
-      const className = getAttrStringValue(node.attributes, "className", sourceFile, lookupVar);
+      const className = getAttrStringValue(node.attributes, "className", sourceFile, currentScope);
 
       if (className && FORBIDDEN_SUBTITLE_CLASSES.test(className)) {
         issues.push(
@@ -602,12 +540,12 @@ export function lintSourceText(content, filePath = "inline.tsx") {
         TINY_TEXT_CLASS.test(className) &&
         MUTED_COLOR_CLASS.test(className)
       ) {
-        const role = getAttrStringValue(node.attributes, "role", sourceFile, lookupVar).trim();
+        const role = getAttrStringValue(node.attributes, "role", sourceFile, currentScope).trim();
         const uiState = getAttrStringValue(
           node.attributes,
           "data-ui-state",
           sourceFile,
-          lookupVar,
+          currentScope,
         ).trim();
         if (role !== "alert" && uiState !== "empty" && !hasAttr(node.attributes, "data-ui-meta", sourceFile)) {
           issues.push(
@@ -625,7 +563,7 @@ export function lintSourceText(content, filePath = "inline.tsx") {
         TINY_TEXT_CLASS.test(className) &&
         MUTED_COLOR_CLASS.test(className)
       ) {
-        if (isExplanatorySmallMutedDiv(node.parent, className, sourceFile, lookupVar)) {
+        if (isExplanatorySmallMutedDiv(node.parent, className, sourceFile, currentScope)) {
           issues.push(
             `${rel}:${lineOf(node)} [no-small-explanatory-copy] 禁止在页面中添加灰色小字解释区块`,
           );
@@ -636,7 +574,7 @@ export function lintSourceText(content, filePath = "inline.tsx") {
         if (!ts.isJsxAttribute(prop) || !prop.initializer) continue;
         const attrName = prop.name.getText(sourceFile);
         if (isTechnicalAttr(attrName)) continue;
-        for (const text of extractStringValues(prop.initializer, lookupVar)) {
+        for (const text of extractStringValues(prop.initializer, currentScope)) {
           if (isDisallowedEnglishPhrase(text)) {
             issues.push(
               `${rel}:${lineOf(prop)} [no-leaked-english-ui] 属性 ${attrName} 包含未汉化英文: "${text.trim()}"`,
@@ -660,7 +598,7 @@ export function lintSourceText(content, filePath = "inline.tsx") {
       node.parent &&
       (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent))
     ) {
-      for (const text of extractStringValues(node, lookupVar)) {
+      for (const text of extractStringValues(node, currentScope)) {
         const candidate = text.trim();
         if (candidate && isDisallowedEnglishPhrase(candidate)) {
           issues.push(
@@ -672,9 +610,7 @@ export function lintSourceText(content, filePath = "inline.tsx") {
 
     ts.forEachChild(node, visit);
 
-    if (pushedScope) {
-      scopeStack.pop();
-    }
+    currentScope = prevScope;
   }
 
   visit(sourceFile);
@@ -698,7 +634,7 @@ function runCli(argv) {
     process.exit(1);
   }
 
-  console.log(`lint:ui 通过 (${files.length} 个已迁移组件与页面文件，零冗余小字、零未汉化英文 UI)`);
+  console.log(`lint:ui 通过 (${files.length} 个源码 TSX 文件，零冗余小字、零未汉化英文 UI)`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

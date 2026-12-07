@@ -171,11 +171,11 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await assertNoPlaceholderText(adminPage);
 
     await adminPage.goto("/admin/orgs");
-    await adminPage.getByLabel("Organization Name").fill(orgName);
-    await adminPage.getByLabel("Organization Slug").fill(orgSlug);
-    await adminPage.getByLabel("IANA Timezone").fill("Asia/Shanghai");
-    await adminPage.getByLabel("Initial Org Admin Username").fill(orgAdminUser);
-    await adminPage.getByLabel("Initial Org Admin Display Name").fill("Coach Dod");
+    await adminPage.getByLabel("机构名称").fill(orgName);
+    await adminPage.getByLabel("机构标识").fill(orgSlug);
+    await adminPage.getByLabel("时区").fill("Asia/Shanghai");
+    await adminPage.getByLabel("初始机构管理员用户名").fill(orgAdminUser);
+    await adminPage.getByLabel("初始机构管理员姓名").fill("Coach Dod");
     await adminPage.getByTestId("create-organization-submit").click();
 
     await expect(adminPage.getByTestId("credential-receipt-panel")).toBeVisible();
@@ -186,7 +186,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
 
     const orgRow = adminPage.getByTestId(`admin-org-row-${orgSlug}`);
     await expect(orgRow).toBeVisible();
-    await orgRow.getByRole("button", { name: "Enter Context" }).click();
+    await orgRow.getByRole("button", { name: "进入视角" }).click();
     const banner = adminPage.getByTestId("acting-org-banner");
     await expect(banner).toBeVisible();
     await expect(banner).toContainText(`当前视角：${orgName}`);
@@ -204,7 +204,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await assertNoPlaceholderText(teacherPage);
 
     await teacherPage.goto("/org/classes");
-    await teacherPage.getByLabel("Class Name", { exact: true }).fill(className);
+    await teacherPage.getByLabel("班级名称", { exact: true }).fill(className);
     await teacherPage.getByTestId("create-class-submit").click();
     await expect(teacherPage.getByRole("heading", { name: className })).toBeVisible();
 
@@ -220,7 +220,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
       buffer: Buffer.from(csvRoster, "utf-8"),
     });
     await teacherPage.getByTestId("bulk-import-submit").click();
-    await expect(teacherPage.getByTestId("bulk-import-summary")).toContainText("Created: 2");
+    await expect(teacherPage.getByTestId("bulk-import-summary")).toContainText("成功 2");
     const stu1TempPass = (
       await teacherPage.getByTestId(`receipt-password-${stu1User}`).innerText()
     ).trim();
@@ -276,7 +276,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     });
     await teacherPage.getByTestId("import-submit-btn").click();
     await expect(teacherPage.getByTestId("import-report-card")).toBeVisible({ timeout: 15000 });
-    await expect(teacherPage.getByTestId("import-count-created")).toContainText("Created: 1");
+    await expect(teacherPage.getByTestId("import-count-created")).toContainText("新增 1");
 
     const codeLink = teacherPage
       .getByTestId("import-item-row-0")
@@ -297,7 +297,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
       timeout: 15000,
     });
     await teacherPage.getByTestId("bundle-publish-btn").click();
-    await expect(teacherPage.getByTestId("bundle-problem-status")).toHaveText("published");
+    await expect(teacherPage.getByTestId("bundle-problem-status")).toHaveText("已发布");
 
     await teacherPage.goto("/teach/attendance");
     await teacherPage.getByTestId("attendance-title-input").fill(`DoD Roll Call ${suffix}`);
@@ -331,7 +331,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await teacherPage.getByTestId(`override-status-${stu2User}`).selectOption("excused");
     await teacherPage.getByTestId(`override-note-${stu2User}`).fill("Approved absence");
     await teacherPage.getByTestId(`override-save-${stu2User}`).click();
-    await expect(teacherPage.getByTestId("attendance-feedback")).toContainText("audit logged");
+    await expect(teacherPage.getByTestId("attendance-feedback")).toContainText("已记入审计日志");
     const [classCsvDownload] = await Promise.all([
       teacherPage.waitForEvent("download"),
       teacherPage.getByTestId("attendance-export-csv-btn").click(),
@@ -359,7 +359,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
 
     await waitForMonacoReady(studentPage);
     await expect(studentPage.getByTestId("problem-lazy-file-label")).toContainText(
-      `Problems/${problemCode}_solution`,
+      `${problemCode}_solution`,
     );
 
     const acSource = [
@@ -382,7 +382,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await expect(studentPage.getByTestId("custom-run-status-badge")).toHaveText("OK", {
       timeout: 25000,
     });
-    await expect(studentPage.getByTestId("custom-run-diff-badge")).toHaveText("Match");
+    await expect(studentPage.getByTestId("custom-run-diff-badge")).toHaveText("一致");
 
     await studentPage.getByTestId("problem-submit-btn").click();
     await expect(studentPage.getByTestId("submission-verdict-badge")).toHaveText("AC", {
@@ -391,7 +391,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await expect(studentPage.getByTestId("problem-detail-user-status")).toHaveText("AC");
 
     await studentPage.goto("/workspace");
-    await expect(studentPage.getByRole("heading", { name: "Coding Workspace" })).toBeVisible();
+    await expect(studentPage.getByRole("heading", { name: "在线编程" })).toBeVisible();
     const fileName = `dod_ws_${suffix}.cpp`;
     await studentPage.getByTestId("workspace-new-file-btn").click();
     await studentPage.getByTestId("ws-modal-name-input").fill(fileName);
@@ -407,7 +407,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
 
     await setMonacoSource(studentPage, "// v2 from tab1\nint main() { return 0; }\n");
     await expect(studentPage.getByTestId("workspace-save-indicator")).toHaveText(
-      "Unsaved changes",
+      "未保存",
       { timeout: 10000 },
     );
     const tab1SaveResp = studentPage.waitForResponse(
@@ -418,13 +418,13 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     );
     await studentPage.getByTestId("workspace-save-btn").click();
     await tab1SaveResp;
-    await expect(studentPage.getByTestId("workspace-save-indicator")).toHaveText("Saved", {
+    await expect(studentPage.getByTestId("workspace-save-indicator")).toHaveText("已保存", {
       timeout: 10000,
     });
 
     await setMonacoSource(studentTab2, "// conflicting edit from tab2\nint main() { return 1; }\n");
     await expect(studentTab2.getByTestId("workspace-save-indicator")).toHaveText(
-      "Unsaved changes",
+      "未保存",
       { timeout: 10000 },
     );
     await studentTab2.getByTestId("workspace-save-btn").click();
@@ -457,7 +457,7 @@ test("Phase 1A Core MVP End-to-End DoD Regression (S2 -> S3 -> S4 -> /profile/[u
     await expect(studentPage.getByTestId("profile-topic-mastery")).toBeVisible();
     await expect(studentPage.getByTestId("profile-topic-row-data-structures")).toBeVisible();
     await expect(studentPage.getByTestId("profile-attendance-rate")).toHaveText("100.0%");
-    await expect(studentPage.getByTestId("profile-checkin-total")).toContainText("1 total days");
+    await expect(studentPage.getByTestId("profile-checkin-total")).toContainText("累计 1 天");
     await expect(studentPage.getByTestId("profile-management-bar")).toHaveCount(0);
 
     await studentPage.getByTestId("profile-edit-toggle-btn").click();

@@ -83,8 +83,6 @@ import {
   type WorkspacePolicyHooks,
 } from "@/lib/workspace-seams";
 
-import "./workspace.css";
-
 interface WorkspaceIdeViewProps {
   initialFileId?: number | null;
   initialTemplateId?: number | null;

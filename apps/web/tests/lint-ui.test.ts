@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { lintSourceText } from "../scripts/lint-ui.mjs";
+import { SCAN_TARGETS, collectTsxFiles, lintSourceText } from "../scripts/lint-ui.mjs";
 
 const WEB_ROOT = path.resolve(import.meta.dirname, "..");
 const LINT_SCRIPT = path.join(WEB_ROOT, "scripts/lint-ui.mjs");
@@ -169,6 +169,84 @@ test("lint:ui catches local const/let English UI variables referenced in JSX chi
     lintSourceText(constInProp, "const-prop.tsx").some((i) => i.includes("[no-leaked-english-ui]")),
   );
   assert.deepEqual(lintSourceText(shadowedParam, "shadowed.tsx"), []);
+});
+
+test("lint:ui resolves lexical scope shadowing across inner blocks, loops, and assignments", () => {
+  const outerAliasCapturedEnglish = `
+    export function C({ flag }: { flag: boolean }) {
+      const label = "Submit";
+      const alias = label;
+      if (flag) {
+        const label = "提交";
+        return <button>{alias}</button>;
+      }
+      return null;
+    }
+  `;
+  const outerAliasCapturedChinese = `
+    export function C({ flag }: { flag: boolean }) {
+      const label = "提交";
+      const alias = label;
+      if (flag) {
+        const label = "Submit";
+        return <button>{alias}</button>;
+      }
+      return null;
+    }
+  `;
+  const innerConstAssignedToOuterLet = `
+    export function C({ flag }: { flag: boolean }) {
+      const value = "提交";
+      let label = "确定";
+      if (flag) {
+        const value = "Retry";
+        label = value;
+      }
+      return <button>{label}</button>;
+    }
+  `;
+  const forOfShadowsOuterEnglish = `
+    export function C({ items }: { items: string[] }) {
+      const label = "Submit";
+      const rows = [];
+      for (const label of items) {
+        rows.push(<span key={label}>{label}</span>);
+      }
+      return <div>{rows}</div>;
+    }
+  `;
+  const bracelessIfAssignment = `
+    export function C({ flag }: { flag: boolean }) {
+      let label = "提交";
+      if (flag) label = "Cancel";
+      return <button>{label}</button>;
+    }
+  `;
+
+  assert.ok(
+    lintSourceText(outerAliasCapturedEnglish, "outer-alias-leaks.tsx").some((i) =>
+      i.includes("[no-leaked-english-ui]"),
+    ),
+  );
+  assert.deepEqual(lintSourceText(outerAliasCapturedChinese, "outer-alias-clean.tsx"), []);
+  assert.ok(
+    lintSourceText(innerConstAssignedToOuterLet, "inner-const-reassigned.tsx").some((i) =>
+      i.includes("[no-leaked-english-ui]"),
+    ),
+  );
+  assert.deepEqual(lintSourceText(forOfShadowsOuterEnglish, "for-of-shadow.tsx"), []);
+  assert.ok(
+    lintSourceText(bracelessIfAssignment, "braceless-if.tsx").some((i) =>
+      i.includes("[no-leaked-english-ui]"),
+    ),
+  );
+});
+
+test("lint:ui default SCAN_TARGETS enforces full repo-wide apps/web/src coverage", () => {
+  assert.deepEqual(SCAN_TARGETS, [path.join(WEB_ROOT, "src")]);
+  const files = SCAN_TARGETS.flatMap(collectTsxFiles);
+  assert.ok(files.length >= 114, `expected at least 114 TSX files, got ${files.length}`);
+  assert.ok(files.some((f) => f.endsWith(path.join("src", "app", "layout.tsx"))));
 });
 
 test("lint:ui catches muted small-print explanatory div and p blocks", () => {
