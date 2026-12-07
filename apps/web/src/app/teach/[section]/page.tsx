@@ -9,9 +9,9 @@ import { requirePageAuth } from "@/lib/server-auth";
 export const dynamic = "force-dynamic";
 
 const ALLOWED_TEACH_SECTIONS: Record<string, string> = {
-  classes: "Classes",
-  problems: "Problems",
-  attendance: "Attendance",
+  classes: "班级管理",
+  problems: "题目管理",
+  attendance: "课堂点名",
 };
 
 interface TeachSectionPageProps {

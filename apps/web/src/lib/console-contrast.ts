@@ -39,6 +39,27 @@ export const CONSOLE_LINK_CLASS =
 
 export const CONSOLE_ERROR_TEXT_CLASS = "text-[#b31412] dark:text-[#fca5a5]";
 
+export const CONSOLE_SELECTED_CARD_CLASS =
+  "border-[#0055b3] bg-[var(--apple-surface)] ring-2 ring-[#0055b3]/25 dark:border-[#60a5fa] dark:bg-[var(--apple-surface)] dark:ring-[#60a5fa]/35";
+
+export const CONSOLE_SELECTED_ROW_CLASS =
+  "bg-[#f0f7ff] shadow-[inset_3px_0_0_#0055b3] dark:bg-[#132338] dark:shadow-[inset_3px_0_0_#60a5fa]";
+
+export const CONSOLE_PURPLE_PILL_CLASS =
+  "border border-[#d8b4fe]/70 bg-[#f3e8ff] text-[#6b21a8] hover:bg-[#e9d5ff] dark:border-[#6b21a8]/70 dark:bg-[#2e1045] dark:text-[#d8b4fe] dark:hover:bg-[#3d175c]";
+
+export const CONSOLE_BLUE_PILL_CLASS =
+  "border border-[#b6d4fe]/80 bg-[#e8f2ff] text-[#0055b3] hover:bg-[#d8e8ff] dark:border-[#1e4b7a] dark:bg-[#0d2847] dark:text-[#93c5fd] dark:hover:bg-[#13365e]";
+
+export const CONSOLE_KPI_TEXT_TONES: Readonly<
+  Record<"blue" | "green" | "orange" | "red", string>
+> = {
+  blue: "text-[#0055b3] dark:text-[#60a5fa]",
+  green: "text-[#146c2e] dark:text-[#6ee7b7]",
+  orange: "text-[#9a3412] dark:text-[#fdba74]",
+  red: "text-[#b31412] dark:text-[#fca5a5]",
+};
+
 export function consoleBadgeClass(tone: ConsoleBadgeTone, extraClass = ""): string {
   return extraClass
     ? `${CONSOLE_BADGE_BASE} ${CONSOLE_BADGE_TONES[tone]} ${extraClass}`

@@ -92,7 +92,7 @@ test("Super Admin creates Org -> Org Admin changes password -> creates Class -> 
   await expect(page.getByRole("heading", { name: className })).toBeVisible();
 
   await page.goto("/teach/classes");
-  await expect(page.getByRole("heading", { name: /Teaching · Classes/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /班级管理/ })).toBeVisible();
   await expect(page.getByRole("main").getByText(orgName).first()).toBeVisible();
   await assertNoPlaceholderText(page);
 
@@ -112,8 +112,8 @@ test("Super Admin creates Org -> Org Admin changes password -> creates Class -> 
 
   const summary = page.getByTestId("bulk-import-summary");
   await expect(summary).toBeVisible();
-  await expect(summary).toContainText("Created: 2");
-  await expect(summary).toContainText("Failed: 1");
+  await expect(summary).toContainText("成功 2");
+  await expect(summary).toContainText("失败 1");
 
   const bulkReceipt = page.getByTestId("credential-receipt-panel");
   await expect(bulkReceipt).toBeVisible();
@@ -284,7 +284,7 @@ test("Super Admin switching X-Acting-Org-Id clears selected import file, drafts,
   await expect(page.getByTestId("bulk-import-summary")).toHaveCount(0);
   await expect(page.getByRole("main")).not.toContainText(delayedImportUser);
   await expect(page.getByTestId("bulk-import-submit")).toBeDisabled();
-  await expect(page.getByTestId("bulk-import-submit")).toHaveText("Import Students");
+  await expect(page.getByTestId("bulk-import-submit")).toHaveText("批量导入学生");
   await page.unroute(bulkPattern);
 
   await switchActingOrg(page, orgAId);

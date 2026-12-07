@@ -45,15 +45,16 @@ async function createDraftProblemViaApi(
 test("Teacher triggers AI Test Case Generator on /teach/problems/[id]/testdata and observes draft -> published", async ({
   page,
 }) => {
+  test.setTimeout(90_000);
   const suffix = Date.now().toString(36).slice(-6);
   await loginViaUi(page, TEACHER_USERNAME, DEFAULT_PASSWORD);
   await expect(page).toHaveURL(/\/teach$/);
 
   for (const href of [
-    "/assignments",
-    "/contests",
-    "/templates",
-    "/discussions",
+    "/teach",
+    "/teach/classes",
+    "/teach/problems",
+    "/teach/attendance",
     "/teach/board",
     "/teach/assignments",
   ]) {
@@ -67,18 +68,18 @@ test("Teacher triggers AI Test Case Generator on /teach/problems/[id]/testdata a
 
   await page.goto(`/teach/problems/${happyCode}/testdata`);
   await expect(page.getByTestId("problem-testdata-teach")).toBeVisible({ timeout: 15000 });
-  await expect(page.getByTestId("testdata-problem-status-badge")).toHaveText("draft");
+  await expect(page.getByTestId("testdata-problem-status-badge")).toHaveText("草稿");
 
   await page.getByTestId("ai-case-count-input").fill("8");
   await page.getByTestId("trigger-ai-gen-btn").click();
 
-  await expect(page.getByTestId("selected-job-status-badge")).toHaveText("succeeded", {
+  await expect(page.getByTestId("selected-job-status-badge")).toHaveText("已完成", {
     timeout: 60000,
   });
-  await expect(page.getByTestId("testdata-problem-status-badge")).toHaveText("published", {
+  await expect(page.getByTestId("testdata-problem-status-badge")).toHaveText("已发布", {
     timeout: 15000,
   });
-  await expect(page.getByTestId("bundle-version-row-1")).toContainText("ai_generated", {
+  await expect(page.getByTestId("bundle-version-row-1")).toContainText("AI 生成", {
     timeout: 15000,
   });
   await expect(page.getByTestId("testcase-gen-diagnostic-log")).toContainText("Materialized immutable bundle");
@@ -87,6 +88,7 @@ test("Teacher triggers AI Test Case Generator on /teach/problems/[id]/testdata a
 test("Teacher inspects SPJ halt and failed AI draft diagnostics then takes over in Manual Generator", async ({
   page,
 }) => {
+  test.setTimeout(90_000);
   const suffix = Date.now().toString(36).slice(-6);
   await loginViaUi(page, TEACHER_USERNAME, DEFAULT_PASSWORD);
   await expect(page).toHaveURL(/\/teach$/);
@@ -99,10 +101,10 @@ test("Teacher inspects SPJ halt and failed AI draft diagnostics then takes over 
   await expect(page.getByTestId("problem-testdata-teach")).toBeVisible({ timeout: 15000 });
   await page.getByTestId("trigger-ai-gen-btn").click();
 
-  await expect(page.getByTestId("selected-job-status-badge")).toHaveText("halted_spj_required", {
+  await expect(page.getByTestId("selected-job-status-badge")).toHaveText("已暂停 · 需 SPJ", {
     timeout: 45000,
   });
-  await expect(page.getByTestId("testdata-problem-status-badge")).toHaveText("draft");
+  await expect(page.getByTestId("testdata-problem-status-badge")).toHaveText("草稿");
   await expect(page.getByTestId("selected-job-error-box")).toContainText("SPJ_REQUIRED");
 
   const failCode = await createDraftProblemViaApi(
@@ -114,10 +116,10 @@ test("Teacher inspects SPJ halt and failed AI draft diagnostics then takes over 
   await page.getByTestId("ai-case-count-input").fill("6");
   await page.getByTestId("trigger-ai-gen-btn").click();
 
-  await expect(page.getByTestId("selected-job-status-badge")).toHaveText("failed", {
+  await expect(page.getByTestId("selected-job-status-badge")).toHaveText("失败", {
     timeout: 60000,
   });
-  await expect(page.getByTestId("testdata-problem-status-badge")).toHaveText("draft");
+  await expect(page.getByTestId("testdata-problem-status-badge")).toHaveText("草稿");
   await expect(page.getByTestId("selected-job-error-box")).toContainText(
     "SAMPLE_VERIFICATION_FAILED",
   );
@@ -134,10 +136,10 @@ test("Teacher inspects SPJ halt and failed AI draft diagnostics then takes over 
   await page.getByTestId("manual-gen-count-input").fill("4");
   await page.getByTestId("trigger-manual-gen-btn").click();
 
-  await expect(page.getByTestId("selected-job-status-badge")).toHaveText("succeeded", {
+  await expect(page.getByTestId("selected-job-status-badge")).toHaveText("已完成", {
     timeout: 60000,
   });
-  await expect(page.getByTestId("bundle-version-row-1")).toContainText("manual", {
+  await expect(page.getByTestId("bundle-version-row-1")).toContainText("手动上传", {
     timeout: 15000,
   });
 });

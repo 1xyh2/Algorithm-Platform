@@ -1,5 +1,15 @@
 "use client";
 
+import { motion } from "motion/react";
+import {
+  Building2,
+  GraduationCap,
+  KeyRound,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
@@ -9,18 +19,28 @@ import {
   type ReceiptPayload,
 } from "@/components/CredentialReceiptPanel";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
-  ApiClientError,
   bulkImportTeachClassStudents,
   createTeachClassStudent,
   enrollTeachClassStudent,
   fetchTeachClasses,
   fetchTeachContext,
   fetchTeachOrgStudents,
+  getLocalizedApiError,
   isAbortError,
   removeTeachClassStudent,
   resetTeachClassStudentPassword,
 } from "@/lib/api-client";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ERROR_TEXT_CLASS,
+  CONSOLE_ICON_TONES,
+  CONSOLE_LINK_CLASS,
+  CONSOLE_SELECTED_CARD_CLASS,
+} from "@/lib/console-contrast";
 import type {
   BulkStudentImportResponse,
   ClassDetail,
@@ -34,6 +54,21 @@ interface LoadedTeachClassesState {
   classes: ClassDetail[];
   orgStudents: OrgUserDetail[];
 }
+
+function classStatusZh(status: string): { label: string; tone: "green" | "orange" } {
+  return status === "active"
+    ? { label: "进行中", tone: "green" }
+    : { label: "已归档", tone: "orange" };
+}
+
+function userStatusZh(status: string): { label: string; tone: "green" | "red" } {
+  return status === "active"
+    ? { label: "正常", tone: "green" }
+    : { label: "已停用", tone: "red" };
+}
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] disabled:opacity-50";
 
 export function TeachClassesView() {
   const { user, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
@@ -119,7 +154,7 @@ export function TeachClassesView() {
           return;
         }
         setLoaded(null);
-        setError(err instanceof ApiClientError ? err.message : "Failed to load teaching classes");
+        setError(getLocalizedApiError(err, "加载教学班级列表失败"));
         setLoading(false);
       }
     },
@@ -206,12 +241,12 @@ export function TeachClassesView() {
       }
       updateClassInState(updated, scopedScopeKey);
       setEnrollStudentId("");
-      setStatusMessage("Enrolled student into class.");
+      setStatusMessage("已将学生加入当前班级。");
     } catch (err: unknown) {
       if (epoch !== scopeEpochRef.current) {
         return;
       }
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to enroll student");
+      setActionError(getLocalizedApiError(err, "添加学生到班级失败"));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -236,12 +271,12 @@ export function TeachClassesView() {
         return;
       }
       updateClassInState(updated, scopedScopeKey);
-      setStatusMessage("Removed student from class roster.");
+      setStatusMessage("已将学生移出班级名册。");
     } catch (err: unknown) {
       if (epoch !== scopeEpochRef.current) {
         return;
       }
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to remove student");
+      setActionError(getLocalizedApiError(err, "移出学生失败"));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -278,19 +313,19 @@ export function TeachClassesView() {
       setNewDisplayName("");
       setNewInitialPassword("");
       setReceipt({
-        title: `New student credentials for ${created.user.username}`,
-        subtitle: `Created and enrolled into ${scopedClassName}.`,
+        title: `新学生账号凭据 · ${created.user.username}`,
+        subtitle: `已创建并加入班级「${scopedClassName}」`,
         items: [created.credential_receipt],
         csv: created.credential_receipt.credentials_csv,
         filename: `${created.user.username}-credentials.csv`,
       });
-      setStatusMessage(`Created and enrolled ${created.user.username} into ${scopedClassName}.`);
+      setStatusMessage(`已创建学生 ${created.user.username} 并加入「${scopedClassName}」。`);
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
       if (epoch !== scopeEpochRef.current) {
         return;
       }
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to create student");
+      setActionError(getLocalizedApiError(err, "创建并加入学生失败"));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -319,8 +354,8 @@ export function TeachClassesView() {
         return;
       }
       setReceipt({
-        title: `Reset password receipt for ${reset.username}`,
-        subtitle: `All ${reset.revoked_sessions} active session(s) revoked immediately.`,
+        title: `密码重置凭据 · ${reset.username}`,
+        subtitle: `已立即注销 ${reset.revoked_sessions} 个在线会话`,
         items: [
           {
             user_id: reset.user_id,
@@ -334,12 +369,12 @@ export function TeachClassesView() {
         csv: reset.credentials_csv,
         filename: `${reset.username}-reset-credentials.csv`,
       });
-      setStatusMessage(`Reset password for ${reset.username}.`);
+      setStatusMessage(`已重置学生 ${reset.username} 的登录密码。`);
     } catch (err: unknown) {
       if (epoch !== scopeEpochRef.current) {
         return;
       }
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to reset password");
+      setActionError(getLocalizedApiError(err, "重置学生密码失败"));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -353,7 +388,7 @@ export function TeachClassesView() {
       return;
     }
     if (!selectedClass || !importFile) {
-      setActionError("Select a .csv or .xlsx file before importing.");
+      setActionError("请先选择表格导入文件");
       return;
     }
     const epoch = scopeEpochRef.current;
@@ -376,23 +411,22 @@ export function TeachClassesView() {
       }
       if (result.created_count > 0 && result.credentials_csv) {
         setReceipt({
-          title: `Bulk import credentials for ${result.class_name} (${result.created_count} students)`,
-          subtitle:
-            "Download or copy this one-time CSV receipt now. Temporary passwords are not stored in plaintext.",
+          title: `批量导入学生凭据 · ${result.class_name}（${result.created_count} 人）`,
+          subtitle: "请立即保存或下载一次性初始密码清单",
           items: result.created,
           csv: result.credentials_csv,
           filename: `class-${result.class_id}-student-credentials.csv`,
         });
       }
       setStatusMessage(
-        `Processed ${result.total_rows} row(s): ${result.created_count} created and enrolled, ${result.failed_count} failed.`,
+        `共处理 ${result.total_rows} 行：成功创建并入班 ${result.created_count} 人，失败 ${result.failed_count} 行。`,
       );
       await loadData(undefined, { preserveVisible: true });
     } catch (err: unknown) {
       if (epoch !== scopeEpochRef.current) {
         return;
       }
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to import students");
+      setActionError(getLocalizedApiError(err, "批量导入学生失败"));
     } finally {
       if (epoch === scopeEpochRef.current) {
         setSubmitting(false);
@@ -401,38 +435,58 @@ export function TeachClassesView() {
   };
 
   return (
-    <div className="section-stack">
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">Teaching · Classes</h1>
-          <p className="page-subtitle">
-            {currentData
-              ? `Managing class rosters and student onboarding in ${currentData.context.organization.name}.`
-              : "Manage assigned classes, student enrollments, and CSV/Excel student imports."}
-          </p>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
+            班级管理
+          </h1>
+          {currentData ? (
+            <AppleBadge tone="blue">
+              <Building2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>{currentData.context.organization.name}</span>
+            </AppleBadge>
+          ) : null}
         </div>
+        {currentData ? (
+          <AppleBadge tone="neutral" className="apple-tabular">
+            {classes.length} 个班级
+          </AppleBadge>
+        ) : null}
       </div>
 
       {waitingForInitialOrg || switchingOrg ? (
-        <section className="card" data-testid="teach-context-loading">
-          Loading teaching context...
-        </section>
+        <AppleCard data-testid="teach-context-loading">正在加载教学上下文...</AppleCard>
       ) : needsActingOrg ? (
-        <ActingOrgRequiredCard scopeLabel="teaching class management" />
+        <ActingOrgRequiredCard scopeLabel="教学班级管理" />
       ) : error ? (
-        <div className="alert alert-danger" role="alert">
+        <div
+          role="alert"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
+        >
           {error}
         </div>
       ) : currentData ? (
         <>
           {actionError ? (
-            <div className="alert alert-danger" role="alert">
+            <div
+              role="alert"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
+            >
               {actionError}
             </div>
           ) : null}
 
           {statusMessage ? (
-            <div className="alert alert-success" role="status">
+            <div
+              role="status"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
+            >
               {statusMessage}
             </div>
           ) : null}
@@ -441,308 +495,398 @@ export function TeachClassesView() {
             <CredentialReceiptPanel receipt={receipt} onDismiss={() => setReceipt(null)} />
           ) : null}
 
-          <div className="split-layout">
-            <section className="card">
-              <h2 className="section-heading">
-                {user.role === "teacher" ? "Assigned Classes" : "Organization Classes"} (
-                {classes.length})
-              </h2>
-              {classes.length === 0 ? (
-                <p className="muted-note">
-                  {user.role === "teacher"
-                    ? "No classes have been assigned to you yet."
-                    : "No classes exist in this organization yet. Create one under Org Admin -> Classes."}
-                </p>
-              ) : (
-                <div className="form-stack" style={{ gap: 8 }}>
-                  {classes.map((cls) => (
-                    <button
-                      key={cls.id}
-                      type="button"
-                      className={`class-list-item${selectedClass?.id === cls.id ? " active" : ""}`}
-                      onClick={() => {
-                        setSelectedClassId(cls.id);
-                        setImportSummary(null);
-                      }}
-                      data-testid={`teach-class-item-${cls.id}`}
-                    >
-                      <div className="card-header-row" style={{ marginBottom: 0, width: "100%" }}>
-                        <strong>{cls.name}</strong>
-                        <span
-                          className={`badge ${cls.status === "active" ? "badge-success" : "badge-warning"}`}
-                        >
-                          {cls.status}
-                        </span>
-                      </div>
-                      <span className="muted-note">{cls.student_count} student(s)</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {selectedClass ? (
-              <div className="section-stack">
-                <section className="card" data-testid="teach-class-roster-card">
-                  <div className="card-header-row">
-                    <div>
-                      <h2 className="section-heading" style={{ marginBottom: 4 }}>
-                        {selectedClass.name}
-                      </h2>
-                      <p className="muted-note">
-                        Teachers:{" "}
-                        {selectedClass.teachers.length === 0
-                          ? "None assigned"
-                          : selectedClass.teachers
-                              .map((t) => `${t.display_name}${t.is_lead ? " (Lead)" : ""}`)
-                              .join(", ")}
-                      </p>
-                    </div>
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="min-w-0 lg:col-span-4">
+              <AppleCard>
+                <div className="mb-4 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
                     <span
-                      className={`badge ${selectedClass.status === "active" ? "badge-success" : "badge-warning"}`}
+                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
                     >
-                      {selectedClass.status}
+                      <GraduationCap className="h-4 w-4" strokeWidth={1.8} />
                     </span>
+                    <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                      {user.role === "teacher" ? "我的班级" : "机构班级"}
+                    </h2>
                   </div>
+                  <AppleBadge tone="neutral">{classes.length}</AppleBadge>
+                </div>
+
+                {classes.length === 0 ? (
+                  <div
+                    data-ui-state="empty"
+                    className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+                  >
+                    {user.role === "teacher" ? "暂未分配授课班级" : "当前机构暂无班级"}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {classes.map((cls) => {
+                      const active = selectedClass?.id === cls.id;
+                      const badge = classStatusZh(cls.status);
+                      return (
+                        <button
+                          key={cls.id}
+                          type="button"
+                          data-testid={`teach-class-item-${cls.id}`}
+                          onClick={() => {
+                            setSelectedClassId(cls.id);
+                            setImportSummary(null);
+                          }}
+                          className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-2xl border p-3.5 text-left transition-colors ${
+                            active
+                              ? CONSOLE_SELECTED_CARD_CLASS
+                              : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <strong className="truncate text-[14px] font-semibold text-[var(--apple-ink)]">
+                              {cls.name}
+                            </strong>
+                            <AppleBadge tone={badge.tone}>{badge.label}</AppleBadge>
+                          </div>
+                          <div
+                            data-ui-meta=""
+                            className="apple-tabular text-[12px] text-[var(--apple-ink-secondary)]"
+                          >
+                            {cls.student_count} 名学生
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </AppleCard>
+            </div>
+
+            <div className="min-w-0 space-y-5 lg:col-span-8">
+              {selectedClass ? (
+                <>
+                  <AppleCard data-testid="teach-class-roster-card">
+                    <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <h2 className="apple-heading text-[20px] font-semibold text-[var(--apple-ink)]">
+                            {selectedClass.name}
+                          </h2>
+                          <AppleBadge tone={classStatusZh(selectedClass.status).tone}>
+                            {classStatusZh(selectedClass.status).label}
+                          </AppleBadge>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[13px] text-[var(--apple-ink-secondary)]">
+                          <span>授课教师：</span>
+                          {selectedClass.teachers.length === 0 ? (
+                            <span>未指派</span>
+                          ) : (
+                            selectedClass.teachers.map((t) => (
+                              <AppleBadge key={t.user_id} tone={t.is_lead ? "blue" : "neutral"}>
+                                {t.display_name}
+                                {t.is_lead ? " · 主讲" : ""}
+                              </AppleBadge>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                      <AppleBadge tone="neutral" className="apple-tabular">
+                        <Users className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        <span>{selectedClass.students.length} 名学生</span>
+                      </AppleBadge>
+                    </div>
+
+                    {selectedClass.status === "active" ? (
+                      <form
+                        className="mb-4 flex flex-wrap items-center gap-2.5"
+                        onSubmit={(e) => void handleEnrollExisting(e)}
+                      >
+                        <select
+                          aria-label="添加机构已有学生"
+                          value={enrollStudentId}
+                          onChange={(e) => setEnrollStudentId(e.target.value)}
+                          className="h-10 min-w-0 w-full flex-1 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] sm:w-auto sm:min-w-[220px] sm:max-w-[320px]"
+                        >
+                          <option value="">选择机构已有学生加入班级...</option>
+                          {availableStudents.map((s) => (
+                            <option key={s.id} value={String(s.id)}>
+                              {s.display_name} ({s.username})
+                            </option>
+                          ))}
+                        </select>
+                        <AppleButton
+                          type="submit"
+                          variant="primary"
+                          size="md"
+                          disabled={submitting || !enrollStudentId}
+                        >
+                          <UserPlus className="h-4 w-4" strokeWidth={1.8} />
+                          <span>加入班级</span>
+                        </AppleButton>
+                      </form>
+                    ) : null}
+
+                    {selectedClass.students.length === 0 ? (
+                      <div
+                        data-ui-state="empty"
+                        className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+                      >
+                        当前班级暂无学生
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                        <table className="w-full min-w-[600px] border-collapse text-left text-[13.5px]">
+                          <thead>
+                            <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                              <th className="whitespace-nowrap px-4 py-2.5">用户名</th>
+                              <th className="whitespace-nowrap px-4 py-2.5">姓名</th>
+                              <th className="whitespace-nowrap px-4 py-2.5">状态</th>
+                              <th className="whitespace-nowrap px-4 py-2.5 text-right">操作</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--apple-glass-border)]">
+                            {selectedClass.students.map((student) => {
+                              const badge = userStatusZh(student.status);
+                              return (
+                                <tr
+                                  key={student.user_id}
+                                  data-testid={`teach-roster-row-${student.username}`}
+                                  className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
+                                >
+                                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[13px]">
+                                    <Link
+                                      href={`/profile/${encodeURIComponent(student.username)}`}
+                                      className={CONSOLE_LINK_CLASS}
+                                    >
+                                      {student.username}
+                                    </Link>
+                                  </td>
+                                  <td className="px-4 py-2.5 font-medium text-[var(--apple-ink)]">
+                                    <Link
+                                      href={`/profile/${encodeURIComponent(student.username)}`}
+                                      className="hover:text-[#0055b3] dark:hover:text-[#93c5fd]"
+                                    >
+                                      {student.display_name}
+                                    </Link>
+                                  </td>
+                                  <td className="whitespace-nowrap px-4 py-2.5">
+                                    <AppleBadge tone={badge.tone}>{badge.label}</AppleBadge>
+                                  </td>
+                                  <td className="whitespace-nowrap px-4 py-2.5">
+                                    <div className="flex items-center justify-end gap-2 whitespace-nowrap">
+                                      <AppleButton
+                                        variant="secondary"
+                                        size="sm"
+                                        disabled={submitting}
+                                        onClick={() =>
+                                          void handleResetStudentPassword(student.user_id)
+                                        }
+                                      >
+                                        <KeyRound className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                        <span>重置密码</span>
+                                      </AppleButton>
+                                      <AppleButton
+                                        variant="danger"
+                                        size="sm"
+                                        className={CONSOLE_DANGER_BTN_CLASS}
+                                        disabled={submitting}
+                                        onClick={() => void handleRemoveStudent(student.user_id)}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                        <span>移出</span>
+                                      </AppleButton>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </AppleCard>
 
                   {selectedClass.status === "active" ? (
-                    <form
-                      className="row-actions"
-                      style={{ marginBottom: 14 }}
-                      onSubmit={(e) => void handleEnrollExisting(e)}
-                    >
-                      <select
-                        aria-label="Enroll existing student"
-                        className="select"
-                        style={{ maxWidth: 280 }}
-                        value={enrollStudentId}
-                        onChange={(e) => setEnrollStudentId(e.target.value)}
-                      >
-                        <option value="">Enroll existing org student...</option>
-                        {availableStudents.map((s) => (
-                          <option key={s.id} value={String(s.id)}>
-                            {s.display_name} ({s.username})
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="submit"
-                        className="btn btn-sm btn-primary"
-                        disabled={submitting || !enrollStudentId}
-                      >
-                        Enroll Student
-                      </button>
-                    </form>
-                  ) : null}
-
-                  {selectedClass.students.length === 0 ? (
-                    <p className="muted-note">No students enrolled in this class yet.</p>
-                  ) : (
-                    <div className="table-wrap">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Username</th>
-                            <th>Display Name</th>
-                            <th>Status</th>
-                            <th>Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {selectedClass.students.map((student) => (
-                            <tr
-                              key={student.user_id}
-                              data-testid={`teach-roster-row-${student.username}`}
-                            >
-                              <td className="mono">
-                                <Link
-                                  href={`/profile/${encodeURIComponent(student.username)}`}
-                                  className="text-link"
-                                >
-                                  {student.username}
-                                </Link>
-                              </td>
-                              <td>
-                                <Link
-                                  href={`/profile/${encodeURIComponent(student.username)}`}
-                                  className="text-link"
-                                >
-                                  {student.display_name}
-                                </Link>
-                              </td>
-                              <td>
-                                <span
-                                  className={`badge ${student.status === "active" ? "badge-success" : "badge-danger"}`}
-                                >
-                                  {student.status}
-                                </span>
-                              </td>
-                              <td>
-                                <div className="row-actions">
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm"
-                                    disabled={submitting}
-                                    onClick={() =>
-                                      void handleResetStudentPassword(student.user_id)
-                                    }
-                                  >
-                                    Reset Password
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-danger"
-                                    disabled={submitting}
-                                    onClick={() => void handleRemoveStudent(student.user_id)}
-                                  >
-                                    Remove
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </section>
-
-                {selectedClass.status === "active" ? (
-                  <>
-                    <section className="card" data-testid="bulk-import-card">
-                      <h3 className="section-heading">Bulk Import Students (.csv / .xlsx)</h3>
-                      <p className="muted-note" style={{ marginBottom: 12 }}>
-                        Required columns: <span className="mono">username</span>,{" "}
-                        <span className="mono">display_name</span>. Optional column:{" "}
-                        <span className="mono">initial_password</span> (blank cells receive a
-                        generated temporary password with forced password change).
-                      </p>
-                      <form className="row-actions" onSubmit={(e) => void handleBulkImport(e)}>
-                        <input
-                          key={scopeKey}
-                          ref={fileInputRef}
-                          type="file"
-                          accept=".csv,.xlsx"
-                          aria-label="Student import file"
-                          data-testid="bulk-import-file-input"
-                          onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
-                        />
-                        <button
-                          type="submit"
-                          className="btn btn-primary"
-                          disabled={submitting || !importFile}
-                          data-testid="bulk-import-submit"
-                        >
-                          {submitting ? "Importing..." : "Import Students"}
-                        </button>
-                      </form>
-
-                      {importSummary ? (
-                        <div style={{ marginTop: 14 }} data-testid="bulk-import-summary">
-                          <div className="row-actions" style={{ marginBottom: 10 }}>
-                            <span className="badge">Total rows: {importSummary.total_rows}</span>
-                            <span className="badge badge-success">
-                              Created: {importSummary.created_count}
-                            </span>
+                    <>
+                      <AppleCard data-testid="bulk-import-card">
+                        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
                             <span
-                              className={`badge ${importSummary.failed_count > 0 ? "badge-danger" : ""}`}
+                              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
                             >
-                              Failed: {importSummary.failed_count}
+                              <Upload className="h-4 w-4" strokeWidth={1.8} />
                             </span>
+                            <h3 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                              批量导入学生
+                            </h3>
                           </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <AppleBadge tone="neutral">必填：用户名、姓名</AppleBadge>
+                            <AppleBadge tone="neutral">可选：初始密码</AppleBadge>
+                          </div>
+                        </div>
 
-                          {importSummary.failed.length > 0 ? (
-                            <div className="table-wrap">
-                              <table className="data-table">
-                                <thead>
-                                  <tr>
-                                    <th>Row</th>
-                                    <th>Username</th>
-                                    <th>Reason</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {importSummary.failed.map((err) => (
-                                    <tr key={`${err.row_number}-${err.username ?? "blank"}`}>
-                                      <td className="mono">{err.row_number}</td>
-                                      <td className="mono">{err.username ?? "-"}</td>
-                                      <td>{err.reason}</td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
+                        <form
+                          className="flex flex-wrap items-center gap-3"
+                          onSubmit={(e) => void handleBulkImport(e)}
+                        >
+                          <input
+                            key={scopeKey}
+                            ref={fileInputRef}
+                            type="file"
+                            accept=".csv,.xlsx"
+                            aria-label="学生名单导入文件"
+                            data-testid="bulk-import-file-input"
+                            onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
+                            className="min-w-0 w-full flex-1 cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-2 text-[13px] text-[var(--apple-ink)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--apple-surface)] file:px-3 file:py-1 file:text-[13px] file:font-medium file:text-[var(--apple-ink)] sm:w-auto"
+                          />
+                          <AppleButton
+                            type="submit"
+                            variant="primary"
+                            size="md"
+                            disabled={submitting || !importFile}
+                            data-testid="bulk-import-submit"
+                          >
+                            {submitting ? "导入中..." : "批量导入学生"}
+                          </AppleButton>
+                        </form>
+
+                        {importSummary ? (
+                          <div className="mt-4 space-y-3" data-testid="bulk-import-summary">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <AppleBadge tone="neutral">
+                                总行数 {importSummary.total_rows}
+                              </AppleBadge>
+                              <AppleBadge tone="green">
+                                成功 {importSummary.created_count}
+                              </AppleBadge>
+                              <AppleBadge tone={importSummary.failed_count > 0 ? "red" : "neutral"}>
+                                失败 {importSummary.failed_count}
+                              </AppleBadge>
                             </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </section>
 
-                    <section className="card">
-                      <h3 className="section-heading">Create Single Student &amp; Enroll</h3>
-                      <form
-                        className="form-grid"
-                        onSubmit={(e) => void handleCreateSingleStudent(e)}
-                      >
-                        <div className="field">
-                          <label htmlFor="teach-new-student-username">Username</label>
-                          <input
-                            id="teach-new-student-username"
-                            className="input mono"
-                            required
-                            maxLength={64}
-                            placeholder="e.g. stu_new_01"
-                            value={newUsername}
-                            onChange={(e) => setNewUsername(e.target.value)}
-                          />
+                            {importSummary.failed.length > 0 ? (
+                              <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                                <table className="w-full min-w-[480px] border-collapse text-left text-[13px]">
+                                  <thead>
+                                    <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                                      <th className="whitespace-nowrap px-3.5 py-2">行号</th>
+                                      <th className="whitespace-nowrap px-3.5 py-2">用户名</th>
+                                      <th className="whitespace-nowrap px-3.5 py-2">失败原因</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[var(--apple-glass-border)]">
+                                    {importSummary.failed.map((err) => (
+                                      <tr key={`${err.row_number}-${err.username ?? "blank"}`}>
+                                        <td className="apple-tabular px-3.5 py-2 font-mono">
+                                          {err.row_number}
+                                        </td>
+                                        <td className="px-3.5 py-2 font-mono">
+                                          {err.username ?? "—"}
+                                        </td>
+                                        <td className={`px-3.5 py-2 ${CONSOLE_ERROR_TEXT_CLASS}`}>
+                                          {err.reason}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </AppleCard>
+
+                      <AppleCard>
+                        <div className="mb-4 flex items-center gap-2.5">
+                          <span
+                            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+                          >
+                            <UserPlus className="h-4 w-4" strokeWidth={1.8} />
+                          </span>
+                          <h3 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                            新建单个学生并入班
+                          </h3>
                         </div>
-                        <div className="field">
-                          <label htmlFor="teach-new-student-display">Display Name</label>
-                          <input
-                            id="teach-new-student-display"
-                            className="input"
-                            required
-                            maxLength={128}
-                            placeholder="e.g. Student Zhou"
-                            value={newDisplayName}
-                            onChange={(e) => setNewDisplayName(e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="teach-new-student-password">
-                            Initial Password (optional)
-                          </label>
-                          <input
-                            id="teach-new-student-password"
-                            type="password"
-                            className="input"
-                            maxLength={128}
-                            placeholder="Auto-generated if blank"
-                            value={newInitialPassword}
-                            onChange={(e) => setNewInitialPassword(e.target.value)}
-                          />
-                        </div>
-                        <div className="field" style={{ justifyContent: "flex-end" }}>
-                          <button type="submit" className="btn btn-primary" disabled={submitting}>
-                            Create &amp; Enroll
-                          </button>
-                        </div>
-                      </form>
-                    </section>
-                  </>
-                ) : null}
-              </div>
-            ) : (
-              <section className="card">
-                <p className="muted-note">Select an assigned class to manage its roster.</p>
-              </section>
-            )}
+
+                        <form
+                          className="grid grid-cols-1 gap-3.5 sm:grid-cols-2"
+                          onSubmit={(e) => void handleCreateSingleStudent(e)}
+                        >
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="teach-new-student-username"
+                              className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                            >
+                              用户名
+                            </label>
+                            <input
+                              id="teach-new-student-username"
+                              required
+                              maxLength={64}
+                              placeholder="如：2026001"
+                              value={newUsername}
+                              onChange={(e) => setNewUsername(e.target.value)}
+                              className={`${INPUT_CLASS} font-mono`}
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="teach-new-student-display"
+                              className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                            >
+                              姓名
+                            </label>
+                            <input
+                              id="teach-new-student-display"
+                              required
+                              maxLength={128}
+                              placeholder="如：周同学"
+                              value={newDisplayName}
+                              onChange={(e) => setNewDisplayName(e.target.value)}
+                              className={INPUT_CLASS}
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="teach-new-student-password"
+                              className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                            >
+                              初始密码（可选）
+                            </label>
+                            <input
+                              id="teach-new-student-password"
+                              type="password"
+                              maxLength={128}
+                              placeholder="留空则自动生成临时密码"
+                              value={newInitialPassword}
+                              onChange={(e) => setNewInitialPassword(e.target.value)}
+                              className={INPUT_CLASS}
+                            />
+                          </div>
+                          <div className="flex items-end">
+                            <AppleButton type="submit" variant="primary" size="md" disabled={submitting}>
+                              创建并入班
+                            </AppleButton>
+                          </div>
+                        </form>
+                      </AppleCard>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <AppleCard>
+                  <div
+                    data-ui-state="empty"
+                    className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-[14px] text-[var(--apple-ink-secondary)]"
+                  >
+                    请先在左侧选择一个班级
+                  </div>
+                </AppleCard>
+              )}
+            </div>
           </div>
         </>
       ) : (
-        <section className="card" data-testid="teach-context-loading">
-          Loading teaching context...
-        </section>
+        <AppleCard data-testid="teach-context-loading">正在加载教学上下文...</AppleCard>
       )}
-    </div>
+    </motion.div>
   );
 }

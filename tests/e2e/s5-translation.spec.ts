@@ -91,7 +91,7 @@ test("Teacher triggers One-Click AI Translate, refines Chinese in split-preview,
   await expect(page.getByTestId("bilingual-translation-panel")).toBeVisible();
 
   await page.getByTestId("one-click-ai-translate-btn").click();
-  await expect(page.getByTestId("translation-status-badge")).toContainText("Succeeded", {
+  await expect(page.getByTestId("translation-status-badge")).toContainText("已完成", {
     timeout: 30000,
   });
 
@@ -106,7 +106,7 @@ test("Teacher triggers One-Click AI Translate, refines Chinese in split-preview,
   await expect(page.getByTestId("stmt-desc-zh-preview")).toContainText("手工精修的中文题面");
 
   await page.getByTestId("save-problem-submit").click();
-  await expect(page.getByTestId("problem-manager-feedback")).toContainText(`Updated ${code}`, {
+  await expect(page.getByTestId("problem-manager-feedback")).toContainText(`已更新 ${code}`, {
     timeout: 15000,
   });
 

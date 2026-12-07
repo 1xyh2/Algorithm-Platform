@@ -13,7 +13,13 @@ export default async function TeachAssignmentsPage() {
   });
   return (
     <AppShell user={session.user}>
-      <Suspense fallback={<div className="card">Loading...</div>}>
+      <Suspense
+        fallback={
+          <section className="rounded-[22px] border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] p-5 text-[14px] text-[var(--apple-ink-secondary)] shadow-[var(--apple-shadow-card)]">
+            正在加载作业与比赛...
+          </section>
+        }
+      >
         <TeachAssignmentsView />
       </Suspense>
     </AppShell>

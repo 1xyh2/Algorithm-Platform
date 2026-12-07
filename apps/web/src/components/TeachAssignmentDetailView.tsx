@@ -1,15 +1,31 @@
 "use client";
 
+import { AnimatePresence, motion } from "motion/react";
+import {
+  Archive,
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  Download,
+  GripVertical,
+  RefreshCw,
+  Save,
+  Send,
+  Trash2,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
 import {
-  ApiClientError,
   fetchProblems,
   fetchTeachClasses,
   fetchTeachOrgStudents,
+  getLocalizedApiError,
   isAbortError,
 } from "@/lib/api-client";
 import {
@@ -24,8 +40,6 @@ import {
   updateTeachAssignment,
 } from "@/lib/assignment-api";
 import {
-  ASSIGNMENT_CELL_META,
-  ASSIGNMENT_STATUS_META,
   formatAssignmentTimestamp,
   formatCompletionPercent,
   fromDateTimeLocalValue,
@@ -35,12 +49,21 @@ import {
   type AssignmentCellSubmissionsResponse,
   type AssignmentMatrixResponse,
   type AssignmentProblemItem,
+  type AssignmentStatus,
   type AssignmentSubmissionItem,
   type TeachAssignmentDetail,
 } from "@/lib/assignment-domain";
-import { formatSubmissionMemoryKb, verdictToneClass } from "@/lib/submission-api";
-import type { ClassDetail, OrgUserDetail, ProblemListItem } from "@/lib/types";
-import "./assignments.css";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ERROR_TEXT_CLASS,
+  CONSOLE_KPI_TEXT_TONES,
+  CONSOLE_LINK_CLASS,
+  CONSOLE_SELECTED_CARD_CLASS,
+} from "@/lib/console-contrast";
+import { formatSubmissionMemoryKb } from "@/lib/submission-api";
+import { formatSubmissionStatusZh, getSubmissionBadgeTone } from "@/lib/submission-status";
+import type { ClassDetail, OrgUserDetail, ProblemDifficulty, ProblemListItem } from "@/lib/types";
 
 interface TeachAssignmentDetailViewProps {
   assignmentId: string;
@@ -53,6 +76,56 @@ const CELL_LEGEND_ORDER: readonly AssignmentCellStatus[] = [
   "attempted",
   "not_started",
 ];
+
+function assignmentStatusZh(status: AssignmentStatus): {
+  label: string;
+  tone: "green" | "orange" | "neutral";
+} {
+  if (status === "published") return { label: "已发布", tone: "green" };
+  if (status === "draft") return { label: "草稿", tone: "orange" };
+  return { label: "已归档", tone: "neutral" };
+}
+
+function difficultyZh(difficulty: ProblemDifficulty): {
+  label: string;
+  tone: "green" | "orange" | "red";
+} {
+  if (difficulty === "easy") return { label: "简单", tone: "green" };
+  if (difficulty === "hard") return { label: "困难", tone: "red" };
+  return { label: "中等", tone: "orange" };
+}
+
+function cellMetaZh(status: AssignmentCellStatus): {
+  label: string;
+  shortLabel: string;
+  tone: "blue" | "green" | "orange" | "red" | "neutral";
+} {
+  switch (status) {
+    case "pre_assigned_ac":
+      return { label: "发布前 AC", shortLabel: "前置 AC", tone: "blue" };
+    case "on_time_ac":
+      return { label: "按时 AC", shortLabel: "按时 AC", tone: "green" };
+    case "late_ac":
+      return { label: "补交 AC", shortLabel: "补交 AC", tone: "orange" };
+    case "attempted":
+      return { label: "尝试未过", shortLabel: "未通过", tone: "red" };
+    case "not_started":
+      return { label: "未开始", shortLabel: "—", tone: "neutral" };
+  }
+}
+
+function contextTypeZh(ctx: string): string {
+  if (ctx === "contest") return "比赛提交";
+  if (ctx === "upsolving") return "赛后补题";
+  return "题库练习";
+}
+
+function formatDueAtZh(iso: string | null, tz: string): string {
+  return iso ? formatAssignmentTimestamp(iso, tz) : "不限截止";
+}
+
+const INPUT_CLASS =
+  "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] disabled:opacity-50";
 
 export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetailViewProps) {
   const { user, actingOrg, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
@@ -136,7 +209,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
         if (controller.signal.aborted || reqId !== matrixReqRef.current || isAbortError(err)) {
           return;
         }
-        setError(err instanceof ApiClientError ? err.message : "Failed to load completion matrix");
+        setError(getLocalizedApiError(err, "加载完成矩阵失败"));
       } finally {
         if (reqId === matrixReqRef.current) {
           setLoadingMatrix(false);
@@ -186,7 +259,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
       if (controller.signal.aborted || reqId !== reqRef.current || isAbortError(err)) {
         return;
       }
-      setError(err instanceof ApiClientError ? err.message : "Failed to load assignment");
+      setError(getLocalizedApiError(err, "加载作业详情失败"));
       setLoading(false);
     }
   }, [assignmentId, matrixClassFilter, syncEditorFromDetail, tabInitialized, targetOrgId]);
@@ -202,6 +275,19 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
       matrixControllerRef.current?.abort();
     };
   }, [waitingForInitialOrg, switchingOrg, needsActingOrg, loadAll]);
+
+  useEffect(() => {
+    if (!drawerOpen) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawerOpen]);
 
   const handleSaveMetadata = async (event: FormEvent) => {
     event.preventDefault();
@@ -221,10 +307,10 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
       );
       setDetail(updated);
       syncEditorFromDetail(updated);
-      setFeedback("Assignment settings saved.");
+      setFeedback("作业设置已保存。");
       await loadMatrixOnly(matrixClassFilter);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : "Failed to save settings");
+      setError(getLocalizedApiError(err, "保存作业设置失败"));
     } finally {
       setBusyAction(null);
     }
@@ -290,10 +376,10 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
       );
       setDetail(updated);
       syncEditorFromDetail(updated);
-      setFeedback("Problem list and ordering saved.");
+      setFeedback("题目列表与排序已保存。");
       await loadMatrixOnly(matrixClassFilter);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : "Failed to save problems");
+      setError(getLocalizedApiError(err, "保存题目列表失败"));
     } finally {
       setBusyAction(null);
     }
@@ -311,10 +397,10 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
       );
       setDetail(updated);
       syncEditorFromDetail(updated);
-      setFeedback("Assignment targets updated.");
+      setFeedback("布置对象已更新。");
       await loadMatrixOnly(matrixClassFilter);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : "Failed to update targets");
+      setError(getLocalizedApiError(err, "保存布置对象失败"));
     } finally {
       setBusyAction(null);
     }
@@ -329,10 +415,10 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
       setDetail(updated);
       syncEditorFromDetail(updated);
       setActiveTab("matrix");
-      setFeedback("Assignment published.");
+      setFeedback("作业已发布。");
       await loadMatrixOnly(matrixClassFilter);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : "Failed to publish assignment");
+      setError(getLocalizedApiError(err, "发布作业失败"));
     } finally {
       setBusyAction(null);
     }
@@ -346,10 +432,10 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
       const updated = await archiveTeachAssignment(assignmentId, targetOrgId);
       setDetail(updated);
       syncEditorFromDetail(updated);
-      setFeedback("Assignment archived.");
+      setFeedback("作业已归档。");
       await loadMatrixOnly(matrixClassFilter);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : "Failed to archive assignment");
+      setError(getLocalizedApiError(err, "归档作业失败"));
     } finally {
       setBusyAction(null);
     }
@@ -366,9 +452,9 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
         Number.isInteger(parsedClassId) ? parsedClassId : null,
         targetOrgId,
       );
-      setFeedback(`Exported ${result.filename}.`);
+      setFeedback(`已导出完成矩阵表（${result.filename}）。`);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : "Failed to export CSV");
+      setError(getLocalizedApiError(err, "导出完成矩阵失败"));
     } finally {
       setBusyAction(null);
     }
@@ -390,42 +476,44 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
       setDrillData(resp);
       setSelectedSubmissionId(resp.items[0]?.id ?? null);
     } catch (err: unknown) {
-      setDrillError(
-        err instanceof ApiClientError ? err.message : "Failed to load student submissions",
-      );
+      setDrillError(getLocalizedApiError(err, "加载学生提交记录失败"));
     } finally {
       setLoadingDrill(false);
     }
   };
 
   if (needsActingOrg) {
-    return <ActingOrgRequiredCard scopeLabel="Assignment Matrix & Editor" />;
+    return <ActingOrgRequiredCard scopeLabel="作业详情与矩阵" />;
   }
 
   if (loading && !detail) {
-    return (
-      <div className="card">
-        <p className="muted-note">Loading assignment...</p>
-      </div>
-    );
+    return <AppleCard>正在加载作业详情...</AppleCard>;
   }
 
   if (!detail) {
     return (
-      <div className="card error-card" data-testid="teach-assignment-not-found">
-        <h2 className="section-heading">Assignment unavailable</h2>
-        <p className="muted-note">{error ?? "The requested assignment could not be loaded."}</p>
-        <div style={{ marginTop: 14 }}>
-          <Link href="/teach/assignments" className="btn">
-            Back to Assignments
+      <AppleCard data-testid="teach-assignment-not-found" className="space-y-3">
+        <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
+          作业不可用
+        </h2>
+        <div role="alert" className={`text-[14px] ${CONSOLE_ERROR_TEXT_CLASS}`}>
+          {error ?? "未能加载该作业。"}
+        </div>
+        <div>
+          <Link
+            href="/teach/assignments"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)]"
+          >
+            <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
+            <span>返回作业列表</span>
           </Link>
         </div>
-      </div>
+      </AppleCard>
     );
   }
 
   const isArchived = detail.status === "archived";
-  const statusMeta = ASSIGNMENT_STATUS_META[detail.status];
+  const statusMeta = assignmentStatusZh(detail.status);
   const activeClasses = classes.filter((c) => c.status === "active");
   const activeStudents = students.filter((s) => s.status === "active");
   const filteredProblems = availableProblems.filter((prob) => {
@@ -452,109 +540,157 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
     null;
 
   return (
-    <div className="section-stack" data-testid="teach-assignment-detail-view">
-      <div className="page-header">
-        <div>
-          <div className="row-actions" style={{ marginBottom: 6 }}>
-            <Link href="/teach/assignments" className="text-link">
-              ← All Assignments
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={APPLE_SPRING_DEFAULT}
+      className="space-y-5"
+      data-testid="teach-assignment-detail-view"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/teach/assignments"
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[13px] ${CONSOLE_LINK_CLASS}`}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>返回作业列表</span>
             </Link>
-            <span className={statusMeta.badgeClass} data-testid="assignment-status-badge">
+            <AppleBadge tone={statusMeta.tone} data-testid="assignment-status-badge">
               {statusMeta.label}
-            </span>
-            <span className={detail.hard_deadline ? "badge badge-danger" : "badge"}>
-              {detail.hard_deadline ? "Hard Deadline" : "Soft Deadline"}
-            </span>
+            </AppleBadge>
+            <AppleBadge tone={detail.hard_deadline ? "red" : "blue"}>
+              {detail.hard_deadline ? "硬截止" : "软截止"}
+            </AppleBadge>
           </div>
-          <h1 className="page-title" data-testid="assignment-detail-title">
+          <h1
+            className="apple-display text-[26px] font-semibold text-[var(--apple-ink)]"
+            data-testid="assignment-detail-title"
+          >
             {detail.title}
           </h1>
-          <p className="page-subtitle">
-            Due: {formatAssignmentTimestamp(detail.due_at, tz)}
+          <div
+            data-ui-meta=""
+            className="apple-tabular font-mono text-[12.5px] text-[var(--apple-ink-secondary)]"
+          >
+            截止：{formatDueAtZh(detail.due_at, tz)}
             {detail.published_at
-              ? ` · Published: ${formatAssignmentTimestamp(detail.published_at, tz)}`
-              : " · Not published yet"}
-          </p>
+              ? ` · 发布：${formatAssignmentTimestamp(detail.published_at, tz)}`
+              : " · 尚未发布"}
+          </div>
         </div>
 
-        <div className="row-actions">
+        <div className="flex flex-wrap items-center gap-2">
           {detail.status === "draft" ? (
-            <button
-              type="button"
-              className="btn btn-primary"
+            <AppleButton
+              variant="primary"
+              size="md"
               disabled={busyAction !== null}
               onClick={() => void handlePublish()}
               data-testid="assignment-publish-btn"
             >
-              {busyAction === "publish" ? "Publishing..." : "Publish Assignment"}
-            </button>
+              <Send className="h-4 w-4" strokeWidth={1.8} />
+              <span>{busyAction === "publish" ? "发布中..." : "发布作业"}</span>
+            </AppleButton>
           ) : null}
           {!isArchived ? (
-            <button
-              type="button"
-              className="btn"
+            <AppleButton
+              variant="secondary"
+              size="md"
               disabled={busyAction !== null}
               onClick={() => void handleArchive()}
               data-testid="assignment-archive-btn"
             >
-              {busyAction === "archive" ? "Archiving..." : "Archive"}
-            </button>
+              <Archive className="h-4 w-4" strokeWidth={1.8} />
+              <span>{busyAction === "archive" ? "归档中..." : "归档"}</span>
+            </AppleButton>
           ) : null}
-          <button
-            type="button"
-            className="btn"
+          <AppleButton
+            variant="secondary"
+            size="md"
             disabled={busyAction !== null}
             onClick={() => void handleExportCsv()}
             data-testid="assignment-export-csv-btn"
           >
-            {busyAction === "export-csv" ? "Exporting..." : "Export CSV"}
-          </button>
+            <Download className="h-4 w-4" strokeWidth={1.8} />
+            <span>{busyAction === "export-csv" ? "导出中..." : "导出矩阵表"}</span>
+          </AppleButton>
         </div>
       </div>
 
       {error ? (
-        <div className="alert alert-danger" role="alert" data-testid="assignment-detail-error">
+        <div
+          role="alert"
+          data-testid="assignment-detail-error"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
+        >
           {error}
         </div>
       ) : null}
       {feedback ? (
-        <div className="alert alert-success" data-testid="assignment-detail-feedback">
+        <div
+          role="status"
+          data-testid="assignment-detail-feedback"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
+        >
           {feedback}
         </div>
       ) : null}
 
-      <div className="row-actions" style={{ justifyContent: "space-between" }}>
-        <div className="asgn-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "matrix"}
-            className={`asgn-tab${activeTab === "matrix" ? " active" : ""}`}
-            data-testid="assignment-tab-matrix"
-            onClick={() => setActiveTab("matrix")}
-          >
-            Completion Matrix ({matrix?.summary.total_students ?? detail.resolved_student_count})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "editor"}
-            className={`asgn-tab${activeTab === "editor" ? " active" : ""}`}
-            data-testid="assignment-tab-editor"
-            onClick={() => setActiveTab("editor")}
-          >
-            Edit Problems & Targets ({detail.problem_count})
-          </button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="作业视图切换"
+          className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
+        >
+          {(
+            [
+              {
+                value: "matrix",
+                label: `完成矩阵（${matrix?.summary.total_students ?? detail.resolved_student_count}）`,
+                testId: "assignment-tab-matrix",
+              },
+              {
+                value: "editor",
+                label: `题目与对象（${detail.problem_count}）`,
+                testId: "assignment-tab-editor",
+              },
+            ] as const
+          ).map((tab) => {
+            const active = activeTab === tab.value;
+            return (
+              <button
+                key={tab.value}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={tab.testId}
+                onClick={() => setActiveTab(tab.value)}
+                className={`relative z-10 cursor-pointer rounded-full px-4 py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? "text-[var(--apple-ink)]"
+                    : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"
+                }`}
+              >
+                {active ? (
+                  <motion.span
+                    layoutId="assignment-detail-tabs"
+                    transition={APPLE_SPRING_SNAPPY}
+                    className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                  />
+                ) : null}
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
 
         {activeTab === "matrix" ? (
-          <div className="row-actions">
-            <label htmlFor="matrix-class-filter" className="muted-note">
-              Class Filter
-            </label>
+          <div className="flex flex-wrap items-center gap-2.5">
             <select
               id="matrix-class-filter"
-              className="inline-input"
+              aria-label="按班级筛选矩阵"
               value={matrixClassFilter}
               onChange={(event) => {
                 const nextVal = event.target.value;
@@ -562,92 +698,118 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                 void loadMatrixOnly(nextVal);
               }}
               data-testid="matrix-class-filter"
+              className="h-9 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
             >
-              <option value="">All Targeted Students</option>
+              <option value="">全部目标学生</option>
               {(matrix?.available_classes ?? detail.targets.classes).map((cls) => (
                 <option key={cls.class_id} value={String(cls.class_id)}>
                   {cls.class_name}
                 </option>
               ))}
             </select>
-            <button
-              type="button"
-              className="btn btn-sm"
+            <AppleButton
+              variant="secondary"
+              size="sm"
               disabled={loadingMatrix}
               onClick={() => void loadMatrixOnly(matrixClassFilter)}
               data-testid="matrix-refresh-btn"
             >
-              {loadingMatrix ? "Refreshing..." : "Refresh"}
-            </button>
+              <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>{loadingMatrix ? "刷新中..." : "刷新"}</span>
+            </AppleButton>
           </div>
         ) : null}
       </div>
 
       {activeTab === "matrix" ? (
-        <div className="section-stack">
-          <div className="card-grid" style={{ marginBottom: 0 }}>
-            <div className="card">
-              <div className="stat-label">Target Students</div>
-              <div className="stat-value" data-testid="matrix-total-students">
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <AppleCard>
+              <div className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                目标学生数
+              </div>
+              <div
+                className="apple-tabular mt-1.5 font-mono text-[28px] font-semibold text-[var(--apple-ink)]"
+                data-testid="matrix-total-students"
+              >
                 {matrix?.summary.total_students ?? 0}
               </div>
-              <div className="stat-meta">Resolved dynamically from active rosters</div>
-            </div>
-            <div className="card">
-              <div className="stat-label">Assigned Problems</div>
-              <div className="stat-value">{matrix?.summary.total_problems ?? 0}</div>
-              <div className="stat-meta">Ordered by teacher sequence</div>
-            </div>
-            <div className="card">
-              <div className="stat-label">Average Completion</div>
-              <div className="stat-value" data-testid="matrix-avg-completion">
+            </AppleCard>
+            <AppleCard>
+              <div className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                题目数量
+              </div>
+              <div className="apple-tabular mt-1.5 font-mono text-[28px] font-semibold text-[var(--apple-ink)]">
+                {matrix?.summary.total_problems ?? 0}
+              </div>
+            </AppleCard>
+            <AppleCard>
+              <div className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                平均完成率
+              </div>
+              <div
+                className={`apple-tabular mt-1.5 font-mono text-[28px] font-bold ${CONSOLE_KPI_TEXT_TONES.green}`}
+                data-testid="matrix-avg-completion"
+              >
                 {formatCompletionPercent(matrix?.summary.average_completion_rate ?? 0)}
               </div>
-              <div className="stat-meta">Includes pre-assigned, on-time, and soft-late AC</div>
-            </div>
+            </AppleCard>
           </div>
 
-          <div className="card section-stack">
-            <div className="card-header-row" style={{ marginBottom: 0 }}>
-              <h2 className="section-heading" style={{ margin: 0 }}>
-                Student × Problem Matrix
+          <AppleCard className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                学生完成矩阵
               </h2>
-              <div className="asgn-legend">
-                {CELL_LEGEND_ORDER.map((statusKey) => (
-                  <span
-                    key={statusKey}
-                    className={ASSIGNMENT_CELL_META[statusKey].badgeClass}
-                    title={ASSIGNMENT_CELL_META[statusKey].description}
-                  >
-                    {ASSIGNMENT_CELL_META[statusKey].label}
-                  </span>
-                ))}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {CELL_LEGEND_ORDER.map((statusKey) => {
+                  const meta = cellMetaZh(statusKey);
+                  return (
+                    <AppleBadge key={statusKey} tone={meta.tone}>
+                      {meta.label}
+                    </AppleBadge>
+                  );
+                })}
               </div>
             </div>
 
             {!matrix || matrix.rows.length === 0 ? (
-              <p className="muted-note" data-testid="matrix-empty-state">
-                No active target students match this assignment filter yet. Add target classes or students in the editor tab.
-              </p>
+              <div
+                data-ui-state="empty"
+                data-testid="matrix-empty-state"
+                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-[14px] text-[var(--apple-ink-secondary)]"
+              >
+                当前筛选下暂无目标学生
+              </div>
             ) : (
-              <div className="asgn-matrix-wrap">
-                <table className="asgn-matrix-table" data-testid="assignment-matrix-table">
+              <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                <table
+                  data-testid="assignment-matrix-table"
+                  className="w-full min-w-[640px] border-collapse text-left text-[13px]"
+                >
                   <thead>
-                    <tr>
-                      <th className="asgn-matrix-sticky">Student</th>
+                    <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                      <th className="sticky left-0 z-10 min-w-[140px] whitespace-nowrap bg-[var(--apple-surface-secondary)] px-4 py-3">
+                        学生
+                      </th>
                       {matrix.problems.map((prob, idx) => {
                         const probStat = matrix.summary.per_problem[idx];
                         return (
-                          <th key={prob.problem_id}>
+                          <th key={prob.problem_id} className="min-w-[120px] px-3 py-3">
                             <Link
                               href={`/problems/${encodeURIComponent(prob.problem_code)}`}
-                              className="text-link mono"
+                              className={`font-mono font-semibold ${CONSOLE_LINK_CLASS}`}
                             >
                               {prob.problem_code}
                             </Link>
-                            <div style={{ fontWeight: 500, maxWidth: 140 }}>{prob.title}</div>
+                            <div className="mt-0.5 max-w-[140px] truncate font-medium text-[var(--apple-ink)]">
+                              {prob.title}
+                            </div>
                             {probStat ? (
-                              <div className="asgn-matrix-cell-meta mono">
+                              <div
+                                data-ui-meta=""
+                                className="apple-tabular mt-0.5 font-mono text-[11px] font-normal text-[var(--apple-ink-secondary)]"
+                              >
                                 {probStat.completed_total}/{matrix.summary.total_students} (
                                 {formatCompletionPercent(probStat.completion_rate)})
                               </div>
@@ -655,10 +817,10 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                           </th>
                         );
                       })}
-                      <th>Progress</th>
+                      <th className="min-w-[150px] px-4 py-3">完成进度</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-[var(--apple-glass-border)]">
                     {matrix.rows.map((row) => {
                       const onTimePct =
                         row.total_problems > 0
@@ -670,52 +832,67 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                           : 0;
                       return (
                         <tr key={row.student_id} data-testid={`matrix-row-${row.username}`}>
-                          <td className="asgn-matrix-sticky">
-                            <div style={{ fontWeight: 700 }}>{row.display_name}</div>
-                            <div className="muted-note mono">{row.username}</div>
+                          <td className="sticky left-0 z-10 bg-[var(--apple-surface)] px-4 py-3">
+                            <div className="font-semibold text-[var(--apple-ink)]">
+                              {row.display_name}
+                            </div>
+                            <div
+                              data-ui-meta=""
+                              className="font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+                            >
+                              {row.username}
+                            </div>
                             {row.class_names.length > 0 ? (
-                              <div className="muted-note">{row.class_names.join(", ")}</div>
+                              <div
+                                data-ui-meta=""
+                                className="text-[11.5px] text-[var(--apple-ink-secondary)]"
+                              >
+                                {row.class_names.join("、")}
+                              </div>
                             ) : null}
                           </td>
                           {row.cells.map((cell) => {
-                            const meta = ASSIGNMENT_CELL_META[cell.status];
+                            const meta = cellMetaZh(cell.status);
                             return (
-                              <td key={cell.problem_id}>
+                              <td key={cell.problem_id} className="px-2.5 py-2.5">
                                 <button
                                   type="button"
-                                  className="asgn-matrix-cell-btn"
                                   data-testid={`matrix-cell-${row.username}-${cell.problem_code}`}
                                   data-cell-status={cell.status}
-                                  title={`${meta.label}${cell.first_ac_at ? ` · First AC: ${formatAssignmentTimestamp(cell.first_ac_at, tz)}` : ""}`}
+                                  title={`${meta.label}${cell.first_ac_at ? ` · 首次 AC：${formatAssignmentTimestamp(cell.first_ac_at, tz)}` : ""}`}
                                   onClick={() =>
                                     void handleOpenCellDrawer(row.student_id, cell.problem_id)
                                   }
+                                  className="flex w-full cursor-pointer flex-col items-center gap-1 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/50 px-2 py-2 transition-colors hover:border-[var(--apple-blue)]/40 hover:bg-[var(--apple-surface-secondary)]"
                                 >
-                                  <span className={meta.badgeClass}>{meta.shortLabel}</span>
-                                  <span className="asgn-matrix-cell-meta mono">
-                                    {cell.attempt_count > 0 ? `${cell.attempt_count} att` : "0 att"}
+                                  <AppleBadge tone={meta.tone}>{meta.shortLabel}</AppleBadge>
+                                  <span className="apple-tabular font-mono text-[11px] text-[var(--apple-ink-secondary)]">
+                                    {cell.attempt_count} 次提交
                                   </span>
                                 </button>
                               </td>
                             );
                           })}
-                          <td style={{ minWidth: 140 }}>
-                            <div className="mono" style={{ fontWeight: 700, fontSize: 12.5 }}>
+                          <td className="px-4 py-3">
+                            <div className="apple-tabular font-mono text-[13px] font-semibold text-[var(--apple-ink)]">
                               {formatCompletionPercent(row.completion_rate)} ({row.completed_total}/
                               {row.total_problems})
                             </div>
-                            <div className="asgn-progress-bar" style={{ marginTop: 4 }}>
+                            <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--apple-surface-tertiary)]">
                               <div
-                                className="asgn-progress-ontime"
+                                className="h-full bg-[var(--apple-green)]"
                                 style={{ width: `${onTimePct}%` }}
                               />
                               <div
-                                className="asgn-progress-late"
+                                className="h-full bg-[var(--apple-orange)]"
                                 style={{ width: `${latePct}%` }}
                               />
                             </div>
-                            <div className="asgn-matrix-cell-meta">
-                              {row.completed_on_time} on-time · {row.completed_late} late
+                            <div
+                              data-ui-meta=""
+                              className="apple-tabular mt-1 text-[11.5px] text-[var(--apple-ink-secondary)]"
+                            >
+                              按时 {row.completed_on_time} · 补交 {row.completed_late}
                             </div>
                           </td>
                         </tr>
@@ -725,241 +902,305 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                 </table>
               </div>
             )}
-          </div>
+          </AppleCard>
         </div>
       ) : (
-        <div className="section-stack">
-          <form
-            className="card section-stack"
-            onSubmit={(event) => void handleSaveMetadata(event)}
-          >
-            <h2 className="section-heading">Assignment Settings</h2>
-            <div className="form-grid">
-              <div className="field">
-                <label htmlFor="edit-asgn-title">Title</label>
-                <input
-                  id="edit-asgn-title"
-                  className="input"
-                  type="text"
-                  required
-                  disabled={isArchived}
-                  value={titleInput}
-                  onChange={(event) => setTitleInput(event.target.value)}
-                  data-testid="edit-assignment-title-input"
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="edit-asgn-due">Due Date</label>
-                <div className="row-actions">
+        <div className="space-y-5">
+          <AppleCard>
+            <form className="space-y-4" onSubmit={(event) => void handleSaveMetadata(event)}>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                基本设置
+              </h2>
+
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="edit-asgn-title"
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    作业标题
+                  </label>
                   <input
-                    id="edit-asgn-due"
-                    className="input"
-                    style={{ flex: 1 }}
-                    type="datetime-local"
+                    id="edit-asgn-title"
+                    type="text"
+                    required
                     disabled={isArchived}
-                    value={dueAtLocalInput}
-                    onChange={(event) => setDueAtLocalInput(event.target.value)}
-                    data-testid="edit-assignment-due-at-input"
+                    value={titleInput}
+                    onChange={(event) => setTitleInput(event.target.value)}
+                    data-testid="edit-assignment-title-input"
+                    className={INPUT_CLASS}
                   />
-                  {dueAtLocalInput && !isArchived ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setDueAtLocalInput("")}
-                    >
-                      Clear
-                    </button>
-                  ) : null}
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="edit-asgn-due"
+                    className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                  >
+                    截止时间
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="edit-asgn-due"
+                      type="datetime-local"
+                      disabled={isArchived}
+                      value={dueAtLocalInput}
+                      onChange={(event) => setDueAtLocalInput(event.target.value)}
+                      data-testid="edit-assignment-due-at-input"
+                      className="h-10 min-w-0 flex-1 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] disabled:opacity-50"
+                    />
+                    {dueAtLocalInput && !isArchived ? (
+                      <AppleButton
+                        variant="secondary"
+                        size="sm"
+                        className="shrink-0 whitespace-nowrap"
+                        onClick={() => setDueAtLocalInput("")}
+                      >
+                        清空
+                      </AppleButton>
+                    ) : null}
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="field">
-              <label htmlFor="edit-asgn-desc">Description</label>
-              <textarea
-                id="edit-asgn-desc"
-                className="input"
-                rows={2}
-                disabled={isArchived}
-                value={descriptionInput}
-                onChange={(event) => setDescriptionInput(event.target.value)}
-                data-testid="edit-assignment-description-input"
-              />
-            </div>
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                disabled={isArchived}
-                checked={hardDeadlineInput}
-                onChange={(event) => setHardDeadlineInput(event.target.checked)}
-                data-testid="edit-assignment-hard-deadline-checkbox"
-              />
-              <span>Hard deadline (post-deadline ACs receive no completion credit)</span>
-            </label>
-            {!isArchived ? (
-              <div className="row-actions">
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={busyAction !== null}
-                  data-testid="save-assignment-meta-btn"
-                >
-                  {busyAction === "save-meta" ? "Saving..." : "Save Settings"}
-                </button>
-              </div>
-            ) : null}
-          </form>
 
-          <div className="card section-stack">
-            <div className="card-header-row" style={{ marginBottom: 0 }}>
-              <div>
-                <h2 className="section-heading" style={{ margin: 0 }}>
-                  Ordered Problem Set ({orderedProblems.length})
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="edit-asgn-desc"
+                  className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                >
+                  作业说明
+                </label>
+                <textarea
+                  id="edit-asgn-desc"
+                  rows={2}
+                  disabled={isArchived}
+                  value={descriptionInput}
+                  onChange={(event) => setDescriptionInput(event.target.value)}
+                  data-testid="edit-assignment-description-input"
+                  className="w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 py-2.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] disabled:opacity-50"
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2.5 text-[13.5px] font-medium text-[var(--apple-ink)]">
+                <input
+                  type="checkbox"
+                  disabled={isArchived}
+                  checked={hardDeadlineInput}
+                  onChange={(event) => setHardDeadlineInput(event.target.checked)}
+                  data-testid="edit-assignment-hard-deadline-checkbox"
+                  className="h-4 w-4 rounded accent-[var(--apple-blue)]"
+                />
+                <span>启用硬截止（逾期后的 AC 不计入完成进度）</span>
+              </label>
+
+              {!isArchived ? (
+                <div>
+                  <AppleButton
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    disabled={busyAction !== null}
+                    data-testid="save-assignment-meta-btn"
+                  >
+                    <Save className="h-4 w-4" strokeWidth={1.8} />
+                    <span>{busyAction === "save-meta" ? "保存中..." : "保存设置"}</span>
+                  </AppleButton>
+                </div>
+              ) : null}
+            </form>
+          </AppleCard>
+
+          <AppleCard className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                  题目顺序列表
                 </h2>
-                <p className="muted-note">
-                  Drag rows or use Up/Down buttons to set problem order, then save.
-                </p>
+                <AppleBadge tone="neutral">{orderedProblems.length}</AppleBadge>
               </div>
               {!isArchived ? (
-                <button
-                  type="button"
-                  className="btn btn-primary"
+                <AppleButton
+                  variant="primary"
+                  size="md"
                   disabled={busyAction !== null}
                   onClick={() => void handleSaveProblems()}
                   data-testid="save-assignment-problems-btn"
                 >
-                  {busyAction === "save-problems" ? "Saving..." : "Save Problem Order"}
-                </button>
+                  <Save className="h-4 w-4" strokeWidth={1.8} />
+                  <span>{busyAction === "save-problems" ? "保存中..." : "保存题目排序"}</span>
+                </AppleButton>
               ) : null}
             </div>
 
-            <div className="asgn-reorder-list" data-testid="assignment-problem-order-list">
+            <div className="space-y-2" data-testid="assignment-problem-order-list">
               {orderedProblems.length === 0 ? (
-                <p className="muted-note">No problems added yet. Add at least one published problem below.</p>
+                <div
+                  data-ui-state="empty"
+                  className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+                >
+                  尚未添加题目，请从下方搜索添加已发布题目
+                </div>
               ) : (
-                orderedProblems.map((prob, index) => (
-                  <div
-                    key={prob.problem_id}
-                    draggable={!isArchived}
-                    onDragStart={() => handleDragStart(index)}
-                    onDragOver={(event) => handleDragOver(event, index)}
-                    onDragLeave={() => setDragOverIndex(null)}
-                    onDrop={(event) => handleDrop(event, index)}
-                    className={`asgn-reorder-item${dragOverIndex === index ? " drag-over" : ""}`}
-                    data-testid={`order-problem-row-${prob.problem_code}`}
-                  >
-                    <div className="row-actions">
-                      <span className="asgn-drag-handle" aria-hidden="true">
-                        ::
-                      </span>
-                      <span className="badge mono">#{index + 1}</span>
-                      <strong className="mono">{prob.problem_code}</strong>
-                      <span>{prob.title}</span>
-                      <span className="badge">{prob.difficulty}</span>
-                      {prob.status !== "published" ? (
-                        <span className="badge badge-danger">{prob.status}</span>
+                orderedProblems.map((prob, index) => {
+                  const diff = difficultyZh(prob.difficulty);
+                  return (
+                    <div
+                      key={prob.problem_id}
+                      draggable={!isArchived}
+                      onDragStart={() => handleDragStart(index)}
+                      onDragOver={(event) => handleDragOver(event, index)}
+                      onDragLeave={() => setDragOverIndex(null)}
+                      onDrop={(event) => handleDrop(event, index)}
+                      data-testid={`order-problem-row-${prob.problem_code}`}
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 transition-colors ${
+                        dragOverIndex === index
+                          ? CONSOLE_SELECTED_CARD_CLASS
+                          : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/60"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-[13.5px]">
+                        <GripVertical
+                          className="h-4 w-4 text-[var(--apple-ink-secondary)]"
+                          strokeWidth={1.8}
+                        />
+                        <AppleBadge tone="neutral" className="font-mono">
+                          #{index + 1}
+                        </AppleBadge>
+                        <strong className="font-mono text-[var(--apple-ink)]">
+                          {prob.problem_code}
+                        </strong>
+                        <span className="font-medium text-[var(--apple-ink)]">{prob.title}</span>
+                        <AppleBadge tone={diff.tone}>{diff.label}</AppleBadge>
+                        {prob.status !== "published" ? (
+                          <AppleBadge tone="red">未发布</AppleBadge>
+                        ) : null}
+                      </div>
+                      {!isArchived ? (
+                        <div className="flex items-center gap-1.5">
+                          <AppleButton
+                            variant="secondary"
+                            size="sm"
+                            disabled={index === 0}
+                            onClick={() => handleMoveProblem(index, index - 1)}
+                            data-testid={`order-up-${prob.problem_code}`}
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            <span>上移</span>
+                          </AppleButton>
+                          <AppleButton
+                            variant="secondary"
+                            size="sm"
+                            disabled={index === orderedProblems.length - 1}
+                            onClick={() => handleMoveProblem(index, index + 1)}
+                            data-testid={`order-down-${prob.problem_code}`}
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            <span>下移</span>
+                          </AppleButton>
+                          <AppleButton
+                            variant="danger"
+                            size="sm"
+                            className={CONSOLE_DANGER_BTN_CLASS}
+                            onClick={() => handleRemoveProblem(prob.problem_id)}
+                            data-testid={`order-remove-${prob.problem_code}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            <span>移除</span>
+                          </AppleButton>
+                        </div>
                       ) : null}
                     </div>
-                    {!isArchived ? (
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={index === 0}
-                          onClick={() => handleMoveProblem(index, index - 1)}
-                          data-testid={`order-up-${prob.problem_code}`}
-                        >
-                          Up
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={index === orderedProblems.length - 1}
-                          onClick={() => handleMoveProblem(index, index + 1)}
-                          data-testid={`order-down-${prob.problem_code}`}
-                        >
-                          Down
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          onClick={() => handleRemoveProblem(prob.problem_id)}
-                          data-testid={`order-remove-${prob.problem_code}`}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 
             {!isArchived ? (
-              <div className="field">
-                <label htmlFor="picker-problem-search">Add Published Problem</label>
+              <div className="space-y-2.5 border-t border-[var(--apple-glass-border)] pt-4">
+                <label
+                  htmlFor="picker-problem-search"
+                  className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                >
+                  添加已发布题目
+                </label>
                 <input
                   id="picker-problem-search"
                   type="text"
-                  className="inline-input"
-                  placeholder="Search by problem code or title..."
+                  placeholder="按题号或标题搜索..."
                   value={problemSearch}
                   onChange={(event) => setProblemSearch(event.target.value)}
                   data-testid="problem-picker-search"
+                  className={INPUT_CLASS}
                 />
-                <div className="asgn-picker-list">
-                  {filteredProblems.slice(0, 30).map((prob) => (
-                    <div key={prob.id} className="asgn-picker-row">
-                      <span>
-                        <strong className="mono">{prob.problem_code}</strong> · {prob.title}{" "}
-                        <span className="badge">{prob.difficulty}</span>
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        data-testid={`picker-add-problem-${prob.problem_code}`}
-                        onClick={() => handleAddProblem(prob)}
+                <div className="max-h-56 divide-y divide-[var(--apple-glass-border)] overflow-y-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/50">
+                  {filteredProblems.slice(0, 30).map((prob) => {
+                    const diff = difficultyZh(prob.difficulty);
+                    return (
+                      <div
+                        key={prob.id}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-[13.5px]"
                       >
-                        Add
-                      </button>
-                    </div>
-                  ))}
+                        <div className="flex min-w-0 items-center gap-2">
+                          <strong className="font-mono text-[var(--apple-ink)]">
+                            {prob.problem_code}
+                          </strong>
+                          <span className="truncate text-[var(--apple-ink)]">{prob.title}</span>
+                          <AppleBadge tone={diff.tone}>{diff.label}</AppleBadge>
+                        </div>
+                        <AppleButton
+                          variant="secondary"
+                          size="sm"
+                          data-testid={`picker-add-problem-${prob.problem_code}`}
+                          onClick={() => handleAddProblem(prob)}
+                        >
+                          添加
+                        </AppleButton>
+                      </div>
+                    );
+                  })}
                   {filteredProblems.length === 0 ? (
-                    <p className="muted-note">No more matching published problems.</p>
+                    <div
+                      data-ui-state="empty"
+                      className="px-4 py-4 text-[13px] text-[var(--apple-ink-secondary)]"
+                    >
+                      暂无更多匹配题目
+                    </div>
                   ) : null}
                 </div>
               </div>
             ) : null}
-          </div>
+          </AppleCard>
 
-          <div className="card section-stack">
-            <div className="card-header-row" style={{ marginBottom: 0 }}>
-              <div>
-                <h2 className="section-heading" style={{ margin: 0 }}>
-                  Target Classes & Students
-                </h2>
-                <p className="muted-note">
-                  Class rosters resolve dynamically as students enroll or leave.
-                </p>
-              </div>
+          <AppleCard className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                目标班级与学生
+              </h2>
               {!isArchived ? (
-                <button
-                  type="button"
-                  className="btn btn-primary"
+                <AppleButton
+                  variant="primary"
+                  size="md"
                   disabled={busyAction !== null}
                   onClick={() => void handleSaveTargets()}
                   data-testid="save-assignment-targets-btn"
                 >
-                  {busyAction === "save-targets" ? "Saving..." : "Save Targets"}
-                </button>
+                  <Save className="h-4 w-4" strokeWidth={1.8} />
+                  <span>{busyAction === "save-targets" ? "保存中..." : "保存布置对象"}</span>
+                </AppleButton>
               ) : null}
             </div>
 
-            <div className="form-grid">
-              <div className="field">
-                <label>Classes ({selectedClassIds.length} selected)</label>
-                <div className="asgn-picker-list">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium text-[var(--apple-ink)]">目标班级</span>
+                  <AppleBadge tone="blue">已选 {selectedClassIds.length}</AppleBadge>
+                </div>
+                <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/60 p-3">
                   {activeClasses.map((cls) => (
-                    <label key={cls.id} className="checkbox-row">
+                    <label
+                      key={cls.id}
+                      className="flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-[13.5px] text-[var(--apple-ink)] hover:bg-[var(--apple-surface)]"
+                    >
                       <input
                         type="checkbox"
                         disabled={isArchived}
@@ -972,30 +1213,42 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                           )
                         }
                         data-testid={`edit-target-class-${cls.id}`}
+                        className="h-4 w-4 rounded accent-[var(--apple-blue)]"
                       />
                       <span>
-                        {cls.name} ({cls.student_count} students)
+                        {cls.name}（{cls.student_count} 人）
                       </span>
                     </label>
                   ))}
                   {activeClasses.length === 0 ? (
-                    <p className="muted-note">No active classes available.</p>
+                    <div
+                      data-ui-state="empty"
+                      className="text-[13px] text-[var(--apple-ink-secondary)]"
+                    >
+                      暂无可用进行中班级
+                    </div>
                   ) : null}
                 </div>
               </div>
 
-              <div className="field">
-                <label>Individual Students ({selectedStudentIds.length} selected)</label>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium text-[var(--apple-ink)]">个别学生</span>
+                  <AppleBadge tone="blue">已选 {selectedStudentIds.length}</AppleBadge>
+                </div>
                 <input
                   type="text"
-                  className="inline-input"
-                  placeholder="Filter students..."
+                  placeholder="按姓名或用户名筛选学生..."
                   value={studentSearch}
                   onChange={(event) => setStudentSearch(event.target.value)}
+                  className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
                 />
-                <div className="asgn-picker-list">
+                <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/60 p-3">
                   {filteredStudents.map((stu) => (
-                    <label key={stu.id} className="checkbox-row">
+                    <label
+                      key={stu.id}
+                      className="flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-[13.5px] text-[var(--apple-ink)] hover:bg-[var(--apple-surface)]"
+                    >
                       <input
                         type="checkbox"
                         disabled={isArchived}
@@ -1008,146 +1261,195 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                           )
                         }
                         data-testid={`edit-target-student-${stu.id}`}
+                        className="h-4 w-4 rounded accent-[var(--apple-blue)]"
                       />
                       <span>
-                        {stu.display_name} <span className="mono">({stu.username})</span>
+                        {stu.display_name}{" "}
+                        <span className="font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                          ({stu.username})
+                        </span>
                       </span>
                     </label>
                   ))}
                   {filteredStudents.length === 0 ? (
-                    <p className="muted-note">No matching active students.</p>
+                    <div
+                      data-ui-state="empty"
+                      className="text-[13px] text-[var(--apple-ink-secondary)]"
+                    >
+                      无匹配在读学生
+                    </div>
                   ) : null}
                 </div>
               </div>
             </div>
-          </div>
+          </AppleCard>
         </div>
       )}
 
-      {drawerOpen ? (
-        <div
-          className="asgn-drawer-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Student submission drill-down"
-          data-testid="assignment-cell-drawer"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) {
-              setDrawerOpen(false);
-            }
-          }}
-        >
-          <div className="asgn-drawer-panel">
-            <div className="asgn-drawer-head">
-              <div>
-                <h2 className="section-heading" style={{ margin: 0 }}>
-                  {drillData
-                    ? `${drillData.display_name} (${drillData.username}) · ${drillData.problem_code}`
-                    : "Submission Drill-Down"}
-                </h2>
-                {drillData ? (
-                  <div className="row-actions" style={{ marginTop: 6 }}>
-                    <span className={ASSIGNMENT_CELL_META[drillData.cell_status].badgeClass}>
-                      {ASSIGNMENT_CELL_META[drillData.cell_status].label}
-                    </span>
-                    <span className="muted-note">{drillData.problem_title}</span>
-                  </div>
-                ) : null}
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                data-testid="assignment-cell-drawer-close"
-                onClick={() => setDrawerOpen(false)}
-              >
-                Close
-              </button>
-            </div>
-
-            <div className="asgn-drawer-body">
-              {loadingDrill ? (
-                <p className="muted-note">Loading submissions...</p>
-              ) : drillError ? (
-                <div className="alert alert-danger" role="alert">
-                  {drillError}
-                </div>
-              ) : drillData && drillData.items.length === 0 ? (
-                <p className="muted-note" data-testid="cell-drawer-empty">
-                  No visible submissions for this student on {drillData.problem_code}.
-                </p>
-              ) : drillData ? (
-                <>
-                  <div className="asgn-sub-list">
-                    {drillData.items.map((sub) => (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        className={`asgn-sub-btn${activeSubmission?.id === sub.id ? " active" : ""}`}
-                        data-testid={`cell-submission-item-${sub.id}`}
-                        onClick={() => setSelectedSubmissionId(sub.id)}
-                      >
-                        <div className="row-actions">
-                          <span
-                            className={`badge ${verdictToneClass(sub.verdict ?? sub.status)}`}
-                          >
-                            {sub.verdict ?? sub.status}
-                          </span>
-                          <span className="mono">#{sub.id}</span>
-                          <span className="mono">{sub.language}</span>
-                          <span className="muted-note mono">
-                            {sub.passed_cases}/{sub.total_cases} cases
-                          </span>
-                        </div>
-                        <span className="muted-note mono">
-                          {formatAssignmentTimestamp(sub.created_at, tz)}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-
-                  {activeSubmission ? (
-                    <div className="section-stack" style={{ gap: 12 }}>
-                      <div className="row-actions">
-                        <span className="badge mono">
-                          Time:{" "}
-                          {activeSubmission.time_ms !== null
-                            ? `${activeSubmission.time_ms} ms`
-                            : "-"}
-                        </span>
-                        <span className="badge mono">
-                          Memory: {formatSubmissionMemoryKb(activeSubmission.memory_kb)}
-                        </span>
-                        <span className="badge mono">Context: {activeSubmission.context_type}</span>
-                      </div>
-
-                      {activeSubmission.compile_output ? (
-                        <div>
-                          <div className="stat-label" style={{ marginBottom: 4 }}>
-                            Compiler Output
-                          </div>
-                          <pre className="asgn-code-pre">{activeSubmission.compile_output}</pre>
-                        </div>
-                      ) : null}
-
-                      <div>
-                        <div className="stat-label" style={{ marginBottom: 4 }}>
-                          Submitted Source Code
-                        </div>
-                        <pre
-                          className="asgn-code-pre"
-                          data-testid="cell-drawer-source-code"
-                        >
-                          {activeSubmission.source_code}
-                        </pre>
-                      </div>
+      <AnimatePresence>
+        {drawerOpen ? (
+          <motion.div
+            key="cell-drawer-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="学生单题提交详情"
+            data-testid="assignment-cell-drawer"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) {
+                setDrawerOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-50 flex justify-end bg-black/35 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={APPLE_SPRING_DEFAULT}
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-full w-full max-w-[680px] flex-col border-l border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-float)]"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--apple-glass-border)] px-6 py-4">
+                <div className="space-y-1.5">
+                  <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
+                    {drillData
+                      ? `${drillData.display_name}（${drillData.username}）· ${drillData.problem_code}`
+                      : "提交记录详情"}
+                  </h2>
+                  {drillData ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <AppleBadge tone={cellMetaZh(drillData.cell_status).tone}>
+                        {cellMetaZh(drillData.cell_status).label}
+                      </AppleBadge>
+                      <span className="text-[13px] text-[var(--apple-ink-secondary)]">
+                        {drillData.problem_title}
+                      </span>
                     </div>
                   ) : null}
-                </>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
-    </div>
+                </div>
+                <AppleButton
+                  variant="secondary"
+                  size="sm"
+                  data-testid="assignment-cell-drawer-close"
+                  onClick={() => setDrawerOpen(false)}
+                >
+                  <X className="h-4 w-4" strokeWidth={1.8} />
+                  <span>关闭</span>
+                </AppleButton>
+              </div>
+
+              <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+                {loadingDrill ? (
+                  <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[14px] text-[var(--apple-ink-secondary)]">
+                    正在加载提交记录...
+                  </div>
+                ) : drillError ? (
+                  <div
+                    role="alert"
+                    className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
+                  >
+                    {drillError}
+                  </div>
+                ) : drillData && drillData.items.length === 0 ? (
+                  <div
+                    data-ui-state="empty"
+                    data-testid="cell-drawer-empty"
+                    className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+                  >
+                    该学生在 {drillData.problem_code} 暂无提交记录
+                  </div>
+                ) : drillData ? (
+                  <>
+                    <div className="flex flex-col gap-2">
+                      {drillData.items.map((sub) => {
+                        const active = activeSubmission?.id === sub.id;
+                        return (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            data-testid={`cell-submission-item-${sub.id}`}
+                            onClick={() => setSelectedSubmissionId(sub.id)}
+                            className={`flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition-colors ${
+                              active
+                                ? CONSOLE_SELECTED_CARD_CLASS
+                                : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                              <AppleBadge
+                                tone={getSubmissionBadgeTone(sub.verdict, sub.status)}
+                              >
+                                {formatSubmissionStatusZh(sub.verdict, sub.status)}
+                              </AppleBadge>
+                              <span className="apple-tabular font-mono font-medium text-[var(--apple-ink)]">
+                                #{sub.id}
+                              </span>
+                              <span className="font-mono text-[var(--apple-ink-secondary)]">
+                                {sub.language}
+                              </span>
+                              <span className="apple-tabular font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                                {sub.passed_cases}/{sub.total_cases} 点
+                              </span>
+                            </div>
+                            <span className="apple-tabular font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                              {formatAssignmentTimestamp(sub.created_at, tz)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {activeSubmission ? (
+                      <div className="space-y-4">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <AppleBadge tone="neutral" className="font-mono">
+                            耗时：
+                            {activeSubmission.time_ms !== null
+                              ? `${activeSubmission.time_ms} ms`
+                              : "—"}
+                          </AppleBadge>
+                          <AppleBadge tone="neutral" className="font-mono">
+                            内存：{formatSubmissionMemoryKb(activeSubmission.memory_kb)}
+                          </AppleBadge>
+                          <AppleBadge tone="blue">
+                            来源：{contextTypeZh(activeSubmission.context_type)}
+                          </AppleBadge>
+                        </div>
+
+                        {activeSubmission.compile_output ? (
+                          <div className="space-y-1.5">
+                            <div className="text-[13px] font-semibold text-[var(--apple-ink)]">
+                              编译输出
+                            </div>
+                            <pre className="max-h-52 overflow-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 font-mono text-[12px] leading-relaxed text-[var(--apple-ink)]">
+                              {activeSubmission.compile_output}
+                            </pre>
+                          </div>
+                        ) : null}
+
+                        <div className="space-y-1.5">
+                          <div className="text-[13px] font-semibold text-[var(--apple-ink)]">
+                            提交源码
+                          </div>
+                          <pre
+                            data-testid="cell-drawer-source-code"
+                            className="max-h-96 overflow-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 font-mono text-[12.5px] leading-relaxed text-[var(--apple-ink)]"
+                          >
+                            {activeSubmission.source_code}
+                          </pre>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            </motion.div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </motion.div>
   );
 }

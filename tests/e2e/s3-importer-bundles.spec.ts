@@ -194,13 +194,13 @@ test("Teacher imports ZIP problem with PNG, uploads immutable Test Bundle, publi
   await page.getByTestId("import-submit-btn").click();
 
   await expect(page.getByTestId("import-report-card")).toBeVisible({ timeout: 15000 });
-  await expect(page.getByTestId("import-count-created")).toContainText("Created: 1");
-  await expect(page.getByTestId("import-count-failed")).toContainText("Failed: 0");
+  await expect(page.getByTestId("import-count-created")).toContainText("新增 1");
+  await expect(page.getByTestId("import-count-failed")).toContainText("失败 0");
   await expect(page.getByTestId("import-warnings-box")).toContainText("UnknownPreviewTag");
 
   const row0 = page.getByTestId("import-item-row-0");
   await expect(row0).toContainText(title);
-  await expect(row0).toContainText("Draft (No Bundle)");
+  await expect(row0).toContainText("草稿（缺测试数据）");
 
   const codeLink = row0.locator('a[data-testid^="import-view-"]').first();
   const problemCode = (await codeLink.innerText()).trim();
@@ -221,11 +221,11 @@ test("Teacher imports ZIP problem with PNG, uploads immutable Test Bundle, publi
   await page.getByTestId("bundle-upload-submit").click();
 
   await expect(page.getByTestId("bundle-feedback-alert")).toContainText("v1", { timeout: 15000 });
-  await expect(page.getByTestId("bundle-version-row-1")).toContainText("Active");
-  await expect(page.getByTestId("bundle-version-row-1")).toContainText("manual");
+  await expect(page.getByTestId("bundle-version-row-1")).toContainText("当前生效");
+  await expect(page.getByTestId("bundle-version-row-1")).toContainText("手动上传");
 
   await page.getByTestId("bundle-publish-btn").click();
-  await expect(page.getByTestId("bundle-problem-status")).toHaveText("published");
+  await expect(page.getByTestId("bundle-problem-status")).toHaveText("已发布");
 
   await page.getByTestId("user-role-badge").click();
   await page.getByTestId("nav-signout-btn").click();
@@ -308,7 +308,7 @@ test("Super Admin acting-org switch clears selected import file and aborts in-fl
   await expect(page.getByTestId("import-file-input")).toHaveValue("");
 
   await page.getByTestId("import-submit-btn").click();
-  await expect(page.getByTestId("import-error-alert")).toContainText("Select a .json or .zip");
+  await expect(page.getByTestId("import-error-alert")).toContainText("请先选择题目导入包文件");
   await expect(page.getByTestId("import-report-card")).toHaveCount(0);
 
   let releaseDelayedImport!: () => void;
