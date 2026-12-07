@@ -355,11 +355,11 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
     }
 
     await adminPage.goto("/admin/orgs");
-    await adminPage.getByLabel("Organization Name").fill(orgName);
-    await adminPage.getByLabel("Organization Slug").fill(orgSlug);
-    await adminPage.getByLabel("IANA Timezone").fill("Asia/Shanghai");
-    await adminPage.getByLabel("Initial Org Admin Username").fill(orgAdminUser);
-    await adminPage.getByLabel("Initial Org Admin Display Name").fill("Org Admin P1B");
+    await adminPage.getByLabel("机构名称").fill(orgName);
+    await adminPage.getByLabel("机构标识").fill(orgSlug);
+    await adminPage.getByLabel("时区").fill("Asia/Shanghai");
+    await adminPage.getByLabel("初始机构管理员用户名").fill(orgAdminUser);
+    await adminPage.getByLabel("初始机构管理员姓名").fill("Org Admin P1B");
     await adminPage.getByTestId("create-organization-submit").click();
     await expect(adminPage.getByTestId("credential-receipt-panel")).toBeVisible();
     const orgAdminTempPass = (
@@ -435,7 +435,7 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
     await orgAdminPage.reload();
     const usedTokenRow = orgAdminPage.locator("tbody tr", { hasText: tokenName }).first();
     await expect(usedTokenRow).toBeVisible();
-    await expect(usedTokenRow).not.toContainText("Never used");
+    await expect(usedTokenRow).not.toContainText("尚未使用");
 
     // S5: Teacher observes AI Test Case Generator produce & publish Test Bundle, then verifies it
     await loginWithPasswordSetup(
@@ -449,13 +449,13 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
 
     await teacherPage.goto(`/teach/problems/${s5ProblemCode}/testdata`);
     await expect(teacherPage.getByTestId("problem-testdata-teach")).toBeVisible({ timeout: 15000 });
-    await expect(teacherPage.getByTestId("selected-job-status-badge")).toHaveText("succeeded", {
+    await expect(teacherPage.getByTestId("selected-job-status-badge")).toHaveText("已完成", {
       timeout: 90000,
     });
-    await expect(teacherPage.getByTestId("testdata-problem-status-badge")).toHaveText("published", {
+    await expect(teacherPage.getByTestId("testdata-problem-status-badge")).toHaveText("已发布", {
       timeout: 15000,
     });
-    await expect(teacherPage.getByTestId("bundle-version-row-1")).toContainText("ai_generated", {
+    await expect(teacherPage.getByTestId("bundle-version-row-1")).toContainText("AI 生成", {
       timeout: 15000,
     });
 
@@ -487,7 +487,7 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
     await expect(teacherPage.getByTestId("stmt-desc-zh-preview")).toContainText("教师精修题面");
     await teacherPage.getByTestId("save-problem-submit").click();
     await expect(teacherPage.getByTestId("problem-manager-feedback")).toContainText(
-      `Updated ${s5ProblemCode}`,
+      `已更新 ${s5ProblemCode}`,
       { timeout: 15000 },
     );
 
@@ -519,13 +519,13 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
       .toBe(true);
 
     const toggleOrigBtn = stu1Page.getByTestId("toggle-original-statement-btn");
-    await expect(toggleOrigBtn).toContainText("查看原题面 / View Original");
+    await expect(toggleOrigBtn).toContainText("查看原题面");
     await toggleOrigBtn.click();
     await expect(stu1Page.getByTestId("problem-detail-title")).toHaveText(s5OrigTitle);
     await expect(stu1Page.getByTestId("problem-description-section")).toContainText(
       "Compute the sum",
     );
-    await expect(toggleOrigBtn).toContainText("返回中文译文 / Back to Chinese");
+    await expect(toggleOrigBtn).toContainText("返回中文译文");
     await toggleOrigBtn.click();
     await expect(stu1Page.getByTestId("problem-detail-title")).toHaveText(refinedZhTitle);
 
@@ -600,10 +600,10 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
     expect(aiProblemCode).toMatch(/^P\d+$/);
 
     await teacherPage.goto(`/teach/problems/${aiProblemCode}/testdata`);
-    await expect(teacherPage.getByTestId("selected-job-status-badge")).toHaveText("succeeded", {
+    await expect(teacherPage.getByTestId("selected-job-status-badge")).toHaveText("已完成", {
       timeout: 90000,
     });
-    await expect(teacherPage.getByTestId("testdata-problem-status-badge")).toHaveText("published", {
+    await expect(teacherPage.getByTestId("testdata-problem-status-badge")).toHaveText("已发布", {
       timeout: 15000,
     });
     await expect(teacherPage.getByTestId("active-bundle-verified-badge")).toHaveCount(0);
@@ -650,7 +650,7 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
 
       if (idx < 2) {
         await expect(reporter.page.getByTestId("problem-governance-banner")).toContainText(
-          "Maintainers have been notified",
+          "已通知维护者处理",
           { timeout: 15000 },
         );
       } else {
@@ -666,7 +666,7 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
     await expect(adminPage.getByTestId("admin-reports-queue")).toContainText(aiProblemCode, {
       timeout: 15000,
     });
-    await expect(adminPage.getByTestId("admin-reports-queue")).toContainText("draft", {
+    await expect(adminPage.getByTestId("admin-reports-queue")).toContainText("草稿", {
       timeout: 15000,
     });
 
@@ -674,21 +674,21 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
     await adminPage.goto("/admin/orgs");
     const targetOrgRow = adminPage.getByTestId(`admin-org-row-${orgSlug}`);
     await expect(targetOrgRow).toBeVisible();
-    await targetOrgRow.getByRole("button", { name: "Enter Context" }).click();
-    await expect(targetOrgRow.getByRole("button", { name: "Exit Context" })).toBeVisible({
+    await targetOrgRow.getByRole("button", { name: "进入视角" }).click();
+    await expect(targetOrgRow.getByRole("button", { name: "退出视角" })).toBeVisible({
       timeout: 15000,
     });
 
     await adminPage.goto("/org/classes");
     await expect(adminPage.locator("#create-class-name")).toBeVisible({ timeout: 15000 });
     await adminPage.locator("#create-class-name").fill(auditClassName);
-    await adminPage.getByRole("button", { name: "Create Class" }).click();
+    await adminPage.getByRole("button", { name: "创建班级" }).click();
     await expect(adminPage.getByText(auditClassName).first()).toBeVisible({ timeout: 15000 });
 
     await adminPage.goto("/admin/orgs");
     const targetOrgRowExit = adminPage.getByTestId(`admin-org-row-${orgSlug}`);
-    await targetOrgRowExit.getByRole("button", { name: "Exit Context" }).click();
-    await expect(targetOrgRowExit.getByRole("button", { name: "Enter Context" })).toBeVisible({
+    await targetOrgRowExit.getByRole("button", { name: "退出视角" }).click();
+    await expect(targetOrgRowExit.getByRole("button", { name: "进入视角" })).toBeVisible({
       timeout: 15000,
     });
 
@@ -702,8 +702,8 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
     const orgAuditTable = orgAdminPage.getByTestId("org-audit-logs-table");
     await expect(orgAuditTable).toBeVisible({ timeout: 15000 });
     await expect(orgAuditTable).toContainText("super_admin.org_write");
-    await expect(orgAuditTable).toContainText("super_admin");
-    await expect(orgAuditTable.getByRole("button", { name: /delete|edit/i })).toHaveCount(0);
+    await expect(orgAuditTable).toContainText("超级管理员");
+    await expect(orgAuditTable.getByRole("button", { name: /delete|edit|删除|编辑/i })).toHaveCount(0);
 
     await orgAdminPage.getByTestId("org-export-create-btn").click();
     const exportDlBtn = orgAdminPage.locator('[data-testid^="org-export-download-"]').first();
@@ -738,7 +738,7 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
 
     await adminPage.goto("/admin/orgs");
     await adminPage.getByTestId(`org-status-btn-${orgSlug}-suspended`).click();
-    await expect(adminPage.getByTestId(`admin-org-status-${orgSlug}`)).toHaveText("suspended", {
+    await expect(adminPage.getByTestId(`admin-org-status-${orgSlug}`)).toHaveText("已暂停", {
       timeout: 15000,
     });
 
@@ -769,14 +769,14 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
       await expect(adminPage.getByTestId(cardId)).toBeVisible({ timeout: 15000 });
     }
 
-    await expect(adminPage.getByTestId("health-card-judge-engine")).toContainText("READY");
+    await expect(adminPage.getByTestId("health-card-judge-engine")).toContainText("就绪");
     await expect(adminPage.getByTestId("disk-usage-bar")).toBeVisible();
     await expect(adminPage.getByTestId("backup-status-badge")).toBeVisible();
     if (EXPECTED_BACKUP_SNAPSHOT_ID) {
       await expect(adminPage.getByTestId("health-card-backup")).toContainText(
         EXPECTED_BACKUP_SNAPSHOT_ID,
       );
-      await expect(adminPage.getByTestId("backup-status-badge")).toContainText(/OK|Healthy/i);
+      await expect(adminPage.getByTestId("backup-status-badge")).toContainText("正常");
     }
 
     await expect(adminPage.getByTestId("system-alerts-table")).toBeVisible();
@@ -790,7 +790,7 @@ test("Phase 1B Supply & Governance End-to-End DoD Regression (S5 + S6 + 4-role P
     await adminPage.getByTestId("system-test-webhook-btn").click();
     const webhookFeedback = adminPage.getByTestId("system-webhook-feedback");
     await expect(webhookFeedback).toBeVisible({ timeout: 15000 });
-    await expect(webhookFeedback).toContainText(/Test webhook delivered/i);
+    await expect(webhookFeedback).toContainText("测试告警通知已送达");
     await expect(webhookFeedback).not.toContainText(WEBHOOK_SECRET_CANARY);
 
     if (MOCK_WEBHOOK_URL) {

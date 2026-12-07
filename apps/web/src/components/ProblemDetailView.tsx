@@ -52,8 +52,6 @@ import {
 } from "@/lib/workspace-domain";
 import type { LiveShareAdapter } from "@/lib/workspace-seams";
 
-import "./workspace.css";
-
 interface ProblemDetailViewProps {
   problemId: string;
 }

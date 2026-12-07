@@ -297,11 +297,11 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
     await assertPhase2Nav(adminPage);
 
     await adminPage.goto("/admin/orgs");
-    await adminPage.getByLabel("Organization Name").fill(orgName);
-    await adminPage.getByLabel("Organization Slug").fill(orgSlug);
-    await adminPage.getByLabel("IANA Timezone").fill("Asia/Shanghai");
-    await adminPage.getByLabel("Initial Org Admin Username").fill(orgAdminUser);
-    await adminPage.getByLabel("Initial Org Admin Display Name").fill("Org Admin P2");
+    await adminPage.getByLabel("机构名称").fill(orgName);
+    await adminPage.getByLabel("机构标识").fill(orgSlug);
+    await adminPage.getByLabel("时区").fill("Asia/Shanghai");
+    await adminPage.getByLabel("初始机构管理员用户名").fill(orgAdminUser);
+    await adminPage.getByLabel("初始机构管理员姓名").fill("Org Admin P2");
     await adminPage.getByTestId("create-organization-submit").click();
     await expect(adminPage.getByTestId("credential-receipt-panel")).toBeVisible();
     const orgAdminTempPass = (
@@ -472,7 +472,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
     const assignmentId = teacherPage.url().split("/").pop()!;
 
     await teacherPage.getByTestId("assignment-publish-btn").click();
-    await expect(teacherPage.getByTestId("assignment-status-badge")).toHaveText("Published", {
+    await expect(teacherPage.getByTestId("assignment-status-badge")).toHaveText("已发布", {
       timeout: 15000,
     });
     await expect(teacherPage.getByTestId("assignment-matrix-table")).toBeVisible({
@@ -601,7 +601,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
 
     await teacherPage.reload();
     await teacherPage.getByTestId("contest-publish-btn").click();
-    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("Upcoming", {
+    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("即将开始", {
       timeout: 15000,
     });
 
@@ -660,7 +660,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
     });
     await stu1Page.goto(`/contests/${cfContestId}/standings`);
     await expect(stu1Page.getByTestId("standings-freeze-banner")).toBeVisible({ timeout: 15000 });
-    await expect(stu1Page.getByTestId("standings-view-scope")).toContainText("frozen");
+    await expect(stu1Page.getByTestId("standings-view-scope")).toContainText("封榜视图");
     await expect(stu1Page.getByTestId(`standings-cell-${stu1Id}-A`)).toContainText(/\d+/);
     await expect(stu1Page.getByTestId(`standings-cell-${stu1Id}-B`)).toContainText("?");
 
@@ -671,7 +671,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
       }
     });
     await teacherPage.goto(`/contests/${cfContestId}/standings`);
-    await expect(teacherPage.getByTestId("standings-view-scope")).toContainText("live", {
+    await expect(teacherPage.getByTestId("standings-view-scope")).toContainText("实时视图", {
       timeout: 15000,
     });
     await expect(teacherPage.getByTestId(`standings-cell-${stu1Id}-B`)).toContainText(/\d+/);
@@ -689,28 +689,28 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
         message: "Expected teacher ETag standings poll to return HTTP 304",
       })
       .toBe(true);
-    await expect(teacherPage.getByTestId("standings-poll-indicator")).toContainText("304 synced");
+    await expect(teacherPage.getByTestId("standings-poll-indicator")).toContainText("304 已同步");
 
     await waitForContestFinalized(teacherPage, cfContestId, 95_000);
     await teacherPage.goto(`/teach/contests/${cfContestId}`);
-    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("Finalized", {
+    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("已终榜", {
       timeout: 15000,
     });
 
     await teacherPage.getByTestId("contest-upsolving-toggle-btn").click();
     await expect(teacherPage.getByTestId("contest-upsolving-toggle-btn")).toContainText(
-      "Upsolving: ON",
+      "赛后补题：开启",
       { timeout: 15000 },
     );
 
     await stu2Page.goto(`/contests/${cfContestId}/standings`);
-    await expect(stu2Page.getByTestId("standings-status-badge")).toHaveText("Finalized", {
+    await expect(stu2Page.getByTestId("standings-status-badge")).toHaveText("已终榜", {
       timeout: 15000,
     });
     await expect(stu2Page.getByTestId(`standings-rank-${stu1Id}`)).toHaveText("1");
     await expect(stu2Page.getByTestId(`standings-rank-${stu2Id}`)).toHaveText("—");
     await expect(stu2Page.getByTestId("standings-participant-count")).toContainText(
-      "Active Participants: 1",
+      "有效参赛：1 人",
     );
 
     await stu2Page.goto(`/contests/${cfContestId}`);
@@ -732,7 +732,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
       timeout: 15000,
     });
     await expect(stu2Page.getByTestId("standings-participant-count")).toContainText(
-      "Active Participants: 1",
+      "有效参赛：1 人",
     );
 
     const v2UploadRes = await teacherPage.request.post(
@@ -756,7 +756,14 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
     await teacherPage.getByTestId("rejudge-scope-problem").check();
     await teacherPage.getByTestId("rejudge-problem-select").selectOption(String(privCfA.id));
     await teacherPage.getByTestId("rejudge-upgrade-bundle-checkbox").check();
+    const rejudgeTriggerRespPromise = teacherPage.waitForResponse(
+      (resp) =>
+        resp.url().includes(`/api/v1/teach/contests/${cfContestId}/rejudge`) &&
+        resp.request().method() === "POST",
+    );
     await teacherPage.getByTestId("contest-rejudge-submit-btn").click();
+    const rejudgeTriggerResp = await rejudgeTriggerRespPromise;
+    expect(rejudgeTriggerResp.ok()).toBe(true);
 
     await expect
       .poll(
@@ -814,7 +821,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
 
     await teacherPage.reload();
     await teacherPage.getByTestId("contest-publish-btn").click();
-    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("Running", {
+    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("进行中", {
       timeout: 15000,
     });
 
@@ -897,15 +904,15 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
       timeout: 25000,
     });
     await expect(teacherPage.getByTestId("proctor-unacknowledged-count")).toContainText(
-      "1 Unacknowledged Alert",
+      "1 条未确认告警",
     );
     await expect(teacherPage.getByTestId(`proctor-alert-badge-${stu1Id}`)).toContainText(
-      "1 Handover Alert",
+      "1 次换设备告警",
     );
 
     await waitForContestFinalized(teacherPage, examContestId, 95_000);
     await teacherPage.reload();
-    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("Finalized", {
+    await expect(teacherPage.getByTestId("contest-status-badge")).toHaveText("已终榜", {
       timeout: 15000,
     });
 
@@ -920,7 +927,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
 
     await expect(
       stu1Dev2Page.getByTestId(`profile-contest-rank-hidden-${examContestId}`),
-    ).toContainText("Hidden (Exam Mode)");
+    ).toContainText("考试模式隐藏");
     await expect(stu1Dev2Page.getByTestId(`profile-contest-rank-${examContestId}`)).toHaveCount(0);
     await expect(stu1Dev2Page.getByTestId(`profile-trend-point-${examContestId}`)).toHaveCount(0);
     await expect(stu1Dev2Page.getByTestId("profile-exam-proctor-alerts")).toHaveCount(0);
@@ -934,7 +941,7 @@ test("Phase 2 Assignments, Contests, Exam Mode & Profile Desensitization End-to-
     );
     await expect(
       teacherPage.getByTestId(`profile-contest-percentile-${examContestId}`),
-    ).toContainText("Top 50.0%");
+    ).toContainText("前 50.0%");
     await expect(
       teacherPage.getByTestId(`profile-contest-rank-hidden-${examContestId}`),
     ).toHaveCount(0);

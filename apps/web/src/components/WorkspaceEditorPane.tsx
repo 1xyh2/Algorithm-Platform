@@ -1854,7 +1854,7 @@ export function WorkspaceEditorPane({
             data-testid="custom-run-btn"
             disabled={actionBusy || isCustomRunning || (!file && !lazyProblem)}
             onClick={() => void handleCustomRun()}
-            className="!h-8 !rounded-lg !bg-[var(--apple-green)] !px-3 !text-[12px] !shadow-none hover:!opacity-90"
+            className="!h-8 !rounded-lg !bg-[#146c2e] !px-3 !text-[12px] !text-white !shadow-none hover:!bg-[#0f5a25]"
           >
             <Play className="h-3 w-3 fill-current" strokeWidth={2} />
             <span>{isCustomRunning ? "运行中..." : "自测运行"}</span>

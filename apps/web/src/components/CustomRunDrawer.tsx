@@ -227,7 +227,7 @@ export function CustomRunDrawer({
             data-testid="custom-run-drawer-run-btn"
             disabled={runDisabled || isRunning}
             onClick={onRun}
-            className="!h-7 !bg-[var(--apple-green)] !px-3 !text-[12px] !shadow-none hover:!opacity-90"
+            className="!h-7 !bg-[#146c2e] !px-3 !text-[12px] !text-white !shadow-none hover:!bg-[#0f5a25]"
           >
             <Play className="h-3 w-3 fill-current" strokeWidth={2} />
             <span>{isRunning ? "运行中..." : "自测运行"}</span>
