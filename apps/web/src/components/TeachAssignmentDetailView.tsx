@@ -53,6 +53,14 @@ import {
   type AssignmentSubmissionItem,
   type TeachAssignmentDetail,
 } from "@/lib/assignment-domain";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ERROR_TEXT_CLASS,
+  CONSOLE_KPI_TEXT_TONES,
+  CONSOLE_LINK_CLASS,
+  CONSOLE_SELECTED_CARD_CLASS,
+} from "@/lib/console-contrast";
 import { formatSubmissionMemoryKb } from "@/lib/submission-api";
 import { formatSubmissionStatusZh, getSubmissionBadgeTone } from "@/lib/submission-status";
 import type { ClassDetail, OrgUserDetail, ProblemDifficulty, ProblemListItem } from "@/lib/types";
@@ -488,13 +496,13 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
         <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
           作业不可用
         </h2>
-        <div role="alert" className="text-[14px] text-[var(--apple-red)]">
+        <div role="alert" className={`text-[14px] ${CONSOLE_ERROR_TEXT_CLASS}`}>
           {error ?? "未能加载该作业。"}
         </div>
         <div>
           <Link
             href="/teach/assignments"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)]"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)]"
           >
             <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
             <span>返回作业列表</span>
@@ -544,7 +552,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
           <div className="flex flex-wrap items-center gap-2">
             <Link
               href="/teach/assignments"
-              className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--apple-blue)] hover:underline"
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[13px] ${CONSOLE_LINK_CLASS}`}
             >
               <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>返回作业列表</span>
@@ -615,7 +623,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
         <div
           role="alert"
           data-testid="assignment-detail-error"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -624,7 +632,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
         <div
           role="status"
           data-testid="assignment-detail-feedback"
-          className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
         >
           {feedback}
         </div>
@@ -662,7 +670,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                 className={`relative z-10 cursor-pointer rounded-full px-4 py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
                   active
                     ? "text-[var(--apple-ink)]"
-                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                    : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"
                 }`}
               >
                 {active ? (
@@ -740,7 +748,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                 平均完成率
               </div>
               <div
-                className="apple-tabular mt-1.5 font-mono text-[28px] font-semibold text-[var(--apple-green)]"
+                className={`apple-tabular mt-1.5 font-mono text-[28px] font-bold ${CONSOLE_KPI_TEXT_TONES.green}`}
                 data-testid="matrix-avg-completion"
               >
                 {formatCompletionPercent(matrix?.summary.average_completion_rate ?? 0)}
@@ -777,11 +785,11 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
               <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
                 <table
                   data-testid="assignment-matrix-table"
-                  className="w-full border-collapse text-left text-[13px]"
+                  className="w-full min-w-[640px] border-collapse text-left text-[13px]"
                 >
                   <thead>
                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                      <th className="sticky left-0 z-10 bg-[var(--apple-surface-secondary)] px-4 py-3">
+                      <th className="sticky left-0 z-10 min-w-[140px] whitespace-nowrap bg-[var(--apple-surface-secondary)] px-4 py-3">
                         学生
                       </th>
                       {matrix.problems.map((prob, idx) => {
@@ -790,7 +798,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                           <th key={prob.problem_id} className="min-w-[120px] px-3 py-3">
                             <Link
                               href={`/problems/${encodeURIComponent(prob.problem_code)}`}
-                              className="font-mono font-semibold text-[var(--apple-blue)] hover:underline"
+                              className={`font-mono font-semibold ${CONSOLE_LINK_CLASS}`}
                             >
                               {prob.problem_code}
                             </Link>
@@ -938,12 +946,13 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                       value={dueAtLocalInput}
                       onChange={(event) => setDueAtLocalInput(event.target.value)}
                       data-testid="edit-assignment-due-at-input"
-                      className={INPUT_CLASS}
+                      className="h-10 min-w-0 flex-1 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] disabled:opacity-50"
                     />
                     {dueAtLocalInput && !isArchived ? (
                       <AppleButton
                         variant="secondary"
                         size="sm"
+                        className="shrink-0 whitespace-nowrap"
                         onClick={() => setDueAtLocalInput("")}
                       >
                         清空
@@ -1044,13 +1053,13 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                       data-testid={`order-problem-row-${prob.problem_code}`}
                       className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 transition-colors ${
                         dragOverIndex === index
-                          ? "border-[var(--apple-blue)] bg-[var(--apple-blue-soft)]"
+                          ? CONSOLE_SELECTED_CARD_CLASS
                           : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/60"
                       }`}
                     >
                       <div className="flex flex-wrap items-center gap-2 text-[13.5px]">
                         <GripVertical
-                          className="h-4 w-4 text-[var(--apple-ink-tertiary)]"
+                          className="h-4 w-4 text-[var(--apple-ink-secondary)]"
                           strokeWidth={1.8}
                         />
                         <AppleBadge tone="neutral" className="font-mono">
@@ -1090,6 +1099,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                           <AppleButton
                             variant="danger"
                             size="sm"
+                            className={CONSOLE_DANGER_BTN_CLASS}
                             onClick={() => handleRemoveProblem(prob.problem_id)}
                             data-testid={`order-remove-${prob.problem_code}`}
                           >
@@ -1300,7 +1310,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
               exit={{ x: "100%" }}
               transition={APPLE_SPRING_DEFAULT}
               onClick={(e) => e.stopPropagation()}
-              className="apple-glass-thick flex h-full w-full max-w-[680px] flex-col border-l shadow-[var(--apple-shadow-float)]"
+              className="flex h-full w-full max-w-[680px] flex-col border-l border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-float)]"
             >
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--apple-glass-border)] px-6 py-4">
                 <div className="space-y-1.5">
@@ -1339,7 +1349,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                 ) : drillError ? (
                   <div
                     role="alert"
-                    className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+                    className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
                   >
                     {drillError}
                   </div>
@@ -1364,7 +1374,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                             onClick={() => setSelectedSubmissionId(sub.id)}
                             className={`flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition-colors ${
                               active
-                                ? "border-[var(--apple-blue)]/40 bg-[var(--apple-blue-soft)]"
+                                ? CONSOLE_SELECTED_CARD_CLASS
                                 : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
                             }`}
                           >

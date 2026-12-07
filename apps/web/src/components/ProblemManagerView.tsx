@@ -63,6 +63,12 @@ import {
   updateAdminProblem,
   updateTeachProblem,
 } from "@/lib/api-client";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ICON_TONES,
+  CONSOLE_PURPLE_PILL_CLASS,
+} from "@/lib/console-contrast";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import {
   findChineseStatement,
@@ -1231,7 +1237,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                     className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors whitespace-nowrap ${
                       active
                         ? "text-[var(--apple-ink)]"
-                        : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                        : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"
                     }`}
                   >
                     {active ? (
@@ -1253,7 +1259,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
               <Link
                 href={mode === "admin" ? "/admin/problems/import" : "/teach/problems/import"}
                 data-testid="import-problems-link"
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[14px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[14px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
               >
                 <FileUp className="h-4 w-4" strokeWidth={1.8} />
                 <span>题目导入器</span>
@@ -1280,7 +1286,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
             <div
               role="status"
               data-testid="problem-manager-feedback"
-              className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
             >
               {feedback}
             </div>
@@ -1288,7 +1294,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
           {error ? (
             <div
               role="alert"
-              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
             >
               {error}
             </div>
@@ -1298,7 +1304,9 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
             <AppleCard data-testid="problem-authoring-form" className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <span
+                    className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+                  >
                     <Pencil className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
@@ -1314,7 +1322,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
               {formError ? (
                 <div
                   role="alert"
-                  className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+                  className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
                 >
                   {formError}
                 </div>
@@ -1632,13 +1640,13 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                   {editingCode && bilingualEnabled && isForeignOriginalProblem ? (
                     <div
                       data-testid="bilingual-translation-panel"
-                      className="space-y-3 rounded-2xl border border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)]/40 p-4"
+                      className="space-y-3 rounded-2xl border border-[#b6d4fe] bg-[#f0f7ff] p-4 dark:border-[#1e4b7a] dark:bg-[#0d2138]"
                     >
                       {zhIsStale ? (
                         <div
                           role="status"
                           data-testid="translation-stale-banner"
-                          className="space-y-2 rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[13.5px] text-[var(--apple-orange)]"
+                          className={`space-y-2 rounded-2xl px-4 py-3 text-[13.5px] ${CONSOLE_BANNER_TONES.orange}`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2 font-semibold">
@@ -1730,7 +1738,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                       {translationStatus?.llm_configured === false ? (
                         <div
                           role="alert"
-                          className="rounded-xl bg-[var(--apple-orange-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-orange)]"
+                          className={`rounded-xl px-3.5 py-2.5 text-[13px] font-medium ${CONSOLE_BANNER_TONES.orange}`}
                         >
                           大模型网关尚未配置，暂不可发起一键 AI 翻译。
                         </div>
@@ -1740,7 +1748,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                         <div
                           role="status"
                           data-testid="translation-progress-note"
-                          className="rounded-xl bg-[var(--apple-surface)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-blue)]"
+                          className={`rounded-xl px-3.5 py-2.5 text-[13px] font-medium ${CONSOLE_BANNER_TONES.blue}`}
                         >
                           后台 AI 翻译执行中，正在冻结样例并校验数学公式与图片链接...
                         </div>
@@ -1750,7 +1758,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                         <div
                           role="alert"
                           data-testid="translation-error-alert"
-                          className="rounded-xl bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
+                          className={`rounded-xl px-3.5 py-2.5 text-[13px] font-medium ${CONSOLE_BANNER_TONES.red}`}
                         >
                           {translationError}
                         </div>
@@ -1759,7 +1767,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                         <div
                           role="alert"
                           data-testid="translation-error-alert"
-                          className="rounded-xl bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--apple-red)]"
+                          className={`rounded-xl px-3.5 py-2.5 text-[13px] font-medium ${CONSOLE_BANNER_TONES.red}`}
                         >
                           {translationStatus.error_code
                             ? `[${translationStatus.error_code}] `
@@ -1772,7 +1780,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                         <div
                           role="status"
                           data-testid="translation-warnings-callout"
-                          className="rounded-xl bg-[var(--apple-orange-soft)] px-3.5 py-2.5 text-[13px] text-[var(--apple-orange)]"
+                          className={`rounded-xl px-3.5 py-2.5 text-[13px] ${CONSOLE_BANNER_TONES.orange}`}
                         >
                           <div className="font-semibold">
                             翻译校验提示（已保存草稿，请精修后保存修改）：
@@ -1940,6 +1948,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                   <AppleButton
                                     variant="danger"
                                     size="sm"
+                                    className={CONSOLE_DANGER_BTN_CLASS}
                                     onClick={() => removeSample(idx)}
                                   >
                                     <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -2040,7 +2049,9 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
           <AppleCard className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                <span
+                  className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+                >
                   <BookOpen className="h-4 w-4" strokeWidth={1.8} />
                 </span>
                 <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -2093,16 +2104,16 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
               </div>
             ) : (
               <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                <table className="w-full border-collapse text-left text-[13px]">
+                <table className="w-full min-w-[960px] border-collapse text-left text-[13px]">
                   <thead>
                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                      <th className="px-3.5 py-2.5">题号</th>
-                      <th className="px-3.5 py-2.5">标题</th>
-                      <th className="px-3.5 py-2.5">状态</th>
-                      <th className="px-3.5 py-2.5">测试数据</th>
-                      <th className="px-3.5 py-2.5">可见范围</th>
-                      <th className="px-3.5 py-2.5">难度</th>
-                      <th className="px-3.5 py-2.5 text-right">操作</th>
+                      <th className="whitespace-nowrap px-3.5 py-2.5">题号</th>
+                      <th className="whitespace-nowrap px-3.5 py-2.5">标题</th>
+                      <th className="whitespace-nowrap px-3.5 py-2.5">状态</th>
+                      <th className="whitespace-nowrap px-3.5 py-2.5">测试数据</th>
+                      <th className="whitespace-nowrap px-3.5 py-2.5">可见范围</th>
+                      <th className="whitespace-nowrap px-3.5 py-2.5">难度</th>
+                      <th className="whitespace-nowrap px-3.5 py-2.5 text-right">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -2116,10 +2127,10 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                           data-testid={`managed-problem-row-${item.problem_code}`}
                           className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                         >
-                          <td className="px-3.5 py-2.5 font-mono font-semibold text-[var(--apple-ink)]">
+                          <td className="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold text-[var(--apple-ink)]">
                             {item.problem_code}
                           </td>
-                          <td className="px-3.5 py-2.5">
+                          <td className="min-w-[180px] px-3.5 py-2.5">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Link
                                 href={`/problems/${item.problem_code}`}
@@ -2161,12 +2172,12 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                           <td className="px-3.5 py-2.5">
                             <AppleBadge tone={diffMeta.tone}>{diffMeta.label}</AppleBadge>
                           </td>
-                          <td className="px-3.5 py-2.5">
+                          <td className="min-w-[340px] px-3.5 py-2.5">
                             <div className="flex flex-wrap items-center justify-end gap-1.5">
                               <Link
                                 href={`/problems/${item.problem_code}`}
                                 data-testid={`view-problem-${item.problem_code}`}
-                                className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
+                                className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                               >
                                 <Eye className="h-3.5 w-3.5" strokeWidth={1.8} />
                                 <span>查看</span>
@@ -2191,7 +2202,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                       : `/teach/problems/${item.problem_code}/testdata`
                                   }
                                   data-testid={`testdata-studio-${item.problem_code}`}
-                                  className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12.5px] font-medium text-[var(--apple-purple)] hover:bg-[var(--apple-surface-tertiary)]"
+                                  className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12.5px] font-medium transition-colors ${CONSOLE_PURPLE_PILL_CLASS}`}
                                 >
                                   <Sparkles className="h-3.5 w-3.5" strokeWidth={1.8} />
                                   <span>数据生成</span>
@@ -2281,6 +2292,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                 <AppleButton
                                   variant="danger"
                                   size="sm"
+                                  className={CONSOLE_DANGER_BTN_CLASS}
                                   disabled={govBusyKey === `demote:${item.problem_code}`}
                                   data-testid={`demote-problem-${item.problem_code}`}
                                   onClick={() => void handleAdminDemote(item.problem_code)}
@@ -2291,6 +2303,9 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                               <AppleButton
                                 variant={item.status === "archived" ? "secondary" : "danger"}
                                 size="sm"
+                                className={
+                                  item.status === "archived" ? undefined : CONSOLE_DANGER_BTN_CLASS
+                                }
                                 onClick={() =>
                                   void handleArchiveToggle(item.problem_code, item.status)
                                 }
@@ -2323,7 +2338,9 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
               <AppleCard data-testid="teach-promoted-problems-section" className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                    <span
+                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+                    >
                       <Globe className="h-4 w-4" strokeWidth={1.8} />
                     </span>
                     <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -2342,14 +2359,14 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                   </div>
                 ) : (
                   <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                    <table className="w-full border-collapse text-left text-[13px]">
+                    <table className="w-full min-w-[680px] border-collapse text-left text-[13px]">
                       <thead>
                         <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                          <th className="px-3.5 py-2.5">题号</th>
-                          <th className="px-3.5 py-2.5">标题</th>
-                          <th className="px-3.5 py-2.5">状态</th>
-                          <th className="px-3.5 py-2.5">难度</th>
-                          <th className="px-3.5 py-2.5 text-right">操作</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5">题号</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5">标题</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5">状态</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5">难度</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5 text-right">操作</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -2358,32 +2375,32 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                             key={prob.id}
                             data-testid={`teach-promoted-row-${prob.problem_code}`}
                           >
-                            <td className="px-3.5 py-2.5 font-mono font-semibold">
+                            <td className="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold">
                               {prob.problem_code}
                             </td>
                             <td className="px-3.5 py-2.5 font-medium">
                               <Link
                                 href={`/problems/${prob.problem_code}`}
-                                className="text-[var(--apple-ink)] hover:text-[var(--apple-blue)]"
+                                className="text-[var(--apple-ink)] hover:text-[#0055b3] dark:hover:text-[#93c5fd]"
                               >
                                 {prob.title}
                               </Link>
                             </td>
-                            <td className="px-3.5 py-2.5">
+                            <td className="whitespace-nowrap px-3.5 py-2.5">
                               <AppleBadge tone={problemStatusZh(prob.status).tone}>
                                 {problemStatusZh(prob.status).label}
                               </AppleBadge>
                             </td>
-                            <td className="px-3.5 py-2.5">
+                            <td className="whitespace-nowrap px-3.5 py-2.5">
                               <AppleBadge tone={difficultyZh(prob.difficulty).tone}>
                                 {difficultyZh(prob.difficulty).label}
                               </AppleBadge>
                             </td>
-                            <td className="px-3.5 py-2.5">
-                              <div className="flex items-center justify-end gap-2">
+                            <td className="whitespace-nowrap px-3.5 py-2.5">
+                              <div className="flex items-center justify-end gap-2 whitespace-nowrap">
                                 <Link
                                   href={`/problems/${prob.problem_code}`}
-                                  className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
+                                  className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                                 >
                                   查看
                                 </Link>
@@ -2409,7 +2426,9 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                 <AppleCard data-testid="teach-data-reports-section" className="space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
-                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                      <span
+                        className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.orange}`}
+                      >
                         <AlertTriangle className="h-4 w-4" strokeWidth={1.8} />
                       </span>
                       <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -2420,16 +2439,16 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                   </div>
 
                   <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                    <table className="w-full border-collapse text-left text-[13px]">
+                    <table className="w-full min-w-[880px] border-collapse text-left text-[13px]">
                       <thead>
                         <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                          <th className="px-3.5 py-2.5">编号</th>
-                          <th className="px-3.5 py-2.5">题号</th>
-                          <th className="px-3.5 py-2.5">关联提交</th>
-                          <th className="px-3.5 py-2.5">原因分类</th>
-                          <th className="px-3.5 py-2.5">问题描述</th>
-                          <th className="px-3.5 py-2.5">状态</th>
-                          <th className="px-3.5 py-2.5 text-right">操作</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5">编号</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5">题号</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5">关联提交</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5">原因分类</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5">问题描述</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5">状态</th>
+                          <th className="whitespace-nowrap px-3.5 py-2.5 text-right">操作</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -2437,14 +2456,16 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                           const statusMeta = dataIssueStatusZh(rep.status);
                           return (
                             <tr key={rep.id} data-testid={`teach-report-row-${rep.id}`}>
-                              <td className="apple-tabular px-3.5 py-2.5 font-mono">#{rep.id}</td>
-                              <td className="px-3.5 py-2.5 font-mono font-semibold">
+                              <td className="apple-tabular whitespace-nowrap px-3.5 py-2.5 font-mono">
+                                #{rep.id}
+                              </td>
+                              <td className="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold">
                                 {rep.problem_code}
                               </td>
-                              <td className="apple-tabular px-3.5 py-2.5 font-mono">
+                              <td className="apple-tabular whitespace-nowrap px-3.5 py-2.5 font-mono">
                                 #{rep.submission_id}
                               </td>
-                              <td className="px-3.5 py-2.5">
+                              <td className="whitespace-nowrap px-3.5 py-2.5">
                                 <AppleBadge tone="orange">
                                   {DATA_ISSUE_REASON_ZH[rep.reason_category]}
                                 </AppleBadge>
@@ -2452,14 +2473,15 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                               <td className="px-3.5 py-2.5 text-[var(--apple-ink)]">
                                 {rep.description}
                               </td>
-                              <td className="px-3.5 py-2.5">
+                              <td className="whitespace-nowrap px-3.5 py-2.5">
                                 <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
                               </td>
-                              <td className="px-3.5 py-2.5">
-                                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              <td className="min-w-[240px] whitespace-nowrap px-3.5 py-2.5">
+                                <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                                   <AppleButton
                                     variant="danger"
                                     size="sm"
+                                    className={CONSOLE_DANGER_BTN_CLASS}
                                     disabled={govBusyKey === `teach-rep:${rep.id}`}
                                     data-testid={`teach-downgrade-report-${rep.id}`}
                                     onClick={() => void handleTeachReportTriage(rep, "downgrade")}

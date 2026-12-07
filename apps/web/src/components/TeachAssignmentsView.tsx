@@ -30,6 +30,11 @@ import {
   type AssignmentStatus,
   type TeachAssignmentSummary,
 } from "@/lib/assignment-domain";
+import {
+  CONSOLE_BADGE_TONES,
+  CONSOLE_BANNER_TONES,
+  CONSOLE_ICON_TONES,
+} from "@/lib/console-contrast";
 import type { ClassDetail, OrgUserDetail, ProblemDifficulty, ProblemListItem } from "@/lib/types";
 
 function assignmentStatusZh(status: AssignmentStatus): {
@@ -315,7 +320,7 @@ export function TeachAssignmentsView() {
                 className={`relative z-10 cursor-pointer rounded-full px-4 py-1.5 text-[13.5px] font-medium transition-colors whitespace-nowrap ${
                   active
                     ? "text-[var(--apple-ink)]"
-                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                    : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"
                 }`}
               >
                 {active ? (
@@ -364,7 +369,7 @@ export function TeachAssignmentsView() {
             <div
               role="alert"
               data-testid="teach-assignments-error"
-              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
             >
               {error}
             </div>
@@ -373,7 +378,7 @@ export function TeachAssignmentsView() {
             <div
               role="status"
               data-testid="teach-assignments-feedback"
-              className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
             >
               {feedback}
             </div>
@@ -387,7 +392,9 @@ export function TeachAssignmentsView() {
                 onSubmit={(event) => void handleCreate(event)}
               >
                 <div className="flex items-center gap-2.5">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <span
+                    className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+                  >
                     <ClipboardList className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
@@ -569,7 +576,7 @@ export function TeachAssignmentsView() {
                       {selectedProblems.map((prob, index) => (
                         <span
                           key={prob.id}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--apple-blue-soft)] px-3 py-1 text-[12.5px] font-medium text-[var(--apple-blue)]"
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium ${CONSOLE_BADGE_TONES.blue}`}
                         >
                           <span className="apple-tabular font-mono">#{index + 1}</span>
                           <span className="font-mono">{prob.problem_code}</span>
@@ -578,7 +585,7 @@ export function TeachAssignmentsView() {
                             type="button"
                             onClick={() => removeProblemFromDraft(prob.id)}
                             aria-label={`移除 ${prob.problem_code}`}
-                            className="cursor-pointer rounded-full p-0.5 hover:bg-[var(--apple-blue)]/15"
+                            className="shrink-0 cursor-pointer rounded-full p-0.5 hover:bg-[#0055b3]/15 dark:hover:bg-[#93c5fd]/20"
                           >
                             <X className="h-3 w-3" strokeWidth={2} />
                           </button>
@@ -667,7 +674,7 @@ export function TeachAssignmentsView() {
                 value={classFilter}
                 onChange={(event) => setClassFilter(event.target.value)}
                 data-testid="teach-assignments-class-filter"
-                className="h-9 min-w-[180px] rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+                className="h-9 min-w-0 max-w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] sm:min-w-[180px]"
               >
                 <option value="">全部班级</option>
                 {classes.map((cls) => (
@@ -693,15 +700,15 @@ export function TeachAssignmentsView() {
               </div>
             ) : (
               <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                <table className="w-full border-collapse text-left text-[13.5px]">
+                <table className="w-full min-w-[840px] border-collapse text-left text-[13.5px]">
                   <thead>
                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                      <th className="px-4 py-2.5">作业标题</th>
-                      <th className="px-4 py-2.5">状态</th>
-                      <th className="px-4 py-2.5">截止时间</th>
-                      <th className="px-4 py-2.5">题目数</th>
-                      <th className="px-4 py-2.5">布置范围</th>
-                      <th className="px-4 py-2.5 text-right">操作</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">作业标题</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">状态</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">截止时间</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">题目数</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">布置范围</th>
+                      <th className="whitespace-nowrap px-4 py-2.5 text-right">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -760,11 +767,11 @@ export function TeachAssignmentsView() {
                               共 {asgn.resolved_student_count} 名在读学生
                             </div>
                           </td>
-                          <td className="px-4 py-3">
-                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <td className="min-w-[230px] whitespace-nowrap px-4 py-3">
+                            <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                               <Link
                                 href={`/teach/assignments/${asgn.id}`}
-                                className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
+                                className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                               >
                                 矩阵与编辑
                               </Link>

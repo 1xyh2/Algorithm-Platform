@@ -13,6 +13,11 @@ import {
   getLocalizedApiError,
   updateAdminTopicTag,
 } from "@/lib/api-client";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ICON_TONES,
+} from "@/lib/console-contrast";
 import type { TopicTagSummary } from "@/lib/types";
 
 const INPUT_CLASS =
@@ -151,7 +156,9 @@ export function TopicTagManager() {
       <AppleCard>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+            <span
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+            >
               <Plus className="h-4 w-4" strokeWidth={1.8} />
             </span>
             <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -168,7 +175,7 @@ export function TopicTagManager() {
         {error ? (
           <div
             role="alert"
-            className="mb-4 rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+            className={`mb-4 rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
           >
             {error}
           </div>
@@ -176,7 +183,7 @@ export function TopicTagManager() {
         {statusMessage ? (
           <div
             role="status"
-            className="mb-4 rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+            className={`mb-4 rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
           >
             {statusMessage}
           </div>
@@ -288,7 +295,9 @@ export function TopicTagManager() {
       <AppleCard>
         <div className="mb-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+            <span
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+            >
               <FolderTree className="h-4 w-4" strokeWidth={1.8} />
             </span>
             <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -318,7 +327,10 @@ export function TopicTagManager() {
                 >
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Tag className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
+                      <Tag
+                        className="h-4 w-4 shrink-0 text-[#0055b3] dark:text-[#60a5fa]"
+                        strokeWidth={1.8}
+                      />
                       <strong className="text-[15px] font-semibold text-[var(--apple-ink)]">
                         {cat.name}
                       </strong>
@@ -339,6 +351,7 @@ export function TopicTagManager() {
                       <AppleButton
                         variant="danger"
                         size="sm"
+                        className={CONSOLE_DANGER_BTN_CLASS}
                         disabled={children.length > 0}
                         onClick={() => void handleDelete(cat)}
                       >
@@ -350,14 +363,14 @@ export function TopicTagManager() {
 
                   {children.length > 0 ? (
                     <div className="overflow-x-auto rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]">
-                      <table className="w-full border-collapse text-left text-[13px]">
+                      <table className="w-full min-w-[620px] border-collapse text-left text-[13px]">
                         <thead>
                           <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                            <th className="px-3.5 py-2">名称</th>
-                            <th className="px-3.5 py-2">标识</th>
-                            <th className="px-3.5 py-2">别名</th>
-                            <th className="px-3.5 py-2">权重</th>
-                            <th className="px-3.5 py-2 text-right">操作</th>
+                            <th className="whitespace-nowrap px-3.5 py-2">名称</th>
+                            <th className="whitespace-nowrap px-3.5 py-2">标识</th>
+                            <th className="whitespace-nowrap px-3.5 py-2">别名</th>
+                            <th className="whitespace-nowrap px-3.5 py-2">权重</th>
+                            <th className="whitespace-nowrap px-3.5 py-2 text-right">操作</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -375,7 +388,7 @@ export function TopicTagManager() {
                               <td className="apple-tabular px-3.5 py-2 font-mono">
                                 {child.sort_order}
                               </td>
-                              <td className="px-3.5 py-2">
+                              <td className="whitespace-nowrap px-3.5 py-2">
                                 <div className="flex items-center justify-end gap-2">
                                   <AppleButton
                                     variant="secondary"
@@ -387,6 +400,7 @@ export function TopicTagManager() {
                                   <AppleButton
                                     variant="danger"
                                     size="sm"
+                                    className={CONSOLE_DANGER_BTN_CLASS}
                                     onClick={() => void handleDelete(child)}
                                   >
                                     删除

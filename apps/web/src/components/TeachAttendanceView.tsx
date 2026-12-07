@@ -42,6 +42,13 @@ import {
   type AttendanceSessionSummary,
   type ClassAttendanceSummary,
 } from "@/lib/attendance-types";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ICON_TONES,
+  CONSOLE_KPI_TEXT_TONES,
+  CONSOLE_SELECTED_CARD_CLASS,
+} from "@/lib/console-contrast";
 import type { ClassDetail } from "@/lib/types";
 
 interface OverrideDraft {
@@ -680,7 +687,7 @@ export function TeachAttendanceView() {
               disabled={busyAction !== null}
               value={String(selectedClassId)}
               onChange={(e) => setSelectedClassId(Number.parseInt(e.target.value, 10))}
-              className="h-10 min-w-[220px] rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+              className="h-10 min-w-0 max-w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] sm:min-w-[220px]"
             >
               {classes.map((cls) => (
                 <option key={cls.id} value={String(cls.id)}>
@@ -711,7 +718,7 @@ export function TeachAttendanceView() {
           {error ? (
             <div
               role="alert"
-              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
             >
               {error}
             </div>
@@ -720,7 +727,7 @@ export function TeachAttendanceView() {
             <div
               role="status"
               data-testid="attendance-feedback"
-              className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
             >
               {feedback}
             </div>
@@ -739,7 +746,9 @@ export function TeachAttendanceView() {
             <>
               <AppleCard data-testid="start-session-form">
                 <div className="mb-4 flex items-center gap-2.5">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <span
+                    className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+                  >
                     <Play className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -819,11 +828,13 @@ export function TeachAttendanceView() {
               </AppleCard>
 
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-                <div className="lg:col-span-4">
+                <div className="min-w-0 lg:col-span-4">
                   <AppleCard>
                     <div className="mb-4 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                        <span
+                          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+                        >
                           <Clock className="h-4 w-4" strokeWidth={1.8} />
                         </span>
                         <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -856,7 +867,7 @@ export function TeachAttendanceView() {
                               onClick={() => handleSelectSession(sess.id)}
                               className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-2xl border p-3.5 text-left transition-colors ${
                                 active
-                                  ? "border-[var(--apple-blue)]/40 bg-[var(--apple-blue-soft)]"
+                                  ? CONSOLE_SELECTED_CARD_CLASS
                                   : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
                               }`}
                             >
@@ -889,7 +900,7 @@ export function TeachAttendanceView() {
                   </AppleCard>
                 </div>
 
-                <div className="space-y-5 lg:col-span-8">
+                <div className="min-w-0 space-y-5 lg:col-span-8">
                   {activeSessionDetail ? (
                     <>
                       <AppleCard data-testid="attendance-session-detail">
@@ -926,14 +937,14 @@ export function TeachAttendanceView() {
                           </AppleBadge>
                         </div>
 
-                        <div className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--apple-blue)]/25 bg-[var(--apple-blue-soft)]/50 p-4">
-                          <div className="flex items-center gap-4">
-                            <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
+                        <div className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#b6d4fe] bg-[#e8f2ff] p-4 dark:border-[#1e4b7a] dark:bg-[#0d2847]">
+                          <div className="flex flex-wrap items-center gap-4">
+                            <span className="text-[13px] font-medium text-[#0055b3] dark:text-[#93c5fd]">
                               动态签到码
                             </span>
                             <div
                               data-testid="attendance-checkin-code"
-                              className="apple-tabular rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-5 py-2 font-mono text-[32px] font-bold tracking-[0.22em] text-[var(--apple-blue)] shadow-[var(--apple-shadow-sm)]"
+                              className="apple-tabular rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-5 py-2 font-mono text-[32px] font-bold tracking-[0.22em] text-[#0055b3] shadow-[var(--apple-shadow-sm)] dark:text-[#60a5fa]"
                             >
                               {activeSessionDetail.checkin_code}
                             </div>
@@ -991,6 +1002,7 @@ export function TeachAttendanceView() {
                             <AppleButton
                               variant="danger"
                               size="sm"
+                              className={CONSOLE_DANGER_BTN_CLASS}
                               disabled={
                                 busyAction !== null || activeSessionDetail.status === "closed"
                               }
@@ -1023,7 +1035,9 @@ export function TeachAttendanceView() {
                             >
                               已出勤
                             </div>
-                            <div className="apple-tabular mt-1 font-mono text-[22px] font-semibold text-[var(--apple-green)]">
+                            <div
+                              className={`apple-tabular mt-1 font-mono text-2xl font-bold ${CONSOLE_KPI_TEXT_TONES.green}`}
+                            >
                               {activeSessionDetail.counts.present}
                             </div>
                           </div>
@@ -1034,7 +1048,9 @@ export function TeachAttendanceView() {
                             >
                               迟到
                             </div>
-                            <div className="apple-tabular mt-1 font-mono text-[22px] font-semibold text-[var(--apple-orange)]">
+                            <div
+                              className={`apple-tabular mt-1 font-mono text-2xl font-bold ${CONSOLE_KPI_TEXT_TONES.orange}`}
+                            >
                               {activeSessionDetail.counts.late}
                             </div>
                           </div>
@@ -1045,7 +1061,9 @@ export function TeachAttendanceView() {
                             >
                               请假
                             </div>
-                            <div className="apple-tabular mt-1 font-mono text-[22px] font-semibold text-[var(--apple-blue)]">
+                            <div
+                              className={`apple-tabular mt-1 font-mono text-2xl font-bold ${CONSOLE_KPI_TEXT_TONES.blue}`}
+                            >
                               {activeSessionDetail.counts.excused}
                             </div>
                           </div>
@@ -1056,7 +1074,9 @@ export function TeachAttendanceView() {
                             >
                               缺勤
                             </div>
-                            <div className="apple-tabular mt-1 font-mono text-[22px] font-semibold text-[var(--apple-red)]">
+                            <div
+                              className={`apple-tabular mt-1 font-mono text-2xl font-bold ${CONSOLE_KPI_TEXT_TONES.red}`}
+                            >
                               {activeSessionDetail.counts.absent}
                             </div>
                           </div>
@@ -1067,7 +1087,7 @@ export function TeachAttendanceView() {
                             >
                               出勤率
                             </div>
-                            <div className="apple-tabular mt-1 font-mono text-[22px] font-semibold text-[var(--apple-ink)]">
+                            <div className="apple-tabular mt-1 font-mono text-2xl font-bold text-[var(--apple-ink)]">
                               {formatAttendanceRate(activeSessionDetail.counts.attendance_rate)}
                             </div>
                           </div>
@@ -1090,14 +1110,14 @@ export function TeachAttendanceView() {
                           <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
                             <table
                               data-testid="attendance-records-table"
-                              className="w-full border-collapse text-left text-[13.5px]"
+                              className="w-full min-w-[700px] border-collapse text-left text-[13.5px]"
                             >
                               <thead>
                                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                                  <th className="px-3.5 py-2.5">学生</th>
-                                  <th className="px-3.5 py-2.5">状态</th>
-                                  <th className="px-3.5 py-2.5">签到时间</th>
-                                  <th className="px-3.5 py-2.5">手动改签</th>
+                                  <th className="whitespace-nowrap px-3.5 py-2.5">学生</th>
+                                  <th className="whitespace-nowrap px-3.5 py-2.5">状态</th>
+                                  <th className="whitespace-nowrap px-3.5 py-2.5">签到时间</th>
+                                  <th className="whitespace-nowrap px-3.5 py-2.5">手动改签</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -1143,8 +1163,8 @@ export function TeachAttendanceView() {
                                       <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                                         {formatUtcTimestamp(rec.checked_in_at, tz)}
                                       </td>
-                                      <td className="px-3.5 py-2.5">
-                                        <div className="flex flex-wrap items-center gap-2">
+                                      <td className="min-w-[290px] whitespace-nowrap px-3.5 py-2.5">
+                                        <div className="flex items-center gap-2 whitespace-nowrap">
                                           <select
                                             aria-label={`修改 ${rec.username} 考勤状态`}
                                             data-testid={`override-status-${rec.username}`}
@@ -1211,7 +1231,9 @@ export function TeachAttendanceView() {
                       <AppleCard data-testid="attendance-audit-logs">
                         <div className="mb-4 flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2.5">
-                            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
+                            <span
+                              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.orange}`}
+                            >
                               <History className="h-4 w-4" strokeWidth={1.8} />
                             </span>
                             <h3 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
@@ -1230,14 +1252,14 @@ export function TeachAttendanceView() {
                           </div>
                         ) : (
                           <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                            <table className="w-full border-collapse text-left text-[13px]">
+                            <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
                               <thead>
                                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                                  <th className="px-3.5 py-2.5">时间</th>
-                                  <th className="px-3.5 py-2.5">操作人</th>
-                                  <th className="px-3.5 py-2.5">学生</th>
-                                  <th className="px-3.5 py-2.5">状态变更</th>
-                                  <th className="px-3.5 py-2.5">备注</th>
+                                  <th className="whitespace-nowrap px-3.5 py-2.5">时间</th>
+                                  <th className="whitespace-nowrap px-3.5 py-2.5">操作人</th>
+                                  <th className="whitespace-nowrap px-3.5 py-2.5">学生</th>
+                                  <th className="whitespace-nowrap px-3.5 py-2.5">状态变更</th>
+                                  <th className="whitespace-nowrap px-3.5 py-2.5">备注</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -1311,7 +1333,9 @@ export function TeachAttendanceView() {
                 <AppleCard data-testid="attendance-summary-table">
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5">
-                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                      <span
+                        className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+                      >
                         <UserCheck className="h-4 w-4" strokeWidth={1.8} />
                       </span>
                       <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -1333,16 +1357,16 @@ export function TeachAttendanceView() {
                     </div>
                   ) : (
                     <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                      <table className="w-full border-collapse text-left text-[13.5px]">
+                      <table className="w-full min-w-[680px] border-collapse text-left text-[13.5px]">
                         <thead>
                           <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                            <th className="px-4 py-2.5">学生</th>
-                            <th className="px-4 py-2.5">出勤</th>
-                            <th className="px-4 py-2.5">迟到</th>
-                            <th className="px-4 py-2.5">请假</th>
-                            <th className="px-4 py-2.5">缺勤</th>
-                            <th className="px-4 py-2.5">总场次</th>
-                            <th className="px-4 py-2.5">出勤率</th>
+                            <th className="whitespace-nowrap px-4 py-2.5">学生</th>
+                            <th className="whitespace-nowrap px-4 py-2.5">出勤</th>
+                            <th className="whitespace-nowrap px-4 py-2.5">迟到</th>
+                            <th className="whitespace-nowrap px-4 py-2.5">请假</th>
+                            <th className="whitespace-nowrap px-4 py-2.5">缺勤</th>
+                            <th className="whitespace-nowrap px-4 py-2.5">总场次</th>
+                            <th className="whitespace-nowrap px-4 py-2.5">出勤率</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--apple-glass-border)]">

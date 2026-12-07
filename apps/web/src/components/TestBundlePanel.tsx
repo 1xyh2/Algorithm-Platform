@@ -29,6 +29,7 @@ import {
   verifyAdminProblemBundle,
   verifyTeachProblemBundle,
 } from "@/lib/api-client";
+import { CONSOLE_BANNER_TONES, CONSOLE_ICON_TONES } from "@/lib/console-contrast";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import type { CheckerMode, ProblemStatus, TestBundleListResponse } from "@/lib/types";
 
@@ -360,7 +361,9 @@ export function TestBundlePanel({
     <AppleCard data-testid="test-bundle-panel" className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+          <span
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+          >
             <Database className="h-4 w-4" strokeWidth={1.8} />
           </span>
           <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -392,9 +395,12 @@ export function TestBundlePanel({
                   : `/teach/problems/${problemCode}/testdata`
               }
               data-testid="open-testdata-studio-link"
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
             >
-              <Sparkles className="h-3.5 w-3.5 text-[var(--apple-purple)]" strokeWidth={1.8} />
+              <Sparkles
+                className="h-3.5 w-3.5 text-[#6b21a8] dark:text-[#d8b4fe]"
+                strokeWidth={1.8}
+              />
               <span>测试数据生成器</span>
             </Link>
           ) : null}
@@ -409,7 +415,7 @@ export function TestBundlePanel({
       {!currentHasBundle && currentStatus === "draft" ? (
         <div
           role="alert"
-          className="rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-orange)]"
+          className={`rounded-2xl px-4 py-3 text-[13.5px] font-medium ${CONSOLE_BANNER_TONES.orange}`}
         >
           当前题目尚未绑定测试数据包，上传并生效后方可发布。
         </div>
@@ -419,7 +425,7 @@ export function TestBundlePanel({
         <div
           role="status"
           data-testid="bundle-feedback-alert"
-          className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-green)]"
+          className={`rounded-2xl px-4 py-3 text-[13.5px] font-medium ${CONSOLE_BANNER_TONES.green}`}
         >
           {feedback}
         </div>
@@ -429,7 +435,7 @@ export function TestBundlePanel({
         <div
           role="alert"
           data-testid="bundle-error-alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[13.5px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -516,7 +522,7 @@ export function TestBundlePanel({
                 className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors whitespace-nowrap ${
                   active
                     ? "text-[var(--apple-ink)]"
-                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                    : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"
                 }`}
               >
                 {active ? (
@@ -699,18 +705,18 @@ export function TestBundlePanel({
           <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
             <table
               data-testid="bundle-history-table"
-              className="w-full border-collapse text-left text-[13px]"
+              className="w-full min-w-[840px] border-collapse text-left text-[13px]"
             >
               <thead>
                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                  <th className="px-3.5 py-2.5">版本</th>
-                  <th className="px-3.5 py-2.5">来源</th>
-                  <th className="px-3.5 py-2.5">评测方式</th>
-                  <th className="px-3.5 py-2.5">测试点</th>
-                  <th className="px-3.5 py-2.5">体积</th>
-                  <th className="px-3.5 py-2.5">校验摘要</th>
-                  <th className="px-3.5 py-2.5">核验状态</th>
-                  <th className="px-3.5 py-2.5">创建时间</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">版本</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">来源</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">评测方式</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">测试点</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">体积</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">校验摘要</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">核验状态</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">创建时间</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -738,7 +744,7 @@ export function TestBundlePanel({
                       <td className="px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                         {item.manifest_sha256.slice(0, 16)}
                       </td>
-                      <td className="px-3.5 py-2.5">
+                      <td className="whitespace-nowrap px-3.5 py-2.5">
                         {item.verified_at ? (
                           <div className="flex flex-col gap-0.5">
                             <AppleBadge tone="green" data-testid={`bundle-verified-badge-${item.id}`}>

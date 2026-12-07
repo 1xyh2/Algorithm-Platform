@@ -47,6 +47,12 @@ import {
   triggerAdminTestcaseGen,
   triggerTeachTestcaseGen,
 } from "@/lib/api-client";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ICON_TONES,
+  CONSOLE_SELECTED_ROW_CLASS,
+} from "@/lib/console-contrast";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import { computeTierBreakdown, isActiveTestcaseGenStatus } from "@/lib/testcase-gen-domain";
 import type {
@@ -555,14 +561,14 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
           ) : null}
           <Link
             href={`/problems/${problem?.problem_code ?? problemIdOrCode}`}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
           >
             <Eye className="h-3.5 w-3.5" strokeWidth={1.8} />
             <span>查看题面</span>
           </Link>
           <Link
             href={backHref}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
             <span>返回题库</span>
@@ -574,7 +580,7 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
         <div
           role="status"
           data-testid="testdata-feedback-alert"
-          className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
         >
           {feedback}
         </div>
@@ -584,7 +590,7 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
         <div
           role="alert"
           data-testid="testdata-error-alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -593,7 +599,9 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
       <AppleCard data-testid="testcase-gen-runner-card" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+            <span
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+            >
               <Sparkles className="h-4 w-4" strokeWidth={1.8} />
             </span>
             <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -625,7 +633,7 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                   className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors whitespace-nowrap ${
                     active
                       ? "text-[var(--apple-ink)]"
-                      : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+                      : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"
                   }`}
                 >
                   {active ? (
@@ -649,7 +657,7 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                 <div
                   role="alert"
                   data-testid="llm-not-configured-warning"
-                  className="rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-orange)]"
+                  className={`rounded-2xl px-4 py-3 text-[13.5px] font-medium ${CONSOLE_BANNER_TONES.orange}`}
                 >
                   当前服务器尚未配置大模型网关，请切换至自定义生成器、手动输入数据或直接上传测试数据包。
                 </div>
@@ -928,6 +936,7 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                           <AppleButton
                             variant="danger"
                             size="sm"
+                            className={CONSOLE_DANGER_BTN_CLASS}
                             onClick={() =>
                               setManualInputs((prev) => prev.filter((_, rIdx) => rIdx !== idx))
                             }
@@ -975,7 +984,9 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
       <AppleCard data-testid="testcase-gen-jobs-card" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+            <span
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+            >
               <Terminal className="h-4 w-4" strokeWidth={1.8} />
             </span>
             <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -1002,18 +1013,18 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
           <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
             <table
               data-testid="testcase-gen-jobs-table"
-              className="w-full border-collapse text-left text-[13px]"
+              className="w-full min-w-[820px] border-collapse text-left text-[13px]"
             >
               <thead>
                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                  <th className="px-3.5 py-2.5">任务编号</th>
-                  <th className="px-3.5 py-2.5">模式</th>
-                  <th className="px-3.5 py-2.5">状态</th>
-                  <th className="px-3.5 py-2.5">测试点</th>
-                  <th className="px-3.5 py-2.5">修复轮次</th>
-                  <th className="px-3.5 py-2.5">结果 / 错误码</th>
-                  <th className="px-3.5 py-2.5">创建时间</th>
-                  <th className="px-3.5 py-2.5 text-right">操作</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">任务编号</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">模式</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">状态</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">测试点</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">修复轮次</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">结果 / 错误码</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">创建时间</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5 text-right">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -1025,7 +1036,7 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                     <tr
                       key={job.job_uuid}
                       data-testid={`testcase-gen-job-row-${job.job_uuid}`}
-                      className={isSelected ? "bg-[var(--apple-blue-soft)]/50" : undefined}
+                      className={isSelected ? CONSOLE_SELECTED_ROW_CLASS : undefined}
                     >
                       <td className="px-3.5 py-2.5 font-mono">{job.job_uuid.slice(0, 8)}</td>
                       <td className="px-3.5 py-2.5">
@@ -1053,8 +1064,8 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                       <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                         {new Date(job.created_at).toLocaleString("zh-CN")}
                       </td>
-                      <td className="px-3.5 py-2.5">
-                        <div className="flex items-center justify-end gap-2">
+                      <td className="whitespace-nowrap px-3.5 py-2.5">
+                        <div className="flex items-center justify-end gap-2 whitespace-nowrap">
                           <AppleButton
                             variant={isSelected ? "primary" : "secondary"}
                             size="sm"
@@ -1067,6 +1078,7 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                             <AppleButton
                               variant="danger"
                               size="sm"
+                              className={CONSOLE_DANGER_BTN_CLASS}
                               disabled={cancellingUuid === job.job_uuid}
                               data-testid={`cancel-job-${job.job_uuid}`}
                               onClick={() => void handleCancelJob(job.job_uuid)}
@@ -1091,9 +1103,9 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
             className="space-y-4 border-t border-[var(--apple-glass-border)] pt-4"
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h3 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
-                  任务详情 · <span className="font-mono">{selectedJob.job_uuid}</span>
+                  任务详情 · <span className="break-all font-mono">{selectedJob.job_uuid}</span>
                 </h3>
                 <div
                   data-ui-meta=""
@@ -1136,8 +1148,8 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                 data-testid="selected-job-error-box"
                 className={`rounded-2xl px-4 py-3 text-[13.5px] font-medium ${
                   selectedJob.status === "halted_spj_required"
-                    ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
-                    : "bg-[var(--apple-red-soft)] text-[var(--apple-red)]"
+                    ? CONSOLE_BANNER_TONES.orange
+                    : CONSOLE_BANNER_TONES.red
                 }`}
               >
                 <strong className="font-mono">{selectedJob.error_code ?? "错误"}：</strong>{" "}
@@ -1148,7 +1160,10 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
             {selectedJob.solution_code ? (
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--apple-ink)]">
-                  <FileCode2 className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
+                  <FileCode2
+                    className="h-4 w-4 text-[#0055b3] dark:text-[#60a5fa]"
+                    strokeWidth={1.8}
+                  />
                   <span>保留标程代码（{languageLabelZh(selectedJob.solution_lang)}）</span>
                 </div>
                 <pre
@@ -1163,7 +1178,10 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
             {selectedJob.generator_code ? (
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--apple-ink)]">
-                  <FileCode2 className="h-4 w-4 text-[var(--apple-purple)]" strokeWidth={1.8} />
+                  <FileCode2
+                    className="h-4 w-4 text-[#6b21a8] dark:text-[#d8b4fe]"
+                    strokeWidth={1.8}
+                  />
                   <span>保留输入数据生成器（{languageLabelZh(selectedJob.generator_lang)}）</span>
                 </div>
                 <pre
@@ -1178,7 +1196,10 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
             {selectedJob.brute_force_code ? (
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--apple-ink)]">
-                  <FileCode2 className="h-4 w-4 text-[var(--apple-orange)]" strokeWidth={1.8} />
+                  <FileCode2
+                    className="h-4 w-4 text-[#9a3412] dark:text-[#fdba74]"
+                    strokeWidth={1.8}
+                  />
                   <span>保留暴力对拍程序（{languageLabelZh(selectedJob.brute_force_lang)}）</span>
                 </div>
                 <pre

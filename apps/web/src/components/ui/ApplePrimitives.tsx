@@ -4,6 +4,7 @@ import { motion } from "motion/react";
 import type { ReactNode } from "react";
 
 import { APPLE_SPRING_SNAPPY, APPLE_TAP_SCALE } from "@/components/ui/motion-presets";
+import { CONSOLE_BADGE_TONES, type ConsoleBadgeTone } from "@/lib/console-contrast";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 type ButtonSize = "sm" | "md" | "lg";
@@ -59,23 +60,14 @@ export function AppleButton({
       transition={APPLE_SPRING_SNAPPY}
       data-testid={dataTestId}
       aria-label={ariaLabel}
-      className={`inline-flex cursor-pointer items-center justify-center font-medium transition-colors select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--apple-blue)] disabled:cursor-not-allowed disabled:opacity-50 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${fullWidth ? "w-full" : ""} ${className}`}
+      className={`inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap font-medium transition-colors select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--apple-blue)] disabled:cursor-not-allowed disabled:opacity-50 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${fullWidth ? "w-full" : ""} ${className}`}
     >
       {children}
     </motion.button>
   );
 }
 
-type BadgeTone = "neutral" | "blue" | "green" | "orange" | "red" | "purple";
-
-const BADGE_TONES: Record<BadgeTone, string> = {
-  neutral: "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)]",
-  blue: "bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]",
-  green: "bg-[var(--apple-green-soft)] text-[var(--apple-green)]",
-  orange: "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]",
-  red: "bg-[var(--apple-red-soft)] text-[var(--apple-red)]",
-  purple: "bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]",
-};
+type BadgeTone = ConsoleBadgeTone;
 
 export function AppleBadge({
   children,
@@ -91,7 +83,7 @@ export function AppleBadge({
   return (
     <span
       data-testid={dataTestId}
-      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium apple-tabular whitespace-nowrap ${BADGE_TONES[tone]} ${className}`}
+      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium apple-tabular whitespace-nowrap ${CONSOLE_BADGE_TONES[tone]} ${className}`}
     >
       {children}
     </span>
@@ -159,7 +151,9 @@ export function AppleSegmentedControl<T extends string>({
             aria-selected={active}
             onClick={() => onChange(opt.value)}
             className={`relative z-10 cursor-pointer rounded-full px-3 py-1 text-[13px] font-medium transition-colors whitespace-nowrap ${
-              active ? "text-[var(--apple-ink)]" : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
+              active
+                ? "text-[var(--apple-ink)]"
+                : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"
             }`}
           >
             {active ? (

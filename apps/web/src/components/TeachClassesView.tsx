@@ -33,6 +33,14 @@ import {
   removeTeachClassStudent,
   resetTeachClassStudentPassword,
 } from "@/lib/api-client";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ERROR_TEXT_CLASS,
+  CONSOLE_ICON_TONES,
+  CONSOLE_LINK_CLASS,
+  CONSOLE_SELECTED_CARD_CLASS,
+} from "@/lib/console-contrast";
 import type {
   BulkStudentImportResponse,
   ClassDetail,
@@ -459,7 +467,7 @@ export function TeachClassesView() {
       ) : error ? (
         <div
           role="alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -468,7 +476,7 @@ export function TeachClassesView() {
           {actionError ? (
             <div
               role="alert"
-              className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
             >
               {actionError}
             </div>
@@ -477,7 +485,7 @@ export function TeachClassesView() {
           {statusMessage ? (
             <div
               role="status"
-              className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+              className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
             >
               {statusMessage}
             </div>
@@ -488,11 +496,13 @@ export function TeachClassesView() {
           ) : null}
 
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <div className="lg:col-span-4">
+            <div className="min-w-0 lg:col-span-4">
               <AppleCard>
                 <div className="mb-4 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                    <span
+                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+                    >
                       <GraduationCap className="h-4 w-4" strokeWidth={1.8} />
                     </span>
                     <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -525,7 +535,7 @@ export function TeachClassesView() {
                           }}
                           className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-2xl border p-3.5 text-left transition-colors ${
                             active
-                              ? "border-[var(--apple-blue)]/40 bg-[var(--apple-blue-soft)]"
+                              ? CONSOLE_SELECTED_CARD_CLASS
                               : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
                           }`}
                         >
@@ -549,7 +559,7 @@ export function TeachClassesView() {
               </AppleCard>
             </div>
 
-            <div className="space-y-5 lg:col-span-8">
+            <div className="min-w-0 space-y-5 lg:col-span-8">
               {selectedClass ? (
                 <>
                   <AppleCard data-testid="teach-class-roster-card">
@@ -592,7 +602,7 @@ export function TeachClassesView() {
                           aria-label="添加机构已有学生"
                           value={enrollStudentId}
                           onChange={(e) => setEnrollStudentId(e.target.value)}
-                          className="h-10 min-w-[220px] max-w-[320px] flex-1 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
+                          className="h-10 min-w-0 w-full flex-1 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] sm:w-auto sm:min-w-[220px] sm:max-w-[320px]"
                         >
                           <option value="">选择机构已有学生加入班级...</option>
                           {availableStudents.map((s) => (
@@ -622,13 +632,13 @@ export function TeachClassesView() {
                       </div>
                     ) : (
                       <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                        <table className="w-full border-collapse text-left text-[13.5px]">
+                        <table className="w-full min-w-[600px] border-collapse text-left text-[13.5px]">
                           <thead>
                             <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                              <th className="px-4 py-2.5">用户名</th>
-                              <th className="px-4 py-2.5">姓名</th>
-                              <th className="px-4 py-2.5">状态</th>
-                              <th className="px-4 py-2.5 text-right">操作</th>
+                              <th className="whitespace-nowrap px-4 py-2.5">用户名</th>
+                              <th className="whitespace-nowrap px-4 py-2.5">姓名</th>
+                              <th className="whitespace-nowrap px-4 py-2.5">状态</th>
+                              <th className="whitespace-nowrap px-4 py-2.5 text-right">操作</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -640,10 +650,10 @@ export function TeachClassesView() {
                                   data-testid={`teach-roster-row-${student.username}`}
                                   className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                                 >
-                                  <td className="px-4 py-2.5 font-mono text-[13px]">
+                                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[13px]">
                                     <Link
                                       href={`/profile/${encodeURIComponent(student.username)}`}
-                                      className="font-medium text-[var(--apple-blue)] hover:underline"
+                                      className={CONSOLE_LINK_CLASS}
                                     >
                                       {student.username}
                                     </Link>
@@ -651,16 +661,16 @@ export function TeachClassesView() {
                                   <td className="px-4 py-2.5 font-medium text-[var(--apple-ink)]">
                                     <Link
                                       href={`/profile/${encodeURIComponent(student.username)}`}
-                                      className="hover:text-[var(--apple-blue)]"
+                                      className="hover:text-[#0055b3] dark:hover:text-[#93c5fd]"
                                     >
                                       {student.display_name}
                                     </Link>
                                   </td>
-                                  <td className="px-4 py-2.5">
+                                  <td className="whitespace-nowrap px-4 py-2.5">
                                     <AppleBadge tone={badge.tone}>{badge.label}</AppleBadge>
                                   </td>
-                                  <td className="px-4 py-2.5">
-                                    <div className="flex items-center justify-end gap-2">
+                                  <td className="whitespace-nowrap px-4 py-2.5">
+                                    <div className="flex items-center justify-end gap-2 whitespace-nowrap">
                                       <AppleButton
                                         variant="secondary"
                                         size="sm"
@@ -675,6 +685,7 @@ export function TeachClassesView() {
                                       <AppleButton
                                         variant="danger"
                                         size="sm"
+                                        className={CONSOLE_DANGER_BTN_CLASS}
                                         disabled={submitting}
                                         onClick={() => void handleRemoveStudent(student.user_id)}
                                       >
@@ -697,7 +708,9 @@ export function TeachClassesView() {
                       <AppleCard data-testid="bulk-import-card">
                         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2.5">
-                            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
+                            <span
+                              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+                            >
                               <Upload className="h-4 w-4" strokeWidth={1.8} />
                             </span>
                             <h3 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -722,7 +735,7 @@ export function TeachClassesView() {
                             aria-label="学生名单导入文件"
                             data-testid="bulk-import-file-input"
                             onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
-                            className="flex-1 cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-2 text-[13px] text-[var(--apple-ink)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--apple-surface)] file:px-3 file:py-1 file:text-[13px] file:font-medium file:text-[var(--apple-ink)]"
+                            className="min-w-0 w-full flex-1 cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-2 text-[13px] text-[var(--apple-ink)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--apple-surface)] file:px-3 file:py-1 file:text-[13px] file:font-medium file:text-[var(--apple-ink)] sm:w-auto"
                           />
                           <AppleButton
                             type="submit"
@@ -751,12 +764,12 @@ export function TeachClassesView() {
 
                             {importSummary.failed.length > 0 ? (
                               <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                                <table className="w-full border-collapse text-left text-[13px]">
+                                <table className="w-full min-w-[480px] border-collapse text-left text-[13px]">
                                   <thead>
                                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                                      <th className="px-3.5 py-2">行号</th>
-                                      <th className="px-3.5 py-2">用户名</th>
-                                      <th className="px-3.5 py-2">失败原因</th>
+                                      <th className="whitespace-nowrap px-3.5 py-2">行号</th>
+                                      <th className="whitespace-nowrap px-3.5 py-2">用户名</th>
+                                      <th className="whitespace-nowrap px-3.5 py-2">失败原因</th>
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -768,7 +781,7 @@ export function TeachClassesView() {
                                         <td className="px-3.5 py-2 font-mono">
                                           {err.username ?? "—"}
                                         </td>
-                                        <td className="px-3.5 py-2 text-[var(--apple-red)]">
+                                        <td className={`px-3.5 py-2 ${CONSOLE_ERROR_TEXT_CLASS}`}>
                                           {err.reason}
                                         </td>
                                       </tr>
@@ -783,7 +796,9 @@ export function TeachClassesView() {
 
                       <AppleCard>
                         <div className="mb-4 flex items-center gap-2.5">
-                          <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+                          <span
+                            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+                          >
                             <UserPlus className="h-4 w-4" strokeWidth={1.8} />
                           </span>
                           <h3 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">

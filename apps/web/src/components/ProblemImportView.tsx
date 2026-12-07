@@ -16,6 +16,13 @@ import {
   importTeachProblems,
   isAbortError,
 } from "@/lib/api-client";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_BLUE_PILL_CLASS,
+  CONSOLE_ERROR_TEXT_CLASS,
+  CONSOLE_ICON_TONES,
+  CONSOLE_PURPLE_PILL_CLASS,
+} from "@/lib/console-contrast";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import type {
   ImportConflictPolicy,
@@ -212,7 +219,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
 
         <Link
           href={backHref}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
         >
           <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
           <span>返回题目管理</span>
@@ -223,7 +230,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
         <div
           role="alert"
           data-testid="import-error-alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -232,7 +239,9 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
       <AppleCard>
         <div className="mb-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+            <span
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+            >
               <FileUp className="h-4 w-4" strokeWidth={1.8} />
             </span>
             <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -359,7 +368,9 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
         <AppleCard data-testid="import-report-card" className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+              <span
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+              >
                 <PackageCheck className="h-4 w-4" strokeWidth={1.8} />
               </span>
               <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
@@ -390,7 +401,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
             <div
               role="status"
               data-testid="import-warnings-box"
-              className="rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[13.5px] text-[var(--apple-orange)]"
+              className={`rounded-2xl px-4 py-3 text-[13.5px] ${CONSOLE_BANNER_TONES.orange}`}
             >
               <div className="font-semibold">非阻断警告</div>
               <ul className="mt-1.5 list-disc space-y-1 pl-5">
@@ -404,17 +415,17 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
           <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
             <table
               data-testid="import-report-table"
-              className="w-full border-collapse text-left text-[13px]"
+              className="w-full min-w-[840px] border-collapse text-left text-[13px]"
             >
               <thead>
                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                  <th className="px-3.5 py-2.5">#</th>
-                  <th className="px-3.5 py-2.5">来源 / 外部编号</th>
-                  <th className="px-3.5 py-2.5">题目标题</th>
-                  <th className="px-3.5 py-2.5">导入结果</th>
-                  <th className="px-3.5 py-2.5">测试数据</th>
-                  <th className="px-3.5 py-2.5">详情与提示</th>
-                  <th className="px-3.5 py-2.5 text-right">操作</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">#</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">来源 / 外部编号</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">题目标题</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">导入结果</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">测试数据</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5">详情与提示</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5 text-right">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -453,7 +464,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
                       </td>
                       <td className="px-3.5 py-2.5">
                         {item.error ? (
-                          <span className="text-[var(--apple-red)]">
+                          <span className={CONSOLE_ERROR_TEXT_CLASS}>
                             {item.error_code ? `[${item.error_code}] ` : ""}
                             {item.error}
                           </span>
@@ -465,20 +476,20 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
                           <span className="text-[var(--apple-ink-secondary)]">正常</span>
                         )}
                       </td>
-                      <td className="px-3.5 py-2.5">
+                      <td className="whitespace-nowrap px-3.5 py-2.5">
                         {item.problem_code ? (
-                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                             <Link
                               href={`/problems/${item.problem_code}`}
                               data-testid={`import-view-${item.problem_code}`}
-                              className="inline-flex h-7 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 font-mono text-[12px] font-medium text-[var(--apple-blue)] hover:bg-[var(--apple-surface-tertiary)]"
+                              className={`inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-full px-2.5 font-mono text-[12px] font-medium transition-colors ${CONSOLE_BLUE_PILL_CLASS}`}
                             >
                               {item.problem_code}
                             </Link>
                             <Link
                               href={`${backHref}?bundle=${encodeURIComponent(item.problem_code)}`}
                               data-testid={`import-manage-bundle-${item.problem_code}`}
-                              className="inline-flex h-7 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
+                              className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
                             >
                               测试数据包
                             </Link>
@@ -486,7 +497,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
                               <Link
                                 href={`${backHref}/${encodeURIComponent(item.problem_code)}/testdata`}
                                 data-testid={`import-testdata-studio-${item.problem_code}`}
-                                className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12px] font-medium text-[var(--apple-purple)] hover:bg-[var(--apple-surface-tertiary)]"
+                                className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium transition-colors ${CONSOLE_PURPLE_PILL_CLASS}`}
                               >
                                 <Sparkles className="h-3 w-3" strokeWidth={1.8} />
                                 <span>生成器</span>

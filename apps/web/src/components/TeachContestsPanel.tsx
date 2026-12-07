@@ -33,6 +33,11 @@ import {
   type ContestStatus,
   type TeachContestSummary,
 } from "@/lib/contest-domain";
+import {
+  CONSOLE_BANNER_TONES,
+  CONSOLE_DANGER_BTN_CLASS,
+  CONSOLE_ICON_TONES,
+} from "@/lib/console-contrast";
 import type { ClassDetail, OrgUserDetail, ProblemListItem, ProblemVisibility } from "@/lib/types";
 
 interface DraftContestProblem {
@@ -430,7 +435,7 @@ export function TeachContestsPanel({
         <div
           role="alert"
           data-testid="teach-contests-error"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {error}
         </div>
@@ -439,7 +444,7 @@ export function TeachContestsPanel({
         <div
           role="status"
           data-testid="teach-contests-feedback"
-          className="rounded-2xl bg-[var(--apple-green-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-green)]"
+          className={`rounded-2xl px-4 py-3 text-[14px] font-medium ${CONSOLE_BANNER_TONES.green}`}
         >
           {feedback}
         </div>
@@ -453,7 +458,9 @@ export function TeachContestsPanel({
             onSubmit={(event) => void handleCreate(event)}
           >
             <div className="flex items-center gap-2.5">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
+              <span
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.green}`}
+              >
                 <Trophy className="h-4 w-4" strokeWidth={1.8} />
               </span>
               <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
@@ -748,7 +755,7 @@ export function TeachContestsPanel({
                 <div
                   role="status"
                   data-testid="contest-create-visibility-warning"
-                  className="rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[13px] text-[var(--apple-orange)]"
+                  className={`rounded-2xl px-4 py-3 text-[13px] ${CONSOLE_BANNER_TONES.orange}`}
                 >
                   <div className="flex items-center gap-1.5 font-semibold">
                     <AlertTriangle className="h-4 w-4" strokeWidth={1.8} />
@@ -764,15 +771,15 @@ export function TeachContestsPanel({
 
               {selectedProblems.length > 0 ? (
                 <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                  <table className="w-full border-collapse text-left text-[13px]">
+                  <table className="w-full min-w-[680px] border-collapse text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                        <th className="px-3.5 py-2">题标</th>
-                        <th className="px-3.5 py-2">题目</th>
-                        <th className="px-3.5 py-2">可见范围</th>
-                        <th className="px-3.5 py-2">满分</th>
-                        <th className="px-3.5 py-2">罚分/罚时</th>
-                        <th className="px-3.5 py-2 text-right">操作</th>
+                        <th className="whitespace-nowrap px-3.5 py-2">题标</th>
+                        <th className="whitespace-nowrap px-3.5 py-2">题目</th>
+                        <th className="whitespace-nowrap px-3.5 py-2">可见范围</th>
+                        <th className="whitespace-nowrap px-3.5 py-2">满分</th>
+                        <th className="whitespace-nowrap px-3.5 py-2">罚分/罚时</th>
+                        <th className="whitespace-nowrap px-3.5 py-2 text-right">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -830,10 +837,11 @@ export function TeachContestsPanel({
                               className="apple-tabular h-8 w-24 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 font-mono text-[13px] text-[var(--apple-ink)]"
                             />
                           </td>
-                          <td className="px-3.5 py-2 text-right">
+                          <td className="whitespace-nowrap px-3.5 py-2 text-right">
                             <AppleButton
                               variant="danger"
                               size="sm"
+                              className={CONSOLE_DANGER_BTN_CLASS}
                               onClick={() => removeProblem(item.problem.id)}
                             >
                               移除
@@ -953,17 +961,17 @@ export function TeachContestsPanel({
           <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
             <table
               data-testid="teach-contests-table"
-              className="w-full border-collapse text-left text-[13.5px]"
+              className="w-full min-w-[820px] border-collapse text-left text-[13.5px]"
             >
               <thead>
                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                  <th className="px-4 py-2.5">比赛名称</th>
-                  <th className="px-4 py-2.5">赛制</th>
-                  <th className="px-4 py-2.5">状态</th>
-                  <th className="px-4 py-2.5">起止时间</th>
-                  <th className="px-4 py-2.5">题数</th>
-                  <th className="px-4 py-2.5">参赛人数</th>
-                  <th className="px-4 py-2.5 text-right">操作</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">比赛名称</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">赛制</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">状态</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">起止时间</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">题数</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">参赛人数</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 text-right">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -1010,12 +1018,12 @@ export function TeachContestsPanel({
                       <td className="apple-tabular px-4 py-3 font-mono">
                         {contest.active_participant_count}/{contest.participant_count}
                       </td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                           <Link
                             href={`/teach/contests/${contest.id}`}
                             data-testid={`manage-contest-${contest.id}`}
-                            className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
+                            className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                           >
                             管理
                           </Link>

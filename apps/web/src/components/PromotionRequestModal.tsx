@@ -7,6 +7,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { AppleBadge, AppleButton } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import { ApiClientError, createTeachPromotionRequest, getLocalizedApiError } from "@/lib/api-client";
+import { CONSOLE_BANNER_TONES, CONSOLE_ICON_TONES } from "@/lib/console-contrast";
 import type { PromotionRequestItem } from "@/lib/types";
 
 export interface PromotionRequestModalProps {
@@ -96,12 +97,14 @@ export function PromotionRequestModal({
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={APPLE_SPRING_DEFAULT}
             onClick={(e) => e.stopPropagation()}
-            className="apple-glass-thick w-full max-w-[500px] rounded-[24px] border border-[var(--apple-glass-border)] p-6 shadow-[var(--apple-shadow-float)]"
+            className="w-full max-w-[500px] rounded-[24px] border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] p-6 shadow-[var(--apple-shadow-float)]"
           >
             <div className="mb-4 flex items-start justify-between gap-3">
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                  <span
+                    className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+                  >
                     <ArrowUpRight className="h-4 w-4" strokeWidth={1.8} />
                   </span>
                   <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
@@ -131,7 +134,7 @@ export function PromotionRequestModal({
             {error ? (
               <div
                 role="alert"
-                className="mb-4 rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[13.5px] font-medium text-[var(--apple-red)]"
+                className={`mb-4 rounded-2xl px-4 py-3 text-[13.5px] font-medium ${CONSOLE_BANNER_TONES.red}`}
               >
                 {error}
               </div>
