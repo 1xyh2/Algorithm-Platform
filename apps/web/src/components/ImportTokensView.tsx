@@ -425,7 +425,13 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
             </div>
 
             <form className="min-w-0 space-y-4" onSubmit={(e) => void handleCreate(e)}>
-              <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-3">
+              <div
+                className={`grid min-w-0 grid-cols-1 items-end gap-4 ${
+                  expiryPreset === "custom"
+                    ? "md:grid-cols-2 lg:grid-cols-4"
+                    : "md:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_auto]"
+                }`}
+              >
                 <div className="min-w-0 space-y-1.5">
                   <label
                     htmlFor="import-token-name"
@@ -514,21 +520,36 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
                       onChange={(e) => setCustomExpiresAt(e.target.value)}
                     />
                   </div>
-                ) : null}
+                ) : (
+                  <div>
+                    <AppleButton
+                      type="submit"
+                      variant="primary"
+                      size="md"
+                      disabled={submitting}
+                      data-testid="create-import-token-submit"
+                    >
+                      <KeyRound className="h-4 w-4" strokeWidth={1.8} />
+                      <span>{submitting ? "签发中..." : "签发导入令牌"}</span>
+                    </AppleButton>
+                  </div>
+                )}
               </div>
 
-              <div className="flex justify-end">
-                <AppleButton
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  disabled={submitting}
-                  data-testid="create-import-token-submit"
-                >
-                  <KeyRound className="h-4 w-4" strokeWidth={1.8} />
-                  <span>{submitting ? "签发中..." : "签发导入令牌"}</span>
-                </AppleButton>
-              </div>
+              {expiryPreset === "custom" ? (
+                <div className="flex justify-end">
+                  <AppleButton
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    disabled={submitting}
+                    data-testid="create-import-token-submit"
+                  >
+                    <KeyRound className="h-4 w-4" strokeWidth={1.8} />
+                    <span>{submitting ? "签发中..." : "签发导入令牌"}</span>
+                  </AppleButton>
+                </div>
+              ) : null}
             </form>
           </AppleCard>
 

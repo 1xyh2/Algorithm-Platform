@@ -1,7 +1,8 @@
 "use client";
 
+import { Upload } from "lucide-react";
 import { motion } from "motion/react";
-import type { ReactNode } from "react";
+import type { ChangeEvent, ReactNode, Ref } from "react";
 
 import { APPLE_SPRING_SNAPPY, APPLE_TAP_SCALE } from "@/components/ui/motion-presets";
 import { CONSOLE_BADGE_TONES, type ConsoleBadgeTone } from "@/lib/console-contrast";
@@ -168,5 +169,67 @@ export function AppleSegmentedControl<T extends string>({
         );
       })}
     </div>
+  );
+}
+
+export interface AppleFileInputProps {
+  id?: string;
+  inputRef?: Ref<HTMLInputElement>;
+  accept?: string;
+  multiple?: boolean;
+  disabled?: boolean;
+  selectedLabel?: string | null;
+  placeholder?: string;
+  buttonLabel?: string;
+  className?: string;
+  "aria-label"?: string;
+  "data-testid"?: string;
+  onChange: (event: ChangeEvent<HTMLInputElement>) => void;
+}
+
+export function AppleFileInput({
+  id,
+  inputRef,
+  accept,
+  multiple = false,
+  disabled = false,
+  selectedLabel,
+  placeholder = "未选择文件",
+  buttonLabel = "选择文件",
+  className = "",
+  "aria-label": ariaLabel,
+  "data-testid": dataTestId,
+  onChange,
+}: AppleFileInputProps) {
+  return (
+    <label
+      className={`group flex h-10 min-w-0 w-full items-center gap-2.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2 text-[13.5px] transition-colors focus-within:border-[var(--apple-blue)] focus-within:bg-[var(--apple-surface)] hover:border-[var(--apple-blue)]/40 ${
+        disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"
+      } ${className}`}
+    >
+      <input
+        ref={inputRef}
+        id={id}
+        type="file"
+        accept={accept}
+        multiple={multiple}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        data-testid={dataTestId}
+        onChange={onChange}
+        className="sr-only"
+      />
+      <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[12.5px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] transition-colors group-hover:border-[var(--apple-blue)]/35">
+        <Upload className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
+        <span>{buttonLabel}</span>
+      </span>
+      <span
+        className={`min-w-0 flex-1 truncate text-[13px] ${
+          selectedLabel ? "font-medium text-[var(--apple-ink)]" : "text-[var(--apple-ink-secondary)]"
+        }`}
+      >
+        {selectedLabel || placeholder}
+      </span>
+    </label>
   );
 }

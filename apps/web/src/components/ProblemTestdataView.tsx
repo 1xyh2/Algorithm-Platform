@@ -32,7 +32,7 @@ import { useActingOrg } from "@/components/AppShell";
 import { PromotionRequestModal } from "@/components/PromotionRequestModal";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { TestBundlePanel } from "@/components/TestBundlePanel";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleBadge, AppleButton, AppleCard, AppleFileInput } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
 import {
   ApiClientError,
@@ -863,14 +863,14 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                   >
                     批量导入输入文件（可选，将替换下方列表）
                   </label>
-                  <input
+                  <AppleFileInput
                     id="manual-inputs-file-picker"
-                    type="file"
                     multiple
                     accept=".in,.txt"
                     data-testid="manual-inputs-file-picker"
+                    placeholder="未选择输入文件"
+                    buttonLabel="批量选择"
                     onChange={(e) => void handleManualInputFiles(e)}
-                    className="w-full cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-2 text-[13px] text-[var(--apple-ink)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--apple-surface)] file:px-3 file:py-1 file:text-[13px] file:font-medium file:text-[var(--apple-ink)]"
                   />
                 </div>
               </div>

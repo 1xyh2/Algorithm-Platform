@@ -595,9 +595,9 @@ export function OrgClassesView() {
             </form>
           </AppleCard>
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[300px_minmax(0,1fr)] lg:items-start">
+          <div className="space-y-5">
             <AppleCard>
-              <div className="mb-4 flex items-center justify-between gap-2">
+              <div className="mb-3.5 flex items-center justify-between gap-2">
                 <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                   班级列表
                 </h2>
@@ -611,7 +611,7 @@ export function OrgClassesView() {
                   暂未创建班级
                 </div>
               ) : (
-                <div className="flex flex-col gap-2">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                   {classes.map((cls) => {
                     const active = selectedClass?.id === cls.id;
                     return (
@@ -713,6 +713,7 @@ export function OrgClassesView() {
                   </form>
                 </AppleCard>
 
+                <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
                 <AppleCard>
                   <div className="mb-4 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
@@ -942,6 +943,7 @@ export function OrgClassesView() {
                     </div>
                   )}
                 </AppleCard>
+                </div>
               </div>
             ) : (
               <AppleCard>

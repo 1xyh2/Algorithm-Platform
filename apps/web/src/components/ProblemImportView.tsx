@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 
 import { useActingOrg } from "@/components/AppShell";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleBadge, AppleButton, AppleCard, AppleFileInput } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   ApiClientError,
@@ -260,15 +260,16 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
               >
                 导入包文件（结构化文件或压缩包）
               </label>
-              <input
+              <AppleFileInput
                 key={`import-file-${fileInputKey}`}
-                ref={fileInputRef}
+                inputRef={fileInputRef}
                 id="import-package-file"
-                type="file"
                 accept=".json,.zip,application/json,application/zip"
                 data-testid="import-file-input"
+                selectedLabel={selectedFile?.name ?? null}
+                placeholder="未选择导入包"
+                buttonLabel="选择导入包"
                 onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                className="w-full cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-2 text-[13px] text-[var(--apple-ink)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--apple-surface)] file:px-3 file:py-1 file:text-[13px] file:font-medium file:text-[var(--apple-ink)]"
               />
             </div>
 

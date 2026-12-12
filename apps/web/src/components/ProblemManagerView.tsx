@@ -2172,12 +2172,12 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                           <td className="px-3.5 py-2.5">
                             <AppleBadge tone={diffMeta.tone}>{diffMeta.label}</AppleBadge>
                           </td>
-                          <td className="min-w-[340px] px-3.5 py-2.5">
-                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <td className="px-3 py-2.5">
+                            <div className="flex flex-nowrap items-center justify-end gap-1.5">
                               <Link
                                 href={`/problems/${item.problem_code}`}
                                 data-testid={`view-problem-${item.problem_code}`}
-                                className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12.5px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
+                                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 text-[12px] font-medium text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"
                               >
                                 <Eye className="h-3.5 w-3.5" strokeWidth={1.8} />
                                 <span>查看</span>
@@ -2185,6 +2185,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                               <AppleButton
                                 variant="secondary"
                                 size="sm"
+                                className="!h-7 !px-2.5 !text-[12px]"
                                 data-testid={`manage-bundles-${item.problem_code}`}
                                 onClick={() => {
                                   setEditorOpen(false);
@@ -2202,7 +2203,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                       : `/teach/problems/${item.problem_code}/testdata`
                                   }
                                   data-testid={`testdata-studio-${item.problem_code}`}
-                                  className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12.5px] font-medium transition-colors ${CONSOLE_PURPLE_PILL_CLASS}`}
+                                  className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium transition-colors ${CONSOLE_PURPLE_PILL_CLASS}`}
                                 >
                                   <Sparkles className="h-3.5 w-3.5" strokeWidth={1.8} />
                                   <span>数据生成</span>
@@ -2212,6 +2213,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                 <AppleButton
                                   variant={item.has_test_bundle ? "primary" : "secondary"}
                                   size="sm"
+                                  className="!h-7 !px-2.5 !text-[12px]"
                                   data-testid={`publish-problem-${item.problem_code}`}
                                   onClick={() => void handlePublish(item.problem_code)}
                                 >
@@ -2225,6 +2227,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                 <AppleButton
                                   variant="secondary"
                                   size="sm"
+                                  className="!h-7 !px-2.5 !text-[12px]"
                                   data-testid={`translate-problem-${item.problem_code}`}
                                   onClick={() => {
                                     setBundleTargetCode(null);
@@ -2249,6 +2252,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                               <AppleButton
                                 variant="secondary"
                                 size="sm"
+                                className="!h-7 !px-2.5 !text-[12px]"
                                 data-testid={`edit-problem-${item.problem_code}`}
                                 onClick={() => {
                                   setBundleTargetCode(null);
@@ -2266,6 +2270,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                 <AppleButton
                                   variant="primary"
                                   size="sm"
+                                  className="!h-7 !px-2.5 !text-[12px]"
                                   data-testid={`request-promotion-${item.problem_code}`}
                                   onClick={() => setPromotionTarget(item)}
                                 >
@@ -2277,6 +2282,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                 <AppleButton
                                   variant="secondary"
                                   size="sm"
+                                  className="!h-7 !px-2.5 !text-[12px]"
                                   disabled={govBusyKey === `rejudge:${item.problem_code}`}
                                   data-testid={`rejudge-problem-${item.problem_code}`}
                                   onClick={() => void handleAdminRejudge(item.problem_code)}
@@ -2292,7 +2298,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                 <AppleButton
                                   variant="danger"
                                   size="sm"
-                                  className={CONSOLE_DANGER_BTN_CLASS}
+                                  className={`!h-7 !px-2.5 !text-[12px] ${CONSOLE_DANGER_BTN_CLASS}`}
                                   disabled={govBusyKey === `demote:${item.problem_code}`}
                                   data-testid={`demote-problem-${item.problem_code}`}
                                   onClick={() => void handleAdminDemote(item.problem_code)}
@@ -2303,9 +2309,9 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                               <AppleButton
                                 variant={item.status === "archived" ? "secondary" : "danger"}
                                 size="sm"
-                                className={
-                                  item.status === "archived" ? undefined : CONSOLE_DANGER_BTN_CLASS
-                                }
+                                className={`!h-7 !px-2.5 !text-[12px] ${
+                                  item.status === "archived" ? "" : CONSOLE_DANGER_BTN_CLASS
+                                }`}
                                 onClick={() =>
                                   void handleArchiveToggle(item.problem_code, item.status)
                                 }

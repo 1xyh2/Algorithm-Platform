@@ -727,7 +727,12 @@ export function DiscussionsView() {
 
                     {thread.content_excerpt ? (
                       <p className="mt-2.5 line-clamp-2 text-[13.5px] leading-relaxed text-[var(--apple-ink-secondary)]">
-                        {thread.content_excerpt}
+                        {thread.content_excerpt
+                          .replace(/\$\$([^$]+)\$\$/g, "$1")
+                          .replace(/\$([^$]+)\$/g, "$1")
+                          .replace(/\^\{([^}]+)\}/g, "^$1")
+                          .replace(/_\{([^}]+)\}/g, "_$1")
+                          .replace(/`([^`]+)`/g, "$1")}
                       </p>
                     ) : null}
 

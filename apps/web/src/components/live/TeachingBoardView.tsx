@@ -615,7 +615,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                 setSelectedClassId(nextId);
               }
             }}
-            className="h-8 min-w-[160px] max-w-[240px] cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] outline-none focus:border-[var(--apple-blue)]"
+            className="h-8 min-w-[200px] max-w-[360px] cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] outline-none focus:border-[var(--apple-blue)]"
           >
             {selectedClassId === null && classes.length > 0 ? (
               <option value="" disabled>

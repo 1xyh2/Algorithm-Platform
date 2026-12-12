@@ -617,9 +617,9 @@ export function WorkspaceLiveBar({
   return (
     <div data-testid="workspace-live-bar" className="shrink-0">
       <div
-        className={`flex flex-wrap items-center justify-between gap-2.5 px-4 py-2 text-[13px] backdrop-blur-xl ${barToneClass}`}
+        className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[12.5px] backdrop-blur-xl xl:flex-nowrap ${barToneClass}`}
       >
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <span
             aria-hidden="true"
             className={`h-2 w-2 shrink-0 rounded-full ${
@@ -630,14 +630,14 @@ export function WorkspaceLiveBar({
                   : "bg-[var(--apple-blue)]"
             }`}
           />
-          <strong className="font-semibold text-[var(--apple-ink)]">直播课堂</strong>
+          <strong className="shrink-0 font-semibold text-[var(--apple-ink)]">直播课堂</strong>
 
           {sessions.length > 1 ? (
             <select
               aria-label="选择进行中的直播课堂"
               value={activeSession.public_id}
               onChange={(event) => setSelectedPublicId(event.target.value)}
-              className="h-7 cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[12px] font-medium text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+              className="h-7 min-w-0 max-w-[220px] cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[12px] font-medium text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
             >
               {sessions.map((sess) => (
                 <option key={sess.public_id} value={sess.public_id}>
@@ -647,7 +647,10 @@ export function WorkspaceLiveBar({
               ))}
             </select>
           ) : (
-            <span className="font-medium text-[var(--apple-ink)]">
+            <span
+              title={`${activeSession.class_name}${activeSession.title ? ` · ${activeSession.title}` : ""}`}
+              className="min-w-0 truncate font-medium text-[var(--apple-ink)]"
+            >
               {activeSession.class_name}
               {activeSession.title ? ` · ${activeSession.title}` : ""}
             </span>
@@ -682,7 +685,7 @@ export function WorkspaceLiveBar({
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {!studentSelf.sharing ? (
             <AppleButton
               type="button"

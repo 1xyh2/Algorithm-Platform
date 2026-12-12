@@ -1076,10 +1076,10 @@ export function AdminOrgsView() {
 
         {orgRows.length > 0 ? (
           <form
-            className="mb-5 grid grid-cols-1 items-end gap-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 md:grid-cols-5"
+            className="mb-5 grid grid-cols-1 items-end gap-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4 md:grid-cols-12"
             onSubmit={(e) => void handleCreateOrgAdmin(e)}
           >
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 md:col-span-4">
               <label
                 htmlFor="new-org-admin-org"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -1088,7 +1088,7 @@ export function AdminOrgsView() {
               </label>
               <select
                 id="new-org-admin-org"
-                className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+                className="h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                 value={newAdminOrgId}
                 onChange={(e) => setNewAdminOrgId(e.target.value)}
               >
@@ -1099,7 +1099,7 @@ export function AdminOrgsView() {
                 ))}
               </select>
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 md:col-span-2">
               <label
                 htmlFor="new-org-admin-username"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -1108,14 +1108,14 @@ export function AdminOrgsView() {
               </label>
               <input
                 id="new-org-admin-username"
-                className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 font-mono text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+                className="h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 font-mono text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                 required
                 placeholder="输入用户名"
                 value={newAdminUsername}
                 onChange={(e) => setNewAdminUsername(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 md:col-span-2">
               <label
                 htmlFor="new-org-admin-display-name"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -1124,14 +1124,14 @@ export function AdminOrgsView() {
               </label>
               <input
                 id="new-org-admin-display-name"
-                className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+                className="h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                 required
                 placeholder="输入姓名"
                 value={newAdminDisplayName}
                 onChange={(e) => setNewAdminDisplayName(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 md:col-span-2">
               <label
                 htmlFor="new-org-admin-password"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -1141,15 +1141,15 @@ export function AdminOrgsView() {
               <input
                 id="new-org-admin-password"
                 type="password"
-                className="h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+                className="h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
                 placeholder="留空自动生成"
                 value={newAdminPassword}
                 onChange={(e) => setNewAdminPassword(e.target.value)}
               />
             </div>
-            <div>
-              <AppleButton type="submit" variant="primary" size="sm" fullWidth disabled={submitting}>
-                <UserPlus className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <div className="md:col-span-2">
+              <AppleButton type="submit" variant="primary" size="md" fullWidth disabled={submitting}>
+                <UserPlus className="h-4 w-4" strokeWidth={1.8} />
                 <span>新增管理员</span>
               </AppleButton>
             </div>

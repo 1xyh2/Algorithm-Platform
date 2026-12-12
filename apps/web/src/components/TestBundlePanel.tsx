@@ -14,7 +14,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleBadge, AppleButton, AppleCard, AppleFileInput } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
 import {
   ApiClientError,
@@ -548,14 +548,22 @@ export function TestBundlePanel({
                 ? "测试数据压缩包（单文件 ≤ 16 MiB，总计 ≤ 64 MiB）"
                 : "选择成对输入输出文件（单文件 ≤ 16 MiB，总计 ≤ 64 MiB）"}
             </label>
-            <input
+            <AppleFileInput
               key={`bundle-file-${uploadMode}-${fileInputKey}`}
-              ref={fileInputRef}
+              inputRef={fileInputRef}
               id="bundle-upload-input"
-              type="file"
               accept={uploadMode === "zip" ? ".zip" : ".in,.out,.cpp"}
               multiple={uploadMode === "files"}
               data-testid="bundle-file-input"
+              selectedLabel={
+                uploadMode === "zip"
+                  ? (zipFile?.name ?? null)
+                  : caseFiles.length > 0
+                    ? `已选 ${caseFiles.length} 个文件`
+                    : null
+              }
+              placeholder={uploadMode === "zip" ? "未选择压缩包" : "未选择测试文件"}
+              buttonLabel="选择文件"
               onChange={(e) => {
                 const selected = Array.from(e.target.files ?? []);
                 if (uploadMode === "zip") {
@@ -564,7 +572,6 @@ export function TestBundlePanel({
                   setCaseFiles(selected);
                 }
               }}
-              className="w-full cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-2 text-[13px] text-[var(--apple-ink)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--apple-surface)] file:px-3 file:py-1 file:text-[13px] file:font-medium file:text-[var(--apple-ink)]"
             />
           </div>
 
@@ -615,15 +622,16 @@ export function TestBundlePanel({
               >
                 自定义评测器源码文件（压缩包内已有时可留空）
               </label>
-              <input
+              <AppleFileInput
                 key={`bundle-spj-${fileInputKey}`}
-                ref={spjInputRef}
+                inputRef={spjInputRef}
                 id="bundle-spj-file"
-                type="file"
                 accept=".cpp,.cc,.cxx"
                 data-testid="bundle-spj-file-input"
+                selectedLabel={spjFile?.name ?? null}
+                placeholder="未选择源码文件"
+                buttonLabel="选择源码"
                 onChange={(e) => setSpjFile(e.target.files?.[0] ?? null)}
-                className="w-full cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-2 text-[13px] text-[var(--apple-ink)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--apple-surface)] file:px-3 file:py-1 file:text-[13px] file:font-medium file:text-[var(--apple-ink)]"
               />
             </div>
           ) : null}

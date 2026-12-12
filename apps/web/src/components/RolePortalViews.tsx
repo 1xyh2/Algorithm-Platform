@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
-import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   CONSOLE_BANNER_TONES,
@@ -53,22 +53,27 @@ export function ActingOrgRequiredCard({ scopeLabel: _scopeLabel }: { scopeLabel?
   }, [organizations, selectedOrgId]);
 
   return (
-    <AppleCard data-testid="acting-org-required-card" className="max-w-[560px]">
-      <div className="mb-4 flex items-center gap-3">
-        <span
-          className={`inline-flex h-10 w-10 items-center justify-center rounded-2xl ${CONSOLE_ICON_TONES.orange}`}
-        >
-          <Building2 className="h-5 w-5" strokeWidth={1.8} />
-        </span>
-        <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
-          请选择目标机构
-        </h2>
+    <AppleCard data-testid="acting-org-required-card" className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <span
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-2xl ${CONSOLE_ICON_TONES.orange}`}
+          >
+            <Building2 className="h-5 w-5" strokeWidth={1.8} />
+          </span>
+          <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
+            请选择目标机构
+          </h2>
+        </div>
+        {organizations.length > 0 ? (
+          <AppleBadge tone="neutral">{organizations.length} 家机构</AppleBadge>
+        ) : null}
       </div>
 
       {error ? (
         <div
           role="alert"
-          className={`mb-4 rounded-2xl px-4 py-3 text-[13px] font-medium ${CONSOLE_BANNER_TONES.red}`}
+          className={`rounded-2xl px-4 py-3 text-[13px] font-medium ${CONSOLE_BANNER_TONES.red}`}
         >
           {localizeApiError(error, "切换机构视角失败")}
         </div>
@@ -81,34 +86,73 @@ export function ActingOrgRequiredCard({ scopeLabel: _scopeLabel }: { scopeLabel?
           暂无可用机构
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-3">
-          <select
-            aria-label="目标机构"
-            data-testid="acting-org-required-select"
-            value={selectedOrgId}
-            onChange={(e) => setSelectedOrgId(e.target.value)}
-            className="h-10 min-w-[220px] flex-1 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
-          >
-            {organizations.map((org) => (
-              <option key={org.id} value={String(org.id)}>
-                {org.name} ({org.slug})
-              </option>
-            ))}
-          </select>
-          <AppleButton
-            type="button"
-            variant="primary"
-            size="md"
-            disabled={busy || !selectedOrgId}
-            onClick={() => {
-              const id = Number.parseInt(selectedOrgId, 10);
-              if (Number.isInteger(id) && id > 0) {
-                void enterOrg(id);
-              }
-            }}
-          >
-            {busy ? "正在进入..." : "进入机构视角"}
-          </AppleButton>
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              aria-label="目标机构"
+              data-testid="acting-org-required-select"
+              value={selectedOrgId}
+              onChange={(e) => setSelectedOrgId(e.target.value)}
+              className="h-10 min-w-[240px] max-w-[420px] flex-1 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)]"
+            >
+              {organizations.map((org) => (
+                <option key={org.id} value={String(org.id)}>
+                  {org.name} ({org.slug})
+                </option>
+              ))}
+            </select>
+            <AppleButton
+              type="button"
+              variant="primary"
+              size="md"
+              disabled={busy || !selectedOrgId}
+              onClick={() => {
+                const id = Number.parseInt(selectedOrgId, 10);
+                if (Number.isInteger(id) && id > 0) {
+                  void enterOrg(id);
+                }
+              }}
+            >
+              {busy ? "正在进入..." : "进入机构视角"}
+            </AppleButton>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {organizations.map((org) => {
+              const selected = String(org.id) === selectedOrgId;
+              return (
+                <button
+                  key={org.id}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setSelectedOrgId(String(org.id));
+                    void enterOrg(org.id);
+                  }}
+                  className={`flex cursor-pointer items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition-colors ${
+                    selected
+                      ? "border-[#b6d4fe] bg-[#e8f2ff] dark:border-[#1e4b7a] dark:bg-[#0d2847]"
+                      : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-[14px] font-semibold text-[var(--apple-ink)]">
+                      {org.name}
+                    </div>
+                    <div
+                      data-ui-meta=""
+                      className="truncate font-mono text-[12px] text-[var(--apple-ink-secondary)]"
+                    >
+                      {org.slug}
+                    </div>
+                  </div>
+                  <AppleBadge tone={org.status === "active" ? "green" : "neutral"}>
+                    {org.status === "active" ? "运行中" : org.status}
+                  </AppleBadge>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
     </AppleCard>

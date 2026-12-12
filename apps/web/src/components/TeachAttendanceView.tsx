@@ -827,9 +827,9 @@ export function TeachAttendanceView() {
                 </form>
               </AppleCard>
 
-              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12">
                 <div className="min-w-0 lg:col-span-4">
-                  <AppleCard>
+                  <AppleCard className="flex h-full flex-col">
                     <div className="mb-4 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5">
                         <span
@@ -1317,10 +1317,10 @@ export function TeachAttendanceView() {
                       </div>
                     </AppleCard>
                   ) : (
-                    <AppleCard>
+                    <AppleCard className="flex h-full flex-col">
                       <div
                         data-ui-state="empty"
-                        className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-6 text-[14px] text-[var(--apple-ink-secondary)]"
+                        className="flex flex-1 items-center justify-center rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-10 text-center text-[14px] text-[var(--apple-ink-secondary)]"
                       >
                         请在左侧选择点名场次或发起新点名
                       </div>

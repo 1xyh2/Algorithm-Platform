@@ -1374,10 +1374,10 @@ export function OrgSettingsView() {
             />
           </div>
           <div className="flex items-center gap-2">
-            <AppleButton type="submit" variant="primary" size="sm">
+            <AppleButton type="submit" variant="primary" size="md" className="!h-9">
               筛选
             </AppleButton>
-            <AppleButton variant="secondary" size="sm" onClick={handleAuditFilterReset}>
+            <AppleButton variant="secondary" size="md" className="!h-9" onClick={handleAuditFilterReset}>
               重置
             </AppleButton>
           </div>
@@ -1450,8 +1450,30 @@ export function OrgSettingsView() {
                           ? `${row.target_type}${row.target_id ? `:${row.target_id}` : ""}`
                           : "—"}
                       </td>
-                      <td className="max-w-[280px] break-words px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
-                        {JSON.stringify(row.summary_json)}
+                      <td
+                        title={JSON.stringify(row.summary_json)}
+                        className="max-w-[320px] px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]"
+                      >
+                        {row.summary_json &&
+                        typeof row.summary_json === "object" &&
+                        !Array.isArray(row.summary_json) &&
+                        Object.keys(row.summary_json).length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {Object.entries(row.summary_json).map(([k, v]) => (
+                              <span
+                                key={k}
+                                className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-1.5 py-0.5 font-mono text-[11.5px]"
+                              >
+                                <span className="text-[var(--apple-ink-secondary)]">{k}:</span>
+                                <span className="truncate text-[var(--apple-ink)]">
+                                  {typeof v === "string" ? v : JSON.stringify(v)}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="font-mono">{JSON.stringify(row.summary_json)}</span>
+                        )}
                       </td>
                       <td className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                         {row.ip_address ?? "—"}

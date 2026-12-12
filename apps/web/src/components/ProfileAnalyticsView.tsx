@@ -1335,14 +1335,18 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
         </div>
 
         <div className="overflow-x-auto pb-1">
-          <div className="inline-flex gap-[3px]" data-testid="profile-heatmap-365d">
+          <div
+            className="grid w-full min-w-[680px] gap-[3px]"
+            style={{ gridTemplateColumns: `repeat(${heatmapWeeks.length}, minmax(0, 1fr))` }}
+            data-testid="profile-heatmap-365d"
+          >
             {heatmapWeeks.map((week) => (
               <div key={week.weekIndex} className="flex flex-col gap-[3px]">
                 {week.days.map((cell, dayIdx) =>
                   cell.date ? (
                     <span
                       key={cell.date}
-                      className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(cell.level)}`}
+                      className={`aspect-square w-full rounded-[3px] ${heatmapCellClass(cell.level)}`}
                       title={`${cell.date}：${cell.count} 次提交`}
                       data-date={cell.date}
                       data-count={cell.count}
@@ -1350,7 +1354,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                   ) : (
                     <span
                       key={`pad-${week.weekIndex}-${dayIdx}`}
-                      className="h-[11px] w-[11px] rounded-[3px] bg-transparent"
+                      className="aspect-square w-full rounded-[3px] bg-transparent"
                       aria-hidden="true"
                     />
                   ),

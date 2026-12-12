@@ -163,12 +163,20 @@ export function HomeActivityCards({
     (session) => !classId || session.class_id === classId,
   );
   const feed = activity.community;
+  const showOrgCommunitySummary = Boolean(feed && orgOverview && feed.moderation_count !== null);
+  const cardCount = (sessions ? 1 : 0) + (feed ? 2 : 0) + (showOrgCommunitySummary ? 1 : 0);
+  const gridClass = compact
+    ? "space-y-4"
+    : cardCount === 4
+      ? "grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4"
+      : cardCount === 2
+        ? "grid grid-cols-1 gap-4 md:grid-cols-2"
+        : cardCount <= 1
+          ? "grid grid-cols-1 gap-4"
+          : "grid grid-cols-1 gap-4 md:grid-cols-3";
 
   return (
-    <div
-      data-testid="home-activity-cards"
-      className={compact ? "space-y-4" : "grid grid-cols-1 gap-4 md:grid-cols-3"}
-    >
+    <div data-testid="home-activity-cards" className={gridClass}>
       {sessions ? (
         <AppleCard variant={sessions.length > 0 ? "glass" : "elevated"}>
           <div className="mb-3 flex items-center justify-between gap-2">

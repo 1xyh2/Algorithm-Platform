@@ -19,7 +19,7 @@ import {
   type ReceiptPayload,
 } from "@/components/CredentialReceiptPanel";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleBadge, AppleButton, AppleCard, AppleFileInput } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   bulkImportTeachClassStudents,
@@ -495,71 +495,69 @@ export function TeachClassesView() {
             <CredentialReceiptPanel receipt={receipt} onDismiss={() => setReceipt(null)} />
           ) : null}
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <div className="min-w-0 lg:col-span-4">
-              <AppleCard>
-                <div className="mb-4 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <span
-                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
-                    >
-                      <GraduationCap className="h-4 w-4" strokeWidth={1.8} />
-                    </span>
-                    <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-                      {user.role === "teacher" ? "我的班级" : "机构班级"}
-                    </h2>
-                  </div>
-                  <AppleBadge tone="neutral">{classes.length}</AppleBadge>
-                </div>
-
-                {classes.length === 0 ? (
-                  <div
-                    data-ui-state="empty"
-                    className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+          <div className="space-y-5">
+            <AppleCard>
+              <div className="mb-3.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
                   >
-                    {user.role === "teacher" ? "暂未分配授课班级" : "当前机构暂无班级"}
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    {classes.map((cls) => {
-                      const active = selectedClass?.id === cls.id;
-                      const badge = classStatusZh(cls.status);
-                      return (
-                        <button
-                          key={cls.id}
-                          type="button"
-                          data-testid={`teach-class-item-${cls.id}`}
-                          onClick={() => {
-                            setSelectedClassId(cls.id);
-                            setImportSummary(null);
-                          }}
-                          className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-2xl border p-3.5 text-left transition-colors ${
-                            active
-                              ? CONSOLE_SELECTED_CARD_CLASS
-                              : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <strong className="truncate text-[14px] font-semibold text-[var(--apple-ink)]">
-                              {cls.name}
-                            </strong>
-                            <AppleBadge tone={badge.tone}>{badge.label}</AppleBadge>
-                          </div>
-                          <div
-                            data-ui-meta=""
-                            className="apple-tabular text-[12px] text-[var(--apple-ink-secondary)]"
-                          >
-                            {cls.student_count} 名学生
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </AppleCard>
-            </div>
+                    <GraduationCap className="h-4 w-4" strokeWidth={1.8} />
+                  </span>
+                  <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                    {user.role === "teacher" ? "我的班级" : "机构班级"}
+                  </h2>
+                </div>
+                <AppleBadge tone="neutral">{classes.length}</AppleBadge>
+              </div>
 
-            <div className="min-w-0 space-y-5 lg:col-span-8">
+              {classes.length === 0 ? (
+                <div
+                  data-ui-state="empty"
+                  className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
+                >
+                  {user.role === "teacher" ? "暂未分配授课班级" : "当前机构暂无班级"}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {classes.map((cls) => {
+                    const active = selectedClass?.id === cls.id;
+                    const badge = classStatusZh(cls.status);
+                    return (
+                      <button
+                        key={cls.id}
+                        type="button"
+                        data-testid={`teach-class-item-${cls.id}`}
+                        onClick={() => {
+                          setSelectedClassId(cls.id);
+                          setImportSummary(null);
+                        }}
+                        className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-2xl border p-3.5 text-left transition-colors ${
+                          active
+                            ? CONSOLE_SELECTED_CARD_CLASS
+                            : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] hover:bg-[var(--apple-surface-tertiary)]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="truncate text-[14px] font-semibold text-[var(--apple-ink)]">
+                            {cls.name}
+                          </strong>
+                          <AppleBadge tone={badge.tone}>{badge.label}</AppleBadge>
+                        </div>
+                        <div
+                          data-ui-meta=""
+                          className="apple-tabular text-[12px] text-[var(--apple-ink-secondary)]"
+                        >
+                          {cls.student_count} 名学生
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </AppleCard>
+
+            <div className="min-w-0 space-y-5">
               {selectedClass ? (
                 <>
                   <AppleCard data-testid="teach-class-roster-card">
@@ -632,13 +630,13 @@ export function TeachClassesView() {
                       </div>
                     ) : (
                       <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                        <table className="w-full min-w-[600px] border-collapse text-left text-[13.5px]">
+                        <table className="w-full min-w-[320px] border-collapse text-left text-[13.5px]">
                           <thead>
                             <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                              <th className="whitespace-nowrap px-4 py-2.5">用户名</th>
-                              <th className="whitespace-nowrap px-4 py-2.5">姓名</th>
-                              <th className="whitespace-nowrap px-4 py-2.5">状态</th>
-                              <th className="whitespace-nowrap px-4 py-2.5 text-right">操作</th>
+                              <th className="whitespace-nowrap px-3.5 py-2.5">学生</th>
+                              <th className="hidden whitespace-nowrap px-3.5 py-2.5 sm:table-cell">姓名</th>
+                              <th className="whitespace-nowrap px-3.5 py-2.5">状态</th>
+                              <th className="whitespace-nowrap px-3.5 py-2.5 text-right">操作</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -650,15 +648,20 @@ export function TeachClassesView() {
                                   data-testid={`teach-roster-row-${student.username}`}
                                   className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                                 >
-                                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[13px]">
-                                    <Link
-                                      href={`/profile/${encodeURIComponent(student.username)}`}
-                                      className={CONSOLE_LINK_CLASS}
-                                    >
-                                      {student.username}
-                                    </Link>
+                                  <td className="px-3.5 py-2.5">
+                                    <div className="flex flex-col">
+                                      <Link
+                                        href={`/profile/${encodeURIComponent(student.username)}`}
+                                        className={`font-mono text-[13px] ${CONSOLE_LINK_CLASS}`}
+                                      >
+                                        {student.username}
+                                      </Link>
+                                      <span className="text-[12.5px] font-medium text-[var(--apple-ink)] sm:hidden">
+                                        {student.display_name}
+                                      </span>
+                                    </div>
                                   </td>
-                                  <td className="px-4 py-2.5 font-medium text-[var(--apple-ink)]">
+                                  <td className="hidden px-3.5 py-2.5 font-medium text-[var(--apple-ink)] sm:table-cell">
                                     <Link
                                       href={`/profile/${encodeURIComponent(student.username)}`}
                                       className="hover:text-[#0055b3] dark:hover:text-[#93c5fd]"
@@ -666,11 +669,11 @@ export function TeachClassesView() {
                                       {student.display_name}
                                     </Link>
                                   </td>
-                                  <td className="whitespace-nowrap px-4 py-2.5">
+                                  <td className="whitespace-nowrap px-3.5 py-2.5">
                                     <AppleBadge tone={badge.tone}>{badge.label}</AppleBadge>
                                   </td>
-                                  <td className="whitespace-nowrap px-4 py-2.5">
-                                    <div className="flex items-center justify-end gap-2 whitespace-nowrap">
+                                  <td className="whitespace-nowrap px-3.5 py-2.5">
+                                    <div className="flex items-center justify-end gap-1.5 whitespace-nowrap sm:gap-2">
                                       <AppleButton
                                         variant="secondary"
                                         size="sm"
@@ -704,49 +707,54 @@ export function TeachClassesView() {
                   </AppleCard>
 
                   {selectedClass.status === "active" ? (
-                    <>
-                      <AppleCard data-testid="bulk-import-card">
-                        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2.5">
-                            <span
-                              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
-                            >
-                              <Upload className="h-4 w-4" strokeWidth={1.8} />
-                            </span>
-                            <h3 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-                              批量导入学生
-                            </h3>
+                    <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
+                      <AppleCard data-testid="bulk-import-card" className="flex h-full flex-col justify-between">
+                        <div>
+                          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+                              >
+                                <Upload className="h-4 w-4" strokeWidth={1.8} />
+                              </span>
+                              <h3 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                                批量导入学生
+                              </h3>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <AppleBadge tone="neutral">必填：用户名、姓名</AppleBadge>
+                              <AppleBadge tone="neutral">可选：初始密码</AppleBadge>
+                            </div>
                           </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <AppleBadge tone="neutral">必填：用户名、姓名</AppleBadge>
-                            <AppleBadge tone="neutral">可选：初始密码</AppleBadge>
-                          </div>
-                        </div>
 
-                        <form
-                          className="flex flex-wrap items-center gap-3"
-                          onSubmit={(e) => void handleBulkImport(e)}
-                        >
-                          <input
-                            key={scopeKey}
-                            ref={fileInputRef}
-                            type="file"
-                            accept=".csv,.xlsx"
-                            aria-label="学生名单导入文件"
-                            data-testid="bulk-import-file-input"
-                            onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
-                            className="min-w-0 w-full flex-1 cursor-pointer rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-2 text-[13px] text-[var(--apple-ink)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--apple-surface)] file:px-3 file:py-1 file:text-[13px] file:font-medium file:text-[var(--apple-ink)] sm:w-auto"
-                          />
-                          <AppleButton
-                            type="submit"
-                            variant="primary"
-                            size="md"
-                            disabled={submitting || !importFile}
-                            data-testid="bulk-import-submit"
+                          <form
+                            className="flex flex-wrap items-center gap-3"
+                            onSubmit={(e) => void handleBulkImport(e)}
                           >
-                            {submitting ? "导入中..." : "批量导入学生"}
-                          </AppleButton>
-                        </form>
+                            <div className="min-w-0 flex-1">
+                              <AppleFileInput
+                                key={scopeKey}
+                                inputRef={fileInputRef}
+                                accept=".csv,.xlsx"
+                                aria-label="学生名单导入文件"
+                                data-testid="bulk-import-file-input"
+                                selectedLabel={importFile?.name ?? null}
+                                placeholder="未选择表格名单"
+                                buttonLabel="选择名单"
+                                onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
+                              />
+                            </div>
+                            <AppleButton
+                              type="submit"
+                              variant="primary"
+                              size="md"
+                              disabled={submitting || !importFile}
+                              data-testid="bulk-import-submit"
+                            >
+                              {submitting ? "导入中..." : "批量导入学生"}
+                            </AppleButton>
+                          </form>
+                        </div>
 
                         {importSummary ? (
                           <div className="mt-4 space-y-3" data-testid="bulk-import-summary">
@@ -862,13 +870,13 @@ export function TeachClassesView() {
                             />
                           </div>
                           <div className="flex items-end">
-                            <AppleButton type="submit" variant="primary" size="md" disabled={submitting}>
+                            <AppleButton type="submit" variant="primary" size="md" fullWidth disabled={submitting}>
                               创建并入班
                             </AppleButton>
                           </div>
                         </form>
                       </AppleCard>
-                    </>
+                    </div>
                   ) : null}
                 </>
               ) : (

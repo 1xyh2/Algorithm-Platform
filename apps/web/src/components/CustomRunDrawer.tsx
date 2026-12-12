@@ -222,15 +222,19 @@ export function CustomRunDrawer({
 
         <div className="flex items-center gap-2">
           <AppleButton
-            variant="primary"
+            variant={open ? "primary" : "secondary"}
             size="sm"
             data-testid="custom-run-drawer-run-btn"
             disabled={runDisabled || isRunning}
             onClick={onRun}
-            className="!h-7 !bg-[#146c2e] !px-3 !text-[12px] !text-white !shadow-none hover:!bg-[#0f5a25]"
+            className={
+              open
+                ? "!h-7 !bg-[#146c2e] !px-3 !text-[12px] !text-white !shadow-none hover:!bg-[#0f5a25]"
+                : "!h-7 !px-2.5 !text-[12px]"
+            }
           >
             <Play className="h-3 w-3 fill-current" strokeWidth={2} />
-            <span>{isRunning ? "运行中..." : "自测运行"}</span>
+            <span>{isRunning ? "运行中..." : open ? "自测运行" : "快速自测"}</span>
           </AppleButton>
         </div>
       </div>
