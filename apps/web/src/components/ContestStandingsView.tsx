@@ -603,7 +603,7 @@ export function ContestStandingsView({ contestId }: ContestStandingsViewProps) {
         </div>
       ) : null}
 
-      <AppleCard data-testid="standings-table-card" className="overflow-hidden p-0">
+      <AppleCard data-testid="standings-table-card" className="overflow-hidden p-0!">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-5 py-3.5">
           <span
             data-testid="standings-participant-count"
@@ -639,8 +639,8 @@ export function ContestStandingsView({ contestId }: ContestStandingsViewProps) {
             >
               <thead>
                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/75 text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                  <th className="w-16 px-4 py-3.5 text-center">排名</th>
-                  <th className="min-w-[168px] px-4 py-3.5">参赛者</th>
+                  <th className="w-16 px-4 py-3.5 text-center whitespace-nowrap">排名</th>
+                  <th className="sticky left-0 z-10 min-w-[128px] bg-[var(--apple-surface-secondary)] px-3 py-3.5 sm:min-w-[168px]">参赛者</th>
                   <th className="w-20 px-3 py-3.5 text-center">
                     {standings.scoring_mode === "icpc" ? "过题" : "总分"}
                   </th>
@@ -683,7 +683,7 @@ export function ContestStandingsView({ contestId }: ContestStandingsViewProps) {
                           {row.rank !== null ? row.rank : "—"}
                         </span>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="sticky left-0 z-10 max-w-[200px] bg-[var(--apple-surface)] px-3 py-3 [overflow-wrap:anywhere]">
                         <div className="flex items-center gap-1.5 text-[14px] font-semibold text-[var(--apple-ink)]">
                           <span className="truncate">{row.display_name}</span>
                           {isAbsent ? <AppleBadge tone="neutral">缺席</AppleBadge> : null}

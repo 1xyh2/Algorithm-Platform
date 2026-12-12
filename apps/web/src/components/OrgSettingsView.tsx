@@ -15,9 +15,10 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
+import { AuditLogTable } from "@/components/AuditLogTable";
 import { useActingOrg } from "@/components/AppShell";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
-import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard, AppleSegmentedControl } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   CONSOLE_BANNER_TONES,
@@ -27,6 +28,7 @@ import {
   CONSOLE_LINK_CLASS,
   consoleBadgeClass,
 } from "@/lib/console-contrast";
+import { formatDateTime } from "@/lib/console-format";
 import {
   createOrgExport,
   downloadOrgExportZip,
@@ -45,7 +47,6 @@ import {
   withdrawOrgPromotionRequest,
 } from "@/lib/api-client";
 import { isFeatureEnabled } from "@/lib/feature-flags";
-import { ROLE_LABELS_ZH } from "@/lib/navigation-spaces";
 import { formatBytesCompact } from "@/lib/system-health-domain";
 import type {
   AuditLogItem,
@@ -61,7 +62,6 @@ import type {
   OrganizationQuotas,
   PromotionRequestItem,
   PromotionRequestStatus,
-  UserRole,
 } from "@/lib/types";
 
 interface LoadedSettingsState {
@@ -103,18 +103,6 @@ const EDIT_PROPOSAL_TYPE_ZH: Record<EditProposalType, string> = {
   testdata_note: "测试数据说明",
   general: "通用元信息",
 };
-
-function formatDateTime(raw: string | null): string {
-  if (!raw) {
-    return "—";
-  }
-  const normalized = raw.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(raw) ? raw : `${raw}Z`;
-  const parsed = new Date(normalized);
-  if (Number.isNaN(parsed.getTime())) {
-    return raw;
-  }
-  return parsed.toLocaleString("zh-CN");
-}
 
 function formatQuotaBytes(bytes: number | null): string {
   if (bytes === null) {
@@ -186,10 +174,6 @@ function problemStatusLabelZh(status: string): string {
   return status;
 }
 
-function actorRoleLabelZh(role: string): string {
-  return ROLE_LABELS_ZH[role as UserRole] ?? role;
-}
-
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -231,6 +215,7 @@ export function OrgSettingsView() {
   const [governanceBusyKey, setGovernanceBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [category, setCategory] = useState<"tokens" | "promotions" | "proposals" | "reports">("tokens");
   const governanceEnabled = isFeatureEnabled("problemGovernance");
 
   const scopeEpochRef = useRef(0);
@@ -662,6 +647,9 @@ export function OrgSettingsView() {
             </span>
           ) : null}
         </div>
+        <a href="#org-audit" className="inline-flex h-9 items-center rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[14px] font-medium hover:text-[var(--apple-blue)]">
+          查看审计日志
+        </a>
       </div>
 
       {error || actionError ? (
@@ -708,7 +696,7 @@ export function OrgSettingsView() {
         {loading || !quotas ? (
           <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载配额数据...</div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-2 gap-x-5 gap-y-6 md:grid-cols-3 md:gap-x-8">
             {[
               {
                 key: "students",
@@ -764,17 +752,17 @@ export function OrgSettingsView() {
                 <div
                   key={item.key}
                   data-testid={`org-quota-${item.key}`}
-                  className="rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-4"
+                  className="flex min-w-0 flex-col gap-1.5"
                 >
-                  <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                  <div className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
                     {item.label}
                   </div>
-                  <div className="apple-tabular mt-1.5 font-mono text-[16px] font-semibold text-[var(--apple-ink)]">
+                  <div className="apple-tabular mb-auto text-[15px] sm:text-[17px] font-semibold text-[var(--apple-ink)]">
                     {item.display}
                   </div>
                   <div
                     aria-hidden="true"
-                    className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--apple-surface-tertiary)]"
+                    className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--apple-surface-tertiary)]"
                   >
                     <div
                       className={`h-full rounded-full transition-all ${barColor}`}
@@ -823,8 +811,8 @@ export function OrgSettingsView() {
             暂未生成数据导出包
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table
+          <div className="@container/records max-h-[56dvh] overflow-auto">
+            <table data-records="wide"
               className="w-full border-collapse text-left text-[13px]"
               data-testid="org-exports-table"
             >
@@ -848,10 +836,10 @@ export function OrgSettingsView() {
                       data-testid={`org-export-row-${exp.public_id}`}
                       className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                     >
-                      <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)]">
+                      <td data-cell="title" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)]">
                         {exp.public_id.slice(0, 8)}
                       </td>
-                      <td className="px-3 py-3">
+                      <td data-label="状态" className="px-3 py-3">
                         <span
                           className={consoleBadgeClass(statusMeta.tone)}
                           data-testid={`org-export-status-${exp.public_id}`}
@@ -859,22 +847,22 @@ export function OrgSettingsView() {
                           {statusMeta.label}
                         </span>
                       </td>
-                      <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                      <td data-label="大小" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
                         {exp.size_bytes !== null ? formatBytesCompact(exp.size_bytes) : "—"}
                       </td>
-                      <td
+                      <td data-label="校验摘要"
                         className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]"
                         title={exp.sha256 ?? undefined}
                       >
                         {exp.sha256 ? `${exp.sha256.slice(0, 12)}…` : "—"}
                       </td>
-                      <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                      <td data-label="创建时间" className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
                         {formatDateTime(exp.created_at)}
                       </td>
-                      <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                      <td data-label="过期时间" className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
                         {formatDateTime(exp.expires_at)}
                       </td>
-                      <td className="px-3 py-3">
+                      <td data-cell="actions" className="px-3 py-3">
                         {exp.status === "ready" ? (
                           <AppleButton
                             variant="primary"
@@ -905,426 +893,437 @@ export function OrgSettingsView() {
         )}
       </AppleCard>
 
-      <AppleCard data-testid="org-settings-tokens-section">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
-            >
-              <KeyRound className="h-4 w-4" strokeWidth={1.8} />
-            </span>
-            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-              导入令牌
-            </h2>
-            <span className={consoleBadgeClass("neutral")}>
-              {visibleSettings?.tokens.length ?? 0} 个
-            </span>
-          </div>
-          <Link
-            href="/org/import-tokens"
-            className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
-          >
-            管理导入令牌
-          </Link>
-        </div>
-
-        {loading || !visibleSettings ? (
-          <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载导入令牌...</div>
-        ) : visibleSettings.tokens.length === 0 ? (
-          <div
-            data-ui-state="empty"
-            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
-          >
-            暂未签发导入令牌
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                  <th className="px-3 py-2.5">名称</th>
-                  <th className="px-3 py-2.5">令牌前缀</th>
-                  <th className="px-3 py-2.5">默认可见范围</th>
-                  <th className="px-3 py-2.5">状态</th>
-                  <th className="px-3 py-2.5">最近使用</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleSettings.tokens.slice(0, 5).map((tok) => (
-                  <tr
-                    key={tok.id}
-                    className="border-b border-[var(--apple-glass-border)] last:border-b-0"
-                  >
-                    <td className="max-w-[260px] break-all px-3 py-3 font-medium text-[var(--apple-ink)] [overflow-wrap:anywhere]">
-                      {tok.name}
-                    </td>
-                    <td className="px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
-                      {tok.token_prefix}…
-                    </td>
-                    <td className="px-3 py-3">
-                      <span className={consoleBadgeClass("neutral")}>
-                        {visibilityLabelZh(tok.default_visibility)}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3">
-                      <span
-                        className={consoleBadgeClass(
-                          tok.status === "active"
-                            ? "green"
-                            : tok.status === "expired"
-                              ? "orange"
-                              : "red",
-                        )}
-                      >
-                        {tok.status === "active"
-                          ? "生效中"
-                          : tok.status === "expired"
-                            ? "已过期"
-                            : "已吊销"}
-                      </span>
-                    </td>
-                    <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
-                      {tok.last_used_at ? formatDateTime(tok.last_used_at) : "尚未使用"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </AppleCard>
-
       {governanceEnabled ? (
-        <>
-          <AppleCard data-testid="org-promotions-section">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span
-                  className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
-                >
-                  <Upload className="h-4 w-4" strokeWidth={1.8} />
-                </span>
-                <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-                  公开题库审核申请
-                </h2>
-                <span className={consoleBadgeClass("neutral")}>
-                  {visibleSettings?.promotions.length ?? 0} 条
-                </span>
-              </div>
-              <Link
-                href="/teach/problems"
-                className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
-              >
-                前往题库管理
-              </Link>
-            </div>
+        <AppleSegmentedControl
+          ariaLabel="题库管理"
+          layoutId="org-settings-problems"
+          className="max-sm:grid! max-sm:grid-cols-2 max-sm:rounded-2xl!"
+          options={[
+            { value: "tokens", label: `导入令牌 ${visibleSettings?.tokens.length ?? 0}` },
+            { value: "promotions", label: `公开题库审核 ${visibleSettings?.promotions.length ?? 0}` },
+            { value: "proposals", label: `修改建议 ${visibleSettings?.proposals.length ?? 0}` },
+            { value: "reports", label: `数据报错 ${visibleSettings?.reports.length ?? 0}` },
+          ]}
+          value={category}
+          onChange={setCategory}
+        />
+      ) : null}
 
-            {loading || !visibleSettings ? (
-              <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载审核申请...</div>
-            ) : visibleSettings.promotions.length === 0 ? (
-              <div
-                data-ui-state="empty"
-                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
-              >
-                暂无公开题库审核申请
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table
-                  className="w-full border-collapse text-left text-[13px]"
-                  data-testid="org-promotions-table"
-                >
-                  <thead>
-                    <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                      <th className="px-3 py-2.5">ID</th>
-                      <th className="px-3 py-2.5">题目</th>
-                      <th className="px-3 py-2.5">申请人</th>
-                      <th className="px-3 py-2.5">状态</th>
-                      <th className="px-3 py-2.5">备注</th>
-                      <th className="px-3 py-2.5">提交时间</th>
-                      <th className="px-3 py-2.5">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleSettings.promotions.map((req) => {
-                      const statusMeta = promotionStatusMetaZh(req.status);
-                      return (
-                        <tr
-                          key={req.id}
-                          data-testid={`org-promotion-row-${req.id}`}
-                          className="border-b border-[var(--apple-glass-border)] last:border-b-0"
-                        >
-                          <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
-                            #{req.id}
-                          </td>
-                          <td className="px-3 py-3">
-                            <Link
-                              href={`/problems/${req.problem_code}`}
-                              className={CONSOLE_LINK_CLASS}
-                            >
-                              <span className="font-mono">{req.problem_code}</span> ·{" "}
-                              {req.problem_title}
-                            </Link>
-                          </td>
-                          <td className="px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
-                            {req.requested_by_username ?? `#${req.requested_by}`}
-                          </td>
-                          <td className="px-3 py-3">
-                            <span className={consoleBadgeClass(statusMeta.tone)}>
-                              {statusMeta.label}
-                            </span>
-                          </td>
-                          <td className="px-3 py-3 text-[var(--apple-ink-secondary)]">
-                            {req.review_note ?? req.request_note ?? "—"}
-                          </td>
-                          <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
-                            {formatDateTime(req.created_at)}
-                          </td>
-                          <td className="px-3 py-3">
-                            {req.status === "pending" ? (
-                              <AppleButton
-                                variant="danger"
-                                size="sm"
-                                className={CONSOLE_DANGER_BTN_CLASS}
-                                disabled={governanceBusyKey === `promo:${req.id}`}
-                                data-testid={`org-withdraw-promotion-${req.id}`}
-                                onClick={() => void handleWithdrawPromotion(req)}
-                              >
-                                撤回
-                              </AppleButton>
-                            ) : (
-                              <span className="text-[var(--apple-ink-secondary)]">—</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </AppleCard>
-
-          <AppleCard data-testid="org-proposals-section">
-            <div className="mb-4 flex items-center gap-2.5">
+      {!governanceEnabled || category === "tokens" ? (
+        <AppleCard data-testid="org-settings-tokens-section">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
               <span
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
               >
-                <FileSearch className="h-4 w-4" strokeWidth={1.8} />
+                <KeyRound className="h-4 w-4" strokeWidth={1.8} />
               </span>
               <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-                公共题库修改建议
+                导入令牌
               </h2>
               <span className={consoleBadgeClass("neutral")}>
-                {visibleSettings?.proposals.length ?? 0} 条
+                {visibleSettings?.tokens.length ?? 0} 个
               </span>
             </div>
+            <Link
+              href="/org/import-tokens"
+              className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
+            >
+              管理导入令牌
+            </Link>
+          </div>
 
-            {loading || !visibleSettings ? (
-              <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载修改建议...</div>
-            ) : visibleSettings.proposals.length === 0 ? (
-              <div
-                data-ui-state="empty"
-                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
-              >
-                暂无公共题库修改建议
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table
-                  className="w-full border-collapse text-left text-[13px]"
-                  data-testid="org-proposals-table"
-                >
-                  <thead>
-                    <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                      <th className="px-3 py-2.5">ID</th>
-                      <th className="px-3 py-2.5">题目</th>
-                      <th className="px-3 py-2.5">类型</th>
-                      <th className="px-3 py-2.5">摘要</th>
-                      <th className="px-3 py-2.5">状态</th>
-                      <th className="px-3 py-2.5">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleSettings.proposals.map((prop) => {
-                      const statusMeta = proposalStatusMetaZh(prop.status);
-                      return (
-                        <tr
-                          key={prop.id}
-                          data-testid={`org-proposal-row-${prop.id}`}
-                          className="border-b border-[var(--apple-glass-border)] last:border-b-0"
+          {loading || !visibleSettings ? (
+            <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载导入令牌...</div>
+          ) : visibleSettings.tokens.length === 0 ? (
+            <div
+              data-ui-state="empty"
+              className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+            >
+              暂未签发导入令牌
+            </div>
+          ) : (
+            <div className="@container/records max-h-[56dvh] overflow-auto">
+              <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                    <th className="px-3 py-2.5">名称</th>
+                    <th className="px-3 py-2.5">令牌前缀</th>
+                    <th className="px-3 py-2.5">默认可见范围</th>
+                    <th className="px-3 py-2.5">状态</th>
+                    <th className="px-3 py-2.5">最近使用</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleSettings.tokens.slice(0, 5).map((tok) => (
+                    <tr
+                      key={tok.id}
+                      className="border-b border-[var(--apple-glass-border)] last:border-b-0"
+                    >
+                      <td data-cell="title" className="max-w-[260px] break-all px-3 py-3 font-medium text-[var(--apple-ink)] [overflow-wrap:anywhere]">
+                        {tok.name}
+                      </td>
+                      <td data-label="前缀" className="px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                        {tok.token_prefix}…
+                      </td>
+                      <td data-label="可见范围" className="px-3 py-3">
+                        <span className={consoleBadgeClass("neutral")}>
+                          {visibilityLabelZh(tok.default_visibility)}
+                        </span>
+                      </td>
+                      <td data-label="状态" className="px-3 py-3">
+                        <span
+                          className={consoleBadgeClass(
+                            tok.status === "active"
+                              ? "green"
+                              : tok.status === "expired"
+                                ? "orange"
+                                : "red",
+                          )}
                         >
-                          <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
-                            #{prop.id}
-                          </td>
-                          <td className="px-3 py-3 font-mono font-medium text-[var(--apple-ink)]">
-                            {prop.problem_code}
-                          </td>
-                          <td className="px-3 py-3">
-                            <span className={consoleBadgeClass("blue")}>
-                              {EDIT_PROPOSAL_TYPE_ZH[prop.proposal_type]}
+                          {tok.status === "active"
+                            ? "生效中"
+                            : tok.status === "expired"
+                              ? "已过期"
+                              : "已吊销"}
+                        </span>
+                      </td>
+                      <td data-label="最近使用" className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                        {tok.last_used_at ? formatDateTime(tok.last_used_at) : "尚未使用"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </AppleCard>
+      ) : null}
+
+      {governanceEnabled && category === "promotions" ? (
+        <AppleCard data-testid="org-promotions-section">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+              >
+                <Upload className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                公开题库审核申请
+              </h2>
+            </div>
+            <Link
+              href="/teach/problems"
+              className="inline-flex h-8 items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-tertiary)]"
+            >
+              前往题库管理
+            </Link>
+          </div>
+
+          {loading || !visibleSettings ? (
+            <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载审核申请...</div>
+          ) : visibleSettings.promotions.length === 0 ? (
+            <div
+              data-ui-state="empty"
+              className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+            >
+              暂无公开题库审核申请
+            </div>
+          ) : (
+            <div className="@container/records max-h-[56dvh] overflow-auto">
+              <table data-records="wide"
+                className="w-full border-collapse text-left text-[13px]"
+                data-testid="org-promotions-table"
+              >
+                <thead>
+                  <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                    <th className="px-3 py-2.5">ID</th>
+                    <th className="px-3 py-2.5">题目</th>
+                    <th className="px-3 py-2.5">申请人</th>
+                    <th className="px-3 py-2.5">状态</th>
+                    <th className="px-3 py-2.5">备注</th>
+                    <th className="px-3 py-2.5">提交时间</th>
+                    <th className="px-3 py-2.5">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleSettings.promotions.map((req) => {
+                    const statusMeta = promotionStatusMetaZh(req.status);
+                    return (
+                      <tr
+                        key={req.id}
+                        data-testid={`org-promotion-row-${req.id}`}
+                        className="border-b border-[var(--apple-glass-border)] last:border-b-0"
+                      >
+                        <td data-label="ID" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                          #{req.id}
+                        </td>
+                        <td data-cell="title" className="px-3 py-3">
+                          <Link
+                            href={`/problems/${req.problem_code}`}
+                            className={CONSOLE_LINK_CLASS}
+                          >
+                            <span className="font-mono">{req.problem_code}</span> ·{" "}
+                            {req.problem_title}
+                          </Link>
+                        </td>
+                        <td data-label="申请人" className="px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                          {req.requested_by_username ?? `#${req.requested_by}`}
+                        </td>
+                        <td data-label="状态" className="px-3 py-3">
+                          <span className={consoleBadgeClass(statusMeta.tone)}>
+                            {statusMeta.label}
+                          </span>
+                        </td>
+                        <td data-label="备注" className="px-3 py-3 text-[var(--apple-ink-secondary)]">
+                          {req.review_note ?? req.request_note ?? "—"}
+                        </td>
+                        <td data-label="提交时间" className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                          {formatDateTime(req.created_at)}
+                        </td>
+                        <td data-cell="actions" className="px-3 py-3">
+                          {req.status === "pending" ? (
+                            <AppleButton
+                              variant="danger"
+                              size="sm"
+                              className={CONSOLE_DANGER_BTN_CLASS}
+                              disabled={governanceBusyKey === `promo:${req.id}`}
+                              data-testid={`org-withdraw-promotion-${req.id}`}
+                              onClick={() => void handleWithdrawPromotion(req)}
+                            >
+                              撤回
+                            </AppleButton>
+                          ) : (
+                            <span className="text-[var(--apple-ink-secondary)]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </AppleCard>
+      ) : null}
+
+      {governanceEnabled && category === "proposals" ? (
+        <AppleCard data-testid="org-proposals-section">
+          <div className="mb-4 flex items-center gap-2.5">
+            <span
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.purple}`}
+            >
+              <FileSearch className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              公共题库修改建议
+            </h2>
+          </div>
+
+          {loading || !visibleSettings ? (
+            <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载修改建议...</div>
+          ) : visibleSettings.proposals.length === 0 ? (
+            <div
+              data-ui-state="empty"
+              className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+            >
+              暂无公共题库修改建议
+            </div>
+          ) : (
+            <div className="@container/records max-h-[56dvh] overflow-auto">
+              <table data-records="standard"
+                className="w-full border-collapse text-left text-[13px]"
+                data-testid="org-proposals-table"
+              >
+                <thead>
+                  <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                    <th className="px-3 py-2.5">ID</th>
+                    <th className="px-3 py-2.5">题目</th>
+                    <th className="px-3 py-2.5">类型</th>
+                    <th className="px-3 py-2.5">摘要</th>
+                    <th className="px-3 py-2.5">状态</th>
+                    <th className="px-3 py-2.5">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleSettings.proposals.map((prop) => {
+                    const statusMeta = proposalStatusMetaZh(prop.status);
+                    return (
+                      <tr
+                        key={prop.id}
+                        data-testid={`org-proposal-row-${prop.id}`}
+                        className="border-b border-[var(--apple-glass-border)] last:border-b-0"
+                      >
+                        <td data-label="ID" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                          #{prop.id}
+                        </td>
+                        <td data-cell="title" className="px-3 py-3 font-mono font-medium text-[var(--apple-ink)]">
+                          {prop.problem_code}
+                        </td>
+                        <td data-label="类型" className="px-3 py-3">
+                          <span className={consoleBadgeClass("blue")}>
+                            {EDIT_PROPOSAL_TYPE_ZH[prop.proposal_type]}
+                          </span>
+                        </td>
+                        <td data-label="摘要" className="px-3 py-3 text-[var(--apple-ink)]">{prop.summary}</td>
+                        <td data-label="状态" className="px-3 py-3">
+                          <span className={consoleBadgeClass(statusMeta.tone)}>
+                            {statusMeta.label}
+                          </span>
+                        </td>
+                        <td data-cell="actions" className="px-3 py-3">
+                          {prop.status === "pending" ? (
+                            <AppleButton
+                              variant="danger"
+                              size="sm"
+                              className={CONSOLE_DANGER_BTN_CLASS}
+                              disabled={governanceBusyKey === `prop:${prop.id}`}
+                              data-testid={`org-withdraw-proposal-${prop.id}`}
+                              onClick={() => void handleWithdrawProposal(prop)}
+                            >
+                              撤回
+                            </AppleButton>
+                          ) : (
+                            <span className="text-[12px] text-[var(--apple-ink-secondary)]">
+                              {prop.review_note ?? "—"}
                             </span>
-                          </td>
-                          <td className="px-3 py-3 text-[var(--apple-ink)]">{prop.summary}</td>
-                          <td className="px-3 py-3">
-                            <span className={consoleBadgeClass(statusMeta.tone)}>
-                              {statusMeta.label}
-                            </span>
-                          </td>
-                          <td className="px-3 py-3">
-                            {prop.status === "pending" ? (
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </AppleCard>
+      ) : null}
+
+      {governanceEnabled && category === "reports" ? (
+        <AppleCard data-testid="org-data-reports-section">
+          <div className="mb-4 flex items-center gap-2.5">
+            <span
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.orange}`}
+            >
+              <Flag className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+              机构数据报错
+            </h2>
+          </div>
+
+          {loading || !visibleSettings ? (
+            <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载数据报错...</div>
+          ) : visibleSettings.reports.length === 0 ? (
+            <div
+              data-ui-state="empty"
+              className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
+            >
+              暂无机构题目数据报错
+            </div>
+          ) : (
+            <div className="@container/records max-h-[56dvh] overflow-auto">
+              <table data-records="wide"
+                className="w-full border-collapse text-left text-[13px]"
+                data-testid="org-data-reports-table"
+              >
+                <thead>
+                  <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
+                    <th className="px-3 py-2.5">ID</th>
+                    <th className="px-3 py-2.5">题目</th>
+                    <th className="px-3 py-2.5">提交记录</th>
+                    <th className="px-3 py-2.5">原因</th>
+                    <th className="px-3 py-2.5">详情</th>
+                    <th className="px-3 py-2.5">状态</th>
+                    <th className="px-3 py-2.5">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleSettings.reports.map((rep) => {
+                    const statusMeta = reportStatusMetaZh(rep.status);
+                    return (
+                      <tr
+                        key={rep.id}
+                        data-testid={`org-report-row-${rep.id}`}
+                        className="border-b border-[var(--apple-glass-border)] last:border-b-0"
+                      >
+                        <td data-label="ID" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                          #{rep.id}
+                        </td>
+                        <td data-cell="title" className="px-3 py-3">
+                          <span className="font-mono font-medium text-[var(--apple-ink)]">
+                            {rep.problem_code}
+                          </span>{" "}
+                          <span className={consoleBadgeClass("neutral")}>
+                            {problemStatusLabelZh(rep.problem_status)}
+                          </span>
+                        </td>
+                        <td data-label="提交记录" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                          #{rep.submission_id}
+                        </td>
+                        <td data-label="原因" className="px-3 py-3">
+                          <span className={consoleBadgeClass("orange")}>
+                            {DATA_ISSUE_REASON_ZH[rep.reason_category]}
+                          </span>
+                        </td>
+                        <td data-label="详情" className="max-w-[260px] px-3 py-3 text-[var(--apple-ink)]">
+                          {rep.description}
+                        </td>
+                        <td data-label="状态" className="px-3 py-3">
+                          <span className={consoleBadgeClass(statusMeta.tone)}>
+                            {statusMeta.label}
+                          </span>
+                        </td>
+                        <td data-cell="actions" className="px-3 py-3">
+                          {rep.status === "open" ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <AppleButton
                                 variant="danger"
                                 size="sm"
                                 className={CONSOLE_DANGER_BTN_CLASS}
-                                disabled={governanceBusyKey === `prop:${prop.id}`}
-                                data-testid={`org-withdraw-proposal-${prop.id}`}
-                                onClick={() => void handleWithdrawProposal(prop)}
+                                disabled={governanceBusyKey === `rep:${rep.id}`}
+                                data-testid={`org-downgrade-report-${rep.id}`}
+                                onClick={() => void handleOrgReportTriage(rep, "downgrade")}
                               >
-                                撤回
+                                退回草稿
                               </AppleButton>
-                            ) : (
-                              <span className="text-[12px] text-[var(--apple-ink-secondary)]">
-                                {prop.review_note ?? "—"}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </AppleCard>
-
-          <AppleCard data-testid="org-data-reports-section">
-            <div className="mb-4 flex items-center gap-2.5">
-              <span
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.orange}`}
-              >
-                <Flag className="h-4 w-4" strokeWidth={1.8} />
-              </span>
-              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-                机构数据报错
-              </h2>
-              <span className={consoleBadgeClass("neutral")}>
-                {visibleSettings?.reports.length ?? 0} 条
-              </span>
+                              <AppleButton
+                                variant="primary"
+                                size="sm"
+                                disabled={governanceBusyKey === `rep:${rep.id}`}
+                                data-testid={`org-resolve-report-${rep.id}`}
+                                onClick={() => void handleOrgReportTriage(rep, "resolve")}
+                              >
+                                标记解决
+                              </AppleButton>
+                              <AppleButton
+                                variant="secondary"
+                                size="sm"
+                                disabled={governanceBusyKey === `rep:${rep.id}`}
+                                data-testid={`org-dismiss-report-${rep.id}`}
+                                onClick={() => void handleOrgReportTriage(rep, "dismiss")}
+                              >
+                                驳回
+                              </AppleButton>
+                            </div>
+                          ) : (
+                            <span className="text-[12px] text-[var(--apple-ink-secondary)]">
+                              {rep.resolution_note ?? "—"}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-
-            {loading || !visibleSettings ? (
-              <div className="text-[14px] text-[var(--apple-ink-secondary)]">正在加载数据报错...</div>
-            ) : visibleSettings.reports.length === 0 ? (
-              <div
-                data-ui-state="empty"
-                className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-center text-[14px] text-[var(--apple-ink-secondary)]"
-              >
-                暂无机构题目数据报错
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table
-                  className="w-full border-collapse text-left text-[13px]"
-                  data-testid="org-data-reports-table"
-                >
-                  <thead>
-                    <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                      <th className="px-3 py-2.5">ID</th>
-                      <th className="px-3 py-2.5">题目</th>
-                      <th className="px-3 py-2.5">提交记录</th>
-                      <th className="px-3 py-2.5">原因</th>
-                      <th className="px-3 py-2.5">详情</th>
-                      <th className="px-3 py-2.5">状态</th>
-                      <th className="px-3 py-2.5">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleSettings.reports.map((rep) => {
-                      const statusMeta = reportStatusMetaZh(rep.status);
-                      return (
-                        <tr
-                          key={rep.id}
-                          data-testid={`org-report-row-${rep.id}`}
-                          className="border-b border-[var(--apple-glass-border)] last:border-b-0"
-                        >
-                          <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
-                            #{rep.id}
-                          </td>
-                          <td className="px-3 py-3">
-                            <span className="font-mono font-medium text-[var(--apple-ink)]">
-                              {rep.problem_code}
-                            </span>{" "}
-                            <span className={consoleBadgeClass("neutral")}>
-                              {problemStatusLabelZh(rep.problem_status)}
-                            </span>
-                          </td>
-                          <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
-                            #{rep.submission_id}
-                          </td>
-                          <td className="px-3 py-3">
-                            <span className={consoleBadgeClass("orange")}>
-                              {DATA_ISSUE_REASON_ZH[rep.reason_category]}
-                            </span>
-                          </td>
-                          <td className="max-w-[260px] px-3 py-3 text-[var(--apple-ink)]">
-                            {rep.description}
-                          </td>
-                          <td className="px-3 py-3">
-                            <span className={consoleBadgeClass(statusMeta.tone)}>
-                              {statusMeta.label}
-                            </span>
-                          </td>
-                          <td className="px-3 py-3">
-                            {rep.status === "open" ? (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <AppleButton
-                                  variant="danger"
-                                  size="sm"
-                                  className={CONSOLE_DANGER_BTN_CLASS}
-                                  disabled={governanceBusyKey === `rep:${rep.id}`}
-                                  data-testid={`org-downgrade-report-${rep.id}`}
-                                  onClick={() => void handleOrgReportTriage(rep, "downgrade")}
-                                >
-                                  退回草稿
-                                </AppleButton>
-                                <AppleButton
-                                  variant="primary"
-                                  size="sm"
-                                  disabled={governanceBusyKey === `rep:${rep.id}`}
-                                  data-testid={`org-resolve-report-${rep.id}`}
-                                  onClick={() => void handleOrgReportTriage(rep, "resolve")}
-                                >
-                                  标记解决
-                                </AppleButton>
-                                <AppleButton
-                                  variant="secondary"
-                                  size="sm"
-                                  disabled={governanceBusyKey === `rep:${rep.id}`}
-                                  data-testid={`org-dismiss-report-${rep.id}`}
-                                  onClick={() => void handleOrgReportTriage(rep, "dismiss")}
-                                >
-                                  驳回
-                                </AppleButton>
-                              </div>
-                            ) : (
-                              <span className="text-[12px] text-[var(--apple-ink-secondary)]">
-                                {rep.resolution_note ?? "—"}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </AppleCard>
-        </>
+          )}
+        </AppleCard>
       ) : null}
 
-      <AppleCard data-testid="org-audit-logs-section">
+      <AppleCard id="org-audit" data-testid="org-audit-logs-section" className="scroll-mt-20">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span
@@ -1340,7 +1339,7 @@ export function OrgSettingsView() {
         </div>
 
         <form
-          className="mb-4 grid grid-cols-1 items-end gap-3 md:grid-cols-3"
+          className="mb-4 grid grid-cols-1 items-end gap-3 md:grid-cols-[1fr_1fr_auto]"
           onSubmit={handleAuditFilterSubmit}
         >
           <div className="space-y-1.5">
@@ -1403,86 +1402,7 @@ export function OrgSettingsView() {
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <table
-                className="w-full border-collapse text-left text-[13px]"
-                data-testid="org-audit-logs-table"
-              >
-                <thead>
-                  <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                    <th className="px-3 py-2.5 whitespace-nowrap">时间</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">操作者</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">操作</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">目标</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">详情摘要</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">来源 IP</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleAudit.items.map((row) => (
-                    <tr
-                      key={row.id}
-                      data-testid={`org-audit-row-${row.id}`}
-                      className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
-                    >
-                      <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
-                        {formatDateTime(row.created_at)}
-                      </td>
-                      <td className="px-3 py-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-[var(--apple-ink)]">
-                            {row.actor_username ?? `#${row.actor_user_id}`}
-                          </span>
-                          <span
-                            className={consoleBadgeClass(
-                              row.actor_role === "super_admin" ? "orange" : "neutral",
-                            )}
-                          >
-                            {actorRoleLabelZh(row.actor_role)}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 font-mono text-[12px] text-[var(--apple-ink)]">
-                        {row.action}
-                      </td>
-                      <td className="px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
-                        {row.target_type
-                          ? `${row.target_type}${row.target_id ? `:${row.target_id}` : ""}`
-                          : "—"}
-                      </td>
-                      <td
-                        title={JSON.stringify(row.summary_json)}
-                        className="max-w-[320px] px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]"
-                      >
-                        {row.summary_json &&
-                        typeof row.summary_json === "object" &&
-                        !Array.isArray(row.summary_json) &&
-                        Object.keys(row.summary_json).length > 0 ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {Object.entries(row.summary_json).map(([k, v]) => (
-                              <span
-                                key={k}
-                                className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-1.5 py-0.5 font-mono text-[11.5px]"
-                              >
-                                <span className="text-[var(--apple-ink-secondary)]">{k}:</span>
-                                <span className="truncate text-[var(--apple-ink)]">
-                                  {typeof v === "string" ? v : JSON.stringify(v)}
-                                </span>
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="font-mono">{JSON.stringify(row.summary_json)}</span>
-                        )}
-                      </td>
-                      <td className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
-                        {row.ip_address ?? "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <AuditLogTable items={visibleAudit.items} mode="org" />
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <span className="apple-tabular text-[13px] text-[var(--apple-ink-secondary)]">

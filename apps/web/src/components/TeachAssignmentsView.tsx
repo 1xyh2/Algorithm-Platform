@@ -9,8 +9,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useActingOrg } from "@/components/AppShell";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { TeachContestsPanel } from "@/components/TeachContestsPanel";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
-import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { AppleBadge, AppleButton, AppleCard, AppleSegmentedControl } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   fetchProblems,
   fetchTeachClasses,
@@ -78,6 +78,9 @@ export function TeachAssignmentsView() {
   const [statusFilter, setStatusFilter] = useState<AssignmentStatus | "">("");
   const [classFilter, setClassFilter] = useState<string>("");
 
+  const [showContestForm, setShowContestForm] = useState(
+    initialTab === "contests" && initialCreate,
+  );
   const [showCreateForm, setShowCreateForm] = useState(
     initialTab === "assignments" && initialCreate,
   );
@@ -150,6 +153,7 @@ export function TeachAssignmentsView() {
     const createParam = searchParams.get("create") === "1";
     if (tabParam === "contests") {
       setSectionTab("contests");
+      if (createParam) setShowContestForm(true);
     } else if (tabParam === "assignments" || createParam) {
       setSectionTab("assignments");
       if (createParam) {
@@ -288,6 +292,9 @@ export function TeachAssignmentsView() {
     );
   });
 
+  const isContest = sectionTab === "contests";
+  const creating = isContest ? showContestForm : showCreateForm;
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 10 }}
@@ -296,75 +303,39 @@ export function TeachAssignmentsView() {
       className="space-y-5"
       data-testid="teach-assignments-view"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="作业与比赛切换"
-          className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 className="apple-display sr-only mr-auto text-[28px] font-semibold text-[var(--apple-ink)] md:not-sr-only md:mr-auto">
+          作业与比赛
+        </h1>
+        <AppleSegmentedControl
+          ariaLabel="作业与比赛切换"
+          layoutId="teach-assignments-section-tabs"
+          options={[
+            { value: "assignments", label: "作业管理", testId: "teach-tab-assignments" },
+            { value: "contests", label: "比赛管理", testId: "teach-tab-contests" },
+          ]}
+          value={sectionTab}
+          onChange={setSectionTab}
+        />
+        <AppleButton
+          variant={creating ? "secondary" : "primary"}
+          className="ml-auto md:ml-0"
+          data-testid={isContest ? "contest-create-toggle-btn" : "assignment-create-toggle-btn"}
+          aria-expanded={creating}
+          onClick={() => isContest ? setShowContestForm(!creating) : setShowCreateForm(!creating)}
         >
-          {(
-            [
-              { value: "assignments", label: "作业管理", testId: "teach-tab-assignments" },
-              { value: "contests", label: "比赛管理", testId: "teach-tab-contests" },
-            ] as const
-          ).map((tab) => {
-            const active = sectionTab === tab.value;
-            return (
-              <button
-                key={tab.value}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={tab.testId}
-                onClick={() => setSectionTab(tab.value)}
-                className={`relative z-10 cursor-pointer rounded-full px-4 py-1.5 text-[13.5px] font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? "text-[var(--apple-ink)]"
-                    : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"
-                }`}
-              >
-                {active ? (
-                  <motion.span
-                    layoutId="teach-assignments-section-tabs"
-                    transition={APPLE_SPRING_SNAPPY}
-                    className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
-                  />
-                ) : null}
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+          {creating ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+          <span>{creating ? "取消新建" : isContest ? "新建比赛" : "新建作业"}</span>
+        </AppleButton>
       </div>
 
-      {sectionTab === "contests" ? (
-        <TeachContestsPanel initialOpenCreate={initialTab === "contests" && initialCreate} />
+      {isContest ? (
+        <TeachContestsPanel
+          showCreateForm={showContestForm}
+          onCreate={() => setShowContestForm(true)}
+        />
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
-              作业管理
-            </h1>
-            <AppleButton
-              variant={showCreateForm ? "secondary" : "primary"}
-              size="md"
-              data-testid="assignment-create-toggle-btn"
-              onClick={() => setShowCreateForm((prev) => !prev)}
-            >
-              {showCreateForm ? (
-                <>
-                  <X className="h-4 w-4" strokeWidth={1.8} />
-                  <span>取消新建</span>
-                </>
-              ) : (
-                <>
-                  <Plus className="h-4 w-4" strokeWidth={1.8} />
-                  <span>新建作业</span>
-                </>
-              )}
-            </AppleButton>
-          </div>
-
           {error ? (
             <div
               role="alert"
@@ -699,8 +670,8 @@ export function TeachAssignmentsView() {
                 </AppleButton>
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                <table className="w-full min-w-[840px] border-collapse text-left text-[13.5px]">
+              <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                <table data-records="standard" className="w-full min-w-[840px] border-collapse text-left text-[13.5px]">
                   <thead>
                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                       <th className="whitespace-nowrap px-4 py-2.5">作业标题</th>
@@ -720,7 +691,7 @@ export function TeachAssignmentsView() {
                           data-testid={`teach-assignment-row-${asgn.id}`}
                           className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                         >
-                          <td className="px-4 py-3">
+                          <td data-cell="title" className="px-4 py-3">
                             <Link
                               href={`/teach/assignments/${asgn.id}`}
                               data-testid={`open-assignment-${asgn.id}`}
@@ -738,7 +709,7 @@ export function TeachAssignmentsView() {
                           <td className="px-4 py-3">
                             <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
                           </td>
-                          <td className="px-4 py-3">
+                          <td data-label="截止时间" className="px-4 py-3">
                             <div className="apple-tabular font-mono text-[12.5px] text-[var(--apple-ink)]">
                               {formatDueAtZh(asgn.due_at, tz)}
                             </div>
@@ -748,10 +719,10 @@ export function TeachAssignmentsView() {
                               </AppleBadge>
                             </div>
                           </td>
-                          <td className="apple-tabular px-4 py-3 font-mono font-medium">
+                          <td data-label="题目数" className="apple-tabular px-4 py-3 font-mono font-medium">
                             {asgn.problem_count}
                           </td>
-                          <td className="px-4 py-3">
+                          <td data-label="布置范围" className="px-4 py-3">
                             <div className="text-[13px] text-[var(--apple-ink)]">
                               {asgn.target_classes.length > 0
                                 ? asgn.target_classes.map((c) => c.class_name).join("、")
@@ -767,7 +738,7 @@ export function TeachAssignmentsView() {
                               共 {asgn.resolved_student_count} 名在读学生
                             </div>
                           </td>
-                          <td className="min-w-[230px] whitespace-nowrap px-4 py-3">
+                          <td data-cell="actions" className="min-w-[230px] whitespace-nowrap px-4 py-3">
                             <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                               <Link
                                 href={`/teach/assignments/${asgn.id}`}

@@ -9,7 +9,6 @@ import {
   FilePenLine,
   Trophy,
   UserCheck,
-  Users,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -18,6 +17,7 @@ import { useActingOrg } from "@/components/AppShell";
 import { HomeActivityCards } from "@/components/HomeActivityCards";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { AppleBadge, AppleCard } from "@/components/ui/ApplePrimitives";
+import { Metric, OverviewMetrics } from "@/components/ui/OverviewMetrics";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import { getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import { fetchTeachHome } from "@/lib/attendance-api";
@@ -30,7 +30,6 @@ import {
 import { formatAssignmentTimestamp, formatCompletionPercent } from "@/lib/assignment-domain";
 import { SCORING_MODE_META, type ContestScoringMode } from "@/lib/contest-domain";
 import { isFeatureEnabled } from "@/lib/feature-flags";
-import { ROLE_LABELS_ZH } from "@/lib/navigation-spaces";
 import { computeProgressBarPercent } from "@/lib/profile-domain";
 
 interface LoadedTeachHomeState {
@@ -183,7 +182,7 @@ export function TeachHomeView() {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={APPLE_SPRING_DEFAULT}
-      className="min-w-0 max-w-full space-y-5"
+      className="min-w-0 max-w-full @container/records space-y-5"
     >
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-4">
         <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
@@ -242,22 +241,6 @@ export function TeachHomeView() {
                 </Link>
               </>
             ) : null}
-
-            <Link
-              href="/teach/classes"
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
-            >
-              <Users className="h-4 w-4" strokeWidth={1.8} />
-              <span>班级</span>
-            </Link>
-
-            <Link
-              href="/teach/problems"
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3.5 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
-            >
-              <BookOpen className="h-4 w-4" strokeWidth={1.8} />
-              <span>题库管理</span>
-            </Link>
           </div>
         ) : null}
       </div>
@@ -280,100 +263,37 @@ export function TeachHomeView() {
         </div>
       ) : current ? (
         <>
-          <div className="grid min-w-0 max-w-full grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <AppleCard className="min-w-0 max-w-full">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
-                  当前机构
-                </span>
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
-                  <Building2 className="h-4 w-4" strokeWidth={1.8} />
-                </span>
-              </div>
-              <div className="truncate text-[20px] font-semibold text-[var(--apple-ink)]">
-                {current.organization.name}
-              </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                <AppleBadge tone="blue">{ROLE_LABELS_ZH[current.actor_role]}</AppleBadge>
-                <span className="apple-tabular font-mono text-[12px] text-[var(--apple-ink-secondary)]">
-                  {current.today_local_date}
-                </span>
-              </div>
-            </AppleCard>
-
-            <AppleCard data-testid="teach-today-attendance-card" className="min-w-0 max-w-full">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
-                  今日课堂点名
-                </span>
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
-                  <UserCheck className="h-4 w-4" strokeWidth={1.8} />
-                </span>
-              </div>
-              <div className="apple-tabular text-[28px] font-semibold leading-tight text-[var(--apple-ink)]">
-                {formatAttendanceRate(current.today_attendance.attendance_rate)}
-              </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                <AppleBadge tone={current.today_attendance.open_sessions > 0 ? "green" : "neutral"}>
-                  {current.today_attendance.sessions_today} 场 ·{" "}
-                  {current.today_attendance.open_sessions} 进行中
-                </AppleBadge>
-                <span
-                  data-ui-meta
-                  className="apple-tabular text-[12px] text-[var(--apple-ink-secondary)]"
-                >
-                  到 {current.today_attendance.present_count} / 迟{" "}
-                  {current.today_attendance.late_count} / 假{" "}
-                  {current.today_attendance.excused_count} / 缺{" "}
-                  {current.today_attendance.absent_count}
-                </span>
-              </div>
-            </AppleCard>
-
-            <AppleCard className="min-w-0 max-w-full">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
-                  待完善题目
-                </span>
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]">
-                  <FilePenLine className="h-4 w-4" strokeWidth={1.8} />
-                </span>
-              </div>
-              <div className="apple-tabular text-[28px] font-semibold leading-tight text-[var(--apple-ink)]">
-                {current.problem_queue.draft_count}
-              </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                <AppleBadge
-                  tone={current.problem_queue.missing_test_data_count > 0 ? "orange" : "neutral"}
-                >
-                  缺测试数据包 {current.problem_queue.missing_test_data_count}
-                </AppleBadge>
-              </div>
-            </AppleCard>
-
-            <AppleCard className="min-w-0 max-w-full">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
-                  待关注学生
-                </span>
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-red-soft)] text-[var(--apple-red)]">
-                  <AlertTriangle className="h-4 w-4" strokeWidth={1.8} />
-                </span>
-              </div>
-              <div className="apple-tabular text-[28px] font-semibold leading-tight text-[var(--apple-ink)]">
-                {current.students_needing_attention.length}
-              </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                <AppleBadge
-                  tone={current.students_needing_attention.length > 0 ? "red" : "green"}
-                >
-                  {current.students_needing_attention.length > 0 ? "需跟进" : "状态良好"}
-                </AppleBadge>
-              </div>
-            </AppleCard>
-          </div>
-
-          <HomeActivityCards key={scopeKey} classId={selectedClassId} />
+          <OverviewMetrics>
+            <Metric
+              icon={Building2}
+              label="当前机构"
+              value={<span className="text-[18px]">{current.organization.name}</span>}
+            >
+              {current.today_local_date}
+            </Metric>
+            <Metric
+              data-testid="teach-today-attendance-card"
+              icon={UserCheck}
+              label="今日课堂点名"
+              value={formatAttendanceRate(current.today_attendance.attendance_rate)}
+            >
+              <span>{current.today_attendance.sessions_today} 场 · {current.today_attendance.open_sessions} 进行中</span>
+              <span>
+                到 {current.today_attendance.present_count} / 迟 {current.today_attendance.late_count} / 假{" "}
+                {current.today_attendance.excused_count} / 缺 {current.today_attendance.absent_count}
+              </span>
+            </Metric>
+            <Metric icon={FilePenLine} label="待完善题目" value={current.problem_queue.draft_count}>
+              <Link href="/teach/problems" className="hover:text-[var(--apple-blue)] hover:underline">
+                缺测试数据包 {current.problem_queue.missing_test_data_count}
+              </Link>
+            </Metric>
+            <Metric icon={AlertTriangle} label="待关注学生" value={current.students_needing_attention.length}>
+              <AppleBadge tone={current.students_needing_attention.length > 0 ? "red" : "green"}>
+                {current.students_needing_attention.length > 0 ? "需跟进" : "状态良好"}
+              </AppleBadge>
+            </Metric>
+          </OverviewMetrics>
 
           {isFeatureEnabled("assignmentsAndContests") ? (
             <div className="grid min-w-0 max-w-full grid-cols-1 gap-5 xl:grid-cols-12">
@@ -413,7 +333,7 @@ export function TeachHomeView() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full border-collapse text-left text-[13px]">
+                    <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                       <thead>
                         <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-medium text-[var(--apple-ink-secondary)]">
                           <th className="pb-2.5 pr-3 font-medium">作业</th>
@@ -428,7 +348,7 @@ export function TeachHomeView() {
                             key={asgn.assignment_id}
                             data-testid={`teach-assignment-row-${asgn.assignment_id}`}
                           >
-                            <td className="py-3 pr-3 align-top">
+                            <td data-cell="title" className="py-3 pr-3 align-top">
                               <Link
                                 href="/teach/assignments"
                                 className="font-semibold text-[var(--apple-ink)] hover:text-[var(--apple-blue)]"
@@ -442,7 +362,7 @@ export function TeachHomeView() {
                                 </AppleBadge>
                               </div>
                             </td>
-                            <td className="apple-tabular py-3 pr-3 align-top font-mono text-[12px] whitespace-nowrap text-[var(--apple-ink-secondary)]">
+                            <td data-label="截止时间" className="apple-tabular py-3 pr-3 align-top font-mono text-[12px] whitespace-nowrap text-[var(--apple-ink-secondary)]">
                               {asgn.due_at
                                 ? formatAssignmentTimestamp(
                                     asgn.due_at,
@@ -450,10 +370,10 @@ export function TeachHomeView() {
                                   )
                                 : "无截止时间"}
                             </td>
-                            <td className="apple-tabular py-3 pr-3 align-top font-mono text-[var(--apple-ink)]">
+                            <td data-label="人数" className="apple-tabular py-3 pr-3 align-top font-mono text-[var(--apple-ink)]">
                               {asgn.target_student_count}
                             </td>
-                            <td className="min-w-[120px] py-3 align-top">
+                            <td data-label="平均完成率" className="min-w-[120px] py-3 align-top">
                               <div className="apple-tabular font-mono text-[12px] font-medium text-[var(--apple-ink)]">
                                 {formatCompletionPercent(asgn.avg_completion_rate)}
                               </div>
@@ -510,7 +430,7 @@ export function TeachHomeView() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full border-collapse text-left text-[13px]">
+                    <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                       <thead>
                         <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-medium text-[var(--apple-ink-secondary)]">
                           <th className="pb-2.5 pr-3 font-medium">比赛</th>
@@ -529,7 +449,7 @@ export function TeachHomeView() {
                               key={contest.contest_id}
                               data-testid={`teach-contest-row-${contest.contest_id}`}
                             >
-                              <td className="py-3 pr-3 align-top">
+                              <td data-cell="title" className="py-3 pr-3 align-top">
                                 <Link
                                   href="/teach/assignments?tab=contests"
                                   className="font-semibold text-[var(--apple-ink)] hover:text-[var(--apple-blue)]"
@@ -547,7 +467,7 @@ export function TeachHomeView() {
                                   ) : null}
                                 </div>
                               </td>
-                              <td className="py-3 pr-3 align-top whitespace-nowrap">
+                              <td data-label="状态" className="py-3 pr-3 align-top whitespace-nowrap">
                                 <AppleBadge tone={isRunning ? "green" : "blue"}>
                                   {isRunning ? "进行中" : "即将开始"}
                                 </AppleBadge>
@@ -561,10 +481,10 @@ export function TeachHomeView() {
                                   )}
                                 </div>
                               </td>
-                              <td className="apple-tabular py-3 pr-3 align-top font-mono text-[var(--apple-ink)]">
+                              <td data-label="参赛" className="apple-tabular py-3 pr-3 align-top font-mono text-[var(--apple-ink)]">
                                 {contest.participant_count}
                               </td>
-                              <td className="apple-tabular py-3 align-top font-mono">
+                              <td data-label="告警" className="apple-tabular py-3 align-top font-mono">
                                 {contest.unacknowledged_alert_count > 0 ? (
                                   <AppleBadge
                                     tone="red"
@@ -619,7 +539,7 @@ export function TeachHomeView() {
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-[13px]">
+                  <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-medium text-[var(--apple-ink-secondary)]">
                         <th className="pb-2.5 pr-3 font-medium">学生</th>
@@ -634,7 +554,7 @@ export function TeachHomeView() {
                           key={`${student.student_id}-${student.class_id}`}
                           data-testid={`attention-student-${student.username}`}
                         >
-                          <td className="py-3 pr-3 align-top">
+                          <td data-cell="title" className="py-3 pr-3 align-top">
                             <Link
                               href={`/profile/${encodeURIComponent(student.username)}`}
                               className="font-semibold text-[var(--apple-ink)] hover:text-[var(--apple-blue)]"
@@ -648,13 +568,13 @@ export function TeachHomeView() {
                               {student.username}
                             </div>
                           </td>
-                          <td className="py-3 pr-3 align-top break-words text-[var(--apple-ink)]">
+                          <td data-label="班级" className="py-3 pr-3 align-top break-words text-[var(--apple-ink)]">
                             {student.class_name}
                           </td>
-                          <td className="apple-tabular py-3 pr-3 align-top font-mono text-[var(--apple-ink)]">
+                          <td data-label="近7日提交" className="apple-tabular py-3 pr-3 align-top font-mono text-[var(--apple-ink)]">
                             {student.recent_submissions_7d}
                           </td>
-                          <td className="py-3 align-top">
+                          <td data-label="信号" className="py-3 align-top">
                             <div className="flex flex-wrap gap-1.5">
                               {student.absent_latest_closed_session ? (
                                 <AppleBadge tone="red">最近缺勤</AppleBadge>
@@ -708,8 +628,8 @@ export function TeachHomeView() {
                     暂无草稿或缺测试数据包的题目
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full border-collapse text-left text-[13px]">
+                  <div className="@container/records overflow-x-auto">
+                    <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                       <thead>
                         <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-medium text-[var(--apple-ink-secondary)]">
                           <th className="pb-2.5 pr-3 font-medium">题号</th>
@@ -730,7 +650,7 @@ export function TeachHomeView() {
                                   {prob.problem_code}
                                 </Link>
                               </td>
-                              <td className="py-3 pr-3 align-top text-[var(--apple-ink)]">
+                              <td data-cell="title" className="py-3 pr-3 align-top text-[var(--apple-ink)]">
                                 {prob.title}
                               </td>
                               <td className="py-3 align-top">
@@ -777,7 +697,7 @@ export function TeachHomeView() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full border-collapse text-left text-[13px]">
+                    <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                       <thead>
                         <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-medium text-[var(--apple-ink-secondary)]">
                           <th className="pb-2.5 pr-3 font-medium">班级</th>
@@ -794,7 +714,7 @@ export function TeachHomeView() {
                           );
                           return (
                             <tr key={sess.id}>
-                              <td className="py-3 pr-3 align-top">
+                              <td data-cell="title" className="py-3 pr-3 align-top">
                                 <div className="break-words font-semibold text-[var(--apple-ink)]">
                                   {sess.class_name}
                                 </div>
@@ -807,13 +727,13 @@ export function TeachHomeView() {
                                   </div>
                                 ) : null}
                               </td>
-                              <td className="apple-tabular py-3 pr-3 align-top font-mono text-[12px] whitespace-nowrap text-[var(--apple-ink-secondary)]">
+                              <td data-label="发起时间" className="apple-tabular py-3 pr-3 align-top font-mono text-[12px] whitespace-nowrap text-[var(--apple-ink-secondary)]">
                                 {formatUtcTimestamp(sess.opens_at, current.organization.timezone)}
                               </td>
-                              <td className="py-3 pr-3 align-top whitespace-nowrap">
+                              <td data-label="状态" className="py-3 pr-3 align-top whitespace-nowrap">
                                 <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
                               </td>
-                              <td className="apple-tabular py-3 align-top font-mono whitespace-nowrap text-[var(--apple-ink)]">
+                              <td data-label="出勤" className="apple-tabular py-3 align-top font-mono whitespace-nowrap text-[var(--apple-ink)]">
                                 {sess.present_count + sess.late_count}/{sess.total_students}
                               </td>
                             </tr>
@@ -826,6 +746,8 @@ export function TeachHomeView() {
               </AppleCard>
             </div>
           </div>
+
+          <HomeActivityCards key={scopeKey} classId={selectedClassId} />
         </>
       ) : (
         <AppleCard

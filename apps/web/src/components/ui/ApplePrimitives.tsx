@@ -1,6 +1,6 @@
 "use client";
 
-import { Upload } from "lucide-react";
+import { ChevronDown, SlidersHorizontal, Upload } from "lucide-react";
 import { motion } from "motion/react";
 import type { ChangeEvent, ReactNode, Ref } from "react";
 
@@ -21,6 +21,8 @@ interface AppleButtonProps {
   onClick?: () => void;
   "data-testid"?: string;
   "aria-label"?: string;
+  "aria-expanded"?: boolean;
+  "aria-controls"?: string;
 }
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
@@ -35,7 +37,7 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  sm: "h-8 px-3 text-[13px] rounded-full gap-1.5",
+  sm: "h-9 px-3 text-[13px] rounded-xl gap-1.5",
   md: "h-10 px-4 text-[14px] rounded-xl gap-2",
   lg: "h-12 px-5 text-[15px] rounded-2xl gap-2",
 };
@@ -51,6 +53,8 @@ export function AppleButton({
   onClick,
   "data-testid": dataTestId,
   "aria-label": ariaLabel,
+  "aria-expanded": expanded,
+  "aria-controls": controls,
 }: AppleButtonProps) {
   return (
     <motion.button
@@ -61,10 +65,35 @@ export function AppleButton({
       transition={APPLE_SPRING_SNAPPY}
       data-testid={dataTestId}
       aria-label={ariaLabel}
+      aria-expanded={expanded}
+      aria-controls={controls}
       className={`inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap font-medium transition-colors select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--apple-blue)] disabled:cursor-not-allowed disabled:opacity-50 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${fullWidth ? "w-full" : ""} ${className}`}
     >
       {children}
     </motion.button>
+  );
+}
+
+export function FilterToggle({
+  expanded,
+  "aria-controls": controls,
+  count,
+  onToggle,
+}: {
+  expanded: boolean;
+  "aria-controls": string;
+  count: number;
+  onToggle: () => void;
+}) {
+  return (
+    <AppleButton aria-expanded={expanded} aria-controls={controls} onClick={onToggle}>
+      <SlidersHorizontal className="h-4 w-4" aria-hidden />
+      筛选{count > 0 ? `（${count}）` : ""}
+      <ChevronDown
+        aria-hidden
+        className={`h-4 w-4 motion-safe:transition-transform ${expanded ? "rotate-180" : ""}`}
+      />
+    </AppleButton>
   );
 }
 
@@ -92,12 +121,14 @@ export function AppleBadge({
 }
 
 export function AppleCard({
+  id,
   children,
   variant = "elevated",
   className = "",
   "data-testid": dataTestId,
 }: {
   children: ReactNode;
+  id?: string;
   variant?: "elevated" | "glass" | "recessed";
   className?: string;
   "data-testid"?: string;
@@ -110,13 +141,14 @@ export function AppleCard({
         : "bg-[var(--apple-surface)] border border-[var(--apple-glass-border)] shadow-[var(--apple-shadow-card)]";
 
   return (
-    <section data-testid={dataTestId} className={`min-w-0 rounded-[22px] p-5 ${surface} ${className}`}>
+    <section id={id} data-testid={dataTestId} className={`min-w-0 rounded-[18px] p-4 sm:p-5 ${surface} ${className}`}>
       {children}
     </section>
   );
 }
 
 export interface SegmentedOption<T extends string> {
+  testId?: string;
   value: T;
   label: string;
 }
@@ -128,6 +160,7 @@ export function AppleSegmentedControl<T extends string>({
   layoutId,
   className = "",
   ariaLabel,
+  manualActivation = false,
 }: {
   options: readonly SegmentedOption<T>[];
   value: T;
@@ -135,14 +168,15 @@ export function AppleSegmentedControl<T extends string>({
   layoutId: string;
   className?: string;
   ariaLabel?: string;
+  manualActivation?: boolean;
 }) {
   return (
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`inline-flex items-center rounded-full bg-[var(--apple-surface-secondary)] p-1 border border-[var(--apple-glass-border)] ${className}`}
+      className={`inline-flex max-w-full items-center overflow-x-auto rounded-full bg-[var(--apple-surface-secondary)] p-1 border border-[var(--apple-glass-border)] ${className}`}
     >
-      {options.map((opt) => {
+      {options.map((opt, index) => {
         const active = opt.value === value;
         return (
           <button
@@ -150,8 +184,23 @@ export function AppleSegmentedControl<T extends string>({
             type="button"
             role="tab"
             aria-selected={active}
+            data-testid={opt.testId}
+            tabIndex={active ? 0 : -1}
+            onKeyDown={(event) => {
+              const last = options.length - 1;
+              const next =
+                event.key === "ArrowRight" ? (index + 1) % options.length :
+                event.key === "ArrowLeft" ? (index + last) % options.length :
+                event.key === "Home" ? 0 :
+                event.key === "End" ? last : null;
+              if (next === null) return;
+              event.preventDefault();
+              const tabs = event.currentTarget.parentElement?.querySelectorAll("button");
+              tabs?.[next]?.focus();
+              if (!manualActivation) onChange(options[next].value);
+            }}
             onClick={() => onChange(opt.value)}
-            className={`relative z-10 cursor-pointer rounded-full px-3 py-1 text-[13px] font-medium transition-colors whitespace-nowrap ${
+            className={`relative z-10 shrink-0 cursor-pointer rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
               active
                 ? "text-[var(--apple-ink)]"
                 : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"

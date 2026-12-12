@@ -687,7 +687,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
         </div>
 
         {activeTab === "matrix" ? (
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
             <select
               id="matrix-class-filter"
               aria-label="按班级筛选矩阵"
@@ -698,7 +698,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                 void loadMatrixOnly(nextVal);
               }}
               data-testid="matrix-class-filter"
-              className="h-9 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
+              className="h-9 min-w-0 max-w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13.5px] text-[var(--apple-ink)] outline-none focus:border-[var(--apple-blue)]"
             >
               <option value="">全部目标学生</option>
               {(matrix?.available_classes ?? detail.targets.classes).map((cls) => (
@@ -723,38 +723,38 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
 
       {activeTab === "matrix" ? (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <AppleCard>
-              <div className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+          <AppleCard className="grid grid-cols-3 divide-x divide-[var(--apple-glass-border)] text-center">
+            <div className="min-w-0 px-1">
+              <div className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
                 目标学生数
               </div>
               <div
-                className="apple-tabular mt-1.5 font-mono text-[28px] font-semibold text-[var(--apple-ink)]"
+                className="apple-tabular mt-1.5 font-mono text-[19px] sm:text-[26px] font-semibold text-[var(--apple-ink)]"
                 data-testid="matrix-total-students"
               >
                 {matrix?.summary.total_students ?? 0}
               </div>
-            </AppleCard>
-            <AppleCard>
-              <div className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+            </div>
+            <div className="min-w-0 px-1">
+              <div className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
                 题目数量
               </div>
-              <div className="apple-tabular mt-1.5 font-mono text-[28px] font-semibold text-[var(--apple-ink)]">
+              <div className="apple-tabular mt-1.5 font-mono text-[19px] sm:text-[26px] font-semibold text-[var(--apple-ink)]">
                 {matrix?.summary.total_problems ?? 0}
               </div>
-            </AppleCard>
-            <AppleCard>
-              <div className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+            </div>
+            <div className="min-w-0 px-1">
+              <div className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
                 平均完成率
               </div>
               <div
-                className={`apple-tabular mt-1.5 font-mono text-[28px] font-bold ${CONSOLE_KPI_TEXT_TONES.green}`}
+                className={`apple-tabular mt-1.5 font-mono text-[19px] sm:text-[26px] font-bold ${CONSOLE_KPI_TEXT_TONES.green}`}
                 data-testid="matrix-avg-completion"
               >
                 {formatCompletionPercent(matrix?.summary.average_completion_rate ?? 0)}
               </div>
-            </AppleCard>
-          </div>
+            </div>
+          </AppleCard>
 
           <AppleCard className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -785,11 +785,11 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
               <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
                 <table
                   data-testid="assignment-matrix-table"
-                  className="w-full min-w-[640px] border-collapse text-left text-[13px]"
+                  className="w-full border-collapse text-left text-[13px]"
                 >
                   <thead>
                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                      <th className="sticky left-0 z-10 min-w-[140px] whitespace-nowrap bg-[var(--apple-surface-secondary)] px-4 py-3">
+                      <th className="sticky left-0 z-10 w-[126px] min-w-[126px] whitespace-nowrap bg-[var(--apple-surface-secondary)] px-2 py-3 sm:w-[200px] sm:min-w-[160px] sm:px-3">
                         学生
                       </th>
                       {matrix.problems.map((prob, idx) => {
@@ -817,7 +817,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                           </th>
                         );
                       })}
-                      <th className="min-w-[150px] px-4 py-3">完成进度</th>
+                      <th className="min-w-[128px] px-3 py-3">完成进度</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--apple-glass-border)]">
@@ -832,7 +832,7 @@ export function TeachAssignmentDetailView({ assignmentId }: TeachAssignmentDetai
                           : 0;
                       return (
                         <tr key={row.student_id} data-testid={`matrix-row-${row.username}`}>
-                          <td className="sticky left-0 z-10 bg-[var(--apple-surface)] px-4 py-3">
+                          <td className="sticky left-0 z-10 max-w-[126px] bg-[var(--apple-surface)] px-2 py-3 [overflow-wrap:anywhere] sm:max-w-[200px] sm:px-3">
                             <div className="font-semibold text-[var(--apple-ink)]">
                               {row.display_name}
                             </div>

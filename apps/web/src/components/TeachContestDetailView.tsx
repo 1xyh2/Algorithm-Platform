@@ -20,6 +20,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
+import { SectionLinks } from "@/components/ui/SectionLinks";
 import { useActingOrg } from "@/components/AppShell";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
@@ -623,6 +624,8 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
   }
 
   const statusMeta = contestStatusZh(contest.effective_status);
+  const showRejudge = contest.effective_status !== "draft" && contest.effective_status !== "scheduled";
+  const showProctor = contest.status !== "draft" || contest.is_exam_mode;
   const problemsEditable =
     contest.effective_status === "draft" || contest.effective_status === "scheduled";
 
@@ -833,7 +836,19 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
         </div>
       ) : null}
 
-      <AppleCard className="space-y-4">
+      <SectionLinks
+        label="比赛管理区"
+        items={[
+          { id: "contest-problems", label: "比赛题目" },
+          { id: "contest-targets", label: "参赛范围", visible: contest.enrollment_mode !== "org_open" },
+          { id: "contest-operations", label: "延时与公告" },
+          { id: "contest-rejudge", label: "重测", visible: showRejudge },
+          { id: "contest-proctor", label: "监考", visible: Boolean(proctor && showProctor) },
+          { id: "contest-submissions", label: `提交记录（${submissions.length}）` },
+        ]}
+      />
+
+      <AppleCard id="contest-problems" className="scroll-mt-20 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <span
@@ -859,8 +874,8 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
           ) : null}
         </div>
 
-        <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-          <table className="w-full min-w-[780px] border-collapse text-left text-[13px]">
+        <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+          <table data-records="wide" className="w-full min-w-[780px] border-collapse text-left text-[13px]">
             <thead>
               <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                 <th className="whitespace-nowrap px-3.5 py-2.5">题标</th>
@@ -877,18 +892,18 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
             <tbody className="divide-y divide-[var(--apple-glass-border)]">
               {contest.problems.map((p) => (
                 <tr key={p.problem_id} data-testid={`teach-contest-problem-${p.label}`}>
-                  <td className="px-3.5 py-2.5 font-mono font-bold text-[var(--apple-ink)]">
+                  <td data-label="题标" className="px-3.5 py-2.5 font-mono font-bold text-[var(--apple-ink)]">
                     {p.label}
                   </td>
-                  <td className="px-3.5 py-2.5">
+                  <td data-cell="title" className="px-3.5 py-2.5">
                     <strong className="font-mono">{p.problem_code}</strong> · {p.title}
                   </td>
-                  <td className="px-3.5 py-2.5">
+                  <td data-label="可见范围" className="px-3.5 py-2.5">
                     <AppleBadge tone="neutral">{problemVisibilityZh(p.visibility)}</AppleBadge>
                   </td>
-                  <td className="apple-tabular px-3.5 py-2.5 font-mono">{p.max_score}</td>
-                  <td className="apple-tabular px-3.5 py-2.5 font-mono">{p.wrong_penalty}</td>
-                  <td className="px-3.5 py-2.5">
+                  <td data-label="满分" className="apple-tabular px-3.5 py-2.5 font-mono">{p.max_score}</td>
+                  <td data-label="罚分/罚时" className="apple-tabular px-3.5 py-2.5 font-mono">{p.wrong_penalty}</td>
+                  <td data-label="测试数据包" className="px-3.5 py-2.5">
                     {p.pinned_bundle_id ? (
                       <div className="flex flex-wrap items-center gap-1.5">
                         <AppleBadge
@@ -916,7 +931,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
                     )}
                   </td>
                   {problemsEditable ? (
-                    <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                    <td data-cell="actions" className="whitespace-nowrap px-3.5 py-2.5 text-right">
                       <AppleButton
                         variant="danger"
                         size="sm"
@@ -996,7 +1011,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
       </AppleCard>
 
       {contest.enrollment_mode !== "org_open" ? (
-        <AppleCard className="space-y-3.5">
+        <AppleCard id="contest-targets" className="scroll-mt-20 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
               {contest.enrollment_mode === "classes" ? "参赛班级" : "学生白名单"}
@@ -1065,7 +1080,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
         </AppleCard>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      <div id="contest-operations" className="grid scroll-mt-20 grid-cols-1 gap-5 lg:grid-cols-2">
         <AppleCard data-testid="contest-extend-panel" className="space-y-4">
           <div className="flex items-center gap-2.5">
             <span
@@ -1183,8 +1198,8 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
         </AppleCard>
       </div>
 
-      {contest.effective_status !== "draft" && contest.effective_status !== "scheduled" ? (
-        <AppleCard data-testid="contest-rejudge-panel" className="space-y-4">
+      {showRejudge ? (
+        <AppleCard id="contest-rejudge" data-testid="contest-rejudge-panel" className="scroll-mt-20 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <span
@@ -1297,8 +1312,8 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
         </AppleCard>
       ) : null}
 
-      {proctor && (contest.status !== "draft" || contest.is_exam_mode) ? (
-        <AppleCard data-testid="teach-contest-proctor-panel" className="space-y-4">
+      {proctor && showProctor ? (
+        <AppleCard id="contest-proctor" data-testid="teach-contest-proctor-panel" className="scroll-mt-20 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <span
@@ -1326,8 +1341,8 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
               暂无参赛学生
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-              <table className="w-full min-w-[820px] border-collapse text-left text-[13px]">
+            <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+              <table data-records="standard" className="w-full min-w-[820px] border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                     <th className="whitespace-nowrap px-3.5 py-2.5">学生</th>
@@ -1343,7 +1358,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
                     const problemEntries = Object.entries(p.problem_states ?? {});
                     return (
                       <tr key={p.user_id} data-testid={`proctor-participant-row-${p.user_id}`}>
-                        <td className="px-3.5 py-2.5">
+                        <td data-cell="title" className="px-3.5 py-2.5">
                           <div className="font-semibold text-[var(--apple-ink)]">
                             {p.display_name}
                           </div>
@@ -1354,10 +1369,10 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
                             {p.username}
                           </div>
                         </td>
-                        <td className="apple-tabular px-3.5 py-2.5">
+                        <td data-label="参赛状态" className="apple-tabular px-3.5 py-2.5">
                           {participationStatusZh(p.participation_status)} · {p.submission_count} 次提交
                         </td>
-                        <td
+                        <td data-label="活跃设备"
                           className="px-3.5 py-2.5 font-mono text-[12px]"
                           data-testid={`proctor-device-${p.user_id}`}
                         >
@@ -1379,7 +1394,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
                             <span className="text-[var(--apple-ink-secondary)]">—</span>
                           )}
                         </td>
-                        <td className="px-3.5 py-2.5">
+                        <td data-label="成绩" className="px-3.5 py-2.5">
                           <div className="apple-tabular mb-1 font-mono font-semibold text-[var(--apple-ink)]">
                             {p.score} 分 · 通过 {p.solved_count} 题
                           </div>
@@ -1414,7 +1429,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
                             </span>
                           )}
                         </td>
-                        <td className="px-3.5 py-2.5">
+                        <td data-label="告警" className="px-3.5 py-2.5">
                           {p.proctor_alerts.length === 0 ? (
                             <span className="text-[var(--apple-ink-secondary)]">无</span>
                           ) : (
@@ -1449,7 +1464,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
                             </div>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                        <td data-cell="actions" className="whitespace-nowrap px-3.5 py-2.5 text-right">
                           {p.unacknowledged_alert_count > 0 ? (
                             <AppleButton
                               variant="primary"
@@ -1474,7 +1489,7 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
         </AppleCard>
       ) : null}
 
-      <AppleCard data-testid="teach-contest-submissions-panel" className="space-y-4">
+      <AppleCard id="contest-submissions" data-testid="teach-contest-submissions-panel" className="scroll-mt-20 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
             赛时实时提交记录
@@ -1490,8 +1505,8 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
             暂无比赛提交记录
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-            <table className="w-full min-w-[840px] border-collapse text-left text-[13px]">
+          <div className="@container/records max-h-[65dvh] overflow-auto rounded-2xl border border-[var(--apple-glass-border)]">
+            <table data-records="wide" className="w-full min-w-[840px] border-collapse text-left text-[13px]">
               <thead>
                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                   <th className="w-10 whitespace-nowrap px-3 py-2.5">选</th>
@@ -1529,27 +1544,27 @@ export function TeachContestDetailView({ contestId }: TeachContestDetailViewProp
                         className="h-4 w-4 rounded accent-[var(--apple-blue)]"
                       />
                     </td>
-                    <td className="apple-tabular px-3 py-2.5 font-mono">#{sub.id}</td>
-                    <td className="px-3 py-2.5 font-medium text-[var(--apple-ink)]">
+                    <td data-label="编号" className="apple-tabular px-3 py-2.5 font-mono">#{sub.id}</td>
+                    <td data-cell="title" className="px-3 py-2.5 font-medium text-[var(--apple-ink)]">
                       {sub.display_name || sub.username || `#${sub.user_id}`}
                     </td>
-                    <td className="px-3 py-2.5 font-mono">{sub.label ?? sub.problem_code ?? "—"}</td>
-                    <td className="px-3 py-2.5">
+                    <td data-label="题目" className="px-3 py-2.5 font-mono">{sub.label ?? sub.problem_code ?? "—"}</td>
+                    <td data-label="评测结果" className="px-3 py-2.5">
                       <AppleBadge tone={getSubmissionBadgeTone(sub.verdict, sub.status)}>
                         {formatSubmissionStatusZh(sub.verdict, sub.status)}
                       </AppleBadge>
                     </td>
-                    <td className="apple-tabular px-3 py-2.5 font-mono">
+                    <td data-label="得分" className="apple-tabular px-3 py-2.5 font-mono">
                       {sub.raw_score !== null && sub.max_score !== null
                         ? `${sub.raw_score}/${sub.max_score}`
                         : `${sub.passed_cases ?? 0}/${sub.total_cases}`}
                     </td>
-                    <td className="px-3 py-2.5 font-mono">{sub.language}</td>
-                    <td className="apple-tabular px-3 py-2.5 font-mono text-[12.5px]">
+                    <td data-label="语言" className="px-3 py-2.5 font-mono">{sub.language}</td>
+                    <td data-label="耗时 / 内存" className="apple-tabular px-3 py-2.5 font-mono text-[12.5px]">
                       {sub.time_ms !== null ? `${sub.time_ms} ms` : "—"} /{" "}
                       {formatSubmissionMemoryKb(sub.memory_kb)}
                     </td>
-                    <td className="apple-tabular px-3 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                    <td data-label="时间" className="apple-tabular px-3 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                       {formatContestTimestamp(sub.created_at, tz)}
                     </td>
                   </tr>

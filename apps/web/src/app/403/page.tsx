@@ -2,7 +2,7 @@ import { ArrowLeft, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 
 import { AppShell } from "@/components/AppShell";
-import { AppleBadge } from "@/components/ui/ApplePrimitives";
+import { AppleBadge, AppleCard } from "@/components/ui/ApplePrimitives";
 import { ROLE_LABELS_ZH } from "@/lib/navigation-spaces";
 import { requirePageAuth } from "@/lib/server-auth";
 import { roleHomePath } from "@/lib/types";
@@ -21,9 +21,9 @@ export default async function ForbiddenPage({ searchParams }: ForbiddenPageProps
 
   return (
     <AppShell user={session.user}>
-      <section
+      <AppleCard
         data-testid="forbidden-page"
-        className="apple-glass mx-auto my-12 max-w-[520px] rounded-[28px] p-8 shadow-[var(--apple-shadow-float)] sm:p-10"
+        className="mx-auto mt-[10dvh] max-w-[520px] p-6! [overflow-wrap:anywhere] sm:p-9!"
       >
         <div className="mb-4 flex items-center gap-2">
           <AppleBadge tone="red">
@@ -51,13 +51,13 @@ export default async function ForbiddenPage({ searchParams }: ForbiddenPageProps
         <div className="mt-7">
           <Link
             href={homePath}
-            className="inline-flex h-11 items-center gap-2 rounded-2xl bg-[var(--apple-blue)] px-5 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-hover)]"
+            className="inline-flex h-11 items-center gap-2 rounded-xl bg-[var(--apple-blue-solid)] px-5 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-hover)]"
           >
             <ArrowLeft className="h-4 w-4" strokeWidth={1.8} />
             <span>返回首页</span>
           </Link>
         </div>
-      </section>
+      </AppleCard>
     </AppShell>
   );
 }

@@ -25,8 +25,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useActingOrg } from "@/components/AppShell";
 import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
 import { MarkdownLatexRenderer } from "@/components/MarkdownLatexRenderer";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
-import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { AppleBadge, AppleButton, AppleCard, AppleSegmentedControl } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import { ApiClientError, fetchTopicTags, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   createTemplateComment,
@@ -804,50 +804,22 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
         </div>
       </AppleCard>
 
-      <div
-        role="tablist"
-        aria-label="模板详情视图切换"
-        className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
-      >
-        {(
-          [
-            { id: "code", label: "代码与说明" },
-            { id: "revisions", label: `版本历史 (${revisions.length})` },
-          ] as const
-        ).map((tab) => {
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              data-testid={`template-tab-${tab.id}`}
-              onClick={() => setActiveTab(tab.id)}
-              className={`relative z-10 cursor-pointer rounded-full px-4 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
-                active
-                  ? "text-[var(--apple-ink)]"
-                  : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-              }`}
-            >
-              {active ? (
-                <motion.span
-                  layoutId="template-detail-tab-pill"
-                  transition={APPLE_SPRING_SNAPPY}
-                  className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
-                />
-              ) : null}
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+      <AppleSegmentedControl
+        ariaLabel="模板详情视图切换"
+        layoutId="template-detail-tabs"
+        options={[
+          { value: "code", label: "代码与说明", testId: "template-tab-code" },
+          { value: "revisions", label: `版本历史 (${revisions.length})`, testId: "template-tab-revisions" },
+        ]}
+        value={activeTab}
+        onChange={setActiveTab}
+      />
 
       {activeTab === "code" ? (
-        <div className="space-y-4">
+        <div className={`grid min-w-0 items-start gap-5 ${template.notes ? "xl:grid-cols-[minmax(0,1fr)_minmax(280px,31%)]" : "grid-cols-1"}`}>
           <div
             data-testid="template-code-viewer"
-            className="overflow-hidden rounded-[22px] border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-card)]"
+            className="min-w-0 overflow-hidden rounded-[18px] border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-card)]"
           >
             <div className="flex items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-5 py-3">
               <span className="apple-tabular font-mono text-[12.5px] font-medium text-[var(--apple-ink)]">
@@ -856,7 +828,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
               </span>
               <AppleBadge tone="neutral">只读快照</AppleBadge>
             </div>
-            <div className="px-5 py-3">
+            <div className="max-h-[65dvh] overflow-auto px-3 py-3 sm:px-5">
               <MarkdownLatexRenderer
                 content={`\`\`\`${fencedLang}\n${template.code}\n\`\`\``}
                 allowExternalImages={false}
@@ -865,7 +837,7 @@ export function CodeTemplateDetailView({ templateId }: CodeTemplateDetailViewPro
           </div>
 
           {template.notes ? (
-            <AppleCard data-testid="template-notes-viewer">
+            <AppleCard data-testid="template-notes-viewer" className="text-[15px] [overflow-wrap:anywhere]">
               <h2 className="apple-heading mb-3 text-[16px] font-semibold text-[var(--apple-ink)]">
                 模板说明
               </h2>

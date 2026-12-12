@@ -15,6 +15,8 @@ import {
   FolderOpen,
   FolderPlus,
   Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   RefreshCw,
   RotateCcw,
@@ -1014,6 +1016,7 @@ export function WorkspaceIdeView({
     });
   };
 
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
   const quota = tree?.quota;
 
   return (
@@ -1024,6 +1027,18 @@ export function WorkspaceIdeView({
     >
       <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b px-4 py-2">
         <div className="flex flex-wrap items-center gap-2.5">
+          {!isTreeLocked ? (
+            <AppleButton
+              variant="ghost"
+              size="sm"
+              aria-label={treeCollapsed ? "展开文件树" : "收起文件树"}
+              aria-expanded={!treeCollapsed}
+              aria-controls="workspace-files"
+              onClick={() => setTreeCollapsed(!treeCollapsed)}
+            >
+              {treeCollapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
+            </AppleButton>
+          ) : null}
           <h1 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
             在线编程
           </h1>
@@ -1031,7 +1046,7 @@ export function WorkspaceIdeView({
             <AppleBadge
               tone="neutral"
               data-testid="workspace-quota-meter"
-              className="apple-tabular font-mono"
+              className="apple-tabular max-w-full font-mono whitespace-normal!"
             >
               {quota.file_count} / {quota.max_files} 文件 ·{" "}
               {formatByteSize(quota.total_size_bytes)} / {formatByteSize(quota.max_total_bytes)}
@@ -1126,8 +1141,10 @@ export function WorkspaceIdeView({
 
       <div className="flex flex-1 flex-col lg:min-h-0 lg:flex-row lg:overflow-hidden">
         <aside
+          id="workspace-files"
+          hidden={treeCollapsed && !isTreeLocked}
           aria-label="工作区文件树"
-          className="apple-glass-thick flex w-full shrink-0 flex-col border-b lg:min-h-0 lg:w-[296px] lg:border-r lg:border-b-0"
+          className="apple-glass-thick flex w-full shrink-0 flex-col border-b lg:min-h-0 lg:w-[250px] xl:w-[276px] lg:border-r lg:border-b-0"
         >
           {examLock ? (
             <div

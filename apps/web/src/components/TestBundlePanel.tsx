@@ -1,6 +1,5 @@
 "use client";
 
-import { motion } from "motion/react";
 import {
   CheckCircle2,
   Database,
@@ -14,8 +13,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
-import { AppleBadge, AppleButton, AppleCard, AppleFileInput } from "@/components/ui/ApplePrimitives";
-import { APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { AppleBadge, AppleButton, AppleCard, AppleSegmentedControl, AppleFileInput } from "@/components/ui/ApplePrimitives";
 import {
   ApiClientError,
   fetchAdminProblemBundles,
@@ -358,7 +356,7 @@ export function TestBundlePanel({
   const statusMeta = problemStatusZh(currentStatus);
 
   return (
-    <AppleCard data-testid="test-bundle-panel" className="space-y-5">
+    <AppleCard id="test-bundles" data-testid="test-bundle-panel" className="scroll-mt-20 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <span
@@ -489,54 +487,26 @@ export function TestBundlePanel({
       ) : null}
 
       <form className="space-y-4" onSubmit={(e) => void handleUpload(e)}>
-        <div
-          role="tablist"
-          aria-label="测试数据上传方式"
-          className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
-        >
-          {(
-            [
-              { value: "zip", label: "压缩包上传", testId: "bundle-upload-mode-zip" },
-              { value: "files", label: "逐个文件上传", testId: "bundle-upload-mode-files" },
-            ] as const
-          ).map((opt) => {
-            const active = uploadMode === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={opt.testId}
-                onClick={() => {
-                  setUploadMode(opt.value);
-                  if (opt.value === "zip") {
-                    setCaseFiles([]);
-                  } else {
-                    setZipFile(null);
-                  }
-                  if (fileInputRef.current) {
-                    fileInputRef.current.value = "";
-                  }
-                }}
-                className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? "text-[var(--apple-ink)]"
-                    : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"
-                }`}
-              >
-                {active ? (
-                  <motion.span
-                    layoutId={`bundle-upload-mode-${problemCode}`}
-                    transition={APPLE_SPRING_SNAPPY}
-                    className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
-                  />
-                ) : null}
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
+        <AppleSegmentedControl
+          ariaLabel="测试数据上传方式"
+          manualActivation
+          layoutId={`bundle-upload-mode-${problemCode}`}
+          options={[
+            { value: "zip", label: "压缩包上传", testId: "bundle-upload-mode-zip" },
+            { value: "files", label: "逐个文件上传", testId: "bundle-upload-mode-files" },
+          ]}
+          value={uploadMode}
+          onChange={(value) => {
+            if (value === uploadMode) return;
+            setUploadMode(value);
+            if (value === "zip") {
+              setCaseFiles([]);
+            } else {
+              setZipFile(null);
+            }
+            if (fileInputRef.current) fileInputRef.current.value = "";
+          }}
+        />
 
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
           <div className="space-y-1.5">
@@ -710,8 +680,8 @@ export function TestBundlePanel({
             暂无已上传的测试数据包版本
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-            <table
+          <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+            <table data-records="wide"
               data-testid="bundle-history-table"
               className="w-full min-w-[840px] border-collapse text-left text-[13px]"
             >
@@ -733,26 +703,26 @@ export function TestBundlePanel({
                   const prov = provenanceZh(item.provenance);
                   return (
                     <tr key={item.id} data-testid={`bundle-version-row-${item.version}`}>
-                      <td className="apple-tabular px-3.5 py-2.5 font-mono font-semibold">
+                      <td data-cell="title" className="apple-tabular px-3.5 py-2.5 font-mono font-semibold">
                         <div className="flex items-center gap-1.5">
                           <span>v{item.version}</span>
                           {isActive ? <AppleBadge tone="green">当前生效</AppleBadge> : null}
                         </div>
                       </td>
-                      <td className="px-3.5 py-2.5">
+                      <td data-label="来源" className="px-3.5 py-2.5">
                         <AppleBadge tone={prov.tone}>{prov.label}</AppleBadge>
                       </td>
-                      <td className="px-3.5 py-2.5">{checkerTypeZh(item.checker_type)}</td>
-                      <td className="apple-tabular px-3.5 py-2.5 font-mono">
+                      <td data-label="评测方式" className="px-3.5 py-2.5">{checkerTypeZh(item.checker_type)}</td>
+                      <td data-label="测试点" className="apple-tabular px-3.5 py-2.5 font-mono">
                         {item.testcase_count}
                       </td>
-                      <td className="apple-tabular px-3.5 py-2.5 font-mono">
+                      <td data-label="体积" className="apple-tabular px-3.5 py-2.5 font-mono">
                         {formatBytes(item.total_size_bytes)}
                       </td>
-                      <td className="px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                      <td data-label="校验摘要" className="px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                         {item.manifest_sha256.slice(0, 16)}
                       </td>
-                      <td className="whitespace-nowrap px-3.5 py-2.5">
+                      <td data-label="状态" className="whitespace-nowrap px-3.5 py-2.5">
                         {item.verified_at ? (
                           <div className="flex flex-col gap-0.5">
                             <AppleBadge tone="green" data-testid={`bundle-verified-badge-${item.id}`}>
@@ -775,7 +745,7 @@ export function TestBundlePanel({
                           </AppleButton>
                         )}
                       </td>
-                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                      <td data-label="创建时间" className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                         {new Date(item.created_at).toLocaleString("zh-CN")}
                       </td>
                     </tr>

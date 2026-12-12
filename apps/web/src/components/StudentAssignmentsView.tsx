@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleBadge, AppleButton, AppleCard, AppleSegmentedControl } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import { getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import { fetchStudentAssignments } from "@/lib/assignment-api";
@@ -20,12 +20,20 @@ function formatDueText(dueAt: string | null, tz: string): string {
   return dueAt ? formatAssignmentTimestamp(dueAt, tz) : "无截止时间";
 }
 
+function isComplete(item: StudentAssignmentSummary) {
+  return item.progress.total_problems > 0 && item.progress.completed_total >= item.progress.total_problems;
+}
+
 export function StudentAssignmentsView() {
+  const [filter, setFilter] = useState<"all" | "pending" | "completed">("all");
   const { actingOrg } = useActingOrg();
   const [items, setItems] = useState<StudentAssignmentSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
+  const visibleItems = items.filter((item) =>
+    filter === "all" || (filter === "completed") === isComplete(item),
+  );
   const tz = actingOrg?.timezone ?? "Asia/Shanghai";
 
   const loadAssignments = useCallback(async () => {
@@ -62,8 +70,8 @@ export function StudentAssignmentsView() {
       className="space-y-5"
       data-testid="student-assignments-view"
     >
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="mr-auto flex items-center gap-3">
           <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
             <ClipboardList className="h-5 w-5" strokeWidth={1.8} />
           </span>
@@ -74,6 +82,20 @@ export function StudentAssignmentsView() {
             {!loading ? <AppleBadge tone="neutral">{items.length} 项</AppleBadge> : null}
           </div>
         </div>
+        {items.length > 0 ? (
+          <AppleSegmentedControl
+            className="order-last w-full max-sm:[&>button]:flex-1 max-sm:[&>button]:px-2 sm:order-none sm:w-auto"
+            ariaLabel="作业进度筛选"
+            layoutId="student-assignments-filter"
+            options={[
+              { value: "all", label: "全部" },
+              { value: "pending", label: "待完成" },
+              { value: "completed", label: "已完成" },
+            ]}
+            value={filter}
+            onChange={setFilter}
+          />
+        ) : null}
         <AppleButton
           variant="secondary"
           size="sm"
@@ -114,65 +136,62 @@ export function StudentAssignmentsView() {
             </Link>
           </div>
         </AppleCard>
+      ) : visibleItems.length === 0 ? (
+        <AppleCard className="flex flex-wrap items-center justify-between gap-3">
+          <span data-ui-state="empty" className="text-[var(--apple-ink-secondary)]">
+            {filter === "completed" ? "暂无已完成的作业" : "所有作业已完成"}
+          </span>
+          <AppleButton size="sm" onClick={() => setFilter("all")}>查看全部</AppleButton>
+        </AppleCard>
       ) : (
-        <div className="space-y-4">
-          {items.map((item) => {
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,420px),1fr))] gap-4">
+          {visibleItems.map((item) => {
             const total = item.progress.total_problems;
             const onTimePct = total > 0 ? Math.min(100, (item.progress.completed_on_time / total) * 100) : 0;
             const latePct =
               total > 0
                 ? Math.min(100 - onTimePct, (item.progress.completed_late / total) * 100)
                 : 0;
-            const isAllCompleted = total > 0 && item.progress.completed_total >= total;
+            const isAllCompleted = isComplete(item);
 
             return (
               <AppleCard
                 key={item.id}
                 data-testid={`student-assignment-card-${item.id}`}
-                className="transition-shadow hover:shadow-[var(--apple-shadow-float)]"
+                className="flex flex-col gap-4 transition-shadow hover:shadow-[var(--apple-shadow-float)]"
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        href={`/assignments/${item.id}`}
-                        data-testid={`student-open-assignment-${item.id}`}
-                        className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
-                      >
-                        {item.title}
-                      </Link>
-                      <AppleBadge tone={item.hard_deadline ? "red" : "blue"}>
-                        {item.hard_deadline ? "硬截止" : "软截止"}
+                <div className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      href={`/assignments/${item.id}`}
+                      data-testid={`student-open-assignment-${item.id}`}
+                      className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
+                    >
+                      {item.title}
+                    </Link>
+                    <AppleBadge tone={item.hard_deadline ? "red" : "blue"}>
+                      {item.hard_deadline ? "硬截止" : "软截止"}
+                    </AppleBadge>
+                    {item.is_overdue ? <AppleBadge tone="orange">已逾期</AppleBadge> : null}
+                    {isAllCompleted ? (
+                      <AppleBadge tone="green">
+                        <CheckCircle2 className="h-3 w-3" strokeWidth={2} />
+                        <span>已完成</span>
                       </AppleBadge>
-                      {item.is_overdue ? <AppleBadge tone="orange">已逾期</AppleBadge> : null}
-                      {isAllCompleted ? (
-                        <AppleBadge tone="green">
-                          <CheckCircle2 className="h-3 w-3" strokeWidth={2} />
-                          <span>已完成</span>
-                        </AppleBadge>
-                      ) : null}
-                    </div>
-                    {item.description ? (
-                      <p className="text-[14px] leading-relaxed text-[var(--apple-ink-secondary)]">
-                        {item.description}
-                      </p>
                     ) : null}
                   </div>
-
-                  <Link
-                    href={`/assignments/${item.id}`}
-                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--apple-blue-solid)] px-4 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.22)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
-                  >
-                    <span>进入作业</span>
-                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
-                  </Link>
+                  {item.description ? (
+                    <p className="line-clamp-3 text-[14px] leading-relaxed text-[var(--apple-ink-secondary)]">
+                      {item.description}
+                    </p>
+                  ) : null}
                 </div>
 
-                <div className="mt-4 space-y-2.5">
+                <div className="mt-auto space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                     <span className="apple-tabular inline-flex items-center gap-1.5 font-mono text-[var(--apple-ink-secondary)]">
                       <Clock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
-                      <span>截止 {formatDueText(item.due_at, tz)}</span>
+                      <span>{item.due_at ? "截止 " : ""}{formatDueText(item.due_at, tz)}</span>
                     </span>
                     <span className="apple-tabular font-mono font-semibold text-[var(--apple-ink)]">
                       {item.progress.completed_total}/{total} 题已完成（
@@ -192,10 +211,19 @@ export function StudentAssignmentsView() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <AppleBadge tone="green">按时 {item.progress.completed_on_time}</AppleBadge>
+                    {item.progress.completed_on_time > 0 ? (
+                      <AppleBadge tone="green">按时 {item.progress.completed_on_time}</AppleBadge>
+                    ) : null}
                     {item.progress.completed_late > 0 ? (
                       <AppleBadge tone="orange">逾期补交 {item.progress.completed_late}</AppleBadge>
                     ) : null}
+                    <Link
+                      href={`/assignments/${item.id}`}
+                      className="inline-flex ml-auto h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.22)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"
+                    >
+                      <span>进入作业</span>
+                      <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    </Link>
                   </div>
                 </div>
               </AppleCard>

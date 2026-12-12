@@ -1,8 +1,8 @@
 "use client";
 
 import { motion } from "motion/react";
-import { FolderTree, Pencil, Plus, Tag, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { ChevronDown, FolderTree, Pencil, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
@@ -36,6 +36,7 @@ export function TopicTagManager() {
   const [aliasesInput, setAliasesInput] = useState("");
   const [sortOrder, setSortOrder] = useState("100");
   const [submitting, setSubmitting] = useState(false);
+  const nameInput = useRef<HTMLInputElement>(null);
 
   const loadTags = useCallback(async () => {
     setLoading(true);
@@ -86,6 +87,8 @@ export function TopicTagManager() {
     setSortOrder(String(tag.sort_order));
     setStatusMessage(null);
     setError(null);
+    nameInput.current?.focus({ preventScroll: true });
+    nameInput.current?.scrollIntoView({ block: "center" });
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -239,6 +242,7 @@ export function TopicTagManager() {
               </label>
               <input
                 id="tag-name"
+                ref={nameInput}
                 required
                 value={name}
                 placeholder="如：线段树"
@@ -317,36 +321,31 @@ export function TopicTagManager() {
             暂无算法标签
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="divide-y divide-[var(--apple-glass-border)]">
             {categories.map((cat) => {
               const children = childrenByParent.get(cat.id) ?? [];
               return (
-                <div
-                  key={cat.id}
-                  className="rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/50 p-4"
-                >
+                <details key={cat.id} className="group open:pb-4">
+                  <summary className="flex cursor-pointer list-none items-center gap-3 py-3.5 text-[15px] font-semibold hover:text-[var(--apple-blue)] [&::-webkit-details-marker]:hidden">
+                    <span className="mr-auto min-w-0 [overflow-wrap:anywhere]">{cat.name}</span>
+                    <span className="apple-tabular shrink-0 text-[13px] font-normal text-[var(--apple-ink-secondary)]">
+                      {children.length} 个标签
+                    </span>
+                    <ChevronDown aria-hidden className="h-4 w-4 shrink-0 motion-safe:transition-transform group-open:rotate-180" />
+                  </summary>
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Tag
-                        className="h-4 w-4 shrink-0 text-[#0055b3] dark:text-[#60a5fa]"
-                        strokeWidth={1.8}
-                      />
-                      <strong className="text-[15px] font-semibold text-[var(--apple-ink)]">
-                        {cat.name}
-                      </strong>
-                      <AppleBadge tone="neutral" className="font-mono">
-                        {cat.slug}
-                      </AppleBadge>
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-[13px] text-[var(--apple-ink-secondary)] [overflow-wrap:anywhere]">
+                      <span className="font-mono">{cat.slug}</span>
                       {cat.aliases.length > 0 ? (
                         <span className="text-[13px] text-[var(--apple-ink-secondary)]">
                           {cat.aliases.join("、")}
                         </span>
                       ) : null}
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <AppleButton variant="secondary" size="sm" onClick={() => startEdit(cat)}>
                         <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} />
-                        <span>编辑</span>
+                        <span>编辑分类</span>
                       </AppleButton>
                       <AppleButton
                         variant="danger"
@@ -356,14 +355,14 @@ export function TopicTagManager() {
                         onClick={() => void handleDelete(cat)}
                       >
                         <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
-                        <span>删除</span>
+                        <span>删除分类</span>
                       </AppleButton>
                     </div>
                   </div>
 
                   {children.length > 0 ? (
-                    <div className="overflow-x-auto rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]">
-                      <table className="w-full min-w-[620px] border-collapse text-left text-[13px]">
+                    <div className="@container/records overflow-x-auto rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]">
+                      <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                         <thead>
                           <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                             <th className="whitespace-nowrap px-3.5 py-2">名称</th>
@@ -376,19 +375,19 @@ export function TopicTagManager() {
                         <tbody className="divide-y divide-[var(--apple-glass-border)]">
                           {children.map((child) => (
                             <tr key={child.id}>
-                              <td className="px-3.5 py-2 font-medium text-[var(--apple-ink)]">
+                              <td data-cell="title" className="px-3.5 py-2 font-medium text-[var(--apple-ink)]">
                                 {child.name}
                               </td>
-                              <td className="px-3.5 py-2 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
+                              <td data-label="标识" className="px-3.5 py-2 font-mono text-[13px] text-[var(--apple-ink-secondary)] [overflow-wrap:anywhere]">
                                 {child.slug}
                               </td>
-                              <td className="px-3.5 py-2 text-[var(--apple-ink-secondary)]">
+                              <td data-label="别名" className="px-3.5 py-2 text-[var(--apple-ink-secondary)] [overflow-wrap:anywhere]">
                                 {child.aliases.join("、") || "—"}
                               </td>
-                              <td className="apple-tabular px-3.5 py-2 font-mono">
+                              <td data-label="权重" className="apple-tabular px-3.5 py-2 font-mono">
                                 {child.sort_order}
                               </td>
-                              <td className="whitespace-nowrap px-3.5 py-2">
+                              <td data-cell="actions" className="whitespace-nowrap px-3.5 py-2">
                                 <div className="flex items-center justify-end gap-2">
                                   <AppleButton
                                     variant="secondary"
@@ -420,7 +419,7 @@ export function TopicTagManager() {
                       该分类下暂无子标签
                     </div>
                   )}
-                </div>
+                </details>
               );
             })}
           </div>

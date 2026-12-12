@@ -117,6 +117,14 @@ test("Super Admin creates Org -> Org Admin changes password -> creates Class -> 
 
   const bulkReceipt = page.getByTestId("credential-receipt-panel");
   await expect(bulkReceipt).toBeVisible();
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 360, height: 800 });
+  for (const panel of [summary, bulkReceipt]) {
+    const table = panel.locator("table");
+    await expect(table).toBeVisible();
+    expect(await table.evaluate((element) => element.scrollWidth <= element.parentElement!.clientWidth)).toBe(true);
+  }
+  await page.setViewportSize(desktop);
   const student1TempPassword = (
     await page.getByTestId(`receipt-password-${student1Username}`).innerText()
   ).trim();

@@ -32,8 +32,8 @@ import { useActingOrg } from "@/components/AppShell";
 import { PromotionRequestModal } from "@/components/PromotionRequestModal";
 import { ActingOrgRequiredCard } from "@/components/RolePortalViews";
 import { TestBundlePanel } from "@/components/TestBundlePanel";
-import { AppleBadge, AppleButton, AppleCard, AppleFileInput } from "@/components/ui/ApplePrimitives";
-import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { AppleBadge, AppleButton, AppleCard, AppleSegmentedControl, AppleFileInput } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   ApiClientError,
   cancelAdminTestcaseGenJob,
@@ -559,6 +559,11 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
               <span>申请公开</span>
             </AppleButton>
           ) : null}
+          {problem ? (
+            <a href="#test-bundles" className="inline-flex h-9 items-center rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium hover:text-[var(--apple-blue)]">
+              管理测试数据包
+            </a>
+          ) : null}
           <Link
             href={`/problems/${problem?.problem_code ?? problemIdOrCode}`}
             className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
@@ -605,49 +610,22 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
               <Sparkles className="h-4 w-4" strokeWidth={1.8} />
             </span>
             <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-              评测沙箱生成流水线
+              生成测试数据
             </h2>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="测试数据生成模式"
-            className="inline-flex flex-wrap items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
-          >
-            {(
-              [
-                { value: "ai_auto", label: "AI 自动生成", testId: "tab-mode-ai-auto" },
-                { value: "manual_generator", label: "自定义生成器", testId: "tab-mode-manual-generator" },
-                { value: "manual_inputs", label: "手动输入数据", testId: "tab-mode-manual-inputs" },
-              ] as const
-            ).map((tab) => {
-              const active = activeTab === tab.value;
-              return (
-                <button
-                  key={tab.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  data-testid={tab.testId}
-                  onClick={() => setActiveTab(tab.value)}
-                  className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors whitespace-nowrap ${
-                    active
-                      ? "text-[var(--apple-ink)]"
-                      : "text-[#48484a] hover:text-[var(--apple-ink)] dark:text-[#c7c7cc] dark:hover:text-[var(--apple-ink)]"
-                  }`}
-                >
-                  {active ? (
-                    <motion.span
-                      layoutId="testdata-gen-mode-tabs"
-                      transition={APPLE_SPRING_SNAPPY}
-                      className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
-                    />
-                  ) : null}
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+          <AppleSegmentedControl
+            ariaLabel="测试数据生成模式"
+            className="max-sm:[&>button]:px-1.5"
+            layoutId="testdata-gen-mode-tabs"
+            options={[
+              { value: "ai_auto", label: "AI 自动生成", testId: "tab-mode-ai-auto" },
+              { value: "manual_generator", label: "自定义生成器", testId: "tab-mode-manual-generator" },
+              { value: "manual_inputs", label: "手动输入数据", testId: "tab-mode-manual-inputs" },
+            ]}
+            value={activeTab}
+            onChange={setActiveTab}
+          />
         </div>
 
         <form className="space-y-4" onSubmit={(e) => void handleTriggerSubmit(e)}>
@@ -663,7 +641,7 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                 </div>
               ) : null}
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(180px,260px)_1fr]">
                 <div className="space-y-1.5">
                   <label
                     htmlFor="ai-case-count"
@@ -1010,8 +988,8 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
             暂无测试数据生成记录
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-            <table
+          <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+            <table data-records="wide"
               data-testid="testcase-gen-jobs-table"
               className="w-full min-w-[820px] border-collapse text-left text-[13px]"
             >
@@ -1038,11 +1016,11 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                       data-testid={`testcase-gen-job-row-${job.job_uuid}`}
                       className={isSelected ? CONSOLE_SELECTED_ROW_CLASS : undefined}
                     >
-                      <td className="px-3.5 py-2.5 font-mono">{job.job_uuid.slice(0, 8)}</td>
-                      <td className="px-3.5 py-2.5">
+                      <td data-cell="title" className="px-3.5 py-2.5 font-mono">{job.job_uuid.slice(0, 8)}</td>
+                      <td data-label="模式" className="px-3.5 py-2.5">
                         <AppleBadge tone="neutral">{genModeZh(job.mode)}</AppleBadge>
                       </td>
-                      <td className="px-3.5 py-2.5">
+                      <td data-label="状态" className="px-3.5 py-2.5">
                         <AppleBadge
                           tone={statusMeta.tone}
                           data-testid={`job-status-${job.job_uuid}`}
@@ -1050,21 +1028,21 @@ export function ProblemTestdataView({ mode, problemIdOrCode }: ProblemTestdataVi
                           {statusMeta.label}
                         </AppleBadge>
                       </td>
-                      <td className="apple-tabular px-3.5 py-2.5 font-mono">
+                      <td data-label="测试点" className="apple-tabular px-3.5 py-2.5 font-mono">
                         {job.target_case_count}
                       </td>
-                      <td className="apple-tabular px-3.5 py-2.5 font-mono">
+                      <td data-label="修复轮次" className="apple-tabular px-3.5 py-2.5 font-mono">
                         {job.repair_attempts}
                       </td>
-                      <td className="px-3.5 py-2.5 font-mono text-[12.5px]">
+                      <td data-label="结果" className="px-3.5 py-2.5 font-mono text-[12.5px]">
                         {job.result_bundle_id
                           ? `数据包 #${job.result_bundle_id}`
                           : job.error_code ?? "—"}
                       </td>
-                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                      <td data-label="创建时间" className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                         {new Date(job.created_at).toLocaleString("zh-CN")}
                       </td>
-                      <td className="whitespace-nowrap px-3.5 py-2.5">
+                      <td data-cell="actions" className="whitespace-nowrap px-3.5 py-2.5">
                         <div className="flex items-center justify-end gap-2 whitespace-nowrap">
                           <AppleButton
                             variant={isSelected ? "primary" : "secondary"}

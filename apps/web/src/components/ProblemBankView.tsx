@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -15,7 +14,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleBadge, AppleButton, AppleCard, FilterToggle } from "@/components/ui/ApplePrimitives";
 import {
   fetchProblems,
   fetchTopicTags,
@@ -91,6 +90,7 @@ export function ProblemBankView() {
   const [contestYear, setContestYear] = useState("");
   const [sourcePlatform, setSourcePlatform] = useState<SourcePlatform | "">("");
   const [page, setPage] = useState(1);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const reqIdRef = useRef(0);
   const scopeEpochRef = useRef(0);
@@ -369,10 +369,10 @@ export function ProblemBankView() {
         ) : null}
       </div>
 
-      <AppleCard variant="elevated">
-        <form className="space-y-3.5" onSubmit={handleSearchSubmit}>
-          <div className="flex flex-col gap-2.5 sm:flex-row">
-            <div className="relative flex-1">
+      <AppleCard className="overflow-hidden p-0!">
+        <form className="space-y-3 border-b border-[var(--apple-glass-border)] p-4 sm:p-5" onSubmit={handleSearchSubmit}>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative min-w-0 flex-1 basis-48">
               <Search
                 className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--apple-ink-tertiary)]"
                 strokeWidth={1.8}
@@ -381,14 +381,15 @@ export function ProblemBankView() {
                 id="problem-search-input"
                 aria-label="搜索题目"
                 value={searchInput}
-                placeholder="搜索题号、外站 ID 或标题（如 P1001、线段树）"
+                type="search"
+                placeholder="搜索题号、外站 ID 或标题"
                 data-testid="problem-search-input"
                 onChange={(e) => setSearchInput(e.target.value)}
                 className="h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] pr-3.5 pl-10 text-[14px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]"
               />
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <AppleButton
                 type="submit"
                 variant="primary"
@@ -398,23 +399,30 @@ export function ProblemBankView() {
                 <Search className="h-4 w-4" strokeWidth={1.8} />
                 <span>搜索</span>
               </AppleButton>
-              <AppleButton
-                type="button"
-                variant="secondary"
-                size="md"
-                onClick={handleResetFilters}
-              >
-                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.8} />
-                <span>重置</span>
-              </AppleButton>
+              <FilterToggle
+                expanded={filtersOpen}
+                aria-controls="problem-filters"
+                count={[difficulty, solveStatus, selectedTagId, sourcePlatform, contestSeries.trim(), contestYear.trim()].filter(Boolean).length}
+                onToggle={() => setFiltersOpen(!filtersOpen)}
+              />
+              {hasActiveFilters || searchInput ? (
+                <AppleButton variant="ghost" onClick={handleResetFilters}>
+                  <RotateCcw className="h-4 w-4" aria-hidden />
+                  重置
+                </AppleButton>
+              ) : null}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+          <div
+            id="problem-filters"
+            hidden={!filtersOpen}
+            className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6"
+          >
             <div className="space-y-1">
               <label
                 htmlFor="problem-filter-difficulty"
-                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                className="block text-[13px] font-medium text-[var(--apple-ink-secondary)]"
               >
                 难度
               </label>
@@ -438,7 +446,7 @@ export function ProblemBankView() {
             <div className="space-y-1">
               <label
                 htmlFor="problem-filter-status"
-                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                className="block text-[13px] font-medium text-[var(--apple-ink-secondary)]"
               >
                 做题状态
               </label>
@@ -462,7 +470,7 @@ export function ProblemBankView() {
             <div className="space-y-1">
               <label
                 htmlFor="problem-filter-tag"
-                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                className="block text-[13px] font-medium text-[var(--apple-ink-secondary)]"
               >
                 算法标签
               </label>
@@ -493,7 +501,7 @@ export function ProblemBankView() {
             <div className="space-y-1">
               <label
                 htmlFor="problem-filter-platform"
-                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                className="block text-[13px] font-medium text-[var(--apple-ink-secondary)]"
               >
                 来源平台
               </label>
@@ -517,7 +525,7 @@ export function ProblemBankView() {
             <div className="space-y-1">
               <label
                 htmlFor="problem-filter-series"
-                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                className="block text-[13px] font-medium text-[var(--apple-ink-secondary)]"
               >
                 赛事系列
               </label>
@@ -536,7 +544,7 @@ export function ProblemBankView() {
             <div className="space-y-1">
               <label
                 htmlFor="problem-filter-year"
-                className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
+                className="block text-[13px] font-medium text-[var(--apple-ink-secondary)]"
               >
                 赛事年份
               </label>
@@ -554,36 +562,16 @@ export function ProblemBankView() {
             </div>
           </div>
         </form>
-      </AppleCard>
 
-      {error ? (
-        <div
-          role="alert"
-          className="rounded-2xl bg-[var(--apple-red-soft)] px-4 py-3 text-[14px] font-medium text-[var(--apple-red)]"
-        >
-          {error}
-        </div>
-      ) : null}
-
-      <AppleCard variant="elevated" className="!p-0 overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--apple-glass-border)] px-5 py-4">
-          <div className="flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
-            <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
-              题目列表
-            </h2>
-            {viewData ? (
-              <span
-                data-ui-meta
-                className="apple-tabular text-[12px] font-medium text-[var(--apple-ink-secondary)]"
-              >
-                共 {viewData.total} 题
-              </span>
-            ) : null}
+        {error ? (
+          <div role="alert" className="bg-[var(--apple-red-soft)] px-5 py-3 text-[14px] text-[var(--apple-red)]">
+            {error}
           </div>
+        ) : null}
 
-          {viewData && totalPages > 1 ? (
-            <div className="flex items-center gap-2">
+        {viewData && totalPages > 1 ? (
+          <div className="flex flex-wrap items-center justify-end gap-3 border-b border-[var(--apple-glass-border)] px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
               <AppleButton
                 variant="secondary"
                 size="sm"
@@ -609,8 +597,8 @@ export function ProblemBankView() {
                 <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.8} />
               </AppleButton>
             </div>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
 
         {loading && !viewData ? (
           <div className="px-5 py-12 text-center text-[14px] text-[var(--apple-ink-secondary)]">
@@ -634,8 +622,8 @@ export function ProblemBankView() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left">
-              <thead>
+            <table aria-label="题目列表" className="w-full border-collapse text-left max-[1200px]:block">
+              <thead className="max-[1200px]:sr-only">
                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/55 text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                   <th className="py-3 pr-3 pl-5 whitespace-nowrap">状态</th>
                   <th className="px-3 py-3 whitespace-nowrap">题号</th>
@@ -647,7 +635,7 @@ export function ProblemBankView() {
                   <th className="py-3 pr-5 pl-3 text-right whitespace-nowrap">通过率</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--apple-glass-border)] text-[14px]">
+              <tbody className="max-[1200px]:block divide-y divide-[var(--apple-glass-border)] text-[14px]">
                 {visibleItems.map((item) => {
                   const diff = DIFFICULTY_META[item.difficulty];
                   const vis = VISIBILITY_META[item.visibility] ?? {
@@ -677,7 +665,7 @@ export function ProblemBankView() {
                     <tr
                       key={item.id}
                       data-testid={`problem-row-${item.problem_code}`}
-                      className="transition-colors hover:bg-[var(--apple-surface-secondary)]/50"
+                      className="transition-colors hover:bg-[var(--apple-surface-secondary)]/50 max-[1200px]:flex max-[1200px]:flex-wrap max-[1200px]:items-center max-[1200px]:gap-x-2.5 max-[1200px]:gap-y-2 max-[1200px]:p-4 max-[1200px]:[&>td]:p-0"
                     >
                       <td className="py-3.5 pr-3 pl-5 whitespace-nowrap">
                         <span
@@ -704,7 +692,7 @@ export function ProblemBankView() {
                         </span>
                       </td>
 
-                      <td className="px-3 py-3.5 font-mono text-[13.5px] font-semibold whitespace-nowrap">
+                      <td className="max-[1200px]:-order-2 max-[1200px]:mr-auto px-3 py-3.5 font-mono text-[13.5px] font-semibold whitespace-nowrap">
                         <Link
                           href={`/problems/${item.problem_code}`}
                           className="text-[var(--apple-blue)] transition-colors hover:underline"
@@ -713,11 +701,11 @@ export function ProblemBankView() {
                         </Link>
                       </td>
 
-                      <td className="min-w-[200px] px-3 py-3.5">
+                      <td className="min-[1200px]:min-w-[180px] px-3 py-3.5 [overflow-wrap:anywhere] max-[1200px]:order-1 max-[1200px]:basis-full">
                         <div className="flex flex-wrap items-center gap-2">
                           <Link
                             href={`/problems/${item.problem_code}`}
-                            className="font-medium text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
+                            className="text-[15px] font-semibold text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
                           >
                             {item.title}
                           </Link>
@@ -731,7 +719,7 @@ export function ProblemBankView() {
                         <AppleBadge tone={diff.tone}>{diff.label}</AppleBadge>
                       </td>
 
-                      <td className="px-3 py-3.5">
+                      <td className="px-3 py-3.5 max-[1200px]:order-2 max-[1200px]:has-[:empty]:hidden">
                         <div className="flex flex-wrap items-center gap-1">
                           {item.tags.slice(0, 4).map((tag) => (
                             <AppleBadge key={tag.id} tone="neutral">
@@ -741,15 +729,16 @@ export function ProblemBankView() {
                         </div>
                       </td>
 
-                      <td className="apple-tabular px-3 py-3.5 text-[13px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
+                      <td className="apple-tabular max-[1200px]:order-4 max-w-60 px-3 py-3.5 text-[13px] text-[var(--apple-ink-secondary)] [overflow-wrap:anywhere]">
                         {sourceMeta || "—"}
                       </td>
 
-                      <td className="px-3 py-3.5 whitespace-nowrap">
+                      <td className="px-3 py-3.5 whitespace-nowrap max-[1200px]:order-3">
                         <AppleBadge tone={vis.tone}>{vis.label}</AppleBadge>
                       </td>
 
-                      <td className="apple-tabular py-3.5 pr-5 pl-3 text-right font-mono text-[13px] whitespace-nowrap">
+                      <td className="apple-tabular max-[1200px]:order-5 max-[1200px]:ml-auto py-3.5 pr-5 pl-3 text-right font-mono text-[13px] whitespace-nowrap">
+                        <span className="mr-1 min-[1200px]:sr-only">通过率</span>
                         {ratePct ? (
                           <span className="inline-flex items-baseline gap-1.5">
                             <span className="font-semibold text-[var(--apple-ink)]">{ratePct}</span>

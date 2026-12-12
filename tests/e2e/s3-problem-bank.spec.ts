@@ -255,6 +255,20 @@ test("Super Admin manages Public Problems and two-level Topic Tags on /admin/pro
   await expect(page.getByTestId("topic-tag-manager")).toBeVisible();
   await expect(page.getByTestId("topic-tag-manager")).toContainText("数据结构");
   await expect(page.getByTestId("topic-tag-manager")).toContainText("线段树");
+
+  await page.setViewportSize({ width: 360, height: 800 });
+  const category = page.getByTestId("topic-tag-manager").locator("details").filter({ hasText: "线段树" });
+  const summary = category.locator("summary");
+  await expect(summary).toContainText("数据结构");
+  await summary.click();
+  const row = category.locator("tbody tr").filter({ hasText: "线段树" });
+  await expect(row).toBeVisible();
+  expect(await row.evaluate((element) => element.getBoundingClientRect().right)).toBeLessThanOrEqual(360);
+  await row.getByRole("button", { name: "编辑" }).click();
+  const name = page.getByLabel("显示名称", { exact: true });
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("线段树");
+  await expect(name).toBeInViewport();
 });
 
 test("Super Admin acting-org switch immediately clears Problem Bank and aborts stale editor loads", async ({

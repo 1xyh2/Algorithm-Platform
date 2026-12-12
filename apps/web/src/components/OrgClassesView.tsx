@@ -492,6 +492,11 @@ export function OrgClassesView() {
             {currentData.context.organization.name}
           </span>
         ) : null}
+        {currentData ? (
+          <a href="#create-class" className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--apple-blue-solid)] px-3 text-[14px] font-medium text-white">
+            <Plus className="h-4 w-4" /> 创建班级
+          </a>
+        ) : null}
       </div>
 
       {waitingForInitialOrg || switchingOrg ? (
@@ -525,78 +530,8 @@ export function OrgClassesView() {
             </div>
           ) : null}
 
-          <AppleCard data-testid="create-class-card">
-            <div className="mb-4 flex items-center gap-2.5">
-              <span
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
-              >
-                <Plus className="h-4 w-4" strokeWidth={1.8} />
-              </span>
-              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-                创建班级
-              </h2>
-            </div>
-
-            <form
-              className="grid grid-cols-1 items-end gap-4 md:grid-cols-3"
-              onSubmit={(e) => void handleCreateClass(e)}
-            >
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="create-class-name"
-                  className="block text-[13px] font-medium text-[var(--apple-ink)]"
-                >
-                  班级名称
-                </label>
-                <input
-                  id="create-class-name"
-                  className={INPUT_CLASS}
-                  required
-                  maxLength={128}
-                  placeholder="例如：提高组一班"
-                  value={newClassName}
-                  onChange={(e) => setNewClassName(e.target.value)}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="create-class-lead"
-                  className="block text-[13px] font-medium text-[var(--apple-ink)]"
-                >
-                  初始主讲教师
-                </label>
-                <select
-                  id="create-class-lead"
-                  className={INPUT_CLASS}
-                  value={newLeadTeacherId}
-                  onChange={(e) => setNewLeadTeacherId(e.target.value)}
-                >
-                  <option value="">暂不指定</option>
-                  {assignableTeachers.map((t) => (
-                    <option key={t.id} value={String(t.id)}>
-                      {t.display_name} ({t.username} · {ROLE_LABELS_ZH[t.role]})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <AppleButton
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  disabled={submitting}
-                  data-testid="create-class-submit"
-                >
-                  {submitting ? "创建中..." : "创建班级"}
-                </AppleButton>
-              </div>
-            </form>
-          </AppleCard>
-
-          <div className="space-y-5">
-            <AppleCard>
+          <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[252px_minmax(0,1fr)]">
+            <AppleCard className="xl:sticky xl:top-20">
               <div className="mb-3.5 flex items-center justify-between gap-2">
                 <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
                   班级列表
@@ -611,12 +546,13 @@ export function OrgClassesView() {
                   暂未创建班级
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid max-h-60 grid-cols-1 gap-2.5 overflow-y-auto p-1 sm:grid-cols-2 lg:grid-cols-3 xl:max-h-[65dvh] xl:grid-cols-1">
                   {classes.map((cls) => {
                     const active = selectedClass?.id === cls.id;
                     return (
                       <button
                         key={cls.id}
+                        aria-pressed={active}
                         type="button"
                         onClick={() => setSelectedClassId(cls.id)}
                         data-testid={`org-class-item-${cls.id}`}
@@ -656,7 +592,7 @@ export function OrgClassesView() {
             </AppleCard>
 
             {selectedClass ? (
-              <div className="space-y-5">
+              <div className="min-w-0 space-y-5">
                 <AppleCard>
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2.5">
@@ -713,7 +649,7 @@ export function OrgClassesView() {
                   </form>
                 </AppleCard>
 
-                <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
+                <div className="grid grid-cols-1 items-start gap-5">
                 <AppleCard>
                   <div className="mb-4 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
@@ -778,8 +714,8 @@ export function OrgClassesView() {
                       暂未分配授课教师
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full border-collapse text-left text-[13px]">
+                    <div className="@container/records overflow-x-auto">
+                      <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                         <thead>
                           <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                             <th className="px-3 py-2.5">用户名</th>
@@ -795,21 +731,21 @@ export function OrgClassesView() {
                               key={t.user_id}
                               className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                             >
-                              <td className="px-3 py-3 font-mono text-[var(--apple-ink)]">
+                              <td data-label="账号" className="px-3 py-3 font-mono text-[var(--apple-ink)]">
                                 {t.username}
                               </td>
-                              <td className="px-3 py-3 text-[var(--apple-ink)]">
+                              <td data-cell="title" className="px-3 py-3 text-[var(--apple-ink)]">
                                 {t.display_name}
                               </td>
-                              <td className="px-3 py-3 text-[var(--apple-ink-secondary)]">
+                              <td data-label="角色" className="px-3 py-3 text-[var(--apple-ink-secondary)]">
                                 {ROLE_LABELS_ZH[t.role]}
                               </td>
-                              <td className="px-3 py-3">
+                              <td data-label="职责" className="px-3 py-3">
                                 <span className={consoleBadgeClass(t.is_lead ? "blue" : "neutral")}>
                                   {t.is_lead ? "主讲教师" : "助教"}
                                 </span>
                               </td>
-                              <td className="px-3 py-3">
+                              <td data-cell="actions" className="px-3 py-3">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   {!t.is_lead && selectedClass.status === "active" ? (
                                     <AppleButton
@@ -894,8 +830,8 @@ export function OrgClassesView() {
                       该班级暂无学生
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full border-collapse text-left text-[13px]">
+                    <div className="@container/records overflow-x-auto">
+                      <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                         <thead>
                           <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                             <th className="px-3 py-2.5">用户名</th>
@@ -910,13 +846,13 @@ export function OrgClassesView() {
                               key={s.user_id}
                               className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                             >
-                              <td className="px-3 py-3 font-mono text-[var(--apple-ink)]">
+                              <td data-label="账号" className="px-3 py-3 font-mono text-[var(--apple-ink)]">
                                 {s.username}
                               </td>
-                              <td className="px-3 py-3 text-[var(--apple-ink)]">
+                              <td data-cell="title" className="px-3 py-3 text-[var(--apple-ink)]">
                                 {s.display_name}
                               </td>
-                              <td className="px-3 py-3">
+                              <td data-label="状态" className="px-3 py-3">
                                 <span
                                   className={consoleBadgeClass(
                                     s.status === "active" ? "green" : "red",
@@ -925,7 +861,7 @@ export function OrgClassesView() {
                                   {s.status === "active" ? "正常" : "已停用"}
                                 </span>
                               </td>
-                              <td className="px-3 py-3">
+                              <td data-cell="actions" className="px-3 py-3">
                                 <AppleButton
                                   variant="danger"
                                   size="sm"
@@ -956,6 +892,76 @@ export function OrgClassesView() {
               </AppleCard>
             )}
           </div>
+
+          <AppleCard id="create-class" data-testid="create-class-card" className="scroll-mt-20">
+            <div className="mb-4 flex items-center gap-2.5">
+              <span
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
+              >
+                <Plus className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                创建班级
+              </h2>
+            </div>
+
+            <form
+              className="grid grid-cols-1 items-end gap-4 md:grid-cols-3"
+              onSubmit={(e) => void handleCreateClass(e)}
+            >
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="create-class-name"
+                  className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                >
+                  班级名称
+                </label>
+                <input
+                  id="create-class-name"
+                  className={INPUT_CLASS}
+                  required
+                  maxLength={128}
+                  placeholder="例如：提高组一班"
+                  value={newClassName}
+                  onChange={(e) => setNewClassName(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="create-class-lead"
+                  className="block text-[13px] font-medium text-[var(--apple-ink)]"
+                >
+                  初始主讲教师
+                </label>
+                <select
+                  id="create-class-lead"
+                  className={INPUT_CLASS}
+                  value={newLeadTeacherId}
+                  onChange={(e) => setNewLeadTeacherId(e.target.value)}
+                >
+                  <option value="">暂不指定</option>
+                  {assignableTeachers.map((t) => (
+                    <option key={t.id} value={String(t.id)}>
+                      {t.display_name} ({t.username} · {ROLE_LABELS_ZH[t.role]})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <AppleButton
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  disabled={submitting}
+                  data-testid="create-class-submit"
+                >
+                  {submitting ? "创建中..." : "创建班级"}
+                </AppleButton>
+              </div>
+            </form>
+          </AppleCard>
         </>
       ) : (
         <AppleCard data-testid="org-context-loading">正在加载机构数据...</AppleCard>

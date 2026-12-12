@@ -30,6 +30,7 @@ import {
   CONSOLE_ICON_TONES,
   consoleBadgeClass,
 } from "@/lib/console-contrast";
+import { formatDateTime } from "@/lib/console-format";
 import { localizeApiError } from "@/lib/error-messages-zh";
 import {
   formatBytesCompact,
@@ -49,18 +50,6 @@ import type {
 } from "@/lib/types";
 
 const AUTO_REFRESH_MS = 30_000;
-
-function formatDateTime(raw: string | null): string {
-  if (!raw) {
-    return "—";
-  }
-  const normalized = raw.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(raw) ? raw : `${raw}Z`;
-  const parsed = new Date(normalized);
-  if (Number.isNaN(parsed.getTime())) {
-    return raw;
-  }
-  return parsed.toLocaleString("zh-CN");
-}
 
 function subsystemMetaZh(
   status: SystemSubsystemStatus,
@@ -234,6 +223,18 @@ export function AdminSystemHealthView() {
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {health ? (
+            <a
+              href="#system-alerts"
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-surface)] px-3 text-[14px] font-medium hover:text-[var(--apple-blue)]"
+            >
+              <Bell className="h-4 w-4" />
+              查看告警
+              <span className={consoleBadgeClass(health.alerts.firing_critical ? "red" : health.alerts.firing_warn ? "orange" : "neutral")}>
+                {health.alerts.firing_critical + health.alerts.firing_warn}
+              </span>
+            </a>
+          ) : null}
           <AppleButton
             variant="secondary"
             size="md"
@@ -596,7 +597,7 @@ export function AdminSystemHealthView() {
               ) : null}
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <div className="rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-3.5">
                 <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">
                   备份状态
@@ -637,7 +638,7 @@ export function AdminSystemHealthView() {
             </div>
           </AppleCard>
 
-          <AppleCard data-testid="system-alerts-panel">
+          <AppleCard id="system-alerts" className="scroll-mt-20" data-testid="system-alerts-panel">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <span
@@ -667,8 +668,8 @@ export function AdminSystemHealthView() {
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table
+            <div className="@container/records overflow-x-auto">
+              <table data-records="standard"
                 className="w-full border-collapse text-left text-[13px]"
                 data-testid="system-alerts-table"
               >
@@ -691,10 +692,10 @@ export function AdminSystemHealthView() {
                         data-testid={`alert-row-${item.rule}`}
                         className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                       >
-                        <td className="px-3 py-3">
+                        <td data-label="级别" className="px-3 py-3">
                           <span className={consoleBadgeClass(sevMeta.tone)}>{sevMeta.label}</span>
                         </td>
-                        <td className="px-3 py-3">
+                        <td data-label="状态" className="px-3 py-3">
                           <span
                             className={consoleBadgeClass(
                               item.status === "firing" ? sevMeta.tone : "green",
@@ -703,7 +704,7 @@ export function AdminSystemHealthView() {
                             {item.status === "firing" ? "触发中" : "正常"}
                           </span>
                         </td>
-                        <td className="px-3 py-3">
+                        <td data-cell="title" className="px-3 py-3">
                           <div className="font-semibold text-[var(--apple-ink)]">
                             {localizeSystemAlertTitleZh(item.rule, item.title)}
                           </div>
@@ -714,13 +715,13 @@ export function AdminSystemHealthView() {
                             {item.rule}
                           </div>
                         </td>
-                        <td className="px-3 py-3 text-[var(--apple-ink)]">
+                        <td data-label="摘要" className="px-3 py-3 text-[var(--apple-ink)]">
                           {localizeSystemAlertSummaryZh(item.summary, item.rule)}
                         </td>
-                        <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)]">
+                        <td data-label="当前值" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)]">
                           {localizeSystemAlertValueZh(item.value)}
                         </td>
-                        <td className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                        <td data-label="冷却状态" className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                           {item.cooldown_active
                             ? `冷却至 ${formatDateTime(item.cooldown_until)}`
                             : "就绪"}

@@ -92,6 +92,40 @@ test("student role-home redirect, Chinese sidebar nav, theme toggle, and unified
   await expect(page).toHaveURL(/\/403\?from=%2Fadmin/);
 });
 
+test("student can navigate on a phone and reopen the selected problem filters", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/login");
+  await loginViaUi(page, ENV.studentUsername, ENV.defaultPassword);
+  await expect(page).toHaveURL(/\/dashboard$/);
+
+  const trigger = page.getByRole("button", { name: "打开菜单" });
+  const menu = page.getByRole("dialog", { name: "导航菜单" });
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await menu.getByRole("link", { name: "题库" }).click();
+  await expect(page).toHaveURL(/\/problems$/);
+  await expect(menu).toBeHidden();
+
+  const filters = page.getByRole("button", { name: /^筛选/ });
+  const difficulty = page.getByTestId("problem-filter-difficulty");
+  await expect(filters).toHaveAttribute("aria-expanded", "false");
+  await filters.click();
+  await difficulty.selectOption("medium");
+  await filters.click();
+  await expect(difficulty).toBeHidden();
+  await expect(filters).toHaveText("筛选（1）");
+  await filters.click();
+  await expect(difficulty).toHaveValue("medium");
+  await page.getByRole("button", { name: "重置", exact: true }).click();
+  await expect(difficulty).toHaveValue("");
+  await expect(filters).toHaveText("筛选");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test("teacher login respects ?next= and shows study + teach role spaces", async ({ page }) => {
   await page.goto("/teach/classes");
   await expect(page).toHaveURL(/\/login\?next=%2Fteach%2Fclasses/);

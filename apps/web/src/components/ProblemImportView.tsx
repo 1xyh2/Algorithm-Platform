@@ -413,8 +413,8 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
             </div>
           ) : null}
 
-          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-            <table
+          <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+            <table data-records="wide"
               data-testid="import-report-table"
               className="w-full min-w-[840px] border-collapse text-left text-[13px]"
             >
@@ -435,14 +435,14 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
                   return (
                     <tr key={item.index} data-testid={`import-item-row-${item.index}`}>
                       <td className="apple-tabular px-3.5 py-2.5 font-mono">{item.index + 1}</td>
-                      <td className="px-3.5 py-2.5 font-mono text-[12.5px]">
+                      <td data-label="来源" className="px-3.5 py-2.5 font-mono text-[12.5px]">
                         {sourcePlatformZh(item.source_platform)}
                         {item.external_id ? ` · ${item.external_id}` : ""}
                       </td>
-                      <td className="px-3.5 py-2.5 font-medium text-[var(--apple-ink)]">
+                      <td data-cell="title" className="px-3.5 py-2.5 font-medium text-[var(--apple-ink)]">
                         {item.title ?? "—"}
                       </td>
-                      <td className="px-3.5 py-2.5">
+                      <td data-label="导入结果" className="px-3.5 py-2.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
                           {item.translation_stale ? (
@@ -452,7 +452,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
                           ) : null}
                         </div>
                       </td>
-                      <td className="px-3.5 py-2.5">
+                      <td data-label="测试数据" className="px-3.5 py-2.5">
                         {item.status === "failed" ? (
                           "—"
                         ) : item.has_test_bundle ? (
@@ -463,7 +463,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
                           <AppleBadge tone="orange">草稿（缺测试数据）</AppleBadge>
                         )}
                       </td>
-                      <td className="px-3.5 py-2.5">
+                      <td data-label="详情" className="px-3.5 py-2.5">
                         {item.error ? (
                           <span className={CONSOLE_ERROR_TEXT_CLASS}>
                             {item.error_code ? `[${item.error_code}] ` : ""}
@@ -477,7 +477,7 @@ export function ProblemImportView({ mode }: ProblemImportViewProps) {
                           <span className="text-[var(--apple-ink-secondary)]">正常</span>
                         )}
                       </td>
-                      <td className="whitespace-nowrap px-3.5 py-2.5">
+                      <td data-cell="actions" className="whitespace-nowrap px-3.5 py-2.5">
                         {item.problem_code ? (
                           <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                             <Link

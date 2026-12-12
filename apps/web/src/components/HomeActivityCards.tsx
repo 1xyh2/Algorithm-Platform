@@ -47,9 +47,9 @@ function HighlightCard({
   icon: "discussions" | "templates";
 }) {
   return (
-    <AppleCard>
+    <section className="min-w-0">
       <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-[15px] font-semibold text-[var(--apple-ink)]">
+        <h2 className="flex items-center gap-2 text-[16px] font-semibold text-[var(--apple-ink)]">
           {icon === "discussions" ? (
             <MessageSquare className="h-4 w-4 text-[var(--apple-blue)]" strokeWidth={1.8} />
           ) : (
@@ -59,7 +59,7 @@ function HighlightCard({
             {title}
           </Link>
         </h2>
-        <Link href={path} className="text-[12px] font-medium text-[var(--apple-blue)] hover:underline">
+        <Link href={path} className="text-[13px] font-medium text-[var(--apple-blue)] hover:underline">
           全部
         </Link>
       </div>
@@ -69,7 +69,7 @@ function HighlightCard({
             <Link
               key={item.id}
               href={`${path}/${item.id}`}
-              className="block truncate rounded-xl bg-[var(--apple-surface-secondary)] px-3 py-2 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
+              className="line-clamp-2 text-[14px] font-medium [overflow-wrap:anywhere] text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
             >
               {item.title}
             </Link>
@@ -78,12 +78,12 @@ function HighlightCard({
       ) : (
         <div
           data-ui-state="empty"
-          className="rounded-xl bg-[var(--apple-surface-secondary)] px-3 py-2.5 text-[13px] text-[var(--apple-ink-secondary)]"
+          className="text-[14px] text-[var(--apple-ink-secondary)]"
         >
           {emptyLabel}
         </div>
       )}
-    </AppleCard>
+    </section>
   );
 }
 
@@ -165,22 +165,21 @@ export function HomeActivityCards({
   const feed = activity.community;
   const showOrgCommunitySummary = Boolean(feed && orgOverview && feed.moderation_count !== null);
   const cardCount = (sessions ? 1 : 0) + (feed ? 2 : 0) + (showOrgCommunitySummary ? 1 : 0);
+  if (!cardCount) return null;
   const gridClass = compact
-    ? "space-y-4"
+    ? "space-y-5 [&>section+section]:border-t [&>section+section]:border-[var(--apple-glass-border)] [&>section+section]:pt-5"
     : cardCount === 4
-      ? "grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4"
-      : cardCount === 2
-        ? "grid grid-cols-1 gap-4 md:grid-cols-2"
-        : cardCount <= 1
-          ? "grid grid-cols-1 gap-4"
-          : "grid grid-cols-1 gap-4 md:grid-cols-3";
+      ? "grid gap-5 sm:grid-cols-2 xl:grid-cols-4"
+      : cardCount === 3
+        ? "grid gap-5 md:grid-cols-3"
+        : "grid gap-5 sm:grid-flow-col sm:auto-cols-fr";
 
   return (
-    <div data-testid="home-activity-cards" className={gridClass}>
+    <AppleCard data-testid="home-activity-cards" className={gridClass}>
       {sessions ? (
-        <AppleCard variant={sessions.length > 0 ? "glass" : "elevated"}>
+        <section className="min-w-0">
           <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-[15px] font-semibold text-[var(--apple-ink)]">
+            <h2 className="flex items-center gap-2 text-[16px] font-semibold text-[var(--apple-ink)]">
               <Radio className="h-4 w-4 text-[var(--apple-red)]" strokeWidth={1.8} />
               <span>直播课堂</span>
             </h2>
@@ -196,7 +195,7 @@ export function HomeActivityCards({
                       ? `/live/${encodeURIComponent(session.public_id)}`
                       : `/teach/board?class=${session.class_id}`
                   }
-                  className="flex items-center justify-between gap-2 rounded-xl bg-[var(--apple-surface)] px-3 py-2 text-[13px] font-medium text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
+                  className="flex items-center justify-between gap-2 text-[14px] font-medium text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
                 >
                   <span className="truncate">
                     进入 {session.class_name}
@@ -209,12 +208,12 @@ export function HomeActivityCards({
           ) : (
             <div
               data-ui-state="empty"
-              className="rounded-xl bg-[var(--apple-surface-secondary)] px-3 py-2.5 text-[13px] text-[var(--apple-ink-secondary)]"
+              className="text-[14px] text-[var(--apple-ink-secondary)]"
             >
               暂无进行中的直播课堂
             </div>
           )}
-        </AppleCard>
+        </section>
       ) : null}
 
       {feed ? (
@@ -234,19 +233,19 @@ export function HomeActivityCards({
             icon="templates"
           />
           {orgOverview && feed.moderation_count !== null ? (
-            <AppleCard>
+            <section className="min-w-0">
               <div className="mb-3 flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-[var(--apple-green)]" strokeWidth={1.8} />
-                <h2 className="text-[15px] font-semibold text-[var(--apple-ink)]">社区概览</h2>
+                <h2 className="text-[16px] font-semibold text-[var(--apple-ink)]">社区概览</h2>
               </div>
               <div className="apple-tabular text-[13px] font-medium text-[var(--apple-ink-secondary)]">
                 {feed.discussion_count} 篇讨论 · {feed.shared_template_count} 份共享模板 ·{" "}
                 {feed.moderation_count} 次管理记录
               </div>
-            </AppleCard>
+            </section>
           ) : null}
         </>
       ) : null}
-    </div>
+    </AppleCard>
   );
 }

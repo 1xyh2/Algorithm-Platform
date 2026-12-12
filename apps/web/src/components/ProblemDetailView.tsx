@@ -21,7 +21,8 @@ import { ProblemRelatedTemplatesPanel } from "@/components/ProblemRelatedTemplat
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { WorkspaceEditorPane } from "@/components/WorkspaceEditorPane";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { ProblemWorkspaceLayout } from "@/components/ProblemWorkspaceLayout";
+import { AppleBadge, AppleButton, AppleCard, AppleSegmentedControl } from "@/components/ui/ApplePrimitives";
 import {
   ApiClientError,
   fetchProblemDetail,
@@ -475,14 +476,9 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
   const lazyFileName = buildProblemSolutionFilename(problem.problem_code, preferredLanguage);
 
   return (
-    <div
-      data-testid="problem-detail-view"
-      className="grid min-w-0 w-full flex-1 grid-cols-1 bg-[var(--apple-canvas)] lg:h-full lg:min-h-0 lg:grid-cols-[minmax(300px,45%)_minmax(0,1fr)] lg:overflow-hidden"
-    >
-      <section
-        aria-label="题目详情"
-        className="flex min-w-0 flex-col gap-3.5 bg-[var(--apple-canvas)] px-4 pt-4 pb-8 sm:px-5 lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:border-r lg:border-[var(--apple-glass-border)]"
-      >
+    <ProblemWorkspaceLayout
+      mode="practice"
+      details={<>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Link
@@ -493,54 +489,21 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
               <span>返回题库</span>
             </Link>
 
-            <div
-              role="tablist"
-              aria-label="题目视图切换"
-              className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={leftTab === "statement"}
-                data-testid="problem-tab-statement"
-                onClick={() => setLeftTab("statement")}
-                className={`cursor-pointer rounded-full px-3 py-1 text-[13px] font-medium whitespace-nowrap transition-colors ${
-                  leftTab === "statement"
-                    ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
-                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-                }`}
-              >
-                题面
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={leftTab === "submissions"}
-                data-testid="problem-tab-submissions"
-                onClick={() => setLeftTab("submissions")}
-                className={`apple-tabular cursor-pointer rounded-full px-3 py-1 text-[13px] font-medium whitespace-nowrap transition-colors ${
-                  leftTab === "submissions"
-                    ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
-                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-                }`}
-              >
-                提交记录{submissionsTotal > 0 ? ` (${submissionsTotal})` : ""}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={leftTab === "discussion"}
-                data-testid="problem-tab-discussion"
-                onClick={() => setLeftTab("discussion")}
-                className={`cursor-pointer rounded-full px-3 py-1 text-[13px] font-medium whitespace-nowrap transition-colors ${
-                  leftTab === "discussion"
-                    ? "bg-[var(--apple-surface)] text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)]"
-                    : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-                }`}
-              >
-                讨论区
-              </button>
-            </div>
+            <AppleSegmentedControl
+              ariaLabel="题目视图切换"
+              layoutId="problem-detail-tabs"
+              options={[
+                { value: "statement", label: "题面", testId: "problem-tab-statement" },
+                {
+                  value: "submissions",
+                  label: submissionsTotal > 0 ? `提交记录 (${submissionsTotal})` : "提交记录",
+                  testId: "problem-tab-submissions",
+                },
+                { value: "discussion", label: "讨论区", testId: "problem-tab-discussion" },
+              ]}
+              value={leftTab}
+              onChange={setLeftTab}
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -663,8 +626,8 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
                 本题暂无提交记录
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left" data-testid="submission-history-table">
+              <div className="@container/records overflow-x-auto">
+                <table data-records="standard" className="w-full border-collapse text-left" data-testid="submission-history-table">
                   <thead>
                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/55 text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                       <th className="py-2.5 pr-3 pl-5 whitespace-nowrap">提交 ID</th>
@@ -686,7 +649,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
                         onClick={() => void handleOpenSubmissionById(item.id)}
                         className="cursor-pointer transition-colors hover:bg-[var(--apple-surface-secondary)]/50"
                       >
-                        <td className="py-3 pr-3 pl-5 font-mono whitespace-nowrap">
+                        <td data-cell="title" className="py-3 pr-3 pl-5 font-mono whitespace-nowrap">
                           <button
                             type="button"
                             data-testid={`submission-history-open-${item.id}`}
@@ -700,7 +663,7 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
                           </button>
                         </td>
                         {historyScope === "org" && isTeacherOrAbove ? (
-                          <td className="px-3 py-3 whitespace-nowrap text-[var(--apple-ink)]">
+                          <td data-label="提交者" className="px-3 py-3 whitespace-nowrap text-[var(--apple-ink)]">
                             {item.display_name || item.username || `#${item.user_id}`}
                           </td>
                         ) : null}
@@ -718,21 +681,21 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
                               : formatSubmissionStatusZh(item.verdict, item.status)}
                           </AppleBadge>
                         </td>
-                        <td className="apple-tabular px-3 py-3 font-mono whitespace-nowrap text-[var(--apple-ink)]">
+                        <td data-label="得分" className="apple-tabular px-3 py-3 font-mono whitespace-nowrap text-[var(--apple-ink)]">
                           {item.blind_masked
                             ? "已隐藏"
                             : item.raw_score !== null && item.max_score !== null
                               ? `${item.raw_score} / ${item.max_score}`
                               : `${item.passed_cases ?? 0}/${item.total_cases}`}
                         </td>
-                        <td className="px-3 py-3 font-mono whitespace-nowrap text-[var(--apple-ink-secondary)]">
+                        <td data-label="语言" className="px-3 py-3 font-mono whitespace-nowrap text-[var(--apple-ink-secondary)]">
                           {item.language}
                         </td>
-                        <td className="apple-tabular px-3 py-3 font-mono whitespace-nowrap text-[var(--apple-ink-secondary)]">
+                        <td data-label="耗时 / 内存" className="apple-tabular px-3 py-3 font-mono whitespace-nowrap text-[var(--apple-ink-secondary)]">
                           {item.time_ms !== null ? `${item.time_ms} ms` : "—"} /{" "}
                           {formatSubmissionMemoryKb(item.memory_kb)}
                         </td>
-                        <td className="apple-tabular py-3 pr-5 pl-3 text-[12px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
+                        <td data-label="时间" className="apple-tabular py-3 pr-5 pl-3 text-[12px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
                           {new Date(item.created_at).toLocaleString("zh-CN")}
                         </td>
                       </tr>
@@ -743,12 +706,8 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
             )}
           </AppleCard>
         )}
-      </section>
-
-      <section
-        aria-label="在线编程区"
-        className="flex min-h-[540px] min-w-0 flex-col border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden lg:border-t-0"
-      >
+      </>}
+      editor={<>
         <WorkspaceLiveBar
           userRole={user.role}
           liveShareBridge={liveShareBridge}
@@ -862,8 +821,8 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
             }
           />
         )}
-      </section>
-
+      </>}
+    >
       <SubmissionDetailDrawer
         submission={selectedSubmission}
         loading={loadingSubmissionDetail}
@@ -920,6 +879,6 @@ export function ProblemDetailView({ problemId }: ProblemDetailViewProps) {
           );
         }}
       />
-    </div>
+    </ProblemWorkspaceLayout>
   );
 }

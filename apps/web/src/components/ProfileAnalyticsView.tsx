@@ -85,7 +85,7 @@ const INPUT_CLASS =
   "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13.5px] text-[var(--apple-ink)] placeholder:text-[var(--apple-ink-tertiary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:outline-none transition-colors";
 
 const COMPACT_INPUT_CLASS =
-  "h-9 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] text-[var(--apple-ink)] focus:border-[var(--apple-blue)] focus:outline-none";
+  "h-9 min-w-0 max-w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] text-[var(--apple-ink)] focus:border-[var(--apple-blue)] focus:outline-none";
 
 function attendanceStatusMetaZh(status: AttendanceRecordStatus): {
   label: string;
@@ -574,11 +574,11 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
       data-testid="profile-analytics-view"
     >
       <AppleCard variant="glass" data-testid="profile-header-card">
-        <div className="flex flex-wrap items-start justify-between gap-5">
-          <div className="flex min-w-0 flex-1 items-start gap-4">
+        <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
+          <div className="flex min-w-0 items-start gap-3 sm:gap-4">
             <div
               aria-hidden="true"
-              className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-[20px] border border-[var(--apple-glass-border)] bg-[var(--apple-blue-soft)] text-[22px] font-semibold text-[var(--apple-blue)] shadow-[var(--apple-shadow-sm)]"
+              className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-blue-soft)] text-[18px] font-semibold text-[var(--apple-blue)] shadow-[var(--apple-shadow-sm)] sm:h-16 sm:w-16 sm:rounded-[20px] sm:text-[22px]"
             >
               {showSafeAvatar && profile.avatar_url ? (
                 <img
@@ -601,7 +601,11 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                   {profile.display_name}
                 </h1>
                 <AppleBadge tone="blue">{ROLE_LABELS_ZH[profile.role]}</AppleBadge>
-                {profile.org_name ? <AppleBadge tone="neutral">{profile.org_name}</AppleBadge> : null}
+                {profile.org_name ? (
+                  <AppleBadge tone="neutral" className="max-w-full whitespace-normal! [overflow-wrap:anywhere]">
+                    {profile.org_name}
+                  </AppleBadge>
+                ) : null}
                 <AppleBadge
                   tone="neutral"
                   className="font-mono"
@@ -611,12 +615,9 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                 </AppleBadge>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--apple-ink-secondary)]">
-                <span className="font-mono" data-testid="profile-username">
-                  @{profile.username}
-                </span>
-                <span>·</span>
-                <span className="font-mono">时区 {profile.org_timezone}</span>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[13px] text-[var(--apple-ink-secondary)] [overflow-wrap:anywhere]">
+                <span data-testid="profile-username">@{profile.username}</span>
+                <span>时区 {profile.org_timezone}</span>
               </div>
 
               {profile.classes.length > 0 ? (
@@ -625,6 +626,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                     <AppleBadge
                       key={cls.id}
                       tone={cls.status === "archived" ? "orange" : "blue"}
+                      className="max-w-full whitespace-normal! [overflow-wrap:anywhere]"
                     >
                       {cls.name}
                     </AppleBadge>
@@ -651,7 +653,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 pl-15 sm:pl-0">
             {profile.is_self ? (
               <AppleButton
                 variant="primary"
@@ -1012,6 +1014,66 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
         </section>
       ) : null}
 
+      <AppleCard data-testid="profile-heatmap-section" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+            近一年提交热力图
+          </h2>
+          <AppleBadge tone="neutral" className="font-mono">
+            {profile.practice.heatmap_start_date} → {profile.practice.heatmap_end_date}
+          </AppleBadge>
+        </div>
+
+        <div className="overflow-x-auto pb-1" dir="rtl">
+          <div
+            dir="ltr"
+            className="grid w-full min-w-[680px] gap-[3px]"
+            style={{ gridTemplateColumns: `repeat(${heatmapWeeks.length}, minmax(0, 1fr))` }}
+            data-testid="profile-heatmap-365d"
+          >
+            {heatmapWeeks.map((week) => (
+              <div key={week.weekIndex} className="flex flex-col gap-[3px]">
+                {week.days.map((cell, dayIdx) =>
+                  cell.date ? (
+                    <span
+                      key={cell.date}
+                      className={`aspect-square w-full rounded-[3px] ${heatmapCellClass(cell.level)}`}
+                      title={`${cell.date}：${cell.count} 次提交`}
+                      data-date={cell.date}
+                      data-count={cell.count}
+                    />
+                  ) : (
+                    <span
+                      key={`pad-${week.weekIndex}-${dayIdx}`}
+                      className="aspect-square w-full rounded-[3px] bg-transparent"
+                      aria-hidden="true"
+                    />
+                  ),
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--apple-ink-secondary)]">
+          <span className="apple-tabular">
+            近 365 天有效提交：
+            <strong className="font-semibold text-[var(--apple-ink)]">
+              {profile.practice.total_submissions_365d}
+            </strong>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span>少</span>
+            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(0)}`} />
+            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(1)}`} />
+            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(2)}`} />
+            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(3)}`} />
+            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(4)}`} />
+            <span>多</span>
+          </span>
+        </div>
+      </AppleCard>
+
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <AppleCard data-testid="profile-practice-section" className="space-y-5 lg:col-span-6">
           <div className="flex items-center gap-2.5">
@@ -1240,12 +1302,12 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
           </div>
 
           {profile.attendance.by_class.length > 0 ? (
-            <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-              <table className="w-full border-collapse text-left text-[13px]">
+            <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+              <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[11.5px] font-semibold text-[var(--apple-ink-secondary)]">
                     <th className="px-3.5 py-2.5">班级</th>
-                    <th className="px-3.5 py-2.5">出/迟/假/缺</th>
+                    <th className="px-3.5 py-2.5">出勤 / 迟到 / 请假 / 缺勤</th>
                     <th className="px-3.5 py-2.5">场次</th>
                     <th className="px-3.5 py-2.5">出勤率</th>
                   </tr>
@@ -1253,16 +1315,16 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                 <tbody className="divide-y divide-[var(--apple-glass-border)]">
                   {profile.attendance.by_class.map((cls) => (
                     <tr key={cls.class_id} data-testid={`profile-class-att-row-${cls.class_id}`}>
-                      <td className="px-3.5 py-2.5 font-medium text-[var(--apple-ink)]">
+                      <td data-cell="title" className="px-3.5 py-2.5 font-medium text-[var(--apple-ink)]">
                         {cls.class_name}
                       </td>
-                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
+                      <td data-label="出勤 / 迟到 / 请假 / 缺勤" className="apple-tabular px-3.5 py-2.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
                         {cls.present} / {cls.late} / {cls.excused} / {cls.absent}
                       </td>
-                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                      <td data-label="场次" className="apple-tabular px-3.5 py-2.5 font-mono text-[13px]">
                         {cls.total_sessions}
                       </td>
-                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px] font-semibold text-[var(--apple-ink)]">
+                      <td data-label="出勤率" className="apple-tabular px-3.5 py-2.5 font-mono text-[13px] font-semibold text-[var(--apple-ink)]">
                         {formatAttendanceRate(cls.attendance_rate)}
                       </td>
                     </tr>
@@ -1324,65 +1386,6 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
         </AppleCard>
       </div>
 
-      <AppleCard data-testid="profile-heatmap-section" className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-            近一年提交热力图
-          </h2>
-          <AppleBadge tone="neutral" className="font-mono">
-            {profile.practice.heatmap_start_date} → {profile.practice.heatmap_end_date}
-          </AppleBadge>
-        </div>
-
-        <div className="overflow-x-auto pb-1">
-          <div
-            className="grid w-full min-w-[680px] gap-[3px]"
-            style={{ gridTemplateColumns: `repeat(${heatmapWeeks.length}, minmax(0, 1fr))` }}
-            data-testid="profile-heatmap-365d"
-          >
-            {heatmapWeeks.map((week) => (
-              <div key={week.weekIndex} className="flex flex-col gap-[3px]">
-                {week.days.map((cell, dayIdx) =>
-                  cell.date ? (
-                    <span
-                      key={cell.date}
-                      className={`aspect-square w-full rounded-[3px] ${heatmapCellClass(cell.level)}`}
-                      title={`${cell.date}：${cell.count} 次提交`}
-                      data-date={cell.date}
-                      data-count={cell.count}
-                    />
-                  ) : (
-                    <span
-                      key={`pad-${week.weekIndex}-${dayIdx}`}
-                      className="aspect-square w-full rounded-[3px] bg-transparent"
-                      aria-hidden="true"
-                    />
-                  ),
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--apple-ink-secondary)]">
-          <span className="apple-tabular">
-            近 365 天有效提交：
-            <strong className="font-semibold text-[var(--apple-ink)]">
-              {profile.practice.total_submissions_365d}
-            </strong>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span>少</span>
-            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(0)}`} />
-            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(1)}`} />
-            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(2)}`} />
-            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(3)}`} />
-            <span className={`h-[11px] w-[11px] rounded-[3px] ${heatmapCellClass(4)}`} />
-            <span>多</span>
-          </span>
-        </div>
-      </AppleCard>
-
       <AppleCard data-testid="profile-recent-submissions" className="space-y-4">
         <div className="flex items-center gap-2.5">
           <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
@@ -1401,8 +1404,8 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
             暂无提交记录
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-            <table className="w-full border-collapse text-left text-[13px]">
+          <div className="@container/records max-h-[55dvh] overflow-auto rounded-2xl border border-[var(--apple-glass-border)]">
+            <table data-records="wide" className="w-full border-collapse text-left text-[13px]">
               <thead>
                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[11.5px] font-semibold text-[var(--apple-ink-secondary)]">
                   <th className="px-3.5 py-2.5">编号</th>
@@ -1422,10 +1425,10 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                     data-testid={`profile-submission-row-${sub.submission_id}`}
                     className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                   >
-                    <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
+                    <td data-label="编号" className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
                       #{sub.submission_id}
                     </td>
-                    <td className="px-3.5 py-2.5">
+                    <td data-cell="title" className="px-3.5 py-2.5">
                       {sub.can_view_problem_statement ? (
                         <Link
                           href={`/problems/${encodeURIComponent(sub.problem_code)}`}
@@ -1446,27 +1449,27 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                         </span>
                       )}
                     </td>
-                    <td className="px-3.5 py-2.5 font-mono text-[12.5px] text-[var(--apple-ink)]">
+                    <td data-label="语言" className="px-3.5 py-2.5 font-mono text-[12.5px] text-[var(--apple-ink)]">
                       {sub.language}
                     </td>
-                    <td className="px-3.5 py-2.5">
+                    <td data-label="结果" className="px-3.5 py-2.5">
                       <AppleBadge tone={getSubmissionBadgeTone(sub.verdict, sub.status)}>
                         {formatSubmissionStatusZh(sub.verdict, sub.status)}
                       </AppleBadge>
                     </td>
-                    <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                    <td data-label="得分" className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
                       {sub.raw_score !== null && sub.max_score !== null
                         ? `${sub.raw_score}/${sub.max_score}`
                         : "—"}
                     </td>
-                    <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                    <td data-label="耗时/内存" className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                       {sub.time_ms !== null ? `${sub.time_ms} ms` : "—"} ·{" "}
                       {formatSubmissionMemoryKb(sub.memory_kb)}
                     </td>
-                    <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                    <td data-label="时间" className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                       {formatUtcTimestamp(sub.created_at, profile.org_timezone)}
                     </td>
-                    <td className="px-3.5 py-2.5">
+                    <td data-cell="actions" className="px-3.5 py-2.5">
                       {sub.can_view_submission_detail ? (
                         <AppleButton
                           variant="secondary"
@@ -1613,8 +1616,8 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                 暂无已结算的参赛记录
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                <table
+              <div className="@container/records max-h-[55dvh] overflow-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                <table data-records="wide"
                   className="w-full border-collapse text-left text-[13px]"
                   data-testid="profile-contest-history-table"
                 >
@@ -1644,7 +1647,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                           key={row.contest_id}
                           data-testid={`profile-contest-row-${row.contest_id}`}
                         >
-                          <td className="px-3.5 py-2.5">
+                          <td data-cell="title" className="px-3.5 py-2.5">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Link
                                 href={`/contests/${row.contest_id}`}
@@ -1662,19 +1665,19 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                               ) : null}
                             </div>
                           </td>
-                          <td className="px-3.5 py-2.5">
+                          <td data-label="赛制" className="px-3.5 py-2.5">
                             <AppleBadge tone="neutral" className="font-mono">
                               {modeMeta ? modeMeta.shortLabel : row.scoring_mode.toUpperCase()}
                             </AppleBadge>
                           </td>
-                          <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                          <td data-label="开始时间" className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                             {formatUtcTimestamp(row.start_at, profile.org_timezone)}
                           </td>
-                          <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                          <td data-label="得分/通过" className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
                             {row.final_score} 分 · {row.solved_count} AC
                             {row.scoring_mode === "icpc" ? ` · 罚时 ${row.penalty}` : ""}
                           </td>
-                          <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                          <td data-label="排名" className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
                             {row.rank_hidden ? (
                               <AppleBadge
                                 tone="orange"
@@ -1691,7 +1694,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                               </span>
                             )}
                           </td>
-                          <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                          <td data-label="百分位" className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
                             {row.rank_hidden ? (
                               <span className="text-[var(--apple-ink-tertiary)]">—</span>
                             ) : (
@@ -1704,7 +1707,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                             )}
                           </td>
                           {showProctorCol ? (
-                            <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
+                            <td data-label="监考告警" className="apple-tabular px-3.5 py-2.5 font-mono text-[12.5px]">
                               {row.proctor_alert_count && row.proctor_alert_count > 0 ? (
                                 <AppleBadge
                                   tone="red"
@@ -1814,8 +1817,8 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                 </h3>
               </div>
 
-              <div className="overflow-x-auto rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]">
-                <table className="w-full border-collapse text-left text-[13px]">
+              <div className="@container/records max-h-[55dvh] overflow-auto rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]">
+                <table data-records="wide" className="w-full border-collapse text-left text-[13px]">
                   <thead>
                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[11.5px] font-semibold text-[var(--apple-ink-secondary)]">
                       <th className="px-3.5 py-2.5">考试名称</th>
@@ -1830,7 +1833,7 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                         key={`${alert.contest_id}-${alert.switched_at}-${idx}`}
                         data-testid={`profile-proctor-alert-row-${idx}`}
                       >
-                        <td className="px-3.5 py-2.5">
+                        <td data-cell="title" className="px-3.5 py-2.5">
                           <Link
                             href="/teach/assignments?tab=contests"
                             className="font-semibold text-[var(--apple-blue)] hover:underline"
@@ -1838,10 +1841,10 @@ export function ProfileAnalyticsView({ username }: ProfileAnalyticsViewProps) {
                             {alert.contest_title}
                           </Link>
                         </td>
-                        <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                        <td data-label="切换时间" className="apple-tabular px-3.5 py-2.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
                           {formatUtcTimestamp(alert.switched_at, profile.org_timezone)}
                         </td>
-                        <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink)]">
+                        <td data-label="IP 变更" className="apple-tabular px-3.5 py-2.5 font-mono text-[13px] text-[var(--apple-ink)] [overflow-wrap:anywhere]">
                           {alert.old_ip || "未知"} -&gt; {alert.new_ip || "未知"}
                         </td>
                         <td className="px-3.5 py-2.5">

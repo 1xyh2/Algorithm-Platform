@@ -1729,7 +1729,7 @@ export function WorkspaceEditorPane({
   return (
     <div
       data-testid="workspace-editor-pane"
-      className="flex min-h-[480px] min-w-0 flex-1 flex-col bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden"
+      className="@container/editor flex min-h-[480px] min-w-0 flex-1 flex-col bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden"
     >
       <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b px-3 py-1.5">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -1750,7 +1750,7 @@ export function WorkspaceEditorPane({
             value={language}
             disabled={actionBusy}
             onChange={(event) => handleLanguageSelect(event.target.value as WorkspaceLanguage)}
-            className="h-7.5 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2 text-[12px] font-medium text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)]"
+            className="h-8 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2 text-[12px] font-medium text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)]"
           >
             {WORKSPACE_LANGUAGE_ORDER.map((langId) => (
               <option key={langId} value={langId}>
@@ -1763,7 +1763,7 @@ export function WorkspaceEditorPane({
             <div
               role="group"
               aria-label="C++ 标准"
-              className="inline-flex items-center rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
+              className="hidden items-center @min-[540px]/editor:inline-flex rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
             >
               <button
                 type="button"
@@ -2033,16 +2033,12 @@ export function WorkspaceEditorPane({
         className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-3.5 py-1.5 text-[12px] text-[var(--apple-ink-secondary)]"
       >
         <div className="apple-tabular flex flex-wrap items-center gap-3">
-          <span className="max-w-[240px] truncate font-mono">{displayPath}</span>
           {file ? <span className="font-mono">v{file.version}</span> : <span>待创建草稿</span>}
           <span className="font-mono">
             {formatByteSize(contentBytes)} / {formatByteSize(WORKSPACE_MAX_FILE_BYTES)}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span>⌘S 保存</span>
-          {footerActionSlot}
-        </div>
+        {footerActionSlot}
       </div>
 
       <AnimatePresence>

@@ -680,7 +680,7 @@ export function TeachAttendanceView() {
         </h1>
 
         {classes.length > 0 && selectedClassId !== null ? (
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
             <select
               aria-label="选择班级"
               data-testid="attendance-class-select"
@@ -756,10 +756,10 @@ export function TeachAttendanceView() {
                   </h2>
                 </div>
                 <form
-                  className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4"
+                  className="grid grid-cols-2 gap-3.5 lg:grid-cols-[minmax(0,2fr)_1fr_1fr_auto]"
                   onSubmit={(e) => void handleCreateSession(e)}
                 >
-                  <div className="space-y-1.5">
+                  <div className="col-span-2 space-y-1.5 lg:col-span-1">
                     <label
                       htmlFor="att-title"
                       className="block text-[13px] font-medium text-[var(--apple-ink)]"
@@ -812,7 +812,7 @@ export function TeachAttendanceView() {
                       className={`${INPUT_CLASS} apple-tabular font-mono`}
                     />
                   </div>
-                  <div className="flex items-end">
+                  <div className="col-span-2 flex items-end lg:col-span-1">
                     <AppleButton
                       type="submit"
                       variant="primary"
@@ -827,8 +827,8 @@ export function TeachAttendanceView() {
                 </form>
               </AppleCard>
 
-              <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12">
-                <div className="min-w-0 lg:col-span-4">
+              <div className={`grid grid-cols-1 items-start gap-5 ${sessions.length > 0 ? "lg:grid-cols-[minmax(235px,27%)_minmax(0,1fr)]" : ""}`}>
+                <div className="min-w-0">
                   <AppleCard className="flex h-full flex-col">
                     <div className="mb-4 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5">
@@ -855,7 +855,7 @@ export function TeachAttendanceView() {
                         当前班级暂无点名记录
                       </div>
                     ) : (
-                      <div className="flex flex-col gap-2">
+                      <div className="flex max-h-60 flex-col gap-2 overflow-y-auto p-1 lg:max-h-[60dvh]">
                         {sessions.map((sess) => {
                           const active = selectedSessionId === sess.id;
                           const badge = attendanceSessionMetaZh(sess.status, sess.is_active_window);
@@ -900,7 +900,7 @@ export function TeachAttendanceView() {
                   </AppleCard>
                 </div>
 
-                <div className="min-w-0 space-y-5 lg:col-span-8">
+                <div className="min-w-0 space-y-5 empty:hidden">
                   {activeSessionDetail ? (
                     <>
                       <AppleCard data-testid="attendance-session-detail">
@@ -1107,8 +1107,8 @@ export function TeachAttendanceView() {
                             发起点名时班级暂无在读学生
                           </div>
                         ) : (
-                          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                            <table
+                          <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                            <table data-records="standard"
                               data-testid="attendance-records-table"
                               className="w-full min-w-[700px] border-collapse text-left text-[13.5px]"
                             >
@@ -1133,7 +1133,7 @@ export function TeachAttendanceView() {
                                       data-testid={`attendance-record-row-${rec.username}`}
                                       className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                                     >
-                                      <td className="px-3.5 py-2.5">
+                                      <td data-cell="title" className="px-3.5 py-2.5">
                                         <Link
                                           href={`/profile/${encodeURIComponent(rec.username)}`}
                                           className="block hover:text-[var(--apple-blue)]"
@@ -1149,7 +1149,7 @@ export function TeachAttendanceView() {
                                           </div>
                                         </Link>
                                       </td>
-                                      <td className="px-3.5 py-2.5">
+                                      <td data-label="状态" className="px-3.5 py-2.5">
                                         <AppleBadge tone={badge.tone}>{badge.label}</AppleBadge>
                                         {rec.note ? (
                                           <div
@@ -1160,10 +1160,10 @@ export function TeachAttendanceView() {
                                           </div>
                                         ) : null}
                                       </td>
-                                      <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                                      <td data-label="签到时间" className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                                         {formatUtcTimestamp(rec.checked_in_at, tz)}
                                       </td>
-                                      <td className="min-w-[290px] whitespace-nowrap px-3.5 py-2.5">
+                                      <td data-cell="actions" className="min-w-[290px] whitespace-nowrap px-3.5 py-2.5">
                                         <div className="flex items-center gap-2 whitespace-nowrap">
                                           <select
                                             aria-label={`修改 ${rec.username} 考勤状态`}
@@ -1251,8 +1251,8 @@ export function TeachAttendanceView() {
                             当前场次暂无改签记录
                           </div>
                         ) : (
-                          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                            <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
+                          <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                            <table data-records="standard" className="w-full min-w-[640px] border-collapse text-left text-[13px]">
                               <thead>
                                 <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                                   <th className="whitespace-nowrap px-3.5 py-2.5">时间</th>
@@ -1265,13 +1265,13 @@ export function TeachAttendanceView() {
                               <tbody className="divide-y divide-[var(--apple-glass-border)]">
                                 {auditLogs.map((log) => (
                                   <tr key={log.id} data-testid={`audit-log-row-${log.id}`}>
-                                    <td className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                                    <td data-label="时间" className="apple-tabular px-3.5 py-2.5 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                                       {formatUtcTimestamp(log.created_at, tz)}
                                     </td>
-                                    <td className="px-3.5 py-2.5 font-mono">
+                                    <td data-label="操作人" className="px-3.5 py-2.5 font-mono">
                                       {log.actor_username}
                                     </td>
-                                    <td className="px-3.5 py-2.5">
+                                    <td data-cell="title" className="px-3.5 py-2.5">
                                       <span className="font-medium text-[var(--apple-ink)]">
                                         {log.student_display_name}
                                       </span>{" "}
@@ -1279,11 +1279,11 @@ export function TeachAttendanceView() {
                                         ({log.student_username})
                                       </span>
                                     </td>
-                                    <td className="px-3.5 py-2.5 font-medium text-[var(--apple-ink)]">
+                                    <td data-label="状态变更" className="px-3.5 py-2.5 font-medium text-[var(--apple-ink)]">
                                       {attendanceRecordMetaZh(log.from_status).label} →{" "}
                                       {attendanceRecordMetaZh(log.to_status).label}
                                     </td>
-                                    <td className="px-3.5 py-2.5 text-[var(--apple-ink-secondary)]">
+                                    <td data-label="备注" className="px-3.5 py-2.5 text-[var(--apple-ink-secondary)]">
                                       {log.note ?? "—"}
                                     </td>
                                   </tr>
@@ -1316,16 +1316,11 @@ export function TeachAttendanceView() {
                         </AppleButton>
                       </div>
                     </AppleCard>
-                  ) : (
-                    <AppleCard className="flex h-full flex-col">
-                      <div
-                        data-ui-state="empty"
-                        className="flex flex-1 items-center justify-center rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-10 text-center text-[14px] text-[var(--apple-ink-secondary)]"
-                      >
-                        请在左侧选择点名场次或发起新点名
-                      </div>
+                  ) : sessions.length > 0 ? (
+                    <AppleCard className="py-10! text-center text-[14px] text-[var(--apple-ink-secondary)]">
+                      <span data-ui-state="empty">请选择点名场次</span>
                     </AppleCard>
-                  )}
+                  ) : null}
                 </div>
               </div>
 
@@ -1356,8 +1351,8 @@ export function TeachAttendanceView() {
                       暂无学生考勤记录
                     </div>
                   ) : (
-                    <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                      <table className="w-full min-w-[680px] border-collapse text-left text-[13.5px]">
+                    <div className="@container/records max-h-[60dvh] overflow-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                      <table data-records="standard" className="w-full min-w-[680px] border-collapse text-left text-[13.5px]">
                         <thead>
                           <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                             <th className="whitespace-nowrap px-4 py-2.5">学生</th>
@@ -1376,7 +1371,7 @@ export function TeachAttendanceView() {
                               data-testid={`attendance-summary-row-${st.username}`}
                               className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                             >
-                              <td className="px-4 py-2.5">
+                              <td data-cell="title" className="px-4 py-2.5">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <Link
                                     href={`/profile/${encodeURIComponent(st.username)}`}
@@ -1392,14 +1387,14 @@ export function TeachAttendanceView() {
                                   ) : null}
                                 </div>
                               </td>
-                              <td className="apple-tabular px-4 py-2.5 font-mono">{st.present}</td>
-                              <td className="apple-tabular px-4 py-2.5 font-mono">{st.late}</td>
-                              <td className="apple-tabular px-4 py-2.5 font-mono">{st.excused}</td>
-                              <td className="apple-tabular px-4 py-2.5 font-mono">{st.absent}</td>
-                              <td className="apple-tabular px-4 py-2.5 font-mono">
+                              <td data-label="出勤" className="apple-tabular px-4 py-2.5 font-mono">{st.present}</td>
+                              <td data-label="迟到" className="apple-tabular px-4 py-2.5 font-mono">{st.late}</td>
+                              <td data-label="请假" className="apple-tabular px-4 py-2.5 font-mono">{st.excused}</td>
+                              <td data-label="缺勤" className="apple-tabular px-4 py-2.5 font-mono">{st.absent}</td>
+                              <td data-label="总场次" className="apple-tabular px-4 py-2.5 font-mono">
                                 {st.total_sessions}
                               </td>
-                              <td
+                              <td data-label="出勤率"
                                 className="apple-tabular px-4 py-2.5 font-mono font-semibold text-[var(--apple-ink)]"
                                 data-testid={`attendance-rate-${st.username}`}
                               >

@@ -183,21 +183,21 @@ export function StudentAssignmentDetailView({ assignmentId }: StudentAssignmentD
           />
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
-          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3">
-            <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">提前 AC</div>
+        <div className="grid grid-cols-3 divide-x divide-[var(--apple-glass-border)] text-center">
+          <div className="px-1">
+            <div className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">提前 AC</div>
             <div className="apple-tabular mt-1 font-mono text-[20px] font-semibold text-[var(--apple-blue)]">
               {detail.progress.pre_assigned_count}
             </div>
           </div>
-          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3">
-            <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">按时 AC</div>
+          <div className="px-1">
+            <div className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">按时 AC</div>
             <div className="apple-tabular mt-1 font-mono text-[20px] font-semibold text-[var(--apple-green)]">
               {detail.progress.on_time_count}
             </div>
           </div>
-          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3">
-            <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">逾期 AC</div>
+          <div className="px-1">
+            <div className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">逾期 AC</div>
             <div className="apple-tabular mt-1 font-mono text-[20px] font-semibold text-[var(--apple-orange)]">
               {detail.progress.completed_late}
             </div>
@@ -205,9 +205,9 @@ export function StudentAssignmentDetailView({ assignmentId }: StudentAssignmentD
         </div>
       </AppleCard>
 
-      <AppleCard className="overflow-hidden p-0">
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left">
+      <AppleCard className="overflow-hidden p-0!">
+        <div className="@container/records overflow-x-auto">
+          <table data-records="standard" className="w-full border-collapse text-left">
             <thead>
               <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/70 text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                 <th className="w-12 px-5 py-3.5">#</th>
@@ -229,10 +229,10 @@ export function StudentAssignmentDetailView({ assignmentId }: StudentAssignmentD
                     data-cell-status={prob.cell_status}
                     className="transition-colors hover:bg-[var(--apple-surface-secondary)]/50"
                   >
-                    <td className="apple-tabular px-5 py-3.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
+                    <td data-label="序号" className="apple-tabular px-5 py-3.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
                       {index + 1}
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td data-cell="title" className="px-4 py-3.5">
                       <Link
                         href={`/problems/${encodeURIComponent(prob.problem_code)}`}
                         className="inline-flex items-center gap-2 text-[14px] font-semibold text-[var(--apple-ink)] transition-colors hover:text-[var(--apple-blue)]"
@@ -249,10 +249,10 @@ export function StudentAssignmentDetailView({ assignmentId }: StudentAssignmentD
                     <td className="px-4 py-3.5">
                       <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
                     </td>
-                    <td className="apple-tabular px-4 py-3.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
+                    <td data-label="首次AC" className="apple-tabular px-4 py-3.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
                       {prob.first_ac_at ? formatAssignmentTimestamp(prob.first_ac_at, tz) : "—"}
                     </td>
-                    <td className="px-5 py-3.5 text-right">
+                    <td data-cell="actions" className="px-5 py-3.5 text-right">
                       <Link
                         href={`/problems/${encodeURIComponent(prob.problem_code)}`}
                         data-testid={`student-solve-problem-${prob.problem_code}`}

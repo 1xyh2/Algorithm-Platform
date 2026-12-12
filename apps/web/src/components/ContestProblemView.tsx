@@ -1,6 +1,5 @@
 "use client";
 
-import { motion } from "motion/react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -21,8 +20,8 @@ import { MonacoCodeEditor } from "@/components/MonacoCodeEditor";
 import { ProblemStatementPanel } from "@/components/ProblemStatementPanel";
 import { SubmissionDetailDrawer } from "@/components/SubmissionDetailDrawer";
 import { SubmissionStatusPanel, type SubmissionPhase } from "@/components/SubmissionStatusPanel";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
-import { APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { ProblemWorkspaceLayout } from "@/components/ProblemWorkspaceLayout";
+import { AppleBadge, AppleButton, AppleCard, AppleSegmentedControl } from "@/components/ui/ApplePrimitives";
 import { ApiClientError, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   createContestSubmission,
@@ -571,14 +570,9 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
   );
 
   return (
-    <div
-      className="grid min-w-0 w-full flex-1 grid-cols-1 bg-[var(--apple-canvas)] lg:h-full lg:min-h-0 lg:grid-cols-[minmax(300px,45%)_minmax(0,1fr)] lg:overflow-hidden"
-      data-testid="contest-problem-view"
-    >
-      <section
-        aria-label="比赛题目描述"
-        className="flex min-w-0 flex-col gap-3.5 border-b border-[var(--apple-glass-border)] bg-[var(--apple-canvas)] p-4 sm:p-5 lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:border-r lg:border-b-0"
-      >
+    <ProblemWorkspaceLayout
+      mode="contest"
+      details={<>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <Link
@@ -659,53 +653,20 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
             })}
           </nav>
 
-          <div
-            role="tablist"
-            aria-label="题目视图切换"
-            className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={leftTab === "statement"}
-              onClick={() => setLeftTab("statement")}
-              className={`relative z-10 cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
-                leftTab === "statement"
-                  ? "text-[var(--apple-ink)]"
-                  : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-              }`}
-            >
-              {leftTab === "statement" ? (
-                <motion.span
-                  layoutId="contest-problem-left-tab"
-                  transition={APPLE_SPRING_SNAPPY}
-                  className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
-                />
-              ) : null}
-              题目描述
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={leftTab === "submissions"}
-              data-testid="contest-problem-submissions-tab"
-              onClick={() => setLeftTab("submissions")}
-              className={`relative z-10 cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
-                leftTab === "submissions"
-                  ? "text-[var(--apple-ink)]"
-                  : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-              }`}
-            >
-              {leftTab === "submissions" ? (
-                <motion.span
-                  layoutId="contest-problem-left-tab"
-                  transition={APPLE_SPRING_SNAPPY}
-                  className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
-                />
-              ) : null}
-              提交记录（{submissions.length}）
-            </button>
-          </div>
+          <AppleSegmentedControl
+            ariaLabel="题目视图切换"
+            layoutId="contest-problem-left-tab"
+            options={[
+              { value: "statement", label: "题目描述" },
+              {
+                value: "submissions",
+                label: `提交记录（${submissions.length}）`,
+                testId: "contest-problem-submissions-tab",
+              },
+            ]}
+            value={leftTab}
+            onChange={setLeftTab}
+          />
         </div>
 
         {detail.is_exam_mode && isRunning ? (
@@ -758,7 +719,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
         ) : (
           <AppleCard
             data-testid="contest-problem-submissions-list"
-            className={submissions.length === 0 ? "" : "overflow-hidden p-0"}
+            className={submissions.length === 0 ? "" : "overflow-hidden p-0!"}
           >
             {submissions.length === 0 ? (
               <div
@@ -768,8 +729,8 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
                 题目 {detail.label} 暂无提交记录
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left">
+              <div className="@container/records overflow-x-auto">
+                <table data-records="standard" className="w-full border-collapse text-left">
                   <thead>
                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/70 text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                       <th className="px-4 py-3">编号</th>
@@ -787,7 +748,7 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
                         onClick={() => void handleInspectSubmission(sub.id)}
                         className="cursor-pointer transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                       >
-                        <td className="apple-tabular px-4 py-3 font-mono text-[13px] font-medium text-[var(--apple-ink)]">
+                        <td data-cell="title" className="apple-tabular px-4 py-3 font-mono text-[13px] font-medium text-[var(--apple-ink)]">
                           <span className="inline-flex items-center gap-1.5">
                             <span>#{sub.id}</span>
                             {sub.context_type === "upsolving" ? (
@@ -804,22 +765,22 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
                             </AppleBadge>
                           )}
                         </td>
-                        <td className="apple-tabular px-3 py-3 font-mono text-[13px] text-[var(--apple-ink)]">
+                        <td data-label="得分" className="apple-tabular px-3 py-3 font-mono text-[13px] text-[var(--apple-ink)]">
                           {sub.blind_masked
                             ? "已隐藏"
                             : sub.raw_score !== null && sub.max_score !== null
                               ? `${sub.raw_score}/${sub.max_score}`
                               : `${sub.passed_cases ?? 0}/${sub.total_cases}`}
                         </td>
-                        <td className="px-3 py-3 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
+                        <td data-label="语言" className="px-3 py-3 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
                           {sub.language}
                         </td>
-                        <td className="apple-tabular px-3 py-3 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
+                        <td data-label="耗时 / 内存" className="apple-tabular px-3 py-3 font-mono text-[12.5px] text-[var(--apple-ink-secondary)]">
                           {sub.blind_masked
                             ? "已隐藏"
                             : `${sub.time_ms !== null ? `${sub.time_ms} ms` : "—"} / ${formatSubmissionMemoryKb(sub.memory_kb)}`}
                         </td>
-                        <td className="apple-tabular px-4 py-3 text-right font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                        <td data-label="时间" className="apple-tabular px-4 py-3 text-right font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                           {formatContestTimestamp(sub.created_at, tz)}
                         </td>
                       </tr>
@@ -830,12 +791,8 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
             )}
           </AppleCard>
         )}
-      </section>
-
-      <section
-        aria-label="比赛代码编辑器"
-        className="flex min-h-[540px] min-w-0 flex-col border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface)] lg:min-h-0 lg:overflow-hidden lg:border-t-0"
-      >
+      </>}
+      editor={<>
         <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="apple-tabular rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 py-1 font-mono text-[12px] font-semibold text-[var(--apple-ink)]">
@@ -951,8 +908,8 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
           onRun={() => void handleRunCustom()}
           runDisabled={isRunningCustom}
         />
-      </section>
-
+      </>}
+    >
       <SubmissionDetailDrawer
         submission={selectedSub}
         loading={loadingSubDetail}
@@ -963,6 +920,6 @@ export function ContestProblemView({ contestId, label }: ContestProblemViewProps
           setSubDetailError(null);
         }}
       />
-    </div>
+    </ProblemWorkspaceLayout>
   );
 }

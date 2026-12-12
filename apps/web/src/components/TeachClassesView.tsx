@@ -442,13 +442,13 @@ export function TeachClassesView() {
       className="space-y-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
           <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
             班级管理
           </h1>
           {currentData ? (
-            <AppleBadge tone="blue">
-              <Building2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <AppleBadge tone="blue" className="max-w-full whitespace-normal! [overflow-wrap:anywhere]">
+              <Building2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
               <span>{currentData.context.organization.name}</span>
             </AppleBadge>
           ) : null}
@@ -495,8 +495,8 @@ export function TeachClassesView() {
             <CredentialReceiptPanel receipt={receipt} onDismiss={() => setReceipt(null)} />
           ) : null}
 
-          <div className="space-y-5">
-            <AppleCard>
+          <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[252px_minmax(0,1fr)]">
+            <AppleCard className="xl:sticky xl:top-20">
               <div className="mb-3.5 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <span
@@ -519,13 +519,14 @@ export function TeachClassesView() {
                   {user.role === "teacher" ? "暂未分配授课班级" : "当前机构暂无班级"}
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid max-h-60 grid-cols-1 gap-2.5 overflow-y-auto p-1 sm:grid-cols-2 lg:grid-cols-3 xl:max-h-[65dvh] xl:grid-cols-1">
                   {classes.map((cls) => {
                     const active = selectedClass?.id === cls.id;
                     const badge = classStatusZh(cls.status);
                     return (
                       <button
                         key={cls.id}
+                        aria-pressed={active}
                         type="button"
                         data-testid={`teach-class-item-${cls.id}`}
                         onClick={() => {
@@ -629,12 +630,12 @@ export function TeachClassesView() {
                         当前班级暂无学生
                       </div>
                     ) : (
-                      <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                        <table className="w-full min-w-[320px] border-collapse text-left text-[13.5px]">
+                      <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                        <table data-records="standard" className="w-full min-w-[320px] border-collapse text-left text-[13.5px]">
                           <thead>
                             <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                               <th className="whitespace-nowrap px-3.5 py-2.5">学生</th>
-                              <th className="hidden whitespace-nowrap px-3.5 py-2.5 sm:table-cell">姓名</th>
+                              <th className="whitespace-nowrap px-3.5 py-2.5">姓名</th>
                               <th className="whitespace-nowrap px-3.5 py-2.5">状态</th>
                               <th className="whitespace-nowrap px-3.5 py-2.5 text-right">操作</th>
                             </tr>
@@ -648,20 +649,15 @@ export function TeachClassesView() {
                                   data-testid={`teach-roster-row-${student.username}`}
                                   className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                                 >
-                                  <td className="px-3.5 py-2.5">
-                                    <div className="flex flex-col">
-                                      <Link
-                                        href={`/profile/${encodeURIComponent(student.username)}`}
-                                        className={`font-mono text-[13px] ${CONSOLE_LINK_CLASS}`}
-                                      >
-                                        {student.username}
-                                      </Link>
-                                      <span className="text-[12.5px] font-medium text-[var(--apple-ink)] sm:hidden">
-                                        {student.display_name}
-                                      </span>
-                                    </div>
+                                  <td data-label="账号" className="px-3.5 py-2.5">
+                                    <Link
+                                      href={`/profile/${encodeURIComponent(student.username)}`}
+                                      className={`font-mono text-[13px] ${CONSOLE_LINK_CLASS}`}
+                                    >
+                                      {student.username}
+                                    </Link>
                                   </td>
-                                  <td className="hidden px-3.5 py-2.5 font-medium text-[var(--apple-ink)] sm:table-cell">
+                                  <td data-cell="title" className="px-3.5 py-2.5 font-medium text-[var(--apple-ink)]">
                                     <Link
                                       href={`/profile/${encodeURIComponent(student.username)}`}
                                       className="hover:text-[#0055b3] dark:hover:text-[#93c5fd]"
@@ -669,10 +665,10 @@ export function TeachClassesView() {
                                       {student.display_name}
                                     </Link>
                                   </td>
-                                  <td className="whitespace-nowrap px-3.5 py-2.5">
+                                  <td data-label="状态" className="whitespace-nowrap px-3.5 py-2.5">
                                     <AppleBadge tone={badge.tone}>{badge.label}</AppleBadge>
                                   </td>
-                                  <td className="whitespace-nowrap px-3.5 py-2.5">
+                                  <td data-cell="actions" className="whitespace-nowrap px-3.5 py-2.5">
                                     <div className="flex items-center justify-end gap-1.5 whitespace-nowrap sm:gap-2">
                                       <AppleButton
                                         variant="secondary"
@@ -771,8 +767,8 @@ export function TeachClassesView() {
                             </div>
 
                             {importSummary.failed.length > 0 ? (
-                              <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                                <table className="w-full min-w-[480px] border-collapse text-left text-[13px]">
+                              <div className="@container/records max-h-[50dvh] overflow-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                                <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                                   <thead>
                                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                                       <th className="whitespace-nowrap px-3.5 py-2">行号</th>
@@ -783,13 +779,13 @@ export function TeachClassesView() {
                                   <tbody className="divide-y divide-[var(--apple-glass-border)]">
                                     {importSummary.failed.map((err) => (
                                       <tr key={`${err.row_number}-${err.username ?? "blank"}`}>
-                                        <td className="apple-tabular px-3.5 py-2 font-mono">
+                                        <td data-label="行号" className="apple-tabular px-3.5 py-2 font-mono">
                                           {err.row_number}
                                         </td>
-                                        <td className="px-3.5 py-2 font-mono">
+                                        <td data-cell="title" className="px-3.5 py-2 font-mono">
                                           {err.username ?? "—"}
                                         </td>
-                                        <td className={`px-3.5 py-2 ${CONSOLE_ERROR_TEXT_CLASS}`}>
+                                        <td data-label="失败原因" className={`px-3.5 py-2 [overflow-wrap:anywhere] ${CONSOLE_ERROR_TEXT_CLASS}`}>
                                           {err.reason}
                                         </td>
                                       </tr>

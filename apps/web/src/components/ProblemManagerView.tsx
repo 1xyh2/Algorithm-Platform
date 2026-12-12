@@ -24,6 +24,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
+import { SectionLinks } from "@/components/ui/SectionLinks";
 import { useActingOrg } from "@/components/AppShell";
 import { BilingualOriginalReferencePane } from "@/components/BilingualOriginalReferencePane";
 import { EditProposalModal } from "@/components/EditProposalModal";
@@ -1329,7 +1330,17 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
               ) : null}
 
               <form className="space-y-5" onSubmit={(e) => void handleSaveProblem(e)}>
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+                <SectionLinks
+                  label="题目编辑区"
+                  items={[
+                    { id: "problem-info", label: "基本信息" },
+                    { id: "problem-limits", label: "评测限制" },
+                    { id: "problem-tags", label: "算法标签" },
+                    { id: "problem-statement", label: "题面" },
+                    { id: "problem-samples", label: "样例" },
+                  ]}
+                />
+                <div id="problem-info" className="grid scroll-mt-20 grid-cols-2 gap-3.5 border-t border-[var(--apple-glass-border)] pt-5 lg:grid-cols-4">
                   <div className="space-y-1.5">
                     <label
                       htmlFor="prob-visibility"
@@ -1406,7 +1417,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                     />
                   </div>
 
-                  <div className="space-y-1.5 sm:col-span-2">
+                  <div className="col-span-2 space-y-1.5 lg:col-span-4">
                     <label
                       htmlFor="prob-source-url"
                       className="block text-[13px] font-medium text-[var(--apple-ink)]"
@@ -1438,7 +1449,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                     />
                   </div>
 
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 lg:col-span-2">
                     <label
                       htmlFor="prob-series"
                       className="block text-[13px] font-medium text-[var(--apple-ink)]"
@@ -1470,7 +1481,9 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                       className={`${INPUT_CLASS} apple-tabular font-mono`}
                     />
                   </div>
+                </div>
 
+                <div id="problem-limits" className="grid scroll-mt-20 grid-cols-2 gap-3.5 border-t border-[var(--apple-glass-border)] pt-5">
                   <div className="space-y-1.5">
                     <label
                       htmlFor="prob-time-limit"
@@ -1528,11 +1541,11 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[13.5px] font-semibold text-[var(--apple-ink)]">
-                        分语言时空限制覆写（可选）
+                        按编程语言设置限制（可选）
                       </span>
                       <AppleBadge tone="neutral">留空按默认倍率计算</AppleBadge>
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
                       {OVERRIDE_LANGUAGES.map((lang) => {
                         const baseTime = Number.parseInt(timeLimitMs, 10) || 1000;
                         const baseMem = Number.parseInt(memoryLimitKb, 10) || 262144;
@@ -1541,7 +1554,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                         return (
                           <div
                             key={lang.key}
-                            className="space-y-2 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] p-3"
+                            className="grid min-w-0 grid-cols-2 gap-2 md:grid-cols-1 [&>div:first-child]:col-span-full"
                           >
                             <div className="font-mono text-[13px] font-semibold text-[var(--apple-ink)]">
                               {lang.label}
@@ -1599,14 +1612,14 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                   </div>
                 ) : null}
 
-                <div className="space-y-2">
+                <div id="problem-tags" className="scroll-mt-20 space-y-3 border-t border-[var(--apple-glass-border)] pt-5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13.5px] font-semibold text-[var(--apple-ink)]">
+                    <span className="text-[16px] font-semibold text-[var(--apple-ink)]">
                       算法标签
                     </span>
                     <AppleBadge tone="blue">已选 {selectedTagIds.length}</AppleBadge>
                   </div>
-                  <div className="space-y-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/50 p-4">
+                  <div className="max-h-64 space-y-4 overflow-y-auto p-1">
                     {tagGroups.map(({ category, children }) => (
                       <div key={category.id} className="space-y-2">
                         <div className="text-[12.5px] font-semibold text-[var(--apple-ink-secondary)]">
@@ -1636,7 +1649,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                   </div>
                 </div>
 
-                <div className="space-y-4 border-t border-[var(--apple-glass-border)] pt-5">
+                <div id="problem-statement" className="scroll-mt-20 space-y-4 border-t border-[var(--apple-glass-border)] pt-5">
                   {editingCode && bilingualEnabled && isForeignOriginalProblem ? (
                     <div
                       data-testid="bilingual-translation-panel"
@@ -1923,7 +1936,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                         testIdPrefix={buildStatementTestId("constraints", activeStatement.lang)}
                       />
 
-                      <div className="space-y-2.5">
+                      <div id="problem-samples" className="scroll-mt-20 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[13.5px] font-semibold text-[var(--apple-ink)]">
                             样例（{statementLangZh(activeStatement.lang)}）
@@ -2012,7 +2025,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-2.5 border-t border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-4 py-3 sm:-mx-5 sm:px-5">
                   <AppleButton
                     type="submit"
                     variant="primary"
@@ -2103,8 +2116,8 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                 </AppleButton>
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                <table className="w-full min-w-[960px] border-collapse text-left text-[13px]">
+              <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                <table data-records="wide" className="w-full border-collapse text-left text-[13px]">
                   <thead>
                     <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                       <th className="whitespace-nowrap px-3.5 py-2.5">题号</th>
@@ -2130,7 +2143,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                           <td className="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold text-[var(--apple-ink)]">
                             {item.problem_code}
                           </td>
-                          <td className="min-w-[180px] px-3.5 py-2.5">
+                          <td data-cell="title" className="min-w-[180px] px-3.5 py-2.5">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Link
                                 href={`/problems/${item.problem_code}`}
@@ -2159,7 +2172,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                           <td className="px-3.5 py-2.5">
                             <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
                           </td>
-                          <td className="px-3.5 py-2.5">
+                          <td data-label="测试数据" className="px-3.5 py-2.5">
                             {item.has_test_bundle ? (
                               <AppleBadge tone="green">已就绪</AppleBadge>
                             ) : (
@@ -2172,8 +2185,8 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                           <td className="px-3.5 py-2.5">
                             <AppleBadge tone={diffMeta.tone}>{diffMeta.label}</AppleBadge>
                           </td>
-                          <td className="px-3 py-2.5">
-                            <div className="flex flex-nowrap items-center justify-end gap-1.5">
+                          <td data-cell="actions" className="px-3 py-2.5">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
                               <Link
                                 href={`/problems/${item.problem_code}`}
                                 data-testid={`view-problem-${item.problem_code}`}
@@ -2364,8 +2377,8 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                     暂无已升入平台公开题库的题目
                   </div>
                 ) : (
-                  <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                    <table className="w-full min-w-[680px] border-collapse text-left text-[13px]">
+                  <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                    <table data-records="standard" className="w-full min-w-[680px] border-collapse text-left text-[13px]">
                       <thead>
                         <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                           <th className="whitespace-nowrap px-3.5 py-2.5">题号</th>
@@ -2384,7 +2397,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                             <td className="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold">
                               {prob.problem_code}
                             </td>
-                            <td className="px-3.5 py-2.5 font-medium">
+                            <td data-cell="title" className="px-3.5 py-2.5 font-medium">
                               <Link
                                 href={`/problems/${prob.problem_code}`}
                                 className="text-[var(--apple-ink)] hover:text-[#0055b3] dark:hover:text-[#93c5fd]"
@@ -2402,7 +2415,7 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                                 {difficultyZh(prob.difficulty).label}
                               </AppleBadge>
                             </td>
-                            <td className="whitespace-nowrap px-3.5 py-2.5">
+                            <td data-cell="actions" className="whitespace-nowrap px-3.5 py-2.5">
                               <div className="flex items-center justify-end gap-2 whitespace-nowrap">
                                 <Link
                                   href={`/problems/${prob.problem_code}`}
@@ -2444,8 +2457,8 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                     <AppleBadge tone="orange">{teachReports.length}</AppleBadge>
                   </div>
 
-                  <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                    <table className="w-full min-w-[880px] border-collapse text-left text-[13px]">
+                  <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                    <table data-records="wide" className="w-full min-w-[880px] border-collapse text-left text-[13px]">
                       <thead>
                         <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                           <th className="whitespace-nowrap px-3.5 py-2.5">编号</th>
@@ -2462,27 +2475,27 @@ export function ProblemManagerView({ mode }: ProblemManagerViewProps) {
                           const statusMeta = dataIssueStatusZh(rep.status);
                           return (
                             <tr key={rep.id} data-testid={`teach-report-row-${rep.id}`}>
-                              <td className="apple-tabular whitespace-nowrap px-3.5 py-2.5 font-mono">
+                              <td data-label="编号" className="apple-tabular whitespace-nowrap px-3.5 py-2.5 font-mono">
                                 #{rep.id}
                               </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold">
+                              <td data-cell="title" className="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold">
                                 {rep.problem_code}
                               </td>
-                              <td className="apple-tabular whitespace-nowrap px-3.5 py-2.5 font-mono">
+                              <td data-label="关联提交" className="apple-tabular whitespace-nowrap px-3.5 py-2.5 font-mono">
                                 #{rep.submission_id}
                               </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5">
+                              <td data-label="原因" className="whitespace-nowrap px-3.5 py-2.5">
                                 <AppleBadge tone="orange">
                                   {DATA_ISSUE_REASON_ZH[rep.reason_category]}
                                 </AppleBadge>
                               </td>
-                              <td className="px-3.5 py-2.5 text-[var(--apple-ink)]">
+                              <td data-label="描述" className="px-3.5 py-2.5 text-[var(--apple-ink)]">
                                 {rep.description}
                               </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5">
+                              <td data-label="状态" className="whitespace-nowrap px-3.5 py-2.5">
                                 <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
                               </td>
-                              <td className="min-w-[240px] whitespace-nowrap px-3.5 py-2.5">
+                              <td data-cell="actions" className="min-w-[240px] whitespace-nowrap px-3.5 py-2.5">
                                 <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                                   <AppleButton
                                     variant="danger"

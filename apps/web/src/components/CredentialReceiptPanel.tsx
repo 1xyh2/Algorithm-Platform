@@ -56,10 +56,10 @@ export function CredentialReceiptPanel({ receipt, onDismiss }: CredentialReceipt
       role="status"
       aria-live="polite"
       data-testid="credential-receipt-panel"
-      className="rounded-[22px] border border-[#fed7aa] bg-[#fff3e0] p-5 shadow-[var(--apple-shadow-card)] dark:border-[#7c2d12] dark:bg-[#3d230a]"
+      className="min-w-0 rounded-[18px] border border-[#fed7aa] bg-[#fff3e0] p-4 shadow-[var(--apple-shadow-card)] sm:p-5 dark:border-[#7c2d12] dark:bg-[#3d230a]"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
+        <div className="flex min-w-0 items-start gap-3 [overflow-wrap:anywhere]">
           <span className="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[var(--apple-surface)] text-[#9a3412] shadow-[var(--apple-shadow-sm)] dark:text-[#fdba74]">
             <KeyRound className="h-4 w-4" strokeWidth={1.8} />
           </span>
@@ -114,8 +114,8 @@ export function CredentialReceiptPanel({ receipt, onDismiss }: CredentialReceipt
         </div>
       </div>
 
-      <div className="mt-4 overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]">
-        <table className="w-full border-collapse text-left text-[13px]">
+      <div className="@container/records mt-4 max-h-[55dvh] overflow-auto rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]">
+        <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
           <thead>
             <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
               <th className="px-3.5 py-2.5">用户名</th>
@@ -132,15 +132,16 @@ export function CredentialReceiptPanel({ receipt, onDismiss }: CredentialReceipt
                 data-testid={`receipt-row-${item.username}`}
                 className="border-b border-[var(--apple-glass-border)] last:border-b-0"
               >
-                <td className="px-3.5 py-3 font-mono font-medium text-[var(--apple-ink)]">
+                <td data-label="用户名" className="px-3.5 py-3 font-mono font-medium text-[var(--apple-ink)] [overflow-wrap:anywhere]">
                   {item.username}
                 </td>
-                <td className="px-3.5 py-3 text-[var(--apple-ink)]">{item.display_name}</td>
+                <td data-cell="title" className="px-3.5 py-3 text-[var(--apple-ink)]">{item.display_name}</td>
                 <td className="px-3.5 py-3">
                   <span className={consoleBadgeClass("blue")}>{ROLE_LABELS_ZH[item.role]}</span>
                 </td>
                 <td
-                  className="apple-tabular select-all px-3.5 py-3 font-mono font-semibold text-[var(--apple-ink)]"
+                  data-label="临时密码"
+                  className="apple-tabular select-all px-3.5 py-3 font-mono font-semibold text-[var(--apple-ink)] [overflow-wrap:anywhere]"
                   data-testid={`receipt-password-${item.username}`}
                 >
                   {item.temporary_password}

@@ -617,9 +617,9 @@ export function WorkspaceLiveBar({
   return (
     <div data-testid="workspace-live-bar" className="shrink-0">
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[12.5px] backdrop-blur-xl xl:flex-nowrap ${barToneClass}`}
+        className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[13px] backdrop-blur-xl ${barToneClass}`}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-1 basis-[310px] flex-wrap items-center gap-2">
           <span
             aria-hidden="true"
             className={`h-2 w-2 shrink-0 rounded-full ${
@@ -649,7 +649,7 @@ export function WorkspaceLiveBar({
           ) : (
             <span
               title={`${activeSession.class_name}${activeSession.title ? ` · ${activeSession.title}` : ""}`}
-              className="min-w-0 truncate font-medium text-[var(--apple-ink)]"
+              className="min-w-0 flex-1 basis-[110px] truncate font-medium text-[var(--apple-ink)]"
             >
               {activeSession.class_name}
               {activeSession.title ? ` · ${activeSession.title}` : ""}
@@ -664,6 +664,7 @@ export function WorkspaceLiveBar({
                   ? "green"
                   : "neutral"
             }
+            className="max-w-full whitespace-normal! [overflow-wrap:anywhere]"
             data-testid="live-bar-status"
           >
             {studentSelf.under_takeover
@@ -685,7 +686,7 @@ export function WorkspaceLiveBar({
           ) : null}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {!studentSelf.sharing ? (
             <AppleButton
               type="button"

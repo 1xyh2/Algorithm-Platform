@@ -305,11 +305,12 @@ test("lint:ui CLI passes on real codebase and rejects negative probes on temp co
     assert.match(res2.stderr, /\[no-leaked-english-ui\]/);
 
     const probe3 = path.join(tmpDir, "LoginForm-div.tsx");
+    assert.match(baseLogin, /<\/h1>/);
     fs.writeFileSync(
       probe3,
       baseLogin.replace(
-        "<h1 className=\"apple-display text-[34px] font-semibold text-[var(--apple-ink)]\">登录</h1>",
-        "<h1 className=\"apple-display text-[34px] font-semibold text-[var(--apple-ink)]\">登录</h1>\n            <div className=\"text-xs text-gray-500\">输入账号密码即可登录系统</div>",
+        "</h1>",
+        '</h1>\n            <div className="text-xs text-gray-500">输入账号密码即可登录系统</div>',
       ),
       "utf8",
     );

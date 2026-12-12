@@ -156,8 +156,8 @@ export function StudentContestsView() {
       className="space-y-5"
       data-testid="student-contests-view"
     >
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="mr-auto flex items-center gap-3">
           <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
             <Trophy className="h-5 w-5" strokeWidth={1.8} />
           </span>
@@ -169,26 +169,25 @@ export function StudentContestsView() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {contests.length > 0 ? (
-            <AppleSegmentedControl
-              ariaLabel="比赛状态筛选"
-              layoutId="student-contests-filter"
-              options={FILTER_OPTIONS}
-              value={filter}
-              onChange={setFilter}
-            />
-          ) : null}
-          <AppleButton
-            variant="secondary"
-            size="sm"
-            onClick={() => void loadContests()}
-            disabled={loading}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} strokeWidth={1.8} />
-            <span>刷新</span>
-          </AppleButton>
-        </div>
+        {contests.length > 0 ? (
+          <AppleSegmentedControl
+            className="order-last w-full max-sm:[&>button]:flex-1 max-sm:[&>button]:px-2 sm:order-none sm:w-auto"
+            ariaLabel="比赛状态筛选"
+            layoutId="student-contests-filter"
+            options={FILTER_OPTIONS}
+            value={filter}
+            onChange={setFilter}
+          />
+        ) : null}
+        <AppleButton
+          variant="secondary"
+          size="sm"
+          onClick={() => void loadContests()}
+          disabled={loading}
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} strokeWidth={1.8} />
+          <span>刷新</span>
+        </AppleButton>
       </div>
 
       {error ? (
@@ -233,7 +232,7 @@ export function StudentContestsView() {
           </div>
         </AppleCard>
       ) : (
-        <div className="grid grid-cols-1 gap-4" data-testid="student-contests-list">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,450px),1fr))] gap-4" data-testid="student-contests-list">
           {filteredContests.map((contest) => {
             const statusMeta = CONTEST_STATUS_ZH[contest.effective_status];
             const modeMeta = SCORING_MODE_META[contest.scoring_mode];
@@ -254,21 +253,24 @@ export function StudentContestsView() {
               <article
                 key={contest.id}
                 data-testid={`student-contest-card-${contest.id}`}
-                className={`rounded-[22px] border p-5 shadow-[var(--apple-shadow-card)] transition-shadow hover:shadow-[var(--apple-shadow-float)] ${
+                className={`flex min-w-0 flex-col gap-4 rounded-[18px] border p-4 shadow-[var(--apple-shadow-card)] transition-shadow hover:shadow-[var(--apple-shadow-float)] sm:p-5 ${
                   isRunning
                     ? "border-[var(--apple-green)]/30 bg-[var(--apple-surface)]"
                     : "border-[var(--apple-glass-border)] bg-[var(--apple-surface)]"
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-2.5">
+                  <div className="min-w-0 flex-[1_1_245px] space-y-2.5">
                     <h2 className="apple-heading text-[18px] font-semibold text-[var(--apple-ink)]">
-                      {contest.title}
+                      <Link href={`/contests/${contest.id}`} className="transition-colors hover:text-[var(--apple-blue)]">
+                        {contest.title}
+                      </Link>
                     </h2>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
-                      <AppleBadge tone="neutral">{modeMeta.shortLabel}</AppleBadge>
-                      <AppleBadge tone="neutral">{enrollLabel}</AppleBadge>
+                      <span className="text-[13px] text-[var(--apple-ink-secondary)]">
+                        {modeMeta.shortLabel} · {enrollLabel}
+                      </span>
                       {contest.is_exam_mode ? (
                         <AppleBadge tone="red">
                           <ShieldAlert className="h-3 w-3" strokeWidth={2} />
@@ -315,12 +317,12 @@ export function StudentContestsView() {
                 </div>
 
                 {contest.description ? (
-                  <p className="mt-3 text-[14px] leading-relaxed text-[var(--apple-ink-secondary)]">
+                  <p className="line-clamp-3 text-[14px] leading-relaxed [overflow-wrap:anywhere] text-[var(--apple-ink-secondary)]">
                     {contest.description}
                   </p>
                 ) : null}
 
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--apple-glass-border)] pt-3.5">
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-[var(--apple-glass-border)] pt-3.5">
                   <span className="apple-tabular font-mono text-[13px] text-[var(--apple-ink-secondary)]">
                     {formatContestTimestamp(contest.start_at, tz)} —{" "}
                     {formatContestTimestamp(contest.end_at, tz)} · 共 {contest.problem_count} 题
@@ -328,7 +330,7 @@ export function StudentContestsView() {
                   <Link
                     href={`/contests/${contest.id}`}
                     data-testid={`student-open-contest-${contest.id}`}
-                    className={`inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-[13px] font-medium transition-colors ${
+                    className={`ml-auto inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-[13px] font-medium transition-colors ${
                       isRunning || !contest.is_enrolled
                         ? "bg-[var(--apple-blue-solid)] text-white shadow-[0_2px_10px_rgba(0,113,227,0.22)] hover:bg-[var(--apple-blue-solid-hover)]"
                         : "border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[var(--apple-ink)] hover:bg-[var(--apple-surface-tertiary)]"

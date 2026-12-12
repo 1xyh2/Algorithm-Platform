@@ -21,8 +21,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useActingOrg } from "@/components/AppShell";
 import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
 import { ModerationLogsDrawer } from "@/components/ModerationLogsDrawer";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
-import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { AppleBadge, AppleButton, AppleCard, AppleSegmentedControl, FilterToggle } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import { ApiClientError, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   createDiscussion,
@@ -110,6 +110,7 @@ export function DiscussionsView() {
   const [sort, setSort] = useState<DiscussionSort>("activity");
   const [includeDeleted, setIncludeDeleted] = useState(false);
   const [page, setPage] = useState(1);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createScope, setCreateScope] = useState<DiscussionScopeType>("org_forum");
@@ -401,183 +402,118 @@ export function DiscussionsView() {
       ) : (
         <>
           <AppleCard className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div
-                role="tablist"
-                aria-label="讨论范围"
-                className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
-              >
-                {SCOPE_TABS.map((tab) => {
-                  const active = scopeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      data-testid={`disc-scope-tab-${tab.id}`}
-                      onClick={() => {
-                        setScopeTab(tab.id);
-                        if (tab.id === "problem") {
-                          setClassId("");
-                        }
-                        setPage(1);
-                      }}
-                      className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium whitespace-nowrap transition-colors ${
-                        active
-                          ? "text-[var(--apple-ink)]"
-                          : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-                      }`}
-                    >
-                      {active ? (
-                        <motion.span
-                          layoutId="disc-scope-pill"
-                          transition={APPLE_SPRING_SNAPPY}
-                          className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
-                        />
-                      ) : null}
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </div>
+            <AppleSegmentedControl
+              ariaLabel="讨论范围"
+              layoutId="disc-scope-pill"
+              options={SCOPE_TABS.map((tab) => ({
+                value: tab.id,
+                label: tab.label,
+                testId: `disc-scope-tab-${tab.id}`,
+              }))}
+              value={scopeTab}
+              onChange={(value) => {
+                setScopeTab(value);
+                if (value === "problem") setClassId("");
+                setPage(1);
+              }}
+            />
 
-              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="快捷分类筛选">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCategory("");
-                    setPage(1);
-                  }}
-                  className={`cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
-                    category === ""
-                      ? "bg-[var(--apple-ink)] text-[var(--apple-surface)]"
-                      : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-                  }`}
-                >
-                  全部
-                </button>
-                {DISCUSSION_CATEGORY_ORDER.map((cat) => {
-                  const active = category === cat;
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => {
-                        setCategory(active ? "" : cat);
-                        setPage(1);
-                      }}
-                      className={`cursor-pointer rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
-                        active
-                          ? "bg-[var(--apple-blue-solid)] text-white hover:bg-[var(--apple-blue-solid-hover)]"
-                          : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-                      }`}
-                    >
-                      {DISCUSSION_CATEGORY_META[cat].label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <form onSubmit={handleFilterSubmit} className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="min-w-0 flex-1 basis-full sm:basis-48">
+                  <span className="sr-only">
+                    关键词搜索
+                  </span>
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--apple-ink-tertiary)]"
+                      strokeWidth={1.8}
+                    />
+                    <input
+                      type="search"
+                      className={`${INPUT_CLASS} pl-9`}
+                      placeholder="搜索题号、标题或正文"
+                      data-testid="disc-search-input"
+                      value={searchInput}
+                      onChange={(event) => setSearchInput(event.target.value)}
+                    />
+                  </div>
+                </label>
 
-            <form
-              onSubmit={handleFilterSubmit}
-              className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end"
-            >
-              <label className="block space-y-1.5 lg:col-span-4">
-                <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
-                  关键词搜索
-                </span>
-                <div className="relative">
-                  <Search
-                    className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--apple-ink-tertiary)]"
-                    strokeWidth={1.8}
-                  />
-                  <input
-                    type="search"
-                    className={`${INPUT_CLASS} pl-9`}
-                    placeholder="搜索线段树、并查集、题号或正文..."
-                    data-testid="disc-search-input"
-                    value={searchInput}
-                    onChange={(event) => setSearchInput(event.target.value)}
-                  />
-                </div>
-              </label>
-
-              <label className="block space-y-1.5 lg:col-span-2">
-                <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
-                  班级
-                </span>
-                <select
-                  className={INPUT_CLASS}
-                  data-testid="disc-class-filter"
-                  value={classId}
-                  disabled={scopeTab === "problem"}
-                  onChange={(event) => {
-                    setClassId(event.target.value);
-                    setPage(1);
-                  }}
-                >
-                  <option value="">全部班级</option>
-                  {classes.map((cls) => (
-                    <option key={cls.id} value={String(cls.id)}>
-                      {cls.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block space-y-1.5 lg:col-span-2">
-                <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
-                  分类
-                </span>
-                <select
-                  className={INPUT_CLASS}
-                  data-testid="disc-category-filter"
-                  value={category}
-                  onChange={(event) => {
-                    setCategory(event.target.value as DiscussionCategory | "");
-                    setPage(1);
-                  }}
-                >
-                  <option value="">全部分类</option>
-                  {DISCUSSION_CATEGORY_ORDER.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {DISCUSSION_CATEGORY_META[cat].label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block space-y-1.5 lg:col-span-2">
-                <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
-                  排序
-                </span>
-                <select
-                  className={INPUT_CLASS}
-                  data-testid="disc-sort-select"
-                  value={sort}
-                  onChange={(event) => {
-                    setSort(event.target.value as DiscussionSort);
-                    setPage(1);
-                  }}
-                >
-                  <option value="activity">最近活跃</option>
-                  <option value="newest">最新发布</option>
-                  <option value="upvotes">最多赞同</option>
-                </select>
-              </label>
-
-              <div className="lg:col-span-2">
-                <AppleButton
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  fullWidth
-                  data-testid="disc-search-submit"
-                >
+                <AppleButton type="submit" variant="primary" data-testid="disc-search-submit">
                   搜索
                 </AppleButton>
+                <FilterToggle
+                  expanded={filtersOpen}
+                  aria-controls="discussion-filters"
+                  count={[classId, category, sort !== "activity"].filter(Boolean).length}
+                  onToggle={() => setFiltersOpen(!filtersOpen)}
+                />
+              </div>
+              <div id="discussion-filters" hidden={!filtersOpen} className="grid gap-3 sm:grid-cols-3">
+                <label className="block min-w-0 space-y-1.5">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    班级
+                  </span>
+                  <select
+                    className={INPUT_CLASS}
+                    data-testid="disc-class-filter"
+                    value={classId}
+                    disabled={scopeTab === "problem"}
+                    onChange={(event) => {
+                      setClassId(event.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="">全部班级</option>
+                    {classes.map((cls) => (
+                      <option key={cls.id} value={String(cls.id)}>
+                        {cls.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block min-w-0 space-y-1.5">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    分类
+                  </span>
+                  <select
+                    className={INPUT_CLASS}
+                    data-testid="disc-category-filter"
+                    value={category}
+                    onChange={(event) => {
+                      setCategory(event.target.value as DiscussionCategory | "");
+                      setPage(1);
+                    }}
+                  >
+                    <option value="">全部分类</option>
+                    {DISCUSSION_CATEGORY_ORDER.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {DISCUSSION_CATEGORY_META[cat].label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block min-w-0 space-y-1.5">
+                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+                    排序
+                  </span>
+                  <select
+                    className={INPUT_CLASS}
+                    data-testid="disc-sort-select"
+                    value={sort}
+                    onChange={(event) => {
+                      setSort(event.target.value as DiscussionSort);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="activity">最近活跃</option>
+                    <option value="newest">最新发布</option>
+                    <option value="upvotes">最多赞同</option>
+                  </select>
+                </label>
               </div>
             </form>
 
@@ -643,19 +579,19 @@ export function DiscussionsView() {
               </div>
             </AppleCard>
           ) : (
-            <div className="space-y-3" data-testid="discussions-list">
+            <div className="divide-y divide-[var(--apple-glass-border)] overflow-hidden rounded-[18px] border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-card)]" data-testid="discussions-list">
               {currentData.items.map((thread) => {
                 const catMeta = DISCUSSION_CATEGORY_META[thread.category];
                 return (
                   <article
                     key={thread.id}
                     data-testid={`discussion-card-${thread.id}`}
-                    className={`rounded-[22px] border p-5 transition-shadow hover:shadow-[var(--apple-shadow-card)] ${
+                    className={`p-4 [overflow-wrap:anywhere] sm:p-5 ${
                       thread.deleted_at
-                        ? "border-[var(--apple-red)]/30 bg-[var(--apple-red-soft)]/50"
+                        ? "bg-[var(--apple-red-soft)]/50"
                         : thread.is_pinned
-                          ? "border-[var(--apple-blue)]/30 bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
-                          : "border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
+                          ? "bg-[var(--apple-blue-soft)]/50"
+                          : "transition-colors hover:bg-[var(--apple-surface-secondary)]/40"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-4">

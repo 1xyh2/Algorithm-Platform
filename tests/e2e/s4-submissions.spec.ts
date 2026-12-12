@@ -309,3 +309,34 @@ test("Student submits C++20 AC solution, observes live pre-terminal SSE progress
   await expect(statusBadge).toHaveText("AC");
   await expect(statusBadge).toHaveAttribute("data-user-status", "ac");
 });
+
+test("long submission history scrolls to the last record on phone and desktop", async ({ page }) => {
+  const items = Array.from({ length: 24 }, (_, index) => ({
+    id: 24 - index,
+    created_at: "2026-12-12T08:00:00Z",
+    status: "finished",
+    verdict: "AC",
+    language: "cpp20",
+    raw_score: 100,
+    max_score: 100,
+    time_ms: 8,
+    memory_kb: 512,
+    blind_masked: false,
+  }));
+  await page.route(/\/api\/v1\/problems\/[^/]+\/submissions\?/, (route) =>
+    route.fulfill({ json: { items, total: items.length, page: 1, page_size: 30 } }),
+  );
+  await loginViaUi(page, STUDENT_USERNAME, DEFAULT_PASSWORD);
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await page.goto("/problems");
+  await page.locator('[data-testid^="problem-row-"] a').first().click();
+  await page.getByTestId("problem-tab-submissions").click();
+  await expect(page.getByTestId("submission-history-table").locator("tbody tr")).toHaveCount(items.length);
+
+  const details = page.getByRole("region", { name: "题目详情" });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await details.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect(page.getByTestId("submission-history-open-1")).toBeInViewport({ ratio: 1 });
+  }
+});

@@ -77,6 +77,7 @@ export function ExcalidrawWhiteboard({
 }: Props) {
   const { resolvedTheme } = useTheme();
   const editor = useRef<ExcalidrawImperativeAPI | null>(null);
+  const canvasContainer = useRef<HTMLDivElement>(null);
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [error, setError] = useState("");
   const [following, setFollowing] = useState(true);
@@ -100,6 +101,22 @@ export function ExcalidrawWhiteboard({
   const manualInput = useRef(false);
   const page = board.active_page_id;
   const pointer = board.pointer;
+
+  useEffect(() => {
+    const container = canvasContainer.current;
+    if (!api || !container) return;
+    // 等白板测量容器宽度后，再按可用空间排列绘图工具。
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => api.refresh());
+    });
+    observer.observe(container);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [api]);
 
   useEffect(() => {
     if (!api || !client) return;
@@ -452,6 +469,7 @@ export function ExcalidrawWhiteboard({
       ) : null}
 
       <div
+        ref={canvasContainer}
         className="relative flex min-h-[240px] min-w-0 flex-1 flex-col overflow-hidden lg:min-h-0 [&>.excalidraw]:absolute [&>.excalidraw]:inset-0"
         onPasteCapture={(event) => {
           if (event.clipboardData.files.length) return;

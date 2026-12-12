@@ -5,7 +5,7 @@ import { FileCheck2, Flag, Globe, RefreshCw, Scale } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AppleButton, AppleCard, AppleSegmentedControl } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
 import {
   CONSOLE_BANNER_TONES,
@@ -14,6 +14,7 @@ import {
   CONSOLE_LINK_CLASS,
   consoleBadgeClass,
 } from "@/lib/console-contrast";
+import { formatDateTime } from "@/lib/console-format";
 import {
   applyAdminEditProposal,
   approveAdminPromotionRequest,
@@ -74,15 +75,6 @@ const SELECT_CLASS =
 
 const INLINE_INPUT_CLASS =
   "h-8 w-44 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-2.5 text-[12px] text-[var(--apple-ink)] outline-none placeholder:text-[var(--apple-ink-secondary)] focus:border-[var(--apple-blue)] focus:ring-2 focus:ring-[var(--apple-blue-soft)]";
-
-function formatDateTime(raw: string | null): string {
-  if (!raw) {
-    return "—";
-  }
-  const normalized = raw.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(raw) ? raw : `${raw}Z`;
-  const parsed = new Date(normalized);
-  return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString("zh-CN");
-}
 
 function promotionStatusMetaZh(
   status: PromotionRequestStatus,
@@ -365,39 +357,14 @@ export function AdminGovernanceView() {
         </AppleButton>
       </div>
 
-      <div
-        role="tablist"
-        aria-label="题库治理队列"
-        className="inline-flex flex-wrap items-center gap-1 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
-      >
-        {TABS.map((tab) => {
-          const active = tab.value === activeTab;
-          return (
-            <button
-              key={tab.value}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              data-testid={`gov-tab-${tab.value}`}
-              onClick={() => setActiveTab(tab.value)}
-              className={`relative z-10 cursor-pointer rounded-xl px-3.5 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
-                active
-                  ? "text-[var(--apple-ink)]"
-                  : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-              }`}
-            >
-              {active ? (
-                <motion.span
-                  layoutId="admin-governance-tab-pill"
-                  transition={APPLE_SPRING_SNAPPY}
-                  className="absolute inset-0 -z-10 rounded-xl bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
-                />
-              ) : null}
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+      <AppleSegmentedControl
+        ariaLabel="题库治理队列"
+        layoutId="admin-governance-tab-pill"
+        className="max-sm:grid! max-sm:grid-cols-2 max-sm:rounded-2xl!"
+        options={TABS.map((tab) => ({ ...tab, testId: `gov-tab-${tab.value}` }))}
+        value={activeTab}
+        onChange={setActiveTab}
+      />
 
       {error ? (
         <div
@@ -468,8 +435,8 @@ export function AdminGovernanceView() {
                   暂无匹配的审核申请
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-[13px]">
+                <div className="@container/records overflow-x-auto">
+                  <table data-records="wide" className="w-full border-collapse text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                         <th className="px-3 py-2.5">ID</th>
@@ -492,10 +459,10 @@ export function AdminGovernanceView() {
                             data-testid={`admin-promotion-row-${req.id}`}
                             className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                           >
-                            <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                            <td data-label="ID" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
                               #{req.id}
                             </td>
-                            <td className="px-3 py-3">
+                            <td data-cell="title" className="px-3 py-3">
                               <Link
                                 href={`/problems/${req.problem_code}`}
                                 className={CONSOLE_LINK_CLASS}
@@ -504,24 +471,24 @@ export function AdminGovernanceView() {
                                 {req.problem_title}
                               </Link>
                             </td>
-                            <td className="px-3 py-3 text-[var(--apple-ink)]">
+                            <td data-label="来源机构" className="px-3 py-3 text-[var(--apple-ink)]">
                               {req.origin_org_name ?? `机构 #${req.origin_org_id}`}
                             </td>
-                            <td className="px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                            <td data-label="申请人" className="px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
                               {req.requested_by_username ?? `#${req.requested_by}`}
                             </td>
-                            <td className="px-3 py-3 text-[var(--apple-ink-secondary)]">
+                            <td data-label="说明" className="px-3 py-3 text-[var(--apple-ink-secondary)]">
                               {req.request_note ?? "—"}
                             </td>
-                            <td className="px-3 py-3">
+                            <td data-label="状态" className="px-3 py-3">
                               <span className={consoleBadgeClass(statusMeta.tone)}>
                                 {statusMeta.label}
                               </span>
                             </td>
-                            <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                            <td data-label="提交时间" className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
                               {formatDateTime(req.created_at)}
                             </td>
-                            <td className="px-3 py-3">
+                            <td data-cell="actions" className="px-3 py-3">
                               {req.status === "pending" ? (
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <input
@@ -739,8 +706,8 @@ export function AdminGovernanceView() {
                   暂无匹配的数据报错
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-[13px]">
+                <div className="@container/records overflow-x-auto">
+                  <table data-records="wide" className="w-full border-collapse text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                         <th className="px-3 py-2.5">ID</th>
@@ -763,10 +730,10 @@ export function AdminGovernanceView() {
                             data-testid={`admin-report-row-${rep.id}`}
                             className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                           >
-                            <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                            <td data-label="ID" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
                               #{rep.id}
                             </td>
-                            <td className="px-3 py-3">
+                            <td data-cell="title" className="px-3 py-3">
                               <Link
                                 href={`/problems/${rep.problem_code}`}
                                 className={CONSOLE_LINK_CLASS}
@@ -783,7 +750,7 @@ export function AdminGovernanceView() {
                                 </span>
                               </div>
                             </td>
-                            <td className="px-3 py-3 font-mono text-[12px]">
+                            <td data-label="测试数据包" className="px-3 py-3 font-mono text-[12px]">
                               <div className="text-[var(--apple-ink)]">
                                 {rep.bundle_id ?? `#${rep.test_bundle_id}`}
                                 {rep.bundle_version !== null ? ` v${rep.bundle_version}` : ""}
@@ -799,16 +766,16 @@ export function AdminGovernanceView() {
                                 ) : null}
                               </div>
                             </td>
-                            <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
+                            <td data-label="提交记录" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
                               #{rep.submission_id}
                             </td>
-                            <td className="px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
+                            <td data-label="反馈人" className="px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
                               <span className="font-mono text-[var(--apple-ink)]">
                                 {rep.reporter_username ?? `#${rep.reporter_user_id}`}
                               </span>{" "}
                               ({reporterRoleLabelZh(rep.reporter_role)})
                             </td>
-                            <td className="max-w-[260px] px-3 py-3">
+                            <td data-label="原因" className="max-w-[260px] px-3 py-3">
                               <span className={consoleBadgeClass("orange", "mb-1.5")}>
                                 {DATA_ISSUE_REASON_ZH[rep.reason_category]}
                               </span>
@@ -816,12 +783,12 @@ export function AdminGovernanceView() {
                                 {rep.description}
                               </div>
                             </td>
-                            <td className="px-3 py-3">
+                            <td data-label="状态" className="px-3 py-3">
                               <span className={consoleBadgeClass(statusMeta.tone)}>
                                 {statusMeta.label}
                               </span>
                             </td>
-                            <td className="px-3 py-3">
+                            <td data-cell="actions" className="px-3 py-3">
                               {rep.status === "open" ? (
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <input
@@ -900,15 +867,15 @@ export function AdminGovernanceView() {
                   暂无平台公共题目
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-[13px]">
+                <div className="@container/records overflow-x-auto">
+                  <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                         <th className="px-3 py-2.5">题号</th>
                         <th className="px-3 py-2.5">标题</th>
                         <th className="px-3 py-2.5">状态</th>
                         <th className="px-3 py-2.5">来源</th>
-                        <th className="px-3 py-2.5">AC / 总提交</th>
+                        <th className="px-3 py-2.5">通过次数 / 提交总数</th>
                         <th className="px-3 py-2.5">维护操作</th>
                       </tr>
                     </thead>
@@ -922,10 +889,10 @@ export function AdminGovernanceView() {
                             data-testid={`stewardship-row-${prob.problem_code}`}
                             className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                           >
-                            <td className="px-3 py-3 font-mono font-bold text-[var(--apple-ink)]">
+                            <td data-label="题号" className="px-3 py-3 font-mono font-bold text-[var(--apple-ink)]">
                               {prob.problem_code}
                             </td>
-                            <td className="px-3 py-3">
+                            <td data-cell="title" className="px-3 py-3">
                               <Link
                                 href={`/problems/${prob.problem_code}`}
                                 className={CONSOLE_LINK_CLASS}
@@ -933,7 +900,7 @@ export function AdminGovernanceView() {
                                 {prob.title}
                               </Link>
                             </td>
-                            <td className="px-3 py-3">
+                            <td data-label="状态" className="px-3 py-3">
                               <span
                                 className={consoleBadgeClass(
                                   prob.status === "published" ? "green" : "orange",
@@ -942,13 +909,13 @@ export function AdminGovernanceView() {
                                 {problemStatusLabelZh(prob.status)}
                               </span>
                             </td>
-                            <td className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                            <td data-label="来源" className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                               {prob.origin_org_id !== null ? `机构 #${prob.origin_org_id}` : "平台"}
                             </td>
-                            <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)]">
+                            <td data-label="通过次数 / 提交总数" className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)]">
                               {prob.accepted_count} / {prob.submission_count}
                             </td>
-                            <td className="px-3 py-3">
+                            <td data-cell="actions" className="px-3 py-3">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <AppleButton
                                   variant="primary"

@@ -20,8 +20,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 
 import { useActingOrg } from "@/components/AppShell";
 import { MarkdownLatexEditor } from "@/components/MarkdownLatexEditor";
-import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
-import { APPLE_SPRING_DEFAULT, APPLE_SPRING_SNAPPY } from "@/components/ui/motion-presets";
+import { AppleBadge, AppleButton, AppleCard, AppleSegmentedControl, FilterToggle } from "@/components/ui/ApplePrimitives";
+import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import { ApiClientError, fetchTopicTags, getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import {
   createCodeTemplate,
@@ -116,6 +116,7 @@ export function CodeTemplatesView() {
   const [sort, setSort] = useState<TemplateSort>("updated");
   const [includeDeleted, setIncludeDeleted] = useState(false);
   const [page, setPage] = useState(1);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createTitle, setCreateTitle] = useState("");
@@ -427,9 +428,9 @@ export function CodeTemplatesView() {
               data-testid="templates-filter-form"
               className="space-y-4"
             >
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end">
-                <label className="block space-y-1.5 lg:col-span-3">
-                  <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="min-w-0 flex-1 basis-full sm:basis-48">
+                  <span className="sr-only">
                     关键词
                   </span>
                   <div className="relative">
@@ -438,17 +439,28 @@ export function CodeTemplatesView() {
                       strokeWidth={1.8}
                     />
                     <input
-                      type="text"
+                      type="search"
                       className={`${INPUT_CLASS} pl-9`}
                       data-testid="templates-search-input"
                       value={searchInput}
-                      placeholder="搜索线段树、并查集、最短路..."
+                      placeholder="搜索代码模板"
                       onChange={(e) => setSearchInput(e.target.value)}
                     />
                   </div>
                 </label>
 
-                <label className="block space-y-1.5 lg:col-span-2">
+                <AppleButton type="submit" variant="primary" data-testid="templates-search-btn">
+                  搜索
+                </AppleButton>
+                <FilterToggle
+                  expanded={filtersOpen}
+                  aria-controls="template-filters"
+                  count={[language, selectedTagId, appliedFreeTag, sort !== "updated"].filter(Boolean).length}
+                  onToggle={() => setFiltersOpen(!filtersOpen)}
+                />
+              </div>
+              <div id="template-filters" hidden={!filtersOpen} className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                <label className="block min-w-0 space-y-1.5">
                   <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
                     语言
                   </span>
@@ -470,7 +482,7 @@ export function CodeTemplatesView() {
                   </select>
                 </label>
 
-                <label className="block space-y-1.5 lg:col-span-2">
+                <label className="block min-w-0 space-y-1.5">
                   <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
                     算法标签
                   </span>
@@ -499,7 +511,7 @@ export function CodeTemplatesView() {
                   </select>
                 </label>
 
-                <label className="block space-y-1.5 lg:col-span-2">
+                <label className="block min-w-0 space-y-1.5">
                   <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
                     自定义标签
                   </span>
@@ -513,7 +525,7 @@ export function CodeTemplatesView() {
                   />
                 </label>
 
-                <label className="block space-y-1.5 lg:col-span-2">
+                <label className="block min-w-0 space-y-1.5">
                   <span className="text-[12.5px] font-medium text-[var(--apple-ink-secondary)]">
                     排序
                   </span>
@@ -531,57 +543,22 @@ export function CodeTemplatesView() {
                     <option value="verified">教师认证优先</option>
                   </select>
                 </label>
-
-                <div className="lg:col-span-1">
-                  <AppleButton
-                    type="submit"
-                    variant="primary"
-                    size="md"
-                    fullWidth
-                    data-testid="templates-search-btn"
-                  >
-                    搜索
-                  </AppleButton>
-                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--apple-glass-border)] pt-3.5">
-                <div
-                  role="tablist"
-                  aria-label="可见范围筛选"
-                  className="inline-flex items-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-1"
-                >
-                  {VISIBILITY_TABS.map((opt) => {
-                    const active = visibility === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        data-testid={`templates-vis-${opt.value}`}
-                        onClick={() => {
-                          setVisibility(opt.value);
-                          setPage(1);
-                        }}
-                        className={`relative z-10 cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium whitespace-nowrap transition-colors ${
-                          active
-                            ? "text-[var(--apple-ink)]"
-                            : "text-[var(--apple-ink-secondary)] hover:text-[var(--apple-ink)]"
-                        }`}
-                      >
-                        {active ? (
-                          <motion.span
-                            layoutId="templates-vis-pill"
-                            transition={APPLE_SPRING_SNAPPY}
-                            className="absolute inset-0 -z-10 rounded-full bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"
-                          />
-                        ) : null}
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                <AppleSegmentedControl
+                  ariaLabel="可见范围筛选"
+                  layoutId="templates-vis-pill"
+                  options={VISIBILITY_TABS.map((option) => ({
+                    ...option,
+                    testId: `templates-vis-${option.value}`,
+                  }))}
+                  value={visibility}
+                  onChange={(value) => {
+                    setVisibility(value);
+                    setPage(1);
+                  }}
+                />
 
                 <div className="flex flex-wrap items-center gap-4">
                   <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-[var(--apple-ink)]">
@@ -659,11 +636,7 @@ export function CodeTemplatesView() {
           ) : (
             <>
               <div
-                className={
-                  currentData.items.length <= 2
-                    ? "grid grid-cols-1 gap-4 md:grid-cols-2"
-                    : "grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
-                }
+                className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,320px),1fr))] gap-4"
                 data-testid="templates-grid"
               >
                 {currentData.items.map((tpl) => {
@@ -672,7 +645,7 @@ export function CodeTemplatesView() {
                     <article
                       key={tpl.id}
                       data-testid={`template-card-${tpl.id}`}
-                      className={`flex flex-col justify-between gap-3.5 rounded-[22px] border p-5 transition-shadow hover:shadow-[var(--apple-shadow-card)] ${
+                      className={`flex min-w-0 flex-col justify-between gap-3.5 rounded-[18px] border p-4 [overflow-wrap:anywhere] sm:p-5 transition-shadow hover:shadow-[var(--apple-shadow-card)] ${
                         tpl.deleted_at
                           ? "border-[var(--apple-red)]/30 bg-[var(--apple-red-soft)]/50"
                           : "border-[var(--apple-glass-border)] bg-[var(--apple-surface)] shadow-[var(--apple-shadow-sm)]"

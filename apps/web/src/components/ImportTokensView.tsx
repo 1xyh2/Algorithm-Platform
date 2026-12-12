@@ -14,6 +14,7 @@ import {
   CONSOLE_ICON_TONES,
   consoleBadgeClass,
 } from "@/lib/console-contrast";
+import { formatDateTime } from "@/lib/console-format";
 import {
   createAdminImportToken,
   createOrgImportToken,
@@ -72,18 +73,6 @@ function computeExpiresAtIso(
     return { iso: null, error: "过期时间必须晚于当前时间。" };
   }
   return { iso: parsed.toISOString(), error: null };
-}
-
-function formatDateTime(raw: string | null): string {
-  if (!raw) {
-    return "—";
-  }
-  const normalized = raw.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(raw) ? raw : `${raw}Z`;
-  const parsed = new Date(normalized);
-  if (Number.isNaN(parsed.getTime())) {
-    return raw;
-  }
-  return parsed.toLocaleString("zh-CN");
 }
 
 function visibilityLabelZh(visibility: string): string {
@@ -577,8 +566,8 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
                 暂未签发导入令牌
               </div>
             ) : (
-              <div className="min-w-0 max-w-full overflow-x-auto">
-                <table
+              <div className="@container/records min-w-0 max-w-full overflow-x-auto">
+                <table data-records="wide"
                   className="w-full border-collapse text-left text-[13px]"
                   data-testid="import-tokens-table"
                 >
@@ -602,7 +591,7 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
                           data-testid={`import-token-row-${item.id}`}
                           className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                         >
-                          <td className="max-w-[220px] px-3 py-3 sm:max-w-[300px]">
+                          <td data-cell="title" className="max-w-[220px] px-3 py-3 sm:max-w-[300px]">
                             <div className="min-w-0 max-w-full break-all font-semibold text-[var(--apple-ink)] [overflow-wrap:anywhere]">
                               {item.name}
                             </div>
@@ -615,18 +604,18 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
                               </div>
                             ) : null}
                           </td>
-                          <td
+                          <td data-label="前缀"
                             className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink)] whitespace-nowrap"
                             data-testid={`import-token-prefix-${item.id}`}
                           >
                             {item.token_prefix}...
                           </td>
-                          <td className="px-3 py-3">
+                          <td data-label="可见范围" className="px-3 py-3">
                             <span className={consoleBadgeClass("neutral")}>
                               {visibilityLabelZh(item.default_visibility)}
                             </span>
                           </td>
-                          <td className="px-3 py-3">
+                          <td data-label="状态" className="px-3 py-3">
                             <span
                               className={consoleBadgeClass(statusMeta.tone)}
                               data-testid={`import-token-status-${item.id}`}
@@ -634,16 +623,16 @@ export function ImportTokensView({ mode }: ImportTokensViewProps) {
                               {statusMeta.label}
                             </span>
                           </td>
-                          <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
+                          <td data-label="创建与过期" className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
                             <div data-ui-meta>创建 {formatDateTime(item.created_at)}</div>
                             <div data-ui-meta className="mt-0.5">
                               过期 {item.expires_at ? formatDateTime(item.expires_at) : "永不过期"}
                             </div>
                           </td>
-                          <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
+                          <td data-label="最近使用" className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)] whitespace-nowrap">
                             {item.last_used_at ? formatDateTime(item.last_used_at) : "尚未使用"}
                           </td>
-                          <td className="px-3 py-3 whitespace-nowrap">
+                          <td data-cell="actions" className="px-3 py-3 whitespace-nowrap">
                             {item.revoked_at ? (
                               <span className="apple-tabular text-[12px] text-[var(--apple-ink-secondary)]">
                                 {formatDateTime(item.revoked_at)}

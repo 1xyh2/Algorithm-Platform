@@ -9,14 +9,16 @@ import { useTheme } from "@/components/ui/ThemeProvider";
 export function BrandMark({
   size = "md",
   inverted = false,
+  symbolOnly = false,
 }: {
   size?: "sm" | "md" | "lg";
   inverted?: boolean;
+  symbolOnly?: boolean;
 }) {
   const boxSize =
-    size === "lg" ? "h-11 w-11 rounded-[14px] text-[15px]" : size === "sm" ? "h-7 w-7 rounded-[9px] text-[11px]" : "h-8 w-8 rounded-[10px] text-[12px]";
+    size === "lg" ? "h-11 w-11 rounded-[14px] text-[15px]" : size === "sm" ? "h-7 w-7 rounded-[9px] text-[11px]" : "h-9 w-9 rounded-[10px] text-[13px]";
   const textSize =
-    size === "lg" ? "text-[22px]" : size === "sm" ? "text-[14px]" : "text-[15px]";
+    size === "lg" ? "text-[22px]" : size === "sm" ? "text-[14px]" : "text-[17px]";
 
   return (
     <span className="inline-flex items-center gap-2.5 select-none">
@@ -30,13 +32,13 @@ export function BrandMark({
       >
         OI
       </span>
-      <span
+      {!symbolOnly && <span
         className={`${textSize} apple-heading font-semibold tracking-tight ${
           inverted ? "text-white" : "text-[var(--apple-ink)]"
         }`}
       >
         Luogu Father
-      </span>
+      </span>}
     </span>
   );
 }

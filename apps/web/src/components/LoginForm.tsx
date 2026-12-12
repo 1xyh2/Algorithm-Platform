@@ -3,13 +3,9 @@
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowRight,
-  BookOpen,
-  Code2,
   Eye,
   EyeOff,
   Lock,
-  Presentation,
-  Trophy,
   User,
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
@@ -24,13 +20,6 @@ import { sanitizeNextPath } from "@/lib/types";
 interface LoginFormProps {
   nextPath: string | null;
 }
-
-const CAPABILITY_PILLS = [
-  { icon: BookOpen, label: "题库" },
-  { icon: Code2, label: "在线编程" },
-  { icon: Trophy, label: "比赛" },
-  { icon: Presentation, label: "直播课堂" },
-] as const;
 
 export function LoginForm({ nextPath }: LoginFormProps) {
   const [username, setUsername] = useState("");
@@ -75,15 +64,6 @@ export function LoginForm({ nextPath }: LoginFormProps) {
             "radial-gradient(58% 50% at 18% 16%, rgba(0, 113, 227, 0.22), transparent 62%), radial-gradient(50% 48% at 84% 22%, rgba(94, 92, 230, 0.16), transparent 60%), radial-gradient(56% 52% at 50% 88%, rgba(48, 209, 88, 0.14), transparent 64%)",
         }}
       />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 left-1/2 h-[540px] w-[540px] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-45 blur-3xl dark:opacity-30"
-        style={{
-          background:
-            "conic-gradient(from 140deg at 50% 50%, rgba(0, 113, 227, 0.28), rgba(191, 90, 242, 0.2), rgba(48, 209, 88, 0.18), rgba(0, 113, 227, 0.28))",
-        }}
-      />
-
       <div className="fixed top-6 right-6 z-20">
         <ThemeToggle />
       </div>
@@ -92,23 +72,12 @@ export function LoginForm({ nextPath }: LoginFormProps) {
         initial={{ opacity: 0, y: 16, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={APPLE_SPRING_DEFAULT}
-        className="apple-glass relative z-10 w-full max-w-[496px] overflow-hidden rounded-[34px] p-9 shadow-[var(--apple-shadow-float)] ring-1 ring-white/55 sm:p-12 dark:ring-white/10"
+        className="apple-glass relative z-10 w-full max-w-[448px] overflow-hidden rounded-[28px] p-6 shadow-[var(--apple-shadow-float)] ring-1 ring-white/55 sm:p-10 dark:ring-white/10"
       >
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 h-32 opacity-70 dark:opacity-35"
-          style={{
-            background:
-              "linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 100%)",
-          }}
-        />
-
         <div className="relative z-10">
-          <div className="mb-9 flex flex-col items-center gap-5 text-center">
-            <div className="inline-flex items-center justify-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]/80 px-4 py-2 shadow-[var(--apple-shadow-sm)]">
-              <BrandMark size="md" />
-            </div>
-            <h1 className="apple-display text-[34px] font-semibold text-[var(--apple-ink)]">登录</h1>
+          <div className="mb-8 space-y-7">
+            <BrandMark size="lg" />
+            <h1 className="apple-display text-[30px] font-semibold text-[var(--apple-ink)]">登录</h1>
           </div>
 
           <AnimatePresence initial={false}>
@@ -144,7 +113,7 @@ export function LoginForm({ nextPath }: LoginFormProps) {
                   type="text"
                   autoComplete="username"
                   required
-                  placeholder="请输入用户名"
+
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="h-[52px] w-full rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]/80 pr-4 pl-11 text-[15px] text-[var(--apple-ink)] outline-none transition-all focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-4 focus:ring-[var(--apple-blue-soft)]"
@@ -167,7 +136,7 @@ export function LoginForm({ nextPath }: LoginFormProps) {
                   type={showPassword ? "text" : "password"}
                   autoComplete="current-password"
                   required
-                  placeholder="请输入密码"
+
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="h-[52px] w-full rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]/80 pr-12 pl-11 text-[15px] text-[var(--apple-ink)] outline-none transition-all focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-4 focus:ring-[var(--apple-blue-soft)]"
@@ -197,18 +166,6 @@ export function LoginForm({ nextPath }: LoginFormProps) {
               </AppleButton>
             </div>
           </form>
-
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-2 border-t border-[var(--apple-glass-border)] pt-6">
-            {CAPABILITY_PILLS.map(({ icon: Icon, label }) => (
-              <span
-                key={label}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--apple-surface-secondary)]/85 px-3 py-1.5 text-[12px] font-medium text-[var(--apple-ink-secondary)]"
-              >
-                <Icon className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
-                <span>{label}</span>
-              </span>
-            ))}
-          </div>
         </div>
       </motion.section>
     </main>

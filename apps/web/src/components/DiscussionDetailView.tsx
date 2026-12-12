@@ -731,7 +731,7 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={APPLE_SPRING_DEFAULT}
-      className="space-y-5"
+      className="mx-auto w-full max-w-[960px] space-y-5 [overflow-wrap:anywhere]"
       data-testid="discussion-detail-view"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -924,8 +924,10 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
             <strong className="font-medium text-[var(--apple-ink)]">
               {thread.author.display_name}
             </strong>{" "}
-            (@{thread.author.username}) · 发布于 {new Date(thread.created_at).toLocaleString("zh-CN")}{" "}
-            · 更新于 {new Date(thread.updated_at).toLocaleString("zh-CN")}
+            (@{thread.author.username}) · 发布于 {new Date(thread.created_at).toLocaleString("zh-CN")}
+            {thread.updated_at !== thread.created_at ? (
+              <span> · 更新于 {new Date(thread.updated_at).toLocaleString("zh-CN")}</span>
+            ) : null}
           </div>
         </div>
 
@@ -1071,17 +1073,17 @@ export function DiscussionDetailView({ threadId }: DiscussionDetailViewProps) {
             暂无回复
           </div>
         ) : (
-          <div className="space-y-3" data-testid="replies-list">
+          <div className="divide-y divide-[var(--apple-glass-border)]" data-testid="replies-list">
             {repliesData.items.map((root) => (
               <div
                 key={root.id}
                 data-testid={`reply-card-${root.id}`}
-                className={`space-y-3 rounded-2xl border p-4 ${
+                className={`space-y-3 py-4 ${
                   root.is_deleted
-                    ? "border-dashed border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/60 opacity-80"
+                    ? "text-[var(--apple-ink-secondary)]"
                     : root.is_accepted
-                      ? "border-[var(--apple-green)]/40 bg-[var(--apple-green-soft)]/35"
-                      : "border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]"
+                      ? "rounded-xl bg-[var(--apple-green-soft)]/50 px-4"
+                      : ""
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">

@@ -79,6 +79,24 @@ test("Lazy problem workspace creation on /problems/[id], offline Monaco, and jum
   const marker = `// lazy-e2e-${Date.now()}`;
   await typeInMonaco(page, marker);
   await expect(page.getByTestId("workspace-save-indicator")).toContainText(/未保存|保存中|已保存/);
+
+  const desktop = page.viewportSize()!;
+  const statement = page.getByTestId("problem-statement-panel");
+  const editor = page.getByTestId("monaco-code-editor");
+  const panes = page.getByRole("tablist", { name: "编程视图" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(statement).toBeVisible();
+  await expect(editor).toBeAttached();
+  await expect(editor).toBeHidden();
+  await panes.getByRole("tab", { name: "查看题目" }).press("ArrowRight");
+  await expect(panes.getByRole("tab", { name: "编写代码" })).toBeFocused();
+  await expect(statement).toBeHidden();
+  await expect(editor.locator(".view-lines")).toContainText(marker);
+  await page.setViewportSize(desktop);
+  await expect(panes).toBeHidden();
+  await expect(statement).toBeVisible();
+  await expect(editor).toBeVisible();
+
   await page.getByTestId("workspace-save-btn").click();
   await expect(page.getByTestId("workspace-save-indicator")).toHaveText("已保存", { timeout: 10000 });
 

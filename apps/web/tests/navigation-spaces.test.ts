@@ -132,3 +132,14 @@ test("isNavItemActive handles exact and prefix matching without false positives"
   assert.equal(isNavItemActive("/problems/P1001", problems), true);
   assert.equal(isNavItemActive("/problems-archive", problems), false);
 });
+
+test("teaching contest pages belong to the assignment and contest navigation item", () => {
+  const item = getVisibleRoleSpaces("teacher")
+    .find((space) => space.id === "teach")
+    ?.items.find((entry) => entry.href === "/teach/assignments");
+  assert.ok(item);
+  assert.equal(isNavItemActive("/teach/assignments/1", item), true);
+  assert.equal(isNavItemActive("/teach/contests/1", item), true);
+  assert.equal(isNavItemActive("/contests/1", item), false);
+  assert.equal(isNavItemActive("/teach/contests-archive", item), false);
+});

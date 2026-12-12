@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useActingOrg } from "@/components/AppShell";
 import { AppleBadge, AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { Metric, OverviewMetrics } from "@/components/ui/OverviewMetrics";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import { getLocalizedApiError, isAbortError } from "@/lib/api-client";
 import { fetchAdminHome } from "@/lib/attendance-api";
@@ -102,7 +103,7 @@ export function AdminHomeView() {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={APPLE_SPRING_DEFAULT}
-      className="space-y-5"
+      className="@container/records space-y-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
@@ -145,275 +146,216 @@ export function AdminHomeView() {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <AppleCard data-testid="admin-orgs-stat">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
-              运行中机构
-            </span>
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
-              <Building2 className="h-4 w-4" strokeWidth={1.8} />
-            </span>
-          </div>
-          <div className="apple-tabular text-[28px] font-semibold leading-tight text-[var(--apple-ink)]">
-            {adminHome ? adminHome.active_organization_count : organizations.length}
-          </div>
-          <div className="mt-2.5">
-            <AppleBadge tone="neutral">
-              {adminHome ? `共 ${adminHome.total_organization_count} 家机构` : "加载中..."}
-            </AppleBadge>
-          </div>
-        </AppleCard>
+      <OverviewMetrics>
+        <Metric
+          icon={Building2}
+          label="运行中机构"
+          data-testid="admin-orgs-stat"
+          value={adminHome ? adminHome.active_organization_count : organizations.length}
+        >
+          {adminHome ? `共 ${adminHome.total_organization_count} 家机构` : "加载中..."}
+        </Metric>
+        <Metric
+          icon={BookOpen}
+          label="公共题库"
+          data-testid="admin-problems-stat"
+          value={adminHome ? adminHome.platform_public_problem_count : "—"}
+        >
+          {adminHome
+            ? `已发布 ${adminHome.published_platform_public_problem_count} · 总题数 ${adminHome.total_problem_count}`
+            : "加载中..."}
+        </Metric>
+        <Metric icon={Users} label="账号总数" value={adminHome ? adminHome.user_count : "—"} />
+        <Metric
+          icon={Compass}
+          label="机构视角"
+          value={<span className="text-[18px]">{actingOrg ? actingOrg.name : "平台全局"}</span>}
+        >
+          {actingOrg ? (
+            <AppleButton variant="secondary" size="sm" disabled={busy} onClick={() => void exitOrg()}>
+              退出视角
+            </AppleButton>
+          ) : "未选择机构"}
+        </Metric>
+      </OverviewMetrics>
 
-        <AppleCard data-testid="admin-problems-stat">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
-              公共题库
-            </span>
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-purple-soft)] text-[var(--apple-purple)]">
-              <BookOpen className="h-4 w-4" strokeWidth={1.8} />
-            </span>
-          </div>
-          <div className="apple-tabular text-[28px] font-semibold leading-tight text-[var(--apple-ink)]">
-            {adminHome ? adminHome.platform_public_problem_count : "—"}
-          </div>
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <AppleBadge tone="neutral">
-              {adminHome
-                ? `已发布 ${adminHome.published_platform_public_problem_count} · 总题数 ${adminHome.total_problem_count}`
-                : "加载中..."}
-            </AppleBadge>
-          </div>
-        </AppleCard>
-
+      <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
         <AppleCard>
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
-              账号总数
-            </span>
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-green-soft)] text-[var(--apple-green)]">
-              <Users className="h-4 w-4" strokeWidth={1.8} />
-            </span>
-          </div>
-          <div className="apple-tabular text-[28px] font-semibold leading-tight text-[var(--apple-ink)]">
-            {adminHome ? adminHome.user_count : "—"}
-          </div>
-          <div className="mt-2.5">
-            <AppleBadge tone="neutral">全平台账号</AppleBadge>
-          </div>
-        </AppleCard>
-
-        <AppleCard>
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">
-              机构视角
-            </span>
-            <span
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${
-                actingOrg
-                  ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
-                  : "bg-[var(--apple-surface-secondary)] text-[var(--apple-ink-secondary)]"
-              }`}
-            >
-              <Compass className="h-4 w-4" strokeWidth={1.8} />
-            </span>
-          </div>
-          <div className="truncate text-[20px] font-semibold text-[var(--apple-ink)]">
-            {actingOrg ? actingOrg.name : "平台全局"}
-          </div>
-          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            <AppleBadge tone={actingOrg ? "orange" : "neutral"}>
-              {actingOrg ? "已进入机构" : "未选择机构"}
-            </AppleBadge>
-            {actingOrg ? (
-              <AppleButton
-                variant="secondary"
-                size="sm"
-                disabled={busy}
-                onClick={() => void exitOrg()}
-              >
-                退出视角
-              </AppleButton>
-            ) : null}
-          </div>
-        </AppleCard>
-      </div>
-
-      <AppleCard data-testid="admin-judge-engine-card">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${
-                judge?.ready
-                  ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
-                  : judge
-                    ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
-                    : "bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]"
-              }`}
-            >
-              <Cpu className="h-4 w-4" strokeWidth={1.8} />
-            </span>
-            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-              评测引擎
-            </h2>
-          </div>
-
-          {judge && judgeMeta ? (
-            <AppleBadge tone={judgeMeta.tone} data-testid="admin-judge-engine-status">
-              {judgeMeta.label}
-              {judge.latency_ms !== null ? ` · ${judge.latency_ms} ms` : ""}
-            </AppleBadge>
-          ) : (
-            <AppleBadge tone="neutral">探测中...</AppleBadge>
-          )}
-        </div>
-
-        {judge ? (
-          <div className="space-y-4">
-            {judge.error ? (
-              <div
-                role="status"
-                className="rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-orange)]"
-              >
-                {localizeApiError(judge.error, "评测引擎当前未就绪")}
-              </div>
-            ) : null}
-
-            {Object.keys(judge.dependencies).length > 0 ? (
-              <div className="flex flex-wrap items-center gap-2">
-                {Object.entries(judge.dependencies).map(([dep, st]) => (
-                  <AppleBadge key={dep} tone={st === "ok" ? "green" : "red"}>
-                    {judgeDependencyLabelZh(dep)} · {st === "ok" ? "正常" : "异常"}
-                  </AppleBadge>
-                ))}
-              </div>
-            ) : null}
-
-            <div>
-              <div className="mb-2.5 text-[13px] font-medium text-[var(--apple-ink-secondary)]">
-                可用语言（{judge.languages.length}）
-              </div>
-              {judge.languages.length === 0 ? (
-                <div
-                  data-ui-state="empty"
-                  className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3 text-[13px] text-[var(--apple-ink-secondary)]"
-                >
-                  暂无可用评测语言
-                </div>
-              ) : (
-                <div className="flex flex-wrap gap-2" data-testid="admin-judge-languages">
-                  {judge.languages.map((lang) => (
-                    <span
-                      key={lang.id}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-1.5 font-mono text-[12px] font-medium text-[var(--apple-ink)]"
-                    >
-                      <span>{lang.id}</span>
-                      <span className="font-sans text-[var(--apple-ink-secondary)]">
-                        {lang.name}
-                      </span>
-                    </span>
-                  ))}
-                </div>
-              )}
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
+                <Building2 className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                机构列表
+              </h2>
             </div>
+            <AppleBadge tone="neutral">{organizations.length} 家</AppleBadge>
           </div>
-        ) : (
-          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3.5 text-[14px] text-[var(--apple-ink-secondary)]">
-            正在探测评测引擎状态...
-          </div>
-        )}
-      </AppleCard>
 
-      <AppleCard>
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]">
-              <Building2 className="h-4 w-4" strokeWidth={1.8} />
-            </span>
-            <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-              机构列表
-            </h2>
-          </div>
-          <AppleBadge tone="neutral">{organizations.length} 家</AppleBadge>
-        </div>
-
-        {loadingOrgs ? (
-          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]">
-            正在加载机构列表...
-          </div>
-        ) : organizations.length === 0 ? (
-          <div
-            data-ui-state="empty"
-            className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
-          >
-            暂无已创建机构
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-medium text-[var(--apple-ink-secondary)]">
-                  <th className="pb-2.5 pr-3 font-medium">ID</th>
-                  <th className="pb-2.5 pr-3 font-medium">名称</th>
-                  <th className="pb-2.5 pr-3 font-medium">标识</th>
-                  <th className="pb-2.5 pr-3 font-medium">时区</th>
-                  <th className="pb-2.5 pr-3 font-medium">状态</th>
-                  <th className="pb-2.5 font-medium">机构视角</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--apple-glass-border)]">
-                {organizations.map((org) => {
-                  const isActive = actingOrg?.id === org.id;
-                  const statusMeta = orgStatusMetaZh(org.status);
-                  return (
-                    <tr key={org.id} data-testid={`admin-org-row-${org.slug}`}>
-                      <td className="apple-tabular py-3 pr-3 font-mono text-[var(--apple-ink-secondary)]">
-                        {org.id}
-                      </td>
-                      <td className="py-3 pr-3 font-semibold text-[var(--apple-ink)]">
-                        {org.name}
-                      </td>
-                      <td className="py-3 pr-3 font-mono text-[var(--apple-ink-secondary)]">
-                        {org.slug}
-                      </td>
-                      <td className="py-3 pr-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
-                        {org.timezone}
-                      </td>
-                      <td className="py-3 pr-3">
-                        <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
-                      </td>
-                      <td className="py-3">
-                        {isActive ? (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <AppleBadge tone="blue">当前视角</AppleBadge>
+          {loadingOrgs ? (
+            <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]">
+              正在加载机构列表...
+            </div>
+          ) : organizations.length === 0 ? (
+            <div
+              data-ui-state="empty"
+              className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-4 text-[14px] text-[var(--apple-ink-secondary)]"
+            >
+              暂无已创建机构
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table data-records="standard" className="w-full border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-medium text-[var(--apple-ink-secondary)]">
+                    <th className="pb-2.5 pr-3 font-medium">ID</th>
+                    <th className="pb-2.5 pr-3 font-medium">名称</th>
+                    <th className="pb-2.5 pr-3 font-medium">标识</th>
+                    <th className="pb-2.5 pr-3 font-medium">时区</th>
+                    <th className="pb-2.5 pr-3 font-medium">状态</th>
+                    <th className="pb-2.5 font-medium">机构视角</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--apple-glass-border)]">
+                  {organizations.map((org) => {
+                    const isActive = actingOrg?.id === org.id;
+                    const statusMeta = orgStatusMetaZh(org.status);
+                    return (
+                      <tr key={org.id} data-testid={`admin-org-row-${org.slug}`}>
+                        <td data-label="ID" className="apple-tabular py-3 pr-3 font-mono text-[var(--apple-ink-secondary)]">
+                          {org.id}
+                        </td>
+                        <td data-cell="title" className="py-3 pr-3 font-semibold text-[var(--apple-ink)]">
+                          {org.name}
+                        </td>
+                        <td data-label="标识" className="py-3 pr-3 font-mono text-[var(--apple-ink-secondary)]">
+                          {org.slug}
+                        </td>
+                        <td data-label="时区" className="py-3 pr-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                          {org.timezone}
+                        </td>
+                        <td className="py-3 pr-3">
+                          <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
+                        </td>
+                        <td data-cell="actions" className="py-3">
+                          {isActive ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <AppleBadge tone="blue">当前视角</AppleBadge>
+                              <AppleButton
+                                variant="secondary"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void exitOrg()}
+                              >
+                                退出视角
+                              </AppleButton>
+                            </div>
+                          ) : (
                             <AppleButton
-                              variant="secondary"
+                              variant="primary"
                               size="sm"
                               disabled={busy}
-                              onClick={() => void exitOrg()}
+                              onClick={() => void enterOrg(org.id)}
                             >
-                              退出视角
+                              进入机构视角
                             </AppleButton>
-                          </div>
-                        ) : (
-                          <AppleButton
-                            variant="primary"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => void enterOrg(org.id)}
-                          >
-                            进入机构视角
-                          </AppleButton>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </AppleCard>
+
+        <AppleCard data-testid="admin-judge-engine-card">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${
+                  judge?.ready
+                    ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
+                    : judge
+                      ? "bg-[var(--apple-orange-soft)] text-[var(--apple-orange)]"
+                      : "bg-[var(--apple-blue-soft)] text-[var(--apple-blue)]"
+                }`}
+              >
+                <Cpu className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
+                评测引擎
+              </h2>
+            </div>
+
+            {judge && judgeMeta ? (
+              <AppleBadge tone={judgeMeta.tone} data-testid="admin-judge-engine-status">
+                {judgeMeta.label}
+                {judge.latency_ms !== null ? ` · ${judge.latency_ms} ms` : ""}
+              </AppleBadge>
+            ) : (
+              <AppleBadge tone="neutral">探测中...</AppleBadge>
+            )}
           </div>
-        )}
-      </AppleCard>
+
+          {judge ? (
+            <div className="space-y-4">
+              {judge.error ? (
+                <div
+                  role="status"
+                  className="rounded-2xl bg-[var(--apple-orange-soft)] px-4 py-3 text-[13px] font-medium text-[var(--apple-orange)]"
+                >
+                  {localizeApiError(judge.error, "评测引擎当前未就绪")}
+                </div>
+              ) : null}
+
+              {Object.keys(judge.dependencies).length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {Object.entries(judge.dependencies).map(([dep, st]) => (
+                    <AppleBadge key={dep} tone={st === "ok" ? "green" : "red"}>
+                      {judgeDependencyLabelZh(dep)} · {st === "ok" ? "正常" : "异常"}
+                    </AppleBadge>
+                  ))}
+                </div>
+              ) : null}
+
+              <div>
+                <div className="mb-2.5 text-[13px] font-medium text-[var(--apple-ink-secondary)]">
+                  可用语言（{judge.languages.length}）
+                </div>
+                {judge.languages.length === 0 ? (
+                  <div
+                    data-ui-state="empty"
+                    className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3 text-[13px] text-[var(--apple-ink-secondary)]"
+                  >
+                    暂无可用评测语言
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2" data-testid="admin-judge-languages">
+                    {judge.languages.map((lang) => (
+                      <span
+                        key={lang.id}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 py-1.5 font-mono text-[12px] font-medium text-[var(--apple-ink)]"
+                      >
+                        <span>{lang.id}</span>
+                        <span className="font-sans text-[var(--apple-ink-secondary)]">
+                          {lang.name}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3.5 text-[14px] text-[var(--apple-ink-secondary)]">
+              正在探测评测引擎状态...
+            </div>
+          )}
+        </AppleCard>
+      </div>
     </motion.div>
   );
 }

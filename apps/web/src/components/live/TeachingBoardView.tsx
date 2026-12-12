@@ -522,7 +522,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
       {activeSession ? (
         <div
           data-testid="teaching-board-state-ribbon"
-          className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-3.5 py-1 text-[12px]"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--apple-glass-border)] px-4 py-2 text-[13px]"
         >
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5">
@@ -583,11 +583,11 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
             </span>
           </div>
 
-          <div className="inline-flex items-center gap-1.5">
-            <span className="text-[var(--apple-ink-secondary)]">课堂 ID</span>
+          <div className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+            <span className="shrink-0 text-[var(--apple-ink-secondary)]">课堂 ID</span>
             <code
               data-testid="tb-session-public-id"
-              className="rounded-md bg-[var(--apple-surface-secondary)] px-1.5 py-0.5 font-mono text-[11.5px] font-medium text-[var(--apple-ink)]"
+              className="truncate rounded-md bg-[var(--apple-surface)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--apple-ink)]"
             >
               {activeSession.public_id}
             </code>
@@ -615,7 +615,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
                 setSelectedClassId(nextId);
               }
             }}
-            className="h-8 min-w-[200px] max-w-[360px] cursor-pointer rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] outline-none focus:border-[var(--apple-blue)]"
+            className="h-9 min-w-0 max-w-[min(360px,80vw)] cursor-pointer truncate rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[13px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] outline-none focus:border-[var(--apple-blue)]"
           >
             {selectedClassId === null && classes.length > 0 ? (
               <option value="" disabled>
@@ -643,7 +643,7 @@ export function TeachingBoardView({ initialClassId }: { initialClassId?: number 
           <div
             role="tablist"
             aria-label="教学看板视图模式"
-            className="inline-flex items-center gap-0.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5"
+            className="inline-flex max-w-full items-center gap-0.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] p-0.5 max-sm:[&>button]:px-2"
           >
             <button
               type="button"

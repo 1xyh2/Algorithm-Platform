@@ -30,6 +30,7 @@ export interface SpaceNavItem {
   icon: NavIconKey;
   exact?: boolean;
   matchPrefix: string;
+  relatedPrefixes?: readonly string[];
   featureFlag?: keyof PlatformFeatureFlags;
 }
 
@@ -114,6 +115,7 @@ const ROLE_SPACES: Record<RoleSpaceId, RoleSpaceDefinition> = {
         label: "作业与比赛",
         icon: "assignments",
         matchPrefix: "/teach/assignments",
+        relatedPrefixes: ["/teach/contests"],
         featureFlag: "assignmentsAndContests",
       },
     ],
@@ -233,5 +235,6 @@ export function isNavItemActive(pathname: string, item: SpaceNavItem): boolean {
   if (item.exact) {
     return pathname === item.href;
   }
-  return pathname === item.matchPrefix || pathname.startsWith(`${item.matchPrefix}/`);
+  const matches = (prefix: string) => pathname === prefix || pathname.startsWith(`${prefix}/`);
+  return matches(item.matchPrefix) || Boolean(item.relatedPrefixes?.some(matches));
 }

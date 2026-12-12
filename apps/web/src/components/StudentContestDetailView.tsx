@@ -372,22 +372,22 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
       ) : null}
 
       <AppleCard className="space-y-3">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3">
-            <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">比赛时间</div>
+        <div className="grid gap-y-3 sm:grid-cols-[1.1fr_1fr_0.8fr] sm:divide-x sm:divide-[var(--apple-glass-border)]">
+          <div className="sm:px-5 sm:first:pl-0 sm:last:pr-0">
+            <div className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">比赛时间</div>
             <div className="apple-tabular mt-1 font-mono text-[13px] font-semibold text-[var(--apple-ink)]">
               {formatContestTimestamp(contest.start_at, tz)} —{" "}
               {formatContestTimestamp(contest.end_at, tz)}
             </div>
           </div>
-          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3">
-            <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">赛制规则</div>
+          <div className="sm:px-5 sm:first:pl-0 sm:last:pr-0">
+            <div className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">赛制规则</div>
             <div className="mt-1 text-[13px] font-semibold text-[var(--apple-ink)]">
               {modeMeta.rule}
             </div>
           </div>
-          <div className="rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-3">
-            <div className="text-[12px] font-medium text-[var(--apple-ink-secondary)]">题目与封榜</div>
+          <div className="sm:px-5 sm:first:pl-0 sm:last:pr-0">
+            <div className="text-[13px] font-medium text-[var(--apple-ink-secondary)]">题目与封榜</div>
             <div className="apple-tabular mt-1 text-[13px] font-semibold text-[var(--apple-ink)]">
               共 {contest.problem_count} 题
               {contest.freeze_minutes_before_end > 0
@@ -397,7 +397,7 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
           </div>
         </div>
         {contest.description ? (
-          <p className="text-[14px] leading-relaxed text-[var(--apple-ink-secondary)]">
+          <p className="border-t border-[var(--apple-glass-border)] pt-3 text-[14px] leading-relaxed [overflow-wrap:anywhere] text-[var(--apple-ink-secondary)]">
             {contest.description}
           </p>
         ) : null}
@@ -582,10 +582,10 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
                 ) : (
                   <AppleCard
                     data-testid="student-contest-problems-table"
-                    className="overflow-hidden p-0"
+                    className="overflow-hidden p-0!"
                   >
-                    <div className="overflow-x-auto">
-                      <table className="w-full border-collapse text-left">
+                    <div className="@container/records overflow-x-auto">
+                      <table data-records="standard" className="w-full border-collapse text-left">
                         <thead>
                           <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/70 text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                             <th className="w-20 px-5 py-3.5">题号</th>
@@ -605,10 +605,10 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
                               <td className="apple-tabular px-5 py-3.5 font-mono text-[15px] font-bold text-[var(--apple-blue)]">
                                 {prob.label}
                               </td>
-                              <td className="px-4 py-3.5 text-[14px] font-semibold text-[var(--apple-ink)]">
+                              <td data-cell="title" className="px-4 py-3.5 text-[14px] font-semibold text-[var(--apple-ink)]">
                                 {prob.title}
                               </td>
-                              <td className="apple-tabular px-4 py-3.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
+                              <td data-label="满分" className="apple-tabular px-4 py-3.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
                                 {prob.max_score}
                               </td>
                               <td className="px-4 py-3.5">
@@ -633,7 +633,7 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
                                   <AppleBadge tone="neutral">未尝试</AppleBadge>
                                 )}
                               </td>
-                              <td className="px-5 py-3.5 text-right">
+                              <td data-cell="actions" className="px-5 py-3.5 text-right">
                                 <Link
                                   href={`/contests/${contest.id}/problems/${prob.label}`}
                                   data-testid={`open-contest-problem-${prob.label}`}
@@ -653,7 +653,7 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
               ) : (
                 <AppleCard
                   data-testid="student-contest-submissions-panel"
-                  className={submissions.length === 0 ? "" : "overflow-hidden p-0"}
+                  className={submissions.length === 0 ? "" : "overflow-hidden p-0!"}
                 >
                   {submissions.length === 0 ? (
                     <div
@@ -663,8 +663,8 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
                       暂无本场提交记录
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full border-collapse text-left">
+                    <div className="@container/records overflow-x-auto">
+                      <table data-records="wide" className="w-full border-collapse text-left">
                         <thead>
                           <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/70 text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                             <th className="px-5 py-3.5">编号</th>
@@ -684,7 +684,7 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
                               data-testid={`contest-submission-row-${sub.id}`}
                               className="cursor-pointer transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                             >
-                              <td className="apple-tabular px-5 py-3.5 font-mono text-[13px] font-medium text-[var(--apple-ink)]">
+                              <td data-label="编号" className="apple-tabular px-5 py-3.5 font-mono text-[13px] font-medium text-[var(--apple-ink)]">
                                 <span className="inline-flex items-center gap-1.5">
                                   <span>#{sub.id}</span>
                                   {sub.context_type === "upsolving" ? (
@@ -692,10 +692,10 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
                                   ) : null}
                                 </span>
                               </td>
-                              <td className="apple-tabular px-4 py-3.5 font-mono text-[13px] font-semibold text-[var(--apple-blue)]">
+                              <td data-cell="title" className="apple-tabular px-4 py-3.5 font-mono text-[13px] font-semibold text-[var(--apple-blue)]">
                                 {sub.label ?? sub.problem_code ?? "—"}
                               </td>
-                              <td className="px-4 py-3.5">
+                              <td data-label="结果" className="px-4 py-3.5">
                                 {sub.blind_masked ? (
                                   <AppleBadge tone="blue">OI 隐藏</AppleBadge>
                                 ) : (
@@ -706,22 +706,22 @@ export function StudentContestDetailView({ contestId }: StudentContestDetailView
                                   </AppleBadge>
                                 )}
                               </td>
-                              <td className="apple-tabular px-4 py-3.5 font-mono text-[13px] text-[var(--apple-ink)]">
+                              <td data-label="得分" className="apple-tabular px-4 py-3.5 font-mono text-[13px] text-[var(--apple-ink)]">
                                 {sub.blind_masked
                                   ? "已隐藏"
                                   : sub.raw_score !== null && sub.max_score !== null
                                     ? `${sub.raw_score}/${sub.max_score}`
                                     : `${sub.passed_cases ?? 0}/${sub.total_cases}`}
                               </td>
-                              <td className="px-4 py-3.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
+                              <td data-label="语言" className="px-4 py-3.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
                                 {sub.language}
                               </td>
-                              <td className="apple-tabular px-4 py-3.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
+                              <td data-label="耗时/内存" className="apple-tabular px-4 py-3.5 font-mono text-[13px] text-[var(--apple-ink-secondary)]">
                                 {sub.blind_masked
                                   ? "已隐藏"
                                   : `${sub.time_ms !== null ? `${sub.time_ms} ms` : "—"} / ${formatSubmissionMemoryKb(sub.memory_kb)}`}
                               </td>
-                              <td className="apple-tabular px-5 py-3.5 text-right font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                              <td data-label="时间" className="apple-tabular px-5 py-3.5 text-right font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                                 {formatContestTimestamp(sub.created_at, tz)}
                               </td>
                             </tr>

@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Plus, Send, ShieldAlert, SlidersHorizontal, Trophy, X } from "lucide-react";
+import { AlertTriangle, Send, ShieldAlert, SlidersHorizontal, Trophy } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -122,9 +122,11 @@ const INPUT_CLASS =
   "h-10 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3.5 text-[14px] text-[var(--apple-ink)] outline-none transition-colors focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)] disabled:opacity-50";
 
 export function TeachContestsPanel({
-  initialOpenCreate = false,
+  showCreateForm,
+  onCreate,
 }: {
-  initialOpenCreate?: boolean;
+  showCreateForm: boolean;
+  onCreate: () => void;
 }) {
   const router = useRouter();
   const { user, actingOrg, actingOrgId, loadingOrgs, switchingOrg } = useActingOrg();
@@ -137,7 +139,6 @@ export function TeachContestsPanel({
   const [statusFilter, setStatusFilter] = useState<ContestStatus | "">("");
   const [modeFilter, setModeFilter] = useState<ContestScoringMode | "">("");
 
-  const [showCreateForm, setShowCreateForm] = useState(initialOpenCreate);
   const initialTimes = useMemo(() => defaultStartEndLocal(), []);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -219,12 +220,6 @@ export function TeachContestsPanel({
       setLoading(false);
     }
   }, [modeFilter, statusFilter, targetOrgId]);
-
-  useEffect(() => {
-    if (initialOpenCreate) {
-      setShowCreateForm(true);
-    }
-  }, [initialOpenCreate]);
 
   useEffect(() => {
     if (waitingForInitialOrg || switchingOrg || needsActingOrg) {
@@ -407,30 +402,6 @@ export function TeachContestsPanel({
 
   return (
     <div className="space-y-5" data-testid="teach-contests-panel">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
-          比赛管理
-        </h1>
-        <AppleButton
-          variant={showCreateForm ? "secondary" : "primary"}
-          size="md"
-          data-testid="contest-create-toggle-btn"
-          onClick={() => setShowCreateForm((prev) => !prev)}
-        >
-          {showCreateForm ? (
-            <>
-              <X className="h-4 w-4" strokeWidth={1.8} />
-              <span>取消新建</span>
-            </>
-          ) : (
-            <>
-              <Plus className="h-4 w-4" strokeWidth={1.8} />
-              <span>新建比赛</span>
-            </>
-          )}
-        </AppleButton>
-      </div>
-
       {error ? (
         <div
           role="alert"
@@ -770,8 +741,8 @@ export function TeachContestsPanel({
               ) : null}
 
               {selectedProblems.length > 0 ? (
-                <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-                  <table className="w-full min-w-[680px] border-collapse text-left text-[13px]">
+                <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+                  <table data-records="standard" className="w-full min-w-[680px] border-collapse text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
                         <th className="whitespace-nowrap px-3.5 py-2">题标</th>
@@ -785,21 +756,21 @@ export function TeachContestsPanel({
                     <tbody className="divide-y divide-[var(--apple-glass-border)]">
                       {selectedProblems.map((item) => (
                         <tr key={item.problem.id}>
-                          <td className="px-3.5 py-2 font-mono font-bold text-[var(--apple-ink)]">
+                          <td data-label="题标" className="px-3.5 py-2 font-mono font-bold text-[var(--apple-ink)]">
                             {item.label}
                           </td>
-                          <td className="px-3.5 py-2">
+                          <td data-cell="title" className="px-3.5 py-2">
                             <span className="font-mono font-medium">
                               {item.problem.problem_code}
                             </span>{" "}
                             · {item.problem.title}
                           </td>
-                          <td className="px-3.5 py-2">
+                          <td data-label="可见范围" className="px-3.5 py-2">
                             <AppleBadge tone="neutral">
                               {problemVisibilityZh(item.problem.visibility)}
                             </AppleBadge>
                           </td>
-                          <td className="px-3.5 py-2">
+                          <td data-label="满分" className="px-3.5 py-2">
                             <input
                               type="number"
                               min={1}
@@ -818,7 +789,7 @@ export function TeachContestsPanel({
                               className="apple-tabular h-8 w-24 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 font-mono text-[13px] text-[var(--apple-ink)]"
                             />
                           </td>
-                          <td className="px-3.5 py-2">
+                          <td data-label="罚分/罚时" className="px-3.5 py-2">
                             <input
                               type="number"
                               min={0}
@@ -837,7 +808,7 @@ export function TeachContestsPanel({
                               className="apple-tabular h-8 w-24 rounded-lg border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-2.5 font-mono text-[13px] text-[var(--apple-ink)]"
                             />
                           </td>
-                          <td className="whitespace-nowrap px-3.5 py-2 text-right">
+                          <td data-cell="actions" className="whitespace-nowrap px-3.5 py-2 text-right">
                             <AppleButton
                               variant="danger"
                               size="sm"
@@ -953,13 +924,13 @@ export function TeachContestsPanel({
             className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--apple-surface-secondary)] px-4 py-5 text-[14px] text-[var(--apple-ink-secondary)]"
           >
             <span>暂无比赛记录</span>
-            <AppleButton variant="primary" size="sm" onClick={() => setShowCreateForm(true)}>
+            <AppleButton variant="primary" size="sm" onClick={onCreate}>
               新建比赛
             </AppleButton>
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
-            <table
+          <div className="@container/records overflow-x-auto rounded-2xl border border-[var(--apple-glass-border)]">
+            <table data-records="wide"
               data-testid="teach-contests-table"
               className="w-full min-w-[820px] border-collapse text-left text-[13.5px]"
             >
@@ -984,7 +955,7 @@ export function TeachContestsPanel({
                       data-testid={`teach-contest-row-${contest.id}`}
                       className="transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
                     >
-                      <td className="px-4 py-3">
+                      <td data-cell="title" className="px-4 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Link
                             href={`/teach/contests/${contest.id}`}
@@ -1006,19 +977,19 @@ export function TeachContestsPanel({
                           ) : null}
                         </div>
                       </td>
-                      <td className="px-4 py-3 font-mono font-medium">{modeMeta.shortLabel}</td>
-                      <td className="px-4 py-3">
+                      <td data-label="赛制" className="px-4 py-3 font-mono font-medium">{modeMeta.shortLabel}</td>
+                      <td data-label="状态" className="px-4 py-3">
                         <AppleBadge tone={statusMeta.tone}>{statusMeta.label}</AppleBadge>
                       </td>
-                      <td className="apple-tabular px-4 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
+                      <td data-label="起止时间" className="apple-tabular px-4 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
                         {formatContestTimestamp(contest.start_at, tz)} →{" "}
                         {formatContestTimestamp(contest.end_at, tz)}
                       </td>
-                      <td className="apple-tabular px-4 py-3 font-mono">{contest.problem_count}</td>
-                      <td className="apple-tabular px-4 py-3 font-mono">
+                      <td data-label="题数" className="apple-tabular px-4 py-3 font-mono">{contest.problem_count}</td>
+                      <td data-label="参赛人数" className="apple-tabular px-4 py-3 font-mono">
                         {contest.active_participant_count}/{contest.participant_count}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3">
+                      <td data-cell="actions" className="whitespace-nowrap px-4 py-3">
                         <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                           <Link
                             href={`/teach/contests/${contest.id}`}

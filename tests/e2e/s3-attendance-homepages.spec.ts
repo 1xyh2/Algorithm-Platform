@@ -51,10 +51,10 @@ test("Dual-track attendance flow: teacher starts session, student daily check-in
     await teacherPage.getByTestId("attendance-grace-input").fill("5");
     await teacherPage.getByTestId("start-attendance-session-btn").click();
 
-    await expect(teacherPage.getByTestId("attendance-session-detail")).toBeVisible();
-    const checkinCode = (
-      await teacherPage.getByTestId("attendance-checkin-code").innerText()
-    ).trim();
+    const sessionDetail = teacherPage.getByTestId("attendance-session-detail");
+    await expect(sessionDetail).toBeVisible();
+    await expect(sessionDetail).toContainText(sessionTitle);
+    const checkinCode = (await sessionDetail.getByTestId("attendance-checkin-code").innerText()).trim();
     expect(checkinCode).toMatch(/^\d{6}$/);
     await expect(teacherPage.getByTestId(`attendance-record-row-${STUDENT_USERNAME}`)).toBeVisible();
     await expect(

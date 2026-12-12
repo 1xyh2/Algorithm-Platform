@@ -1,10 +1,11 @@
 "use client";
 
 import { motion } from "motion/react";
-import { Download, Filter, ScrollText } from "lucide-react";
+import { Download, ScrollText } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
-import { AppleButton, AppleCard } from "@/components/ui/ApplePrimitives";
+import { AuditLogTable } from "@/components/AuditLogTable";
+import { AppleButton, AppleCard, FilterToggle } from "@/components/ui/ApplePrimitives";
 import { APPLE_SPRING_DEFAULT } from "@/components/ui/motion-presets";
 import {
   CONSOLE_BANNER_TONES,
@@ -19,25 +20,12 @@ import {
   isAbortError,
   type AuditLogQueryParams,
 } from "@/lib/api-client";
-import { ROLE_LABELS_ZH } from "@/lib/navigation-spaces";
-import type { AuditLogItem, OrganizationSummary, UserRole } from "@/lib/types";
+import type { AuditLogItem, OrganizationSummary } from "@/lib/types";
 
 const PAGE_SIZE = 25;
 
 const INPUT_CLASS =
   "h-9 w-full rounded-xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-3 text-[13px] text-[var(--apple-ink)] outline-none transition-colors placeholder:text-[var(--apple-ink-secondary)] focus:border-[var(--apple-blue)] focus:bg-[var(--apple-surface)] focus:ring-3 focus:ring-[var(--apple-blue-soft)]";
-
-function formatDateTime(raw: string | null): string {
-  if (!raw) {
-    return "—";
-  }
-  const normalized = raw.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(raw) ? raw : `${raw}Z`;
-  const parsed = new Date(normalized);
-  if (Number.isNaN(parsed.getTime())) {
-    return raw;
-  }
-  return parsed.toLocaleString("zh-CN");
-}
 
 function toIsoOrUndefined(localValue: string): string | undefined {
   if (!localValue.trim()) {
@@ -56,15 +44,12 @@ function orgStatusLabelZh(status: string): string {
   return "已归档";
 }
 
-function actorRoleLabelZh(role: string): string {
-  return ROLE_LABELS_ZH[role as UserRole] ?? role;
-}
-
 export function AdminAuditLogsView() {
   const [orgs, setOrgs] = useState<OrganizationSummary[]>([]);
   const [items, setItems] = useState<AuditLogItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -201,20 +186,9 @@ export function AdminAuditLogsView() {
       ) : null}
 
       <AppleCard>
-        <div className="mb-4 flex items-center gap-2.5">
-          <span
-            className={`inline-flex h-8 w-8 items-center justify-center rounded-xl ${CONSOLE_ICON_TONES.blue}`}
-          >
-            <Filter className="h-4 w-4" strokeWidth={1.8} />
-          </span>
-          <h2 className="apple-heading text-[17px] font-semibold text-[var(--apple-ink)]">
-            筛选条件
-          </h2>
-        </div>
-
         <form className="space-y-4" onSubmit={handleApplyFilters}>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="space-y-1.5">
+          <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+            <div className="min-w-0 space-y-1.5">
               <label
                 htmlFor="admin-audit-org"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -235,7 +209,7 @@ export function AdminAuditLogsView() {
                 ))}
               </select>
             </div>
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <label
                 htmlFor="admin-audit-actor-id"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -251,7 +225,7 @@ export function AdminAuditLogsView() {
                 onChange={(e) => setActorUserIdInput(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <label
                 htmlFor="admin-audit-action"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -266,7 +240,9 @@ export function AdminAuditLogsView() {
                 onChange={(e) => setActionInput(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
+          </div>
+          <div id="audit-filters" hidden={!filtersOpen} className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="min-w-0 space-y-1.5">
               <label
                 htmlFor="admin-audit-target-type"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -281,7 +257,7 @@ export function AdminAuditLogsView() {
                 onChange={(e) => setTargetTypeInput(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <label
                 htmlFor="admin-audit-target-id"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -296,7 +272,7 @@ export function AdminAuditLogsView() {
                 onChange={(e) => setTargetIdInput(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <label
                 htmlFor="admin-audit-from"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -311,7 +287,7 @@ export function AdminAuditLogsView() {
                 onChange={(e) => setFromInput(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <label
                 htmlFor="admin-audit-to"
                 className="block text-[12px] font-medium text-[var(--apple-ink-secondary)]"
@@ -333,12 +309,17 @@ export function AdminAuditLogsView() {
               type="submit"
               variant="primary"
               size="md"
-              className="!h-9"
               data-testid="admin-audit-filter-submit"
             >
-              应用筛选
+              查询
             </AppleButton>
-            <AppleButton variant="secondary" size="md" className="!h-9" onClick={handleResetFilters}>
+            <FilterToggle
+              expanded={filtersOpen}
+              aria-controls="audit-filters"
+              count={[appliedFilters.target_type, appliedFilters.target_id, appliedFilters.from, appliedFilters.to].filter(Boolean).length}
+              onToggle={() => setFiltersOpen(!filtersOpen)}
+            />
+            <AppleButton variant="ghost" onClick={handleResetFilters}>
               重置
             </AppleButton>
           </div>
@@ -371,102 +352,7 @@ export function AdminAuditLogsView() {
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <table
-                className="w-full border-collapse text-left text-[13px]"
-                data-testid="admin-audit-table"
-              >
-                <thead>
-                  <tr className="border-b border-[var(--apple-glass-border)] text-[12px] font-semibold text-[var(--apple-ink-secondary)]">
-                    <th className="px-3 py-2.5 whitespace-nowrap">ID</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">时间</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">操作者</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">所属范围</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">操作</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">目标</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">详情摘要</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">来源 IP</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((row) => (
-                    <tr
-                      key={row.id}
-                      data-testid={`admin-audit-row-${row.id}`}
-                      className="border-b border-[var(--apple-glass-border)] last:border-b-0 transition-colors hover:bg-[var(--apple-surface-secondary)]/60"
-                    >
-                      <td className="apple-tabular px-3 py-3 font-mono text-[var(--apple-ink-secondary)]">
-                        {row.id}
-                      </td>
-                      <td className="apple-tabular px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
-                        {formatDateTime(row.created_at)}
-                      </td>
-                      <td className="px-3 py-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-[var(--apple-ink)]">
-                            {row.actor_username ?? `#${row.actor_user_id}`}
-                          </span>
-                          <span
-                            className={consoleBadgeClass(
-                              row.actor_role === "super_admin" ? "orange" : "neutral",
-                            )}
-                          >
-                            {actorRoleLabelZh(row.actor_role)}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]">
-                        {row.acting_org_id !== null ? (
-                          row.acting_org_name ? (
-                            `${row.acting_org_name} (#${row.acting_org_id})`
-                          ) : (
-                            `#${row.acting_org_id}`
-                          )
-                        ) : (
-                          <span className={consoleBadgeClass("blue")}>平台级</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-3 font-mono text-[12px] text-[var(--apple-ink)]">
-                        {row.action}
-                      </td>
-                      <td className="px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
-                        {row.target_type
-                          ? `${row.target_type}${row.target_id ? `:${row.target_id}` : ""}`
-                          : "—"}
-                      </td>
-                      <td
-                        title={JSON.stringify(row.summary_json)}
-                        className="max-w-[320px] px-3 py-3 text-[12px] text-[var(--apple-ink-secondary)]"
-                      >
-                        {row.summary_json &&
-                        typeof row.summary_json === "object" &&
-                        !Array.isArray(row.summary_json) &&
-                        Object.keys(row.summary_json).length > 0 ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {Object.entries(row.summary_json).map(([k, v]) => (
-                              <span
-                                key={k}
-                                className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)] px-1.5 py-0.5 font-mono text-[11.5px]"
-                              >
-                                <span className="text-[var(--apple-ink-secondary)]">{k}:</span>
-                                <span className="truncate text-[var(--apple-ink)]">
-                                  {typeof v === "string" ? v : JSON.stringify(v)}
-                                </span>
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="font-mono">{JSON.stringify(row.summary_json)}</span>
-                        )}
-                      </td>
-                      <td className="apple-tabular px-3 py-3 font-mono text-[12px] text-[var(--apple-ink-secondary)]">
-                        {row.ip_address ?? "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <AuditLogTable items={items} mode="admin" />
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <span className="apple-tabular text-[13px] text-[var(--apple-ink-secondary)]">

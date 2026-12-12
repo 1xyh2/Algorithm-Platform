@@ -426,3 +426,145 @@ input[type="time"]::-webkit-calendar-picker-indicator:hover {
 .ws-remote-cursor-marker-rose { border-left-color: #f43f5e; background: rgba(244, 63, 94, 0.3); }
 .ws-remote-cursor-marker-sky { border-left-color: #0ea5e9; background: rgba(14, 165, 233, 0.3); }
 .ws-remote-cursor-marker-emerald { border-left-color: #10b981; background: rgba(16, 185, 129, 0.3); }
+
+@layer base {
+  html:has(dialog[open]) {
+    overflow: hidden;
+  }
+
+  :where(button, a, summary, [role="tab"]):focus-visible {
+    outline: 2px solid var(--apple-blue);
+    outline-offset: 2px;
+  }
+
+  :where(h1, h2, h3, [role="alert"]) {
+    overflow-wrap: anywhere;
+  }
+
+  :where(main) :where(table:not(.md-content table)) {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (max-width: 40rem) {
+  .apple-surface-root h1.apple-display {
+    font-size: 23px;
+    line-height: 1.25;
+  }
+}
+
+/* 在窄面板中将每条记录的字段和操作排在一起。 */
+[data-records] {
+  & th {
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  & td[data-cell="title"] {
+    overflow-wrap: anywhere;
+  }
+
+  & td[data-cell="actions"] > .flex {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+}
+
+@container records (width < 740px) {
+  [data-records] {
+    display: block;
+    min-width: 0;
+
+    & thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    & tbody {
+      display: block;
+    }
+
+    & tbody tr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.65rem 1rem;
+      padding: 1rem;
+    }
+
+    & tbody td {
+      display: block;
+      min-width: 0;
+      max-width: 100%;
+      padding: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: left;
+    }
+
+    & td[data-cell="title"] {
+      order: -1;
+      flex-basis: 100%;
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    & td[data-label] {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+    }
+
+    & td[data-label]::before {
+      content: attr(data-label);
+      margin-right: 0.4rem;
+      color: var(--apple-ink-secondary);
+      font: 400 13px/1.5 var(--apple-font-sans);
+    }
+
+    & td[data-cell="actions"] {
+      flex-basis: 100%;
+    }
+
+    & td[data-cell="actions"] > .flex {
+      justify-content: flex-start;
+    }
+
+    & td :where(input, select, a, code, span) {
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+}
+
+@container records (width >= 740px) {
+  [data-records] thead {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--apple-surface);
+  }
+
+  [data-records="wide"] td[data-cell="actions"] {
+    white-space: normal;
+  }
+}
+
+@container records (740px <= width < 990px) {
+  [data-records] {
+    min-width: 0;
+
+    & th, & td {
+      padding-inline: 0.5rem;
+    }
+
+    & td[data-cell="actions"] {
+      min-width: 0;
+      white-space: normal;
+    }
+  }
+}

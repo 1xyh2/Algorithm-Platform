@@ -65,24 +65,13 @@ export function ChangePasswordForm({ user, nextPath, forced }: ChangePasswordFor
       initial={{ opacity: 0, y: 14, scale: 0.985 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={APPLE_SPRING_DEFAULT}
-      className={`apple-glass relative z-10 w-full max-w-[496px] overflow-hidden rounded-[32px] p-8 shadow-[var(--apple-shadow-float)] ring-1 ring-white/55 sm:p-10 dark:ring-white/10 ${
+      className={`apple-glass relative z-10 w-full max-w-[448px] overflow-hidden rounded-[28px] p-6 shadow-[var(--apple-shadow-float)] ring-1 ring-white/55 sm:p-10 dark:ring-white/10 ${
         forced ? "" : "mx-auto my-6"
       }`}
     >
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-28 opacity-65 dark:opacity-30"
-        style={{
-          background:
-            "linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0) 100%)",
-        }}
-      />
-
       <div className="relative z-10">
-        <div className="mb-7 flex flex-col items-center gap-4 text-center">
-          <div className="inline-flex items-center justify-center rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)]/80 px-4 py-2 shadow-[var(--apple-shadow-sm)]">
-            <BrandMark size="sm" />
-          </div>
+        <div className="mb-7 flex flex-col items-start gap-4">
+          {forced ? <BrandMark size="lg" /> : null}
           <h1 className="apple-display text-[28px] font-semibold text-[var(--apple-ink)]">
             {forced ? "请修改初始密码" : "修改密码"}
           </h1>

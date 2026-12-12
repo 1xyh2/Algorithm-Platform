@@ -303,8 +303,8 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
       data-stage-mode={stage.mode}
       data-ws-status={liveState.connectionStatus}
     >
-      <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--apple-glass-border)] px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="apple-glass-thick flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--apple-glass-border)] px-4 py-3">
+        <div className="flex min-w-0 flex-[1_1_280px] flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
           <span
             aria-hidden="true"
             className={`h-2.5 w-2.5 shrink-0 rounded-full ${
@@ -313,21 +313,20 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
                 : "bg-[var(--apple-green)] shadow-[0_0_0_3px_rgba(36,138,61,0.2)]"
             }`}
           />
-          <strong className="text-[14.5px] font-semibold text-[var(--apple-ink)]">
-            {detail.class_name}
-          </strong>
-          {detail.title ? (
-            <span className="text-[13.5px] text-[var(--apple-ink-secondary)]">· {detail.title}</span>
-          ) : null}
+          <div className="min-w-0 flex-1">
+            <strong className="text-[16px] font-semibold text-[var(--apple-ink)]">{detail.class_name}</strong>
+            {detail.title ? (
+              <span className="mt-0.5 block text-[14px] text-[var(--apple-ink-secondary)]">{detail.title}</span>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <LiveBadge
             tone={stage.mode !== "idle" ? "onair" : "neutral"}
             data-testid="student-stage-mode-badge"
           >
             广播舞台：{formatStageModeShortZh(stage.mode)}
           </LiveBadge>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
           <LiveBadge
             tone={sessionEnded ? "orange" : liveState.connectionStatus === "connected" ? "green" : "neutral"}
             data-testid="student-ws-status"
@@ -338,7 +337,7 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
           </LiveBadge>
           <Link
             href="/workspace"
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--apple-glass-border)] bg-[var(--apple-surface)] px-3 text-[12.5px] font-medium text-[var(--apple-ink)] shadow-[var(--apple-shadow-sm)] transition-colors hover:bg-[var(--apple-surface-secondary)]"
           >
             <Code2 className="h-3.5 w-3.5 text-[var(--apple-blue)]" strokeWidth={1.8} />
             <span>在线编程</span>
@@ -395,7 +394,7 @@ export function StudentLiveView({ sessionId }: StudentLiveViewProps) {
               <h1 className="apple-display text-[22px] font-semibold text-[var(--apple-ink)]">
                 已接入 {detail.class_name}
               </h1>
-              <LiveBadge tone="neutral">广播舞台待机中</LiveBadge>
+              <p className="text-[15px] text-[var(--apple-ink-secondary)]">正在等待老师开始广播</p>
               <Link
                 href="/workspace"
                 className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--apple-blue-solid)] px-4 text-[14px] font-medium text-white shadow-[0_2px_10px_rgba(0,113,227,0.28)] transition-colors hover:bg-[var(--apple-blue-solid-hover)]"

@@ -367,8 +367,8 @@ export function ProblemStatementPanel({ problem }: ProblemStatementPanelProps) {
       </AppleCard>
 
       {activeStatement ? (
-        <div className="space-y-4">
-          <AppleCard variant="elevated" data-testid="problem-description-section" className="space-y-3">
+        <AppleCard className="space-y-6">
+          <section data-testid="problem-description-section" className="min-w-0 space-y-2.5">
             <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
               题目描述
             </h2>
@@ -376,28 +376,28 @@ export function ProblemStatementPanel({ problem }: ProblemStatementPanelProps) {
               content={activeStatement.description_md}
               emptyText="暂无题目描述"
             />
-          </AppleCard>
+          </section>
 
           {activeStatement.input_format_md.trim() ? (
-            <AppleCard variant="elevated" className="space-y-3">
+            <section className="min-w-0 space-y-2.5">
               <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
                 输入格式
               </h2>
               <MarkdownLatexRenderer content={activeStatement.input_format_md} />
-            </AppleCard>
+            </section>
           ) : null}
 
           {activeStatement.output_format_md.trim() ? (
-            <AppleCard variant="elevated" className="space-y-3">
+            <section className="min-w-0 space-y-2.5">
               <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
                 输出格式
               </h2>
               <MarkdownLatexRenderer content={activeStatement.output_format_md} />
-            </AppleCard>
+            </section>
           ) : null}
 
           {activeStatement.samples.length > 0 ? (
-            <AppleCard variant="elevated" className="space-y-3.5">
+            <section className="space-y-3.5">
               <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
                 输入输出样例
               </h2>
@@ -407,7 +407,7 @@ export function ProblemStatementPanel({ problem }: ProblemStatementPanelProps) {
                     key={idx}
                     className="space-y-3 rounded-2xl border border-[var(--apple-glass-border)] bg-[var(--apple-surface-secondary)]/55 p-3.5"
                   >
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,180px),1fr))] gap-3">
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="apple-tabular text-[12.5px] font-semibold text-[var(--apple-ink)]">
@@ -471,18 +471,18 @@ export function ProblemStatementPanel({ problem }: ProblemStatementPanelProps) {
                   </div>
                 ))}
               </div>
-            </AppleCard>
+            </section>
           ) : null}
 
           {activeStatement.constraints_and_hints_md.trim() ? (
-            <AppleCard variant="elevated" className="space-y-3">
+            <section className="min-w-0 space-y-2.5">
               <h2 className="apple-heading text-[16px] font-semibold text-[var(--apple-ink)]">
                 数据范围与提示
               </h2>
               <MarkdownLatexRenderer content={activeStatement.constraints_and_hints_md} />
-            </AppleCard>
+            </section>
           ) : null}
-        </div>
+        </AppleCard>
       ) : null}
     </article>
   );
